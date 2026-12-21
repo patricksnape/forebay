@@ -10,6 +10,7 @@ after nvCOMP's batched zstd decompression:
   minus the row above (mod 256); a running sum down each column restores them, adding G back gives
   RGB. Grid (ceil(max width / BLOCK), images); descriptors are the Rgb8Image array (16 bytes: u64
   offset, i32 width, i32 height) read as int64 / int32 views."""
+
 import triton
 import triton.language as tl
 

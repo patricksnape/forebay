@@ -28,6 +28,7 @@ Weight terms multiply. Their semantics are explicit:
 Epoch size: `epoch_size` if given, else fixed by count / repeat terms, else the rows that pass
 `where` (so relative terms only redistribute uses).
 """
+
 from __future__ import annotations
 
 import ast
@@ -81,10 +82,37 @@ class AttrsLike(Protocol):
 # ---------------------------------------------------------------------------------------------
 # where: a safe expression over attributes (comparisons, and / or / not, in, arithmetic).
 
-_ALLOWED = (ast.Expression, ast.BoolOp, ast.And, ast.Or, ast.UnaryOp, ast.Not, ast.USub, ast.Compare,
-            ast.Eq, ast.NotEq, ast.Lt, ast.LtE, ast.Gt, ast.GtE, ast.In, ast.NotIn, ast.Name, ast.Load,
-            ast.Constant, ast.List, ast.Tuple, ast.BinOp, ast.Add, ast.Sub, ast.Mult, ast.Div, ast.Mod,
-            ast.FloorDiv, ast.Call)
+_ALLOWED = (
+    ast.Expression,
+    ast.BoolOp,
+    ast.And,
+    ast.Or,
+    ast.UnaryOp,
+    ast.Not,
+    ast.USub,
+    ast.Compare,
+    ast.Eq,
+    ast.NotEq,
+    ast.Lt,
+    ast.LtE,
+    ast.Gt,
+    ast.GtE,
+    ast.In,
+    ast.NotIn,
+    ast.Name,
+    ast.Load,
+    ast.Constant,
+    ast.List,
+    ast.Tuple,
+    ast.BinOp,
+    ast.Add,
+    ast.Sub,
+    ast.Mult,
+    ast.Div,
+    ast.Mod,
+    ast.FloorDiv,
+    ast.Call,
+)
 _FUNCS = {"abs": np.abs, "isnan": np.isnan}
 
 
@@ -145,7 +173,9 @@ def where_sql(expr: str, attrs: AttrsLike) -> tuple[str, list[str]]:
     for node in ast.walk(tree):
         if not isinstance(node, _ALLOWED):
             raise ValueError(f"where: {type(node).__name__} is not allowed in {expr!r}")
-        if isinstance(node, ast.Call) and not (isinstance(node.func, ast.Name) and node.func.id in _FUNCS):
+        if isinstance(node, ast.Call) and not (
+            isinstance(node.func, ast.Name) and node.func.id in _FUNCS
+        ):
             raise ValueError(f"where: only {sorted(_FUNCS)} may be called")
     used: list[str] = []
 
@@ -168,12 +198,18 @@ def where_sql(expr: str, attrs: AttrsLike) -> tuple[str, list[str]]:
         """The Python value of a literal (a constant, a negated number, or a list of them)."""
         if isinstance(node, ast.Constant):
             return node.value
-        if (isinstance(node, ast.UnaryOp) and isinstance(node.op, ast.USub) and isinstance(node.operand, ast.Constant)
-                and isinstance(node.operand.value, (int, float))):
+        if (
+            isinstance(node, ast.UnaryOp)
+            and isinstance(node.op, ast.USub)
+            and isinstance(node.operand, ast.Constant)
+            and isinstance(node.operand.value, (int, float))
+        ):
             return -node.operand.value
         if isinstance(node, (ast.List, ast.Tuple)):
             return [const(e) for e in node.elts]
-        raise ValueError(f"where: expected a literal or a list of literals, got {ast.unparse(node)!r}")
+        raise ValueError(
+            f"where: expected a literal or a list of literals, got {ast.unparse(node)!r}"
+        )
 
     def is_literal(node: ast.AST) -> bool:
         try:
@@ -197,9 +233,15 @@ def where_sql(expr: str, attrs: AttrsLike) -> tuple[str, list[str]]:
 
     def cond(node: ast.AST) -> str:
         """`node` as a SQL boolean that is never NULL."""
-        if isinstance(node, (ast.BoolOp, ast.Compare)) or (isinstance(node, ast.UnaryOp) and isinstance(node.op, ast.Not)):
+        if isinstance(node, (ast.BoolOp, ast.Compare)) or (
+            isinstance(node, ast.UnaryOp) and isinstance(node.op, ast.Not)
+        ):
             return ev(node)
-        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "isnan":
+        if (
+            isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Name)
+            and node.func.id == "isnan"
+        ):
             return ev(node)
         # (NumPy truth: nonzero and NaN are true.)
         return f"COALESCE(CAST({ev(node)} AS BOOLEAN), TRUE)"
@@ -211,10 +253,16 @@ def where_sql(expr: str, attrs: AttrsLike) -> tuple[str, list[str]]:
             joiner = " AND " if isinstance(node.op, ast.And) else " OR "
             return "(" + joiner.join(cond(v) for v in node.values) + ")"
         if isinstance(node, ast.UnaryOp):
-            return f"(NOT {cond(node.operand)})" if isinstance(node.op, ast.Not) else f"(-{ev(node.operand)})"
+            return (
+                f"(NOT {cond(node.operand)})"
+                if isinstance(node.op, ast.Not)
+                else f"(-{ev(node.operand)})"
+            )
         if isinstance(node, ast.Name):
             if node.id not in attrs:
-                raise ValueError(f"where: unknown attribute {node.id!r} (have {sorted(attrs.keys())})")
+                raise ValueError(
+                    f"where: unknown attribute {node.id!r} (have {sorted(attrs.keys())})"
+                )
             if node.id not in used:
                 used.append(node.id)
             return _ident(node.id)
@@ -230,7 +278,11 @@ def where_sql(expr: str, attrs: AttrsLike) -> tuple[str, list[str]]:
             if len(args) != 1:
                 raise ValueError(f"where: {node.func.id}() takes one argument")
             x = args[0]
-            return f"abs({x})" if node.func.id == "abs" else f"({x} IS NULL OR isnan(CAST({x} AS DOUBLE)))"
+            return (
+                f"abs({x})"
+                if node.func.id == "abs"
+                else f"({x} IS NULL OR isnan(CAST({x} AS DOUBLE)))"
+            )
         if isinstance(node, ast.BinOp):
             a, b = ev(node.left), ev(node.right)
             fa = f"CAST({a} AS DOUBLE)"
@@ -256,8 +308,11 @@ def where_sql(expr: str, attrs: AttrsLike) -> tuple[str, list[str]]:
         negate = isinstance(op, (ast.NotIn, ast.NotEq))
         if isinstance(op, (ast.In, ast.NotIn)):
             if kind(right) is AttrKind.TAGS:  # 'rare' in tags: the row has that tag
-                r = (f"array_has({ev(right)}, {ev(left)})" if not is_literal(left)
-                     else f"array_has_any({ev(right)}, {array(values(left, right))})")
+                r = (
+                    f"array_has({ev(right)}, {ev(left)})"
+                    if not is_literal(left)
+                    else f"array_has_any({ev(right)}, {array(values(left, right))})"
+                )
             elif kind(left) is AttrKind.TAGS:  # tags in ['a', 'b']: the row has one of them
                 r = f"array_has_any({ev(left)}, {array(values(right, left))})"
             else:
@@ -265,15 +320,23 @@ def where_sql(expr: str, attrs: AttrsLike) -> tuple[str, list[str]]:
                 r = f"({ev(left)} IN ({', '.join(literal(v) for v in vs)}))" if vs else "FALSE"
             r = f"COALESCE({r}, FALSE)"
             return f"(NOT {r})" if negate else r
-        if isinstance(op, (ast.Eq, ast.NotEq)) and (kind(left) is AttrKind.TAGS or kind(right) is AttrKind.TAGS):
+        if isinstance(op, (ast.Eq, ast.NotEq)) and (
+            kind(left) is AttrKind.TAGS or kind(right) is AttrKind.TAGS
+        ):
             tags, other = (left, right) if kind(left) is AttrKind.TAGS else (right, left)
             (v,) = values(other, tags)
             r = f"COALESCE(array_has({ev(tags)}, {literal(v)}), FALSE)"
             return f"(NOT {r})" if negate else r
         a = literal(values(left, right)[0]) if is_literal(left) else ev(left)
         b = literal(values(right, left)[0]) if is_literal(right) else ev(right)
-        syms: dict[type[ast.cmpop], str] = {ast.Eq: "=", ast.NotEq: "<>", ast.Lt: "<", ast.LtE: "<=", ast.Gt: ">",
-                                            ast.GtE: ">="}
+        syms: dict[type[ast.cmpop], str] = {
+            ast.Eq: "=",
+            ast.NotEq: "<>",
+            ast.Lt: "<",
+            ast.LtE: "<=",
+            ast.Gt: ">",
+            ast.GtE: ">=",
+        }
         sym = syms[type(op)]
         return f"COALESCE({a} {sym} {b}, {'TRUE' if negate else 'FALSE'})"
 
@@ -284,7 +347,9 @@ def where_sql(expr: str, attrs: AttrsLike) -> tuple[str, list[str]]:
 # weights
 
 
-def _groups(attrs: AttrsLike, attr: str | None) -> tuple[NDArray | None, NDArray | None, list[Any] | None]:
+def _groups(
+    attrs: AttrsLike, attr: str | None
+) -> tuple[NDArray | None, NDArray | None, list[Any] | None]:
     """(per-row group code, per-row list of codes for tags, names) of `attr`."""
     if attr is None or attr not in attrs:
         raise ValueError(f"unknown attribute {attr!r} (have {sorted(attrs.keys())})")
@@ -297,7 +362,9 @@ def _groups(attrs: AttrsLike, attr: str | None) -> tuple[NDArray | None, NDArray
         if np.isfinite(a).all() and (a == np.round(a)).all():
             uniq, inv = np.unique(a, return_inverse=True)  # integer values group by value
             return inv.astype(np.int64), None, [int(x) for x in uniq]
-        raise ValueError(f"{attr!r} is numeric with fractions: group by a category (or bucket it with derive)")
+        raise ValueError(
+            f"{attr!r} is numeric with fractions: group by a category (or bucket it with derive)"
+        )
     return np.asarray(v), None, attrs.names.get(attr)
 
 
@@ -342,6 +409,7 @@ class Product(Term):
     Args:
         terms: The terms; their weights multiply per row.
     """
+
     terms: list[Term]
 
     def __mul__(self, other: Term) -> "Product":
@@ -386,6 +454,7 @@ class Balance(Term):
 
     Raises:
         TypeError: `multi` is not a `forebay.Multi`."""
+
     attr: str
     alpha: float = 0.0
     multi: Multi = Multi.RAREST
@@ -407,8 +476,13 @@ class Balance(Term):
                 for t in set(x.tolist()):
                     cnt[t] = cnt.get(t, 0) + 1
         if self.multi is Multi.SUM:
-            return np.array([sum(float(max(cnt.get(t, 1), 1)) ** (self.alpha - 1.0) for t in set(x.tolist()))
-                             for x in tags], float)
+            return np.array(
+                [
+                    sum(float(max(cnt.get(t, 1), 1)) ** (self.alpha - 1.0) for t in set(x.tolist()))
+                    for x in tags
+                ],
+                float,
+            )
         ng = np.array([min((cnt.get(t, 1) for t in x.tolist()), default=1) for x in tags], float)
         return np.power(np.maximum(ng, 1.0), self.alpha - 1.0)
 
@@ -445,6 +519,7 @@ class Mixture(Term):
 
     Raises:
         ValueError: None, or more than one, of `proportion`, `repeat` and `count` is given."""
+
     attr: str
     proportion: Mapping[str, float] | None = None
     repeat: Mapping[str, float] | None = None
@@ -513,6 +588,7 @@ class RepeatFactor(Term):
     Args:
         attr: The column with each row's category, or its tags.
         thresh: Categories that appear in a smaller fraction of rows than this are repeated."""
+
     attr: str
     thresh: float = 0.001
     absolute = True
@@ -534,6 +610,7 @@ class RepeatFactor(Term):
 
         def rf(t: int) -> float:
             return float(max(1.0, (self.thresh / max(cnt.get(t, 0) / rows, 1e-12)) ** 0.5))
+
         return np.array([max((rf(t) for t in x.tolist()), default=1.0) for x in tags])
 
 
@@ -554,6 +631,7 @@ class Weight(Term):
 
     Raises:
         ValueError: The column is not numeric or has negative values. Raised when the plan is first used."""
+
     attr: str
 
     def factors(self, attrs: AttrsLike, mask: NDArray) -> F64:
@@ -566,8 +644,13 @@ class Weight(Term):
         return w
 
 
-def compile_weights(attrs: AttrsLike, where: str | None, weights: Term | None, epoch_size: float | None = None,
-                    keep: NDArray | None = None) -> F64:
+def compile_weights(
+    attrs: AttrsLike,
+    where: str | None,
+    weights: Term | None,
+    epoch_size: float | None = None,
+    keep: NDArray | None = None,
+) -> F64:
     """Compile `where`, weights and epoch size to the expected uses per epoch of every row.
 
     Args:
@@ -587,7 +670,11 @@ def compile_weights(attrs: AttrsLike, where: str | None, weights: Term | None, e
     if keep is not None:
         mask &= keep
     if not mask.any():
-        raise ValueError(f"where={where!r}" + (" with Plan(rows=)" if keep is not None else "") + " excludes every row")
+        raise ValueError(
+            f"where={where!r}"
+            + (" with Plan(rows=)" if keep is not None else "")
+            + " excludes every row"
+        )
     w = weights.factors(attrs, mask) if weights is not None else np.ones(attrs.rows)
     w = np.where(mask, w, 0.0)
     if epoch_size is not None:
@@ -628,9 +715,13 @@ class Rule:
         self.policy = RulePolicy.of(self.policy, f"{type(self).__name__}(policy=)")
         attr: object = self.attr  # (checked at run time: callers may pass anything)
         if attr is not None and not isinstance(attr, str):
-            raise TypeError(f"{type(self).__name__}(attr=): an attribute name or None (the rows' labels)")
+            raise TypeError(
+                f"{type(self).__name__}(attr=): an attribute name or None (the rows' labels)"
+            )
         if not 0.0 <= float(self.min_share) <= 1.0:
-            raise ValueError(f"{type(self).__name__}(min_share={self.min_share}): a share between 0 and 1")
+            raise ValueError(
+                f"{type(self).__name__}(min_share={self.min_share}): a share between 0 and 1"
+            )
 
     def spec(self) -> str:
         """The rule's wire name, as the engines take it."""
@@ -835,7 +926,9 @@ class UnitAttributes:
         return self.names[attr][code]
 
 
-def _windows(a: NDArray, b: NDArray, seconds: float, stride: float, min_tail: float) -> tuple[I64, F64, F64]:
+def _windows(
+    a: NDArray, b: NDArray, seconds: float, stride: float, min_tail: float
+) -> tuple[I64, F64, F64]:
     """(span index, start, end) of the windows over spans [a, b) (forebay_plan Segments rule)."""
     idx: list[int] = []
     st: list[float] = []
@@ -881,27 +974,41 @@ def unit_attributes(attrs: AttrsLike, units: Intervals | TimeWindows) -> UnitAtt
 
     def interval_set(name: str) -> dict[str, Any]:
         if name not in attrs.intervals:
-            raise ValueError(f"no interval annotation set {name!r} (have {sorted(attrs.intervals)})")
+            raise ValueError(
+                f"no interval annotation set {name!r} (have {sorted(attrs.intervals)})"
+            )
         return attrs.intervals[name]
 
     it: dict[str, Any] | None
     if isinstance(units, Intervals):
         it = interval_set(units.set)
         span = np.arange(len(it["row"]))
-        row, start, end = np.asarray(it["row"], np.int64), np.asarray(it["start"], float), np.asarray(it["end"], float)
+        row, start, end = (
+            np.asarray(it["row"], np.int64),
+            np.asarray(it["start"], float),
+            np.asarray(it["end"], float),
+        )
     elif isinstance(units, TimeWindows):
         if units.seconds <= 0 or (units.stride is not None and units.stride <= 0):
             raise ValueError("Windows: seconds and stride must be > 0")
         if units.within is not None:
             it = interval_set(units.within)
-            srow, a, b = np.asarray(it["row"], np.int64), np.asarray(it["start"], float), np.asarray(it["end"], float)
+            srow, a, b = (
+                np.asarray(it["row"], np.int64),
+                np.asarray(it["start"], float),
+                np.asarray(it["end"], float),
+            )
         else:
             it = None
             if "duration_s" not in attrs:
-                raise ValueError("TimeWindows over whole videos need a duration_s attribute (or use Segments)")
+                raise ValueError(
+                    "TimeWindows over whole videos need a duration_s attribute (or use Segments)"
+                )
             d = np.asarray(attrs["duration_s"], float)
             if np.isnan(d).any():
-                raise ValueError("Windows: some videos have no duration_s (use Segments, which probes them)")
+                raise ValueError(
+                    "Windows: some videos have no duration_s (use Segments, which probes them)"
+                )
             srow, a, b = np.arange(len(d)), np.zeros(len(d)), d
         stride = units.stride or units.seconds
         tail = units.seconds / 2 if units.min_tail is None else units.min_tail
@@ -927,4 +1034,6 @@ def unit_attributes(attrs: AttrsLike, units: Intervals | TimeWindows) -> UnitAtt
         vals["seconds"], kinds["seconds"] = end - start, AttrKind.NUMERIC
     if "row" not in vals:  # the unit's video, e.g. Distinct("row"): one unit per video in a batch
         vals["row"], kinds["row"] = row.astype(np.int32), AttrKind.CATEGORY
-    return UnitAttributes(vals, kinds, names, row, start, end, stored={k: v[row] for k, v in attrs.stored.items()})
+    return UnitAttributes(
+        vals, kinds, names, row, start, end, stored={k: v[row] for k, v in attrs.stored.items()}
+    )

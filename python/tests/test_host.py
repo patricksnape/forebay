@@ -1,4 +1,5 @@
 """forebay.host: cores and RAM from affinity, cgroup v2 / v1 and limits() (sandboxes that hide theirs)."""
+
 import os
 
 import re
@@ -15,7 +16,9 @@ def _reset():
 
 
 #: cgroups and the affinity mask are Linux's.
-linux_only = pytest.mark.skipif(not hasattr(os, "sched_getaffinity"), reason="Linux (cgroups, affinity)")
+linux_only = pytest.mark.skipif(
+    not hasattr(os, "sched_getaffinity"), reason="Linux (cgroups, affinity)"
+)
 
 
 def fake_fs(monkeypatch, files: dict, meminfo_avail: int):
@@ -26,25 +29,46 @@ def fake_fs(monkeypatch, files: dict, meminfo_avail: int):
 
 @linux_only
 def test_cgroup_v2_limits(monkeypatch):
-    fake_fs(monkeypatch, {"/cg/a/cpu.max": "400000 100000", "/cg/a/memory.max": str(8 << 30),
-                          "/cg/a/memory.current": str(2 << 30)}, 200 << 30)
+    fake_fs(
+        monkeypatch,
+        {
+            "/cg/a/cpu.max": "400000 100000",
+            "/cg/a/memory.max": str(8 << 30),
+            "/cg/a/memory.current": str(2 << 30),
+        },
+        200 << 30,
+    )
     assert host.cores() == min(4, len(os.sched_getaffinity(0)))
     assert host.available_ram_bytes() == 6 << 30
 
 
 @linux_only
 def test_cgroup_v1_limits(monkeypatch):
-    fake_fs(monkeypatch, {"/cg/cpu.cfs_quota_us": "200000", "/cg/cpu.cfs_period_us": "100000",
-                          "/cg/memory.limit_in_bytes": str(16 << 30), "/cg/memory.usage_in_bytes": str(4 << 30)},
-            200 << 30)
+    fake_fs(
+        monkeypatch,
+        {
+            "/cg/cpu.cfs_quota_us": "200000",
+            "/cg/cpu.cfs_period_us": "100000",
+            "/cg/memory.limit_in_bytes": str(16 << 30),
+            "/cg/memory.usage_in_bytes": str(4 << 30),
+        },
+        200 << 30,
+    )
     assert host.cores() == min(2, len(os.sched_getaffinity(0)))
     assert host.available_ram_bytes() == 12 << 30
 
 
 @linux_only
 def test_v1_unlimited_and_no_quota_ignored(monkeypatch):
-    fake_fs(monkeypatch, {"/cg/cpu.cfs_quota_us": "-1", "/cg/cpu.cfs_period_us": "100000",
-                          "/cg/memory.limit_in_bytes": str(2 ** 63 - 4096)}, 50 << 30)
+    fake_fs(
+        monkeypatch,
+        {
+            "/cg/cpu.cfs_quota_us": "-1",
+            "/cg/cpu.cfs_period_us": "100000",
+            "/cg/memory.limit_in_bytes": str(2**63 - 4096),
+        },
+        50 << 30,
+    )
     assert host.cores() == len(os.sched_getaffinity(0))
     assert host.available_ram_bytes() == 50 << 30
 
@@ -82,7 +106,11 @@ def test_plan_rejects_bad_shuffle(tmp_path):
     for bad in (True, "random", "runs:", "block:", "runs:x"):
         with pytest.raises(TypeError, match="shuffle"):
             fb.Plan(fb.Dataset(str(tmp_path)), shuffle=bad)
-    for s, hint in (("global", "forebay.Shuffle.GLOBAL"), ("runs:64", "forebay.Runs(64)"), ("block:8,64", "forebay.Blocks(8, 64)")):
+    for s, hint in (
+        ("global", "forebay.Shuffle.GLOBAL"),
+        ("runs:64", "forebay.Runs(64)"),
+        ("block:8,64", "forebay.Blocks(8, 64)"),
+    ):
         with pytest.raises(TypeError, match=re.escape(hint)):
             fb.Plan(fb.Dataset(str(tmp_path)), shuffle=s)
     for ok in (fb.Shuffle.GLOBAL, fb.Shuffle.NONE, fb.Runs(64), fb.Blocks(8), fb.Blocks(8, 64)):
@@ -97,8 +125,11 @@ def test_default_threads_follow_cores(monkeypatch, tmp_path):
     p = fb.Pipeline(fb.Plan(fb.Dataset(str(tmp_path))))
     host.limits(cores=3)
     assert p._threads is None and p._worker_threads() == min(3, host.cores())
-    assert p._lane_threads(2) == 2                      # cores shared among lanes, at least 2
-    assert p.to_torch("cpu", tuning=fb.Tuning(loader=fb.tuning.Loader(threads=5)))._worker_threads() == 5
+    assert p._lane_threads(2) == 2  # cores shared among lanes, at least 2
+    assert (
+        p.to_torch("cpu", tuning=fb.Tuning(loader=fb.tuning.Loader(threads=5)))._worker_threads()
+        == 5
+    )
 
 
 def test_tune_thread_grid_relative_to_cores(monkeypatch, tmp_path):
@@ -107,9 +138,12 @@ def test_tune_thread_grid_relative_to_cores(monkeypatch, tmp_path):
     monkeypatch.setattr(tuning, "cores", lambda: 16)
     import forebay as fb
 
-    g = tuning.default_grid(fb.Pipeline(fb.Plan(fb.Dataset(str(tmp_path)), global_batch_size=2), fb.Image()).transform(fb.RandomResizedCrop(64), fb.HFlip()))
+    g = tuning.default_grid(
+        fb.Pipeline(fb.Plan(fb.Dataset(str(tmp_path)), global_batch_size=2), fb.Image()).transform(
+            fb.RandomResizedCrop(64), fb.HFlip()
+        )
+    )
     assert g["loader.threads"] == [8, 12, 16, 24]
-
 
 
 def test_stated_cores_are_the_process_share(monkeypatch, tmp_path):
@@ -124,8 +158,10 @@ def test_stated_cores_are_the_process_share(monkeypatch, tmp_path):
     _folder(tmp_path)
     ds = forebay.index.files(str(tmp_path / "idx"), str(tmp_path / "img" / "**" / "*.jpg")).dataset
     monkeypatch.setattr(_forebay, "cuda_device_count", lambda: 2, raising=False)
-    p = forebay.Pipeline(forebay.Plan(ds, global_batch_size=8, seed=0, world_size=2, rank=0), forebay.Image()).transform(forebay.RandomResizedCrop(32), forebay.HFlip())
+    p = forebay.Pipeline(
+        forebay.Plan(ds, global_batch_size=8, seed=0, world_size=2, rank=0), forebay.Image()
+    ).transform(forebay.RandomResizedCrop(32), forebay.HFlip())
     object.__setattr__(p, "_device", "cuda:0")
-    assert p._process_cores() == max(1, host.cores() // 2)   # detected: shared by the GPUs' ranks
+    assert p._process_cores() == max(1, host.cores() // 2)  # detected: shared by the GPUs' ranks
     host.limits(cores=2)
     assert host.stated_cores() == 2 and p._process_cores() == 2

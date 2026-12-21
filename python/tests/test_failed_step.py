@@ -12,6 +12,7 @@ lost as a whole.
 
 Every dataset has ROWS rows whose rows `BAD` fail: in batches of two in plan order (`Shuffle.NONE`) steps 2 and 4
 lose every example, the other steps none."""
+
 from __future__ import annotations
 
 import os
@@ -31,7 +32,9 @@ import forebay
 from forebay import writer
 from forebay.options import Codec, DType
 
-gpu = pytest.mark.skipif(os.environ.get("FOREBAY_GPU_TESTS") != "1", reason="needs FOREBAY_GPU_TESTS=1")
+gpu = pytest.mark.skipif(
+    os.environ.get("FOREBAY_GPU_TESTS") != "1", reason="needs FOREBAY_GPU_TESTS=1"
+)
 media = pytest.mark.skipif(not shutil.which("ffmpeg"), reason="needs ffmpeg")
 pytestmark = pytest.mark.filterwarnings("ignore::RuntimeWarning")  # (the failures are the point)
 
@@ -84,35 +87,82 @@ class Data:
     def _images(d: Path) -> str:
         """Row i: a solid PNG of 10 * i + 5 (garbage for BAD), label i, uid 2**53 + i, a list `hist` of i % 3 values
         and a (2, 3) float32 tensor of i + 1."""
-        schema = {"image": writer.Blob(), "label": np.int64, "uid": np.int64, "hist": writer.List(np.int64),
-                  "t": writer.Tensor(DType.FLOAT32, (2, 3))}
-        writer.write(str(d), schema, [{
-            "image": [GARBAGE if i in BAD else _png(i) for i in range(ROWS)], "label": list(range(ROWS)),
-            "uid": [2**53 + i for i in range(ROWS)], "hist": [[2**60 + i] * (i % 3) for i in range(ROWS)],
-            "t": [np.full((2, 3), i + 1, np.float32) for i in range(ROWS)]}])
+        schema = {
+            "image": writer.Blob(),
+            "label": np.int64,
+            "uid": np.int64,
+            "hist": writer.List(np.int64),
+            "t": writer.Tensor(DType.FLOAT32, (2, 3)),
+        }
+        writer.write(
+            str(d),
+            schema,
+            [
+                {
+                    "image": [GARBAGE if i in BAD else _png(i) for i in range(ROWS)],
+                    "label": list(range(ROWS)),
+                    "uid": [2**53 + i for i in range(ROWS)],
+                    "hist": [[2**60 + i] * (i % 3) for i in range(ROWS)],
+                    "t": [np.full((2, 3), i + 1, np.float32) for i in range(ROWS)],
+                }
+            ],
+        )
         return str(d)
 
     @staticmethod
     def _frames(d: Path) -> str:
         """FRAMES rows of video frames, two per track (`track` i // 2) with a box over the whole frame: the frames of
         BAD_FRAMES are garbage, so tracks 0 and 1 decode and tracks 2 and 3 each have one failed frame."""
-        schema = {"image": writer.Blob(), "uid": np.int64, "track": np.int64, "box_x0": np.int64,
-                  "box_y0": np.int64, "box_x1": np.int64, "box_y1": np.int64}
-        writer.write(str(d), schema, [{
-            "image": [GARBAGE if i in BAD_FRAMES else _png(i) for i in range(FRAMES)],
-            "uid": [2**53 + i for i in range(FRAMES)], "track": [i // 2 for i in range(FRAMES)],
-            "box_x0": [0] * FRAMES, "box_y0": [0] * FRAMES, "box_x1": [12] * FRAMES, "box_y1": [10] * FRAMES}])
+        schema = {
+            "image": writer.Blob(),
+            "uid": np.int64,
+            "track": np.int64,
+            "box_x0": np.int64,
+            "box_y0": np.int64,
+            "box_x1": np.int64,
+            "box_y1": np.int64,
+        }
+        writer.write(
+            str(d),
+            schema,
+            [
+                {
+                    "image": [GARBAGE if i in BAD_FRAMES else _png(i) for i in range(FRAMES)],
+                    "uid": [2**53 + i for i in range(FRAMES)],
+                    "track": [i // 2 for i in range(FRAMES)],
+                    "box_x0": [0] * FRAMES,
+                    "box_y0": [0] * FRAMES,
+                    "box_x1": [12] * FRAMES,
+                    "box_y1": [10] * FRAMES,
+                }
+            ],
+        )
         return str(d)
 
     @staticmethod
     def _split(d: Path) -> str:
         """As `_images`, with the images of BAD_IMAGE garbage and the tensors of BAD_TENSOR too long for (2, 3)."""
-        schema = {"image": writer.Blob(), "label": np.int64, "uid": np.int64,
-                  "t": writer.Tensor(DType.FLOAT32, (None, 3))}
-        writer.write(str(d), schema, [{
-            "image": [GARBAGE if i in BAD_IMAGE else _png(i) for i in range(ROWS)], "label": list(range(ROWS)),
-            "uid": [2**53 + i for i in range(ROWS)],
-            "t": [np.full((5 if i in BAD_TENSOR else 2, 3), i + 1, np.float32) for i in range(ROWS)]}])
+        schema = {
+            "image": writer.Blob(),
+            "label": np.int64,
+            "uid": np.int64,
+            "t": writer.Tensor(DType.FLOAT32, (None, 3)),
+        }
+        writer.write(
+            str(d),
+            schema,
+            [
+                {
+                    "image": [GARBAGE if i in BAD_IMAGE else _png(i) for i in range(ROWS)],
+                    "label": list(range(ROWS)),
+                    "uid": [2**53 + i for i in range(ROWS)],
+                    "t": [
+                        np.full((5 if i in BAD_TENSOR else 2, 3), i + 1, np.float32)
+                        for i in range(ROWS)
+                    ],
+                }
+            ],
+        )
         return str(d)
 
     @staticmethod
@@ -127,8 +177,18 @@ class Data:
     def _codec(d: Path, codec: Codec) -> str:
         """Row i: a (2, 3) ragged float32 tensor of i + 1 (5 rows for BAD: too long for its column) and a uid."""
         schema = {"t": writer.Tensor(DType.FLOAT32, (None, 3), codec), "uid": np.int64}
-        writer.write(str(d), schema, [{"t": [np.full((5 if i in BAD else 2, 3), i + 1, np.float32)
-                                             for i in range(ROWS)], "uid": [2**53 + i for i in range(ROWS)]}])
+        writer.write(
+            str(d),
+            schema,
+            [
+                {
+                    "t": [
+                        np.full((5 if i in BAD else 2, 3), i + 1, np.float32) for i in range(ROWS)
+                    ],
+                    "uid": [2**53 + i for i in range(ROWS)],
+                }
+            ],
+        )
         return str(d)
 
     @staticmethod
@@ -136,9 +196,18 @@ class Data:
         """Row i: a PLY cloud of 1 + i % 3 points (garbage for BAD) and a uid."""
         from test_decoders import cloud, ply
 
-        writer.write(str(d), {"cloud": writer.Blob(), "uid": np.int64},
-                     [{"cloud": [b"garbage" if i in BAD else ply(cloud(1 + i % 3)) for i in range(ROWS)],
-                       "uid": [2**53 + i for i in range(ROWS)]}])
+        writer.write(
+            str(d),
+            {"cloud": writer.Blob(), "uid": np.int64},
+            [
+                {
+                    "cloud": [
+                        b"garbage" if i in BAD else ply(cloud(1 + i % 3)) for i in range(ROWS)
+                    ],
+                    "uid": [2**53 + i for i in range(ROWS)],
+                }
+            ],
+        )
         return str(d)
 
     @staticmethod
@@ -150,10 +219,19 @@ class Data:
             if i in BAD:
                 p.write_bytes(b"RIFF" + bytes(range(256)) * 8)
             else:
-                _ffmpeg("-f", "lavfi", "-i", f"sine=frequency={200 * (i + 1)}:sample_rate=16000:duration=0.5", str(p))
+                _ffmpeg(
+                    "-f",
+                    "lavfi",
+                    "-i",
+                    f"sine=frequency={200 * (i + 1)}:sample_rate=16000:duration=0.5",
+                    str(p),
+                )
             paths.append(str(p))
-        forebay.index.table(str(d / "ds"), {"audio": paths, "label": list(range(ROWS))},
-                            file_columns={"audio": forebay.index.File()})
+        forebay.index.table(
+            str(d / "ds"),
+            {"audio": paths, "label": list(range(ROWS))},
+            file_columns={"audio": forebay.index.File()},
+        )
         return str(d / "ds")
 
     @staticmethod
@@ -163,17 +241,45 @@ class Data:
         media, feats = [], []
         for i in range(ROWS):
             p = str(d / f"{i}.mp4")
-            _ffmpeg("-f", "lavfi", "-i", f"testsrc2=duration=1:size=64x48:rate=16,hue=h={30 * i}", "-f", "lavfi",
-                    "-i", f"sine=frequency={200 * (i + 1)}:sample_rate=16000:duration=1", "-c:v", "libx264", "-g",
-                    "8", "-pix_fmt", "yuv420p", "-c:a", "aac", "-shortest", p)
+            _ffmpeg(
+                "-f",
+                "lavfi",
+                "-i",
+                f"testsrc2=duration=1:size=64x48:rate=16,hue=h={30 * i}",
+                "-f",
+                "lavfi",
+                "-i",
+                f"sine=frequency={200 * (i + 1)}:sample_rate=16000:duration=1",
+                "-c:v",
+                "libx264",
+                "-g",
+                "8",
+                "-pix_fmt",
+                "yuv420p",
+                "-c:a",
+                "aac",
+                "-shortest",
+                p,
+            )
             f = d / f"{i}.feat"
             f.write_bytes(np.full((16, 2), i + 1, np.float32).tobytes())
             media.append(p)
             feats.append(str(f))
-        forebay.index.table(str(d / "ds"), {"media": media, "side": list(media), "feat": feats,
-                                            "label": list(range(ROWS)), "uid": [2**53 + i for i in range(ROWS)]},
-                            file_columns={"media": forebay.index.File(), "side": forebay.index.File(),
-                                   "feat": forebay.index.File()})
+        forebay.index.table(
+            str(d / "ds"),
+            {
+                "media": media,
+                "side": list(media),
+                "feat": feats,
+                "label": list(range(ROWS)),
+                "uid": [2**53 + i for i in range(ROWS)],
+            },
+            file_columns={
+                "media": forebay.index.File(),
+                "side": forebay.index.File(),
+                "feat": forebay.index.File(),
+            },
+        )
         return str(d / "ds")
 
     @staticmethod
@@ -181,8 +287,10 @@ class Data:
         """ROWS 16^3 volumes of value 100 + i (labels 1). Failures are injected (`_inject`)."""
         from forebay.tools.ingest_volumes import ingest
 
-        vols = [(np.full((16, 16, 16), 100 + i, np.int16), np.ones((16, 16, 16), np.uint8), f"case{i}")
-                for i in range(ROWS)]
+        vols = [
+            (np.full((16, 16, 16), 100 + i, np.int16), np.ones((16, 16, 16), np.uint8), f"case{i}")
+            for i in range(ROWS)
+        ]
         ingest(str(d / "vols"), vols, chunk=16)
         return str(d / "vols")
 
@@ -198,6 +306,7 @@ def _zero(*keys: str) -> Callable[[dict[str, Any], int], None]:
     def check(b: dict[str, Any], i: int) -> None:
         for k in keys:
             assert not np.asarray(b[k])[i].any(), f"{k}[{i}] is not zeroed"
+
     return check
 
 
@@ -207,6 +316,7 @@ def _empty(key: str) -> Callable[[dict[str, Any], int], None]:
     def check(b: dict[str, Any], i: int) -> None:
         off = np.asarray(b[forebay.keys.offsets_of(key)])
         assert off[i + 1] == off[i], f"{key}[{i}] is not empty"
+
     return check
 
 
@@ -219,7 +329,9 @@ def _tensor(b: dict[str, Any], i: int) -> None:
 
 
 def _uid(b: dict[str, Any]) -> None:
-    np.testing.assert_array_equal(np.asarray(b["uid"]).reshape(-1), 2**53 + np.asarray(b["row"]).reshape(-1))
+    np.testing.assert_array_equal(
+        np.asarray(b["uid"]).reshape(-1), 2**53 + np.asarray(b["row"]).reshape(-1)
+    )
 
 
 def _label(b: dict[str, Any]) -> None:
@@ -244,8 +356,12 @@ def _image(p: forebay.Plan, *more: Any) -> forebay.Pipeline:
     return forebay.Pipeline(p, forebay.Image(), *more).transform(forebay.Resize((8, 8)))
 
 
-def _video(p: forebay.Plan, *more: Any, audio: bool = False, name: str | None = None) -> forebay.Pipeline:
-    video = forebay.Video(name=name, audio=forebay.ClipAudio(rate=8000, seconds=0.25) if audio else None)
+def _video(
+    p: forebay.Plan, *more: Any, audio: bool = False, name: str | None = None
+) -> forebay.Pipeline:
+    video = forebay.Video(
+        name=name, audio=forebay.ClipAudio(rate=8000, seconds=0.25) if audio else None
+    )
     cameras = [s.key for s in (video, *more) if isinstance(s, forebay.Video)]
     return forebay.Pipeline(p, video, *more).transform(forebay.Resize((16, 16)), columns=cameras)
 
@@ -255,53 +371,152 @@ _CLIPS = forebay.Clips(frames=2)
 
 CASES: dict[str, Case] = {
     "image": Case("images", _image, [_zero("image")], [_solid], [_label]),
-    "image+fields": Case("images", lambda p: _image(p, forebay.Fields("uid", "hist")), [_zero("image")], [_solid],
-                         [_label, _uid]),
-    "image+tensor": Case("split", lambda p: _image(p, forebay.Tensor("t", pad=2), forebay.Fields("uid")),
-                         [_zero("image", "t", "t_len")], [_solid, _tensor], [_label, _uid]),
-    "tensor-raw": Case("tensors", lambda p: forebay.Pipeline(p, forebay.Tensor("t", pad=2), forebay.Fields("uid")),
-                       [_zero("t", "t_len")], [_tensor], [_uid]),
-    "tensor-fbzc": Case("fbzc", lambda p: forebay.Pipeline(p, forebay.Tensor("t", pad=2)),
-                        [_zero("t", "t_len")], [_tensor]),
-    "pointcloud": Case("clouds", lambda p: forebay.Pipeline(p, forebay.Tensor("cloud",
-                                                                              decoder=forebay.Decoder("pointcloud")),
-                                                            forebay.Fields("uid")),
-                       [_empty("cloud")], [], [_uid]),
-    "audio": Case("sounds", lambda p: forebay.Pipeline(p, forebay.Audio(rate=8000)),
-                  [_zero("audio", "length")], units=forebay.Spans(seconds=0.25)),
-    "video": Case("videos", lambda p: _video(p, forebay.Fields("uid"), audio=True),
-                  [_zero("video", "audio")], [], [_label, _uid], inject=BAD, units=_CLIPS),
-    "video+features": Case("videos", lambda p: _video(p, _FEAT),
-                           [_zero("video", "feat", "feat_len")], [], [_label], inject=BAD, units=_CLIPS),
-    "cameras": Case("videos", lambda p: _video(p, forebay.Video("side", name="side"), forebay.Fields("uid"),
-                                                     name="media"),
-                    [_zero("media", "side")], [], [_label, _uid], inject=BAD, units=_CLIPS),
-    "cameras+companions": Case("videos", lambda p: _video(p, _FEAT, forebay.Video("side", name="side"),
-                                                          forebay.Fields("uid"), audio=True, name="media"),
-                               [_zero("media", "side", "media_audio", "feat", "feat_len")], [], [_label, _uid],
-                               inject=BAD, units=_CLIPS),
-    "patches": Case("volumes", lambda p: forebay.Pipeline(p, forebay.Tensor("image", role=forebay.Role.IMAGE),
-                                                          forebay.Tensor("label", role=forebay.Role.MASK,
-                                                                         belongs_to="image")),
-                    [_zero("image", "label")], [], [], inject=BAD,
-                    units=forebay.Boxes(size=(8, 8, 8), per_row=1, centre=forebay.Foreground("label", fraction=0.5))),
+    "image+fields": Case(
+        "images",
+        lambda p: _image(p, forebay.Fields("uid", "hist")),
+        [_zero("image")],
+        [_solid],
+        [_label, _uid],
+    ),
+    "image+tensor": Case(
+        "split",
+        lambda p: _image(p, forebay.Tensor("t", pad=2), forebay.Fields("uid")),
+        [_zero("image", "t", "t_len")],
+        [_solid, _tensor],
+        [_label, _uid],
+    ),
+    "tensor-raw": Case(
+        "tensors",
+        lambda p: forebay.Pipeline(p, forebay.Tensor("t", pad=2), forebay.Fields("uid")),
+        [_zero("t", "t_len")],
+        [_tensor],
+        [_uid],
+    ),
+    "tensor-fbzc": Case(
+        "fbzc",
+        lambda p: forebay.Pipeline(p, forebay.Tensor("t", pad=2)),
+        [_zero("t", "t_len")],
+        [_tensor],
+    ),
+    "pointcloud": Case(
+        "clouds",
+        lambda p: forebay.Pipeline(
+            p, forebay.Tensor("cloud", decoder=forebay.Decoder("pointcloud")), forebay.Fields("uid")
+        ),
+        [_empty("cloud")],
+        [],
+        [_uid],
+    ),
+    "audio": Case(
+        "sounds",
+        lambda p: forebay.Pipeline(p, forebay.Audio(rate=8000)),
+        [_zero("audio", "length")],
+        units=forebay.Spans(seconds=0.25),
+    ),
+    "video": Case(
+        "videos",
+        lambda p: _video(p, forebay.Fields("uid"), audio=True),
+        [_zero("video", "audio")],
+        [],
+        [_label, _uid],
+        inject=BAD,
+        units=_CLIPS,
+    ),
+    "video+features": Case(
+        "videos",
+        lambda p: _video(p, _FEAT),
+        [_zero("video", "feat", "feat_len")],
+        [],
+        [_label],
+        inject=BAD,
+        units=_CLIPS,
+    ),
+    "cameras": Case(
+        "videos",
+        lambda p: _video(
+            p, forebay.Video("side", name="side"), forebay.Fields("uid"), name="media"
+        ),
+        [_zero("media", "side")],
+        [],
+        [_label, _uid],
+        inject=BAD,
+        units=_CLIPS,
+    ),
+    "cameras+companions": Case(
+        "videos",
+        lambda p: _video(
+            p,
+            _FEAT,
+            forebay.Video("side", name="side"),
+            forebay.Fields("uid"),
+            audio=True,
+            name="media",
+        ),
+        [_zero("media", "side", "media_audio", "feat", "feat_len")],
+        [],
+        [_label, _uid],
+        inject=BAD,
+        units=_CLIPS,
+    ),
+    "patches": Case(
+        "volumes",
+        lambda p: forebay.Pipeline(
+            p,
+            forebay.Tensor("image", role=forebay.Role.IMAGE),
+            forebay.Tensor("label", role=forebay.Role.MASK, belongs_to="image"),
+        ),
+        [_zero("image", "label")],
+        [],
+        [],
+        inject=BAD,
+        units=forebay.Boxes(
+            size=(8, 8, 8), per_row=1, centre=forebay.Foreground("label", fraction=0.5)
+        ),
+    ),
 }
 MEDIA = {"audio", "video", "video+features", "cameras", "cameras+companions"}
-PARAMS = [pytest.param(name, dev, marks=([media] if name in MEDIA else []) + ([gpu] if dev == "cuda" else []),
-                       id=f"{name}-{dev}") for name in CASES for dev in ("cpu", "cuda")]
+PARAMS = [
+    pytest.param(
+        name,
+        dev,
+        marks=([media] if name in MEDIA else []) + ([gpu] if dev == "cuda" else []),
+        id=f"{name}-{dev}",
+    )
+    for name in CASES
+    for dev in ("cpu", "cuda")
+]
 
 
-def _pipe(data: Data, name: str, device: str, failed_step: forebay.FailedStep, batch: int = 2, world: int = 1,
-          rank: int = 0, last: forebay.Last = forebay.Last.PARTIAL,
-          stage: Callable[[dict[str, Any]], dict[str, Any]] | None = None) -> forebay.Pipeline:
+def _pipe(
+    data: Data,
+    name: str,
+    device: str,
+    failed_step: forebay.FailedStep,
+    batch: int = 2,
+    world: int = 1,
+    rank: int = 0,
+    last: forebay.Last = forebay.Last.PARTIAL,
+    stage: Callable[[dict[str, Any]], dict[str, Any]] | None = None,
+) -> forebay.Pipeline:
     c = CASES[name]
-    plan = forebay.Plan(forebay.Dataset(data.get(c.ds)), global_batch_size=batch * world, seed=3, last=last,
-                        world_size=world, rank=rank, shuffle=forebay.Shuffle.NONE, units=c.units)
+    plan = forebay.Plan(
+        forebay.Dataset(data.get(c.ds)),
+        global_batch_size=batch * world,
+        seed=3,
+        last=last,
+        world_size=world,
+        rank=rank,
+        shuffle=forebay.Shuffle.NONE,
+        units=c.units,
+    )
     pipe = c.make(plan)
     if stage is not None:
         pipe = pipe.map(stage)
-    return (pipe.to_numpy(failed_step=failed_step) if device == "cpu"
-            else pipe.to_torch("cuda:0", failed_step=failed_step))
+    return (
+        pipe.to_numpy(failed_step=failed_step)
+        if device == "cpu"
+        else pipe.to_torch("cuda:0", failed_step=failed_step)
+    )
 
 
 @contextmanager
@@ -336,7 +551,11 @@ def _on_output(valid: Any, b: dict[str, Any]) -> np.ndarray:
         return valid
     import torch
 
-    assert isinstance(valid, torch.Tensor) and valid.dtype == torch.bool and valid.device == gpu[0].device, valid
+    assert (
+        isinstance(valid, torch.Tensor)
+        and valid.dtype == torch.bool
+        and valid.device == gpu[0].device
+    ), valid
     return valid.cpu().numpy()
 
 
@@ -354,7 +573,7 @@ def _check(name: str, b: dict[str, Any]) -> int:
     # row)
     np.testing.assert_array_equal(valid, [r not in bad for r in rows.tolist()])
     for i, r in enumerate(rows.tolist()):
-        for check in (c.lost if r in bad else c.good):
+        for check in c.lost if r in bad else c.good:
             check(b, i)
     return int(b["failures"])
 
@@ -372,7 +591,9 @@ def test_raise_names_failed_step_at_the_lost_step(data: Data, name: str, device:
 
 
 @pytest.mark.parametrize(("name", "device"), PARAMS)
-def test_deliver_zeroes_the_lost_step_and_keeps_its_identity(data: Data, name: str, device: str) -> None:
+def test_deliver_zeroes_the_lost_step_and_keeps_its_identity(
+    data: Data, name: str, device: str
+) -> None:
     from forebay._outputs import validate
 
     pipe = _pipe(data, name, device, forebay.FailedStep.DELIVER)
@@ -383,14 +604,18 @@ def test_deliver_zeroes_the_lost_step_and_keeps_its_identity(data: Data, name: s
         assert validate(outputs, b) == [], (name, step)
         rows = np.asarray(b["row"])
         rows = rows[:, 0] if rows.ndim > 1 else rows
-        np.testing.assert_array_equal(rows, [2 * step, 2 * step + 1])  # (the planned examples, failed or not)
+        np.testing.assert_array_equal(
+            rows, [2 * step, 2 * step + 1]
+        )  # (the planned examples, failed or not)
         np.testing.assert_array_equal(np.asarray(b["position"]), [2 * step, 2 * step + 1])
         assert _check(name, b) == (2 if step in LOST else 0), step
         assert b["valid"].tolist() == [step not in LOST] * 2, step
 
 
 @pytest.mark.parametrize(("name", "device"), PARAMS)
-def test_valid_is_on_the_output_device_and_a_map_keeps_it(data: Data, name: str, device: str) -> None:
+def test_valid_is_on_the_output_device_and_a_map_keeps_it(
+    data: Data, name: str, device: str
+) -> None:
     """`valid` is a bool per sample on the output device (the loss is masked there), declared for item_at, and
     reserved: a map stage that drops it raises."""
     pipe = _pipe(data, name, device, forebay.FailedStep.DELIVER)
@@ -410,7 +635,9 @@ def test_valid_is_on_the_output_device_and_a_map_keeps_it(data: Data, name: str,
 
     with _inject(name), pytest.raises(RuntimeError, match="removed batch\\['valid'\\]"):
         next(iter(_pipe(data, name, device, forebay.FailedStep.DELIVER, stage=drop)))
-    kept = _batches(_pipe(data, name, device, forebay.FailedStep.DELIVER, stage=lambda b: b).epoch(0), name)
+    kept = _batches(
+        _pipe(data, name, device, forebay.FailedStep.DELIVER, stage=lambda b: b).epoch(0), name
+    )
     assert [b["valid"].tolist() for _, b in kept] == [[s not in LOST] * 2 for s, _ in kept]
 
 
@@ -420,17 +647,26 @@ def test_the_python_stage_raises_under_either_setting(data: Data) -> None:
             raise ValueError("bad row")
         return {"r": np.int64(s["row"])}
 
-    plan = forebay.Plan(forebay.Dataset(data.get("images")), global_batch_size=2, seed=0,
-                        shuffle=forebay.Shuffle.NONE)
+    plan = forebay.Plan(
+        forebay.Dataset(data.get("images")),
+        global_batch_size=2,
+        seed=0,
+        shuffle=forebay.Shuffle.NONE,
+    )
     for fs in forebay.FailedStep:
-        pipe = forebay.Pipeline(plan, forebay.Python(fn, columns=(), on_error=forebay.OnError.REPLACE)).to_numpy(
-            failed_step=fs)
+        pipe = forebay.Pipeline(
+            plan, forebay.Python(fn, columns=(), on_error=forebay.OnError.REPLACE)
+        ).to_numpy(failed_step=fs)
         with pytest.raises(RuntimeError, match="does not apply to Python"):
             list(pipe.epoch(0))
 
 
-TAIL = [p for p in PARAMS if p.values[0] in ("image", "image+tensor", "tensor-raw", "pointcloud", "audio", "video",
-                                              "patches")]
+TAIL = [
+    p
+    for p in PARAMS
+    if p.values[0]
+    in ("image", "image+tensor", "tensor-raw", "pointcloud", "audio", "video", "patches")
+]
 
 
 @pytest.mark.parametrize(("name", "device"), TAIL)
@@ -463,8 +699,17 @@ def test_two_ranks_keep_the_same_step_count(data: Data, name: str, device: str) 
     # Under RAISE, rank 0 raises at its lost step 1; rank 1 loses no step (the tail's real examples, rows 8 and 9,
     # are rank 0's).
     with pytest.raises(RuntimeError, match="step 1 failed"):
-        _batches(_pipe(data, name, device, forebay.FailedStep.RAISE, world=2, rank=0).epoch(0), name)
-    assert len(_batches(_pipe(data, name, device, forebay.FailedStep.RAISE, world=2, rank=1).epoch(0), name)) == 3
+        _batches(
+            _pipe(data, name, device, forebay.FailedStep.RAISE, world=2, rank=0).epoch(0), name
+        )
+    assert (
+        len(
+            _batches(
+                _pipe(data, name, device, forebay.FailedStep.RAISE, world=2, rank=1).epoch(0), name
+            )
+        )
+        == 3
+    )
 
 
 @pytest.mark.parametrize(("name", "device"), TAIL)
@@ -493,11 +738,20 @@ def test_a_checkpoint_resumes_across_the_lost_step(data: Data, name: str, device
 def test_a_lost_step_of_image_clips_zeroes_every_frame(data: Data, device: str) -> None:
     """A clip is one example: a step whose every clip shows a failed frame is delivered with every frame of its
     clips zeroed, the frames that decoded included, and each clip counted once."""
-    plan = forebay.Plan(forebay.Dataset(data.get("frames")), global_batch_size=2, seed=0,
-                        shuffle=forebay.Shuffle.NONE, units=forebay.Clips(frames=2, group="track", crop="box"))
-    p = forebay.Pipeline(plan, forebay.Image(), forebay.Fields("uid")).transform(forebay.Resize((8, 8)))
+    plan = forebay.Plan(
+        forebay.Dataset(data.get("frames")),
+        global_batch_size=2,
+        seed=0,
+        shuffle=forebay.Shuffle.NONE,
+        units=forebay.Clips(frames=2, group="track", crop="box"),
+    )
+    p = forebay.Pipeline(plan, forebay.Image(), forebay.Fields("uid")).transform(
+        forebay.Resize((8, 8))
+    )
     for fs in forebay.FailedStep:
-        pipe = (p.to_numpy(failed_step=fs) if device == "cpu" else p.to_torch("cuda:0", failed_step=fs))
+        pipe = (
+            p.to_numpy(failed_step=fs) if device == "cpu" else p.to_torch("cuda:0", failed_step=fs)
+        )
         if fs is forebay.FailedStep.RAISE:
             with pytest.raises(RuntimeError, match="step 1 failed"):
                 _batches(pipe.epoch(0), "image")
@@ -510,31 +764,51 @@ def test_a_lost_step_of_image_clips_zeroes_every_frame(data: Data, device: str) 
         np.testing.assert_array_equal(np.asarray(b["unit"]), [2, 3])
         _uid(b)
         assert int(b["failures"]) == 2 and not np.asarray(b["image"]).any()
-        assert a["valid"].tolist() == [True, True] and b["valid"].tolist() == [False, False]  # (one per clip)
+        assert a["valid"].tolist() == [True, True] and b["valid"].tolist() == [
+            False,
+            False,
+        ]  # (one per clip)
 
 
 def test_engines_that_never_zero_deliver_valid_all_true(data: Data, tmp_path: Path) -> None:
     """Under `DELIVER` every batch has `valid`, from engines that replace or raise but never zero (the Python stage,
     tokens) too: all True. Under `RAISE` it is absent, and a field may then take the name."""
-    plan = forebay.Plan(forebay.Dataset(data.get("images")), global_batch_size=4, seed=0,
-                        shuffle=forebay.Shuffle.NONE, last=forebay.Last.PARTIAL)
+    plan = forebay.Plan(
+        forebay.Dataset(data.get("images")),
+        global_batch_size=4,
+        seed=0,
+        shuffle=forebay.Shuffle.NONE,
+        last=forebay.Last.PARTIAL,
+    )
     python = forebay.Pipeline(plan, forebay.Python(lambda s: {"r": np.int64(s["row"])}, columns=()))
     np.save(tmp_path / "x.npy", np.arange(3000, dtype=np.uint32))
     (tmp_path / "tok").mkdir()
     ix = forebay.index.tokens(str(tmp_path / "tok"), str(tmp_path / "x.npy"))
-    tokens = forebay.Pipeline(forebay.Plan(ix.dataset, global_batch_size=4, seed=0, units=forebay.TokenWindows(10)),
-                              forebay.Tokens())
+    tokens = forebay.Pipeline(
+        forebay.Plan(ix.dataset, global_batch_size=4, seed=0, units=forebay.TokenWindows(10)),
+        forebay.Tokens(),
+    )
     for p, steps in ((python, None), (tokens, 3)):
         got = list(p.to_numpy(failed_step=forebay.FailedStep.DELIVER).epoch(0))[:steps]
         assert got and all(b["valid"].tolist() == [True] * len(b["row"]) for _, b in got)
         assert all("valid" not in b for _, b in list(p.to_numpy().epoch(0))[:steps])
 
     (tmp_path / "named").mkdir()
-    writer.write(str(tmp_path / "named"), {"image": writer.Blob(), "label": np.int64, "valid": np.int64},
-                 [{"image": [_png(i) for i in range(4)], "label": list(range(4)), "valid": [1, 0, 1, 1]}])
-    named = forebay.Pipeline(forebay.Plan(forebay.Dataset(str(tmp_path / "named")), global_batch_size=4, seed=0,
-                                          shuffle=forebay.Shuffle.NONE),
-                             forebay.Image(), forebay.Fields("valid")).transform(forebay.Resize((8, 8)))
+    writer.write(
+        str(tmp_path / "named"),
+        {"image": writer.Blob(), "label": np.int64, "valid": np.int64},
+        [{"image": [_png(i) for i in range(4)], "label": list(range(4)), "valid": [1, 0, 1, 1]}],
+    )
+    named = forebay.Pipeline(
+        forebay.Plan(
+            forebay.Dataset(str(tmp_path / "named")),
+            global_batch_size=4,
+            seed=0,
+            shuffle=forebay.Shuffle.NONE,
+        ),
+        forebay.Image(),
+        forebay.Fields("valid"),
+    ).transform(forebay.Resize((8, 8)))
     assert np.asarray(next(iter(named.to_numpy()))[1]["valid"]).tolist() == [1, 0, 1, 1]
     with pytest.raises(ValueError, match="'valid' is a key forebay writes"):
         next(iter(named.to_numpy(failed_step=forebay.FailedStep.DELIVER)))

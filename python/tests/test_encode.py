@@ -1,6 +1,7 @@
 """Video re-encodes (forebay-encode): NVENC in-process and x264 in the ffmpeg program give the same keyframe grid,
 size and audio, and a primed dataset that re-encodes with either verifies against its source.
 GPU: FOREBAY_GPU_TESTS=1, an NVIDIA GPU and ffmpeg with libx264."""
+
 import os
 import shutil
 import subprocess
@@ -11,18 +12,42 @@ import forebay as fb
 from forebay import _forebay
 
 pytestmark = pytest.mark.skipif(
-    os.environ.get("FOREBAY_GPU_TESTS") != "1" or not _forebay.HAS_CUDA or not shutil.which("ffmpeg"),
-    reason="needs FOREBAY_GPU_TESTS=1, an NVIDIA GPU and ffmpeg")
+    os.environ.get("FOREBAY_GPU_TESTS") != "1"
+    or not _forebay.HAS_CUDA
+    or not shutil.which("ffmpeg"),
+    reason="needs FOREBAY_GPU_TESTS=1, an NVIDIA GPU and ffmpeg",
+)
 
 ENCODERS = [fb.options.Encoder.X264, fb.options.Encoder.NVENC]
 
 
 def _clip(path, hue=0, seconds=2):
     """MPEG-4 Part 2 video at 25 fps (as 300-VW's raw videos) with AAC audio."""
-    subprocess.run(["ffmpeg", "-loglevel", "error", "-y", "-f", "lavfi", "-i",
-                    f"testsrc2=size=320x240:rate=25:duration={seconds},hue=h={hue}", "-f", "lavfi", "-i",
-                    f"sine=frequency=440:duration={seconds}", "-c:v", "mpeg4", "-q:v", "3", "-c:a", "aac",
-                    "-shortest", path], check=True)
+    subprocess.run(
+        [
+            "ffmpeg",
+            "-loglevel",
+            "error",
+            "-y",
+            "-f",
+            "lavfi",
+            "-i",
+            f"testsrc2=size=320x240:rate=25:duration={seconds},hue=h={hue}",
+            "-f",
+            "lavfi",
+            "-i",
+            f"sine=frequency=440:duration={seconds}",
+            "-c:v",
+            "mpeg4",
+            "-q:v",
+            "3",
+            "-c:a",
+            "aac",
+            "-shortest",
+            path,
+        ],
+        check=True,
+    )
 
 
 @pytest.mark.parametrize("encoder", ENCODERS)
@@ -48,7 +73,12 @@ def test_encode_video_errors(tmp_path):
     with pytest.raises(RuntimeError, match="no-such-ffmpeg"):
         encode_video(src, str(tmp_path / "x.mp4"), gop=0.5, ffmpeg="no-such-ffmpeg")
     with pytest.raises(RuntimeError, match="missing.mp4"):
-        encode_video(str(tmp_path / "missing.mp4"), str(tmp_path / "y.mp4"), gop=0.5, encoder=fb.options.Encoder.NVENC)
+        encode_video(
+            str(tmp_path / "missing.mp4"),
+            str(tmp_path / "y.mp4"),
+            gop=0.5,
+            encoder=fb.options.Encoder.NVENC,
+        )
 
 
 @pytest.mark.parametrize("encoder", ENCODERS)
@@ -60,8 +90,12 @@ def test_prime_reencode_verifies(tmp_path, encoder):
         _clip(str(tmp_path / "videos" / f"{i}.mp4"), hue=40 * i)
     ds = str(tmp_path / "ds.lance")
     ingest_video.main([ds, str(tmp_path / "videos"), "--seed", "-1"])
-    rep = fb.prime(fb.Dataset(ds), str(tmp_path / "primed"),
-                  transcode={"media": fb.writer.Video(gop=0.5, encoder=encoder)}, verify=3)
+    rep = fb.prime(
+        fb.Dataset(ds),
+        str(tmp_path / "primed"),
+        transcode={"media": fb.writer.Video(gop=0.5, encoder=encoder)},
+        verify=3,
+    )
     v = rep.verify["media"]
     assert v["ok"] and v["mode"] == "psnr" and v["rows"] == 3, v
 
@@ -78,11 +112,19 @@ def test_writer_encodes_frame_arrays_with_nvenc(tmp_path):
     with writer.Writer(str(tmp_path / "ds"), {"video": spec, "label": np.int64}) as w:
         w.write({"video": [frames, frames[::-1].copy()], "label": [0, 1]})
     ds = fb.Dataset(str(tmp_path / "ds"))
-    plan = fb.Plan(ds, global_batch_size=2, seed=0, shuffle=fb.Shuffle.NONE,
-                   units=fb.Clips(frames=24, align=fb.Align.KEYFRAME, column="video"))
+    plan = fb.Plan(
+        ds,
+        global_batch_size=2,
+        seed=0,
+        shuffle=fb.Shuffle.NONE,
+        units=fb.Clips(frames=24, align=fb.Align.KEYFRAME, column="video"),
+    )
     pipe = fb.Pipeline(plan, fb.Video("video"))
     a = plan.attributes().values
-    assert list(a["width"]) == [214, 214] and list(a["height"]) == [160, 160]  # (short side 160, even long side)
+    assert list(a["width"]) == [214, 214] and list(a["height"]) == [
+        160,
+        160,
+    ]  # (short side 160, even long side)
     assert list(a["frames"]) == [24, 24] and ds[0]["video_codec"] == "h264"
     assert abs(float(a["fps"][0]) - 12.0) < 0.1
     _, b = next(iter(pipe.to_numpy()))
@@ -99,7 +141,9 @@ def test_writer_nvenc_keyframe_grid(tmp_path):
     from forebay import writer
 
     frames = np.random.default_rng(0).integers(0, 256, (25, 128, 160, 3), dtype=np.uint8)
-    data = writer._video_bytes("v", writer.Video(fps=10.0, gop=1.0, encoder=fb.options.Encoder.NVENC), frames)
+    data = writer._video_bytes(
+        "v", writer.Video(fps=10.0, gop=1.0, encoder=fb.options.Encoder.NVENC), frames
+    )
     assert data[4:8] == b"ftyp"
     _, stats = _forebay.ingest_bytes(data)
     assert (stats["width"], stats["height"], stats["frames"]) == (160, 128, 25)

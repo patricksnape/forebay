@@ -3,6 +3,7 @@ form, on CPU processes so no GPU is needed: each rank's share of every global ba
 not the framework), and a run resumed from a checkpoint trains on the same rows as the uninterrupted one. Each
 framework is skipped when it is not installed (they are not forebay dependencies). The docs snippet tests run
 the single-process form."""
+
 import importlib.util
 import os
 import pathlib
@@ -25,8 +26,14 @@ def workdir(tmp_path_factory):
 
 def _run(argv: list[str], cwd: pathlib.Path, launcher: list[str] | None = None) -> str:
     env = {**os.environ, "CUDA_VISIBLE_DEVICES": ""}  # (CPU processes: the examples' --cpu form)
-    r = subprocess.run([*(launcher or [sys.executable]), *argv], cwd=cwd, capture_output=True, text=True,
-                       timeout=900, env=env)
+    r = subprocess.run(
+        [*(launcher or [sys.executable]), *argv],
+        cwd=cwd,
+        capture_output=True,
+        text=True,
+        timeout=900,
+        env=env,
+    )
     assert r.returncode == 0, f"{argv}:\n{r.stdout[-3000:]}\n{r.stderr[-6000:]}"
     return r.stdout
 
@@ -92,9 +99,17 @@ def test_keras(workdir):
 def test_jax_two_processes(workdir):
     _needs("jax", "flax", "optax")
     s = str(SNIPPETS / "trainer_jax.py")
-    procs = [subprocess.Popen([sys.executable, s, "--cpu", "--processes", "2", "--process-id", str(i)], cwd=workdir,
-                              stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
-                              env={**os.environ, "CUDA_VISIBLE_DEVICES": ""}) for i in (1, 0)]
+    procs = [
+        subprocess.Popen(
+            [sys.executable, s, "--cpu", "--processes", "2", "--process-id", str(i)],
+            cwd=workdir,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            env={**os.environ, "CUDA_VISIBLE_DEVICES": ""},
+        )
+        for i in (1, 0)
+    ]
     outs = [p.communicate(timeout=900) for p in procs]
     assert all(p.returncode == 0 for p in procs), [e[-4000:] for _, e in outs]
     out = "".join(o for o, _ in outs)

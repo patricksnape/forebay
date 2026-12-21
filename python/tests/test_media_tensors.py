@@ -5,6 +5,7 @@ column beside it, on the CPU and on CUDA, stored raw and compressed.
 Checked against plain Python: each row's key from its own columns (its frames and size, at a bucket's size already),
 each step's rows grouped by that key, the latent's shape from the row's lengths and its values from the row's
 number. A pipeline started at a later step and the other rank deliver their part of the plan."""
+
 from __future__ import annotations
 
 import os
@@ -28,7 +29,9 @@ SIZES = ((32, 48), (48, 32))
 TIERS = (9, 5)
 BATCH = {(f, h, w): {1: 4, 9: 2, 5: 3}[f] for f in (1, *TIERS) for h, w in SIZES}
 C, T5 = 4, 8
-LATENT = forebay.Tensor("latent")  # (its Kind: (C, None, None, None), each row's lengths recorded by the writer)
+LATENT = forebay.Tensor(
+    "latent"
+)  # (its Kind: (C, None, None, None), each row's lengths recorded by the writer)
 TEXT = forebay.Tensor("t5", pad=6)
 
 
@@ -65,8 +68,10 @@ def _write(out: Path, n: int = 30, codec: Codec = Codec.RAW, bad: int | None = N
         cols["latent"].append(_latent(r, (C, lf, lh, lw)))
         cols["t5"].append(_text(r))
     schema = {k: np.int64 for k in ("width", "height", "frames")}
-    schema |= {"latent": writer.Tensor(DType.FLOAT16, (C, None, None, None), codec),
-               "t5": writer.Tensor(DType.FLOAT16, (None, T5), codec)}
+    schema |= {
+        "latent": writer.Tensor(DType.FLOAT16, (C, None, None, None), codec),
+        "t5": writer.Tensor(DType.FLOAT16, (None, T5), codec),
+    }
     writer.write(str(out), schema, [cols])
     return str(out)
 
@@ -76,10 +81,19 @@ def ds(request: pytest.FixtureRequest, tmp_path_factory: pytest.TempPathFactory)
     return _write(tmp_path_factory.mktemp("media-tensors") / "ds", codec=request.param)
 
 
-def _plan(ds: str, world: int = 1, rank: int = 0, last: forebay.Last = forebay.Last.WRAP) -> _media.MediaPlan:
-    plan = forebay.Plan(forebay.Dataset(ds), global_batch_size=4, world_size=world, rank=rank, seed=5, last=last)
-    return _bind.media_plan(replace(plan, units=forebay.Clips(frames=TIERS, column="latent"),
-                                    batching=forebay.Buckets(sizes=SIZES, batch=BATCH)))
+def _plan(
+    ds: str, world: int = 1, rank: int = 0, last: forebay.Last = forebay.Last.WRAP
+) -> _media.MediaPlan:
+    plan = forebay.Plan(
+        forebay.Dataset(ds), global_batch_size=4, world_size=world, rank=rank, seed=5, last=last
+    )
+    return _bind.media_plan(
+        replace(
+            plan,
+            units=forebay.Clips(frames=TIERS, column="latent"),
+            batching=forebay.Buckets(sizes=SIZES, batch=BATCH),
+        )
+    )
 
 
 def _pipe(mp: _media.MediaPlan, device: int | None) -> forebay.Pipeline:
@@ -99,7 +113,9 @@ def _check(mp: _media.MediaPlan, got: list[tuple[int, dict[str, Any]]], rank: in
         mine = v["rank"] == rank
         rows = b["row"].tolist()
         assert rows == v["row"][mine].tolist(), s
-        assert b["real"].tolist() == v["real"][mine].tolist() and np.allclose(b["weight"], v["weight"][mine])
+        assert b["real"].tolist() == v["real"][mine].tolist() and np.allclose(
+            b["weight"], v["weight"][mine]
+        )
         keys = {_row(r) for r in rows}
         assert len(keys) == 1, (s, keys)
         key = keys.pop()
@@ -113,8 +129,8 @@ def _check(mp: _media.MediaPlan, got: list[tuple[int, dict[str, Any]]], rank: in
             np.testing.assert_array_equal(lat[i], _latent(r, shape), err_msg=f"step {s} row {r}")
             want = _text(r)
             assert lens[i] == len(want)
-            np.testing.assert_array_equal(text[i, :len(want)], want)
-            assert not text[i, len(want):].any()
+            np.testing.assert_array_equal(text[i, : len(want)], want)
+            assert not text[i, len(want) :].any()
 
 
 @pytest.mark.parametrize("device", DEVICES)
@@ -129,7 +145,9 @@ def test_each_step_holds_its_keys_tensors(ds: str, device: int | None) -> None:
     part = _plan(ds, last=forebay.Last.PARTIAL)
     got = list(_pipe(part, device).epoch(0))
     _check(part, got, 0)
-    real = Counter(_row(r) for _, b in got for r, ok in zip(b["row"].tolist(), b["real"].tolist()) if ok)
+    real = Counter(
+        _row(r) for _, b in got for r, ok in zip(b["row"].tolist(), b["real"].tolist()) if ok
+    )
     n = len(forebay.attributes(forebay.Dataset(ds))["frames"])
     assert real == Counter(_row(r) for r in range(n))
 
@@ -148,13 +166,25 @@ def test_a_resume_and_the_other_rank_deliver_their_plan(ds: str) -> None:
 def test_the_key_must_fix_the_shape(tmp_path: Path) -> None:
     """A row whose lengths differ from its key's other rows is refused when the pipeline is made, naming both."""
     mp = _plan(_write(tmp_path / "ds", bad=3))
-    with pytest.raises(ValueError, match=r"key \(5, 48, 32\) holds rows of lengths \(2, 6, 4\) \(row 9\) and \(2, 7, 4\) \(row 3\)"):
+    with pytest.raises(
+        ValueError,
+        match=r"key \(5, 48, 32\) holds rows of lengths \(2, 6, 4\) \(row 9\) and \(2, 7, 4\) \(row 3\)",
+    ):
         forebay.Pipeline(mp.plan, LATENT)
     with pytest.raises(ValueError, match="no column 'lat_t' sizes"):
-        forebay.Pipeline(mp.plan, forebay.Tensor("latent", dtype=DType.FLOAT16, shape=(C, None), sizes=("lat_t",)))
+        forebay.Pipeline(
+            mp.plan,
+            forebay.Tensor("latent", dtype=DType.FLOAT16, shape=(C, None), sizes=("lat_t",)),
+        )
     with pytest.raises(ValueError, match="read alone"):
         forebay.Pipeline(mp.plan, forebay.Image("image"), TEXT)
     with pytest.raises(ValueError, match="one sizing column per None axis"):
-        forebay.Pipeline(mp.plan, forebay.Tensor("latent", dtype=DType.FLOAT16, shape=(C, None, None), sizes=("lat_f",)))
+        forebay.Pipeline(
+            mp.plan,
+            forebay.Tensor("latent", dtype=DType.FLOAT16, shape=(C, None, None), sizes=("lat_f",)),
+        )
     with pytest.raises(ValueError, match="does not vary"):
-        forebay.Pipeline(mp.plan, forebay.Tensor("t5", dtype=DType.FLOAT16, shape=(None, T5), sizes=("n",), pad=6))
+        forebay.Pipeline(
+            mp.plan,
+            forebay.Tensor("t5", dtype=DType.FLOAT16, shape=(None, T5), sizes=("n",), pad=6),
+        )

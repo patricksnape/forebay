@@ -1,8 +1,6 @@
 import pytest
 
 
-
-
 def test_category_codes_follow_sorted_values_not_row_order():
     """A dataset and its primed dataset (rows in another order) must code a class the same way."""
     from forebay.annotations import _codes
@@ -33,11 +31,19 @@ def test_lane_label_codes_a_string_column(tmp_path):
         paths.append(str(p))
     out = str(tmp_path / "ds")
     os.makedirs(out)
-    forebay.index.table(out, {"image": paths, "label": names}, file_columns={"image": forebay.index.File()})
+    forebay.index.table(
+        out, {"image": paths, "label": names}, file_columns={"image": forebay.index.File()}
+    )
 
-    plan = forebay.Plan(forebay.Dataset(out), global_batch_size=8, seed=0, shuffle=forebay.Shuffle.NONE)
+    plan = forebay.Plan(
+        forebay.Dataset(out), global_batch_size=8, seed=0, shuffle=forebay.Shuffle.NONE
+    )
     lane = forebay.Pipeline(plan, forebay.Image()).transform(forebay.Resize((32, 32))).to_numpy()
-    fields = forebay.Pipeline(plan, forebay.Image(), forebay.Fields("label")).transform(forebay.Resize((32, 32))).to_numpy()
+    fields = (
+        forebay.Pipeline(plan, forebay.Image(), forebay.Fields("label"))
+        .transform(forebay.Resize((32, 32)))
+        .to_numpy()
+    )
     expected = {"bird": 0, "cat": 1, "dog": 2}
     for (_, a), (_, b) in zip(lane, fields):
         want = [expected[names[r]] for r in a["row"]]

@@ -16,8 +16,15 @@ def _note(r: int) -> bytes:
 
 
 def _plan(tmp_path: Path, seed: int = 0) -> forebay.Plan:
-    with writer.Writer(str(tmp_path / "ds"), {"note": writer.Blob(), "x": writer.Tensor(np.float32, (2,))}) as w:
-        w.write({"note": [_note(i) for i in range(12)], "x": [np.full(2, i, np.float32) for i in range(12)]})
+    with writer.Writer(
+        str(tmp_path / "ds"), {"note": writer.Blob(), "x": writer.Tensor(np.float32, (2,))}
+    ) as w:
+        w.write(
+            {
+                "note": [_note(i) for i in range(12)],
+                "x": [np.full(2, i, np.float32) for i in range(12)],
+            }
+        )
     return forebay.Plan(forebay.Dataset(str(tmp_path / "ds")), global_batch_size=4, seed=seed)
 
 
@@ -38,7 +45,15 @@ def test_raw_bytes_come_with_the_tensor_lanes_samples(tmp_path: Path) -> None:
         b["note_len"] = np.asarray([len(v) for v in b["note"]])
         return b
 
-    pipe = forebay.Pipeline(plan, forebay.Tensor("x", dtype=forebay.DType.FLOAT32, shape=(2,)), forebay.Bytes("note")).map(lengths).to_numpy()
+    pipe = (
+        forebay.Pipeline(
+            plan,
+            forebay.Tensor("x", dtype=forebay.DType.FLOAT32, shape=(2,)),
+            forebay.Bytes("note"),
+        )
+        .map(lengths)
+        .to_numpy()
+    )
     for _, b in pipe.epoch(0):
         np.testing.assert_array_equal(b["x"][:, 0], b["row"])
         assert b["note"] == [_note(int(r)) for r in b["row"]]
@@ -51,4 +66,6 @@ def test_raw_bytes_names_are_checked(tmp_path: Path) -> None:
     with pytest.raises(ValueError, match="at least one"):
         forebay.Pipeline(plan, forebay.Bytes())
     with pytest.raises(ValueError, match="'row' is a key forebay writes"):
-        forebay.Pipeline(plan, forebay.Tensor("x", dtype=forebay.DType.FLOAT32, shape=(2,)), forebay.Bytes("row")).to_numpy()
+        forebay.Pipeline(
+            plan, forebay.Tensor("x", dtype=forebay.DType.FLOAT32, shape=(2,)), forebay.Bytes("row")
+        ).to_numpy()

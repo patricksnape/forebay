@@ -37,8 +37,15 @@ def _store(tmp_path: Path, compressor: Any = None, dtype: str = "float32") -> st
     path = str(tmp_path / "store.zarr")
     kw = {} if compressor is None else {"compressors": compressor}
     root = zarr.open_group(path, mode="w", zarr_format=3)
-    a = root.create_array("t2m", shape=SHAPE, chunks=CHUNKS, dtype=dtype, fill_value=0,
-                          dimension_names=("time", "lat", "lon"), **kw)
+    a = root.create_array(
+        "t2m",
+        shape=SHAPE,
+        chunks=CHUNKS,
+        dtype=dtype,
+        fill_value=0,
+        dimension_names=("time", "lat", "lon"),
+        **kw,
+    )
     a[:] = _values().astype(dtype)
     return path
 
@@ -46,16 +53,25 @@ def _store(tmp_path: Path, compressor: Any = None, dtype: str = "float32") -> st
 def _codecs() -> dict[str, Any]:
     from zarr.codecs import BloscCodec, ZstdCodec
 
-    return {"zstd": ZstdCodec(level=3), "blosc-lz4-shuffle": BloscCodec(cname="lz4", shuffle="shuffle"),
-            "blosc-zstd": BloscCodec(cname="zstd", shuffle="noshuffle"),
-            "blosc-lz4-int16": BloscCodec(cname="lz4", shuffle="shuffle", typesize=2)}
+    return {
+        "zstd": ZstdCodec(level=3),
+        "blosc-lz4-shuffle": BloscCodec(cname="lz4", shuffle="shuffle"),
+        "blosc-zstd": BloscCodec(cname="zstd", shuffle="noshuffle"),
+        "blosc-lz4-int16": BloscCodec(cname="lz4", shuffle="shuffle", typesize=2),
+    }
 
 
-def _pipe(ds: forebay.Dataset, batch: int = 8, pool_mb: int = 0, grid: forebay.Grid = GRID,
-          **plan: Any) -> forebay.Pipeline:
-    tuning = forebay.Tuning(pools=forebay.tuning.Pools(decoded_pool_mb=pool_mb)) if pool_mb else None
-    p = forebay.Pipeline(forebay.Plan(ds, global_batch_size=batch, seed=0, units=grid, **plan), forebay.Tensor("t2m"),
-                         forebay.Fields("origin_time", "origin_lat", "origin_lon"))
+def _pipe(
+    ds: forebay.Dataset, batch: int = 8, pool_mb: int = 0, grid: forebay.Grid = GRID, **plan: Any
+) -> forebay.Pipeline:
+    tuning = (
+        forebay.Tuning(pools=forebay.tuning.Pools(decoded_pool_mb=pool_mb)) if pool_mb else None
+    )
+    p = forebay.Pipeline(
+        forebay.Plan(ds, global_batch_size=batch, seed=0, units=grid, **plan),
+        forebay.Tensor("t2m"),
+        forebay.Fields("origin_time", "origin_lat", "origin_lon"),
+    )
     return p.to_numpy(tuning=tuning)
 
 
@@ -67,7 +83,9 @@ def test_windows_equal_xarray_selection(tmp_path: Path, codec: str) -> None:
     ix = forebay.index.zarr(str(tmp_path / "w"), store, "t2m")
     counts = [(n - s) // st + 1 for n, s, st in zip(SHAPE, (8, 10, 12), (4, 5, 6))]
     windows = int(np.prod(counts))
-    plan = forebay.Plan(ix.dataset, global_batch_size=8, seed=0, units=GRID, last=forebay.Last.PARTIAL)
+    plan = forebay.Plan(
+        ix.dataset, global_batch_size=8, seed=0, units=GRID, last=forebay.Last.PARTIAL
+    )
     assert ix.rows == 1 and plan.samples(0) == windows
     ref = xr.open_zarr(store, chunks={}, consolidated=False)["t2m"]
     seen: collections.Counter[int] = collections.Counter()
@@ -76,7 +94,9 @@ def test_windows_equal_xarray_selection(tmp_path: Path, codec: str) -> None:
         for i, r in enumerate(b["row"].tolist()):
             seen[r] += 1
             t, la, lo = int(b["origin_time"][i]), int(b["origin_lat"][i]), int(b["origin_lon"][i])
-            want = ref.isel(time=slice(t, t + 8), lat=slice(la, la + 10), lon=slice(lo, lo + 12)).values
+            want = ref.isel(
+                time=slice(t, t + 8), lat=slice(la, la + 10), lon=slice(lo, lo + 12)
+            ).values
             np.testing.assert_array_equal(b["t2m"][i], want)
     assert sorted(seen) == list(range(windows)) and set(seen.values()) == {1}
 
@@ -98,9 +118,14 @@ def test_overlapping_windows_share_reads_and_the_pool_reuses_chunks(tmp_path: Pa
     off = _counters(_pipe(ix.dataset), 40)
     on = _counters(_pipe(ix.dataset, pool_mb=64), 40)
     assert min(off["windows"], on["windows"]) >= 40 * 8  # (and the steps read ahead)
-    assert off["window_chunks"] > off["step_chunks"]  # (overlapping windows share chunks within a step)
+    assert (
+        off["window_chunks"] > off["step_chunks"]
+    )  # (overlapping windows share chunks within a step)
     assert off["step_chunks"] == off["chunk_reads"] + off["chunks_missing"]
-    assert on["pool_hits"] > 0 and on["chunk_reads"] / on["windows"] < off["chunk_reads"] / off["windows"]
+    assert (
+        on["pool_hits"] > 0
+        and on["chunk_reads"] / on["windows"] < off["chunk_reads"] / off["windows"]
+    )
     assert on["chunk_reads"] + on["pool_hits"] + on["chunks_missing"] == on["step_chunks"]
     a = [b["t2m"] for _, (_, b) in zip(range(5), _pipe(ix.dataset).steps())]
     b = [b["t2m"] for _, (_, b) in zip(range(5), _pipe(ix.dataset, pool_mb=64).steps())]
@@ -130,14 +155,18 @@ def test_resume_and_batch_at_give_the_same_windows(tmp_path: Path) -> None:
 def test_codecs_the_lane_does_not_decode_are_refused_at_index_time(tmp_path: Path) -> None:
     from zarr.codecs import BloscCodec, GzipCodec
 
-    for codec, why in ((GzipCodec(), "'gzip' is not supported"),
-                       (BloscCodec(cname="blosclz"), "cname 'blosclz'"),
-                       (BloscCodec(cname="lz4", shuffle="bitshuffle"), "shuffle 'bitshuffle'")):
+    for codec, why in (
+        (GzipCodec(), "'gzip' is not supported"),
+        (BloscCodec(cname="blosclz"), "cname 'blosclz'"),
+        (BloscCodec(cname="lz4", shuffle="bitshuffle"), "shuffle 'bitshuffle'"),
+    ):
         store = _store(tmp_path, codec)
         with pytest.raises(ValueError, match=why):
             forebay.index.zarr(str(tmp_path / "w"), store, "t2m")
     ix = forebay.index.zarr(str(tmp_path / "w"), _store(tmp_path), "t2m")
-    with pytest.raises(ValueError, match=r"size has 2 entries but t2m has 3 axes \(time, lat, lon\)"):
+    with pytest.raises(
+        ValueError, match=r"size has 2 entries but t2m has 3 axes \(time, lat, lon\)"
+    ):
         forebay.Plan(ix.dataset, units=forebay.Grid("t2m", size=(2, 2))).samples()
     with pytest.raises(ValueError, match="does not fit"):
         forebay.Plan(ix.dataset, units=forebay.Grid("t2m", size=(80, None, None))).samples()
@@ -157,7 +186,7 @@ def test_a_corrupt_chunk_replaces_its_windows_whole(tmp_path: Path) -> None:
         for i in range(len(b["row"])):
             t, la, lo = int(b["origin_time"][i]), int(b["origin_lat"][i]), int(b["origin_lon"][i])
             assert (t, la, lo) != (8, 0, 0)  # (the window on the corrupt chunk is never delivered)
-            want = _values()[t:t + 8, la:la + 16, lo:lo + 16]
+            want = _values()[t : t + 8, la : la + 16, lo : lo + 16]
             np.testing.assert_array_equal(b["t2m"][i], want)
     assert failures == 1
 
@@ -170,25 +199,39 @@ def test_a_window_lost_whole_is_delivered_zeroed_and_not_valid(tmp_path: Path) -
     ix = forebay.index.zarr(str(tmp_path / "w"), store, "t2m")
     chunk = Path(store) / "t2m" / "c" / "1" / "0" / "0"
     chunk.write_bytes(b"\0" * chunk.stat().st_size)
-    plan = forebay.Plan(ix.dataset, global_batch_size=1, seed=0, units=forebay.Grid("t2m", size=(8, 16, 16)),
-                        shuffle=forebay.Shuffle.NONE)
-    pipe = forebay.Pipeline(plan, forebay.Tensor("t2m"), forebay.Fields("origin_time", "origin_lat", "origin_lon"))
+    plan = forebay.Plan(
+        ix.dataset,
+        global_batch_size=1,
+        seed=0,
+        units=forebay.Grid("t2m", size=(8, 16, 16)),
+        shuffle=forebay.Shuffle.NONE,
+    )
+    pipe = forebay.Pipeline(
+        plan, forebay.Tensor("t2m"), forebay.Fields("origin_time", "origin_lat", "origin_lon")
+    )
     lost = 0
     for _, b in pipe.to_numpy(failed_step=forebay.FailedStep.DELIVER).epoch(0):
-        corrupt = (int(b["origin_time"][0]), int(b["origin_lat"][0]), int(b["origin_lon"][0])) == (8, 0, 0)
+        corrupt = (int(b["origin_time"][0]), int(b["origin_lat"][0]), int(b["origin_lon"][0])) == (
+            8,
+            0,
+            0,
+        )
         assert b["valid"].tolist() == [not corrupt]
         if corrupt:
             lost += 1
             assert int(b["failures"]) == 1 and not np.asarray(b["t2m"]).any()
     assert lost == 1
-    assert all("valid" not in b for _, b in itertools.islice(pipe.to_numpy().epoch(0), 2))  # (before the lost step)
+    assert all(
+        "valid" not in b for _, b in itertools.islice(pipe.to_numpy().epoch(0), 2)
+    )  # (before the lost step)
 
 
 @pytest.mark.skipif(os.environ.get("FOREBAY_GPU_TESTS") != "1", reason="needs FOREBAY_GPU_TESTS=1")
 @pytest.mark.filterwarnings("ignore:forebay. .* sample")
 @pytest.mark.parametrize("pinned_mb", [None, 0])
-def test_windows_on_the_gpu_equal_the_cpu_lanes_whatever_pinned_memory_holds(tmp_path: Path,
-                                                                             pinned_mb: float | None) -> None:
+def test_windows_on_the_gpu_equal_the_cpu_lanes_whatever_pinned_memory_holds(
+    tmp_path: Path, pinned_mb: float | None
+) -> None:
     # (default staging: windows cut into pinned memory; 0: none fits, every step goes through pageable memory)
     store = _store(tmp_path, _codecs()["zstd"])
     ix = forebay.index.zarr(str(tmp_path / "w"), store, "t2m")
@@ -197,7 +240,9 @@ def test_windows_on_the_gpu_equal_the_cpu_lanes_whatever_pinned_memory_holds(tmp
     plan = forebay.Plan(ix.dataset, global_batch_size=8, seed=0, units=GRID)
     cpu = list(forebay.Pipeline(plan, forebay.Tensor("t2m")).to_numpy().epoch(0))
     tuning = forebay.Tuning(python=forebay.tuning.Python(pinned_mb=pinned_mb))
-    gpu = list(forebay.Pipeline(plan, forebay.Tensor("t2m")).to_torch("cuda:0", tuning=tuning).epoch(0))
+    gpu = list(
+        forebay.Pipeline(plan, forebay.Tensor("t2m")).to_torch("cuda:0", tuning=tuning).epoch(0)
+    )
     assert len(gpu) == len(cpu)
     for (_, x), (_, y) in zip(cpu, gpu):
         assert y["t2m"].is_cuda and y["t2m"].dtype.itemsize == 4
@@ -209,9 +254,15 @@ def test_the_plan_view_lists_every_windows_origin(tmp_path: Path) -> None:
     """`plan.view()` of a grid names each window's origin per axis (`origin_<axis>`), before any chunk is read, and
     `where=` filters windows by them."""
     ix = forebay.index.zarr(str(tmp_path / "w"), _store(tmp_path), "t2m")
-    plan = forebay.Plan(ix.dataset, global_batch_size=8, seed=0, units=GRID, shuffle=forebay.Shuffle.NONE)
+    plan = forebay.Plan(
+        ix.dataset, global_batch_size=8, seed=0, units=GRID, shuffle=forebay.Shuffle.NONE
+    )
     v = plan.view(steps=1).samples
-    assert [(int(v["origin_time"][i]), int(v["origin_lat"][i]), int(v["origin_lon"][i])) for i in range(3)] == [
-        (0, 0, 0), (0, 0, 6), (0, 0, 12)]
-    late = forebay.Plan(ix.dataset, global_batch_size=8, seed=0, units=GRID, where="origin_time >= 16")
+    assert [
+        (int(v["origin_time"][i]), int(v["origin_lat"][i]), int(v["origin_lon"][i]))
+        for i in range(3)
+    ] == [(0, 0, 0), (0, 0, 6), (0, 0, 12)]
+    late = forebay.Plan(
+        ix.dataset, global_batch_size=8, seed=0, units=GRID, where="origin_time >= 16"
+    )
     assert late.samples(0) == plan.samples(0) * 5 // 9

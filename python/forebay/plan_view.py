@@ -31,6 +31,7 @@ Columns by pipeline (view.kind, a forebay.options.ViewKind):
   short. steps: step, bucket, samples, decoded, decoded_px, gets,
   bytes, fetched (resolved columns are 0 unless resolve=True).
 """
+
 from __future__ import annotations
 
 import math
@@ -138,9 +139,19 @@ class PlanView:
     Attributes:
         names: For each text column added with `plan_view(columns=)`, the values that its codes stand for."""
 
-    def __init__(self, samples: Mapping[str, Sequence[Any] | NDArray], steps: Mapping[str, Sequence[Any] | NDArray], *,
-                 dataset_dir: str, batch: int, shuffle: ShuffleSpec, epoch_samples: int,
-                 ceiling: Ceiling | None = None, kind: ViewKind = ViewKind.IMAGE, resolved: bool = True) -> None:
+    def __init__(
+        self,
+        samples: Mapping[str, Sequence[Any] | NDArray],
+        steps: Mapping[str, Sequence[Any] | NDArray],
+        *,
+        dataset_dir: str,
+        batch: int,
+        shuffle: ShuffleSpec,
+        epoch_samples: int,
+        ceiling: Ceiling | None = None,
+        kind: ViewKind = ViewKind.IMAGE,
+        resolved: bool = True,
+    ) -> None:
         self.samples: dict[str, NDArray] = {k: np.asarray(v) for k, v in samples.items()}
         self.steps: dict[str, NDArray] = {k: np.asarray(v) for k, v in steps.items()}
         self.names: dict[str, Sequence[int | str]] = {}
@@ -153,8 +164,11 @@ class PlanView:
 
     def __repr__(self) -> str:
         s = self.summary()
-        reads = (f"{s['gets_per_sample']:.2f} GETs / sample, {s['mb_per_get']:.2f} MB / GET" if "gets_per_sample" in s
-                 else "requests: resolve=True")
+        reads = (
+            f"{s['gets_per_sample']:.2f} GETs / sample, {s['mb_per_get']:.2f} MB / GET"
+            if "gets_per_sample" in s
+            else "requests: resolve=True"
+        )
         return f"PlanView({self.kind.value}: {self.dataset_dir}, shuffle={self.shuffle!r}, {s['steps']} steps x {self.batch}: {reads})"
 
     def tables(self, estimate: Estimate | None = None) -> dict[str, dict[str, Any]]:
@@ -170,17 +184,30 @@ class PlanView:
 
         Returns:
             The tables, by name."""
-        meta: dict[str, Any] = {"kind": self.kind.value, "dataset_dir": self.dataset_dir, "batch": self.batch,
-                                "shuffle": self.shuffle.value, "resolved": self.resolved,
-                                "epoch_samples": self.epoch_samples}
+        meta: dict[str, Any] = {
+            "kind": self.kind.value,
+            "dataset_dir": self.dataset_dir,
+            "batch": self.batch,
+            "shuffle": self.shuffle.value,
+            "resolved": self.resolved,
+            "epoch_samples": self.epoch_samples,
+        }
         _flatten(meta, "ceiling", dict(self.ceiling) if self.ceiling else {})
         _flatten(meta, "summary", self.summary())
         out: dict[str, dict[str, Any]] = {"samples": self.samples, "steps": self.steps}
         if estimate is not None:
-            out["estimate"] = {"step": self.steps["step"],
-                               **{k: np.asarray(estimate[k], float) for k in ("io_ms", "decode_ms", "bound_ms")}}
-            _flatten(meta, "estimate", {k: estimate[k] for k in ("samples_per_s", "stage_samples_per_s", "binding",
-                                                                   "model")})
+            out["estimate"] = {
+                "step": self.steps["step"],
+                **{k: np.asarray(estimate[k], float) for k in ("io_ms", "decode_ms", "bound_ms")},
+            }
+            _flatten(
+                meta,
+                "estimate",
+                {
+                    k: estimate[k]
+                    for k in ("samples_per_s", "stage_samples_per_s", "binding", "model")
+                },
+            )
         out["meta"] = {k: _column(v) for k, v in meta.items()}
         return out
 
@@ -222,7 +249,9 @@ class PlanView:
             target = os.path.join(os.path.abspath(parquet_dir), f"{name}.parquet")
             if os.path.exists(target):
                 os.unlink(target)
-            sql.query_table(f"COPY {name} TO {sql.literal(target)} STORED AS PARQUET", {name: tables[name]})
+            sql.query_table(
+                f"COPY {name} TO {sql.literal(target)} STORED AS PARQUET", {name: tables[name]}
+            )
         return parquet_dir
 
     def to_pandas(self) -> tuple[pd.DataFrame, pd.DataFrame]:
@@ -251,15 +280,22 @@ class PlanView:
         out["distinct_units"] = int(len(np.unique(sm[key]))) if n else 0
         if "label" in sm and n and (sm["label"] >= 0).any():
             labels = sm["label"]
-            per_batch = [len(np.unique(labels[sm["step"] == s])) for s in st["step"][: min(steps, 200)]]
+            per_batch = [
+                len(np.unique(labels[sm["step"] == s])) for s in st["step"][: min(steps, 200)]
+            ]
             counts = np.bincount(labels - labels.min())
             counts = counts[counts > 0]
             p = counts / counts.sum()
-            out.update(labels=int(len(counts)), label_entropy_bits=float(-(p * np.log2(p)).sum()),
-                       labels_per_batch_mean=float(np.mean(per_batch)))
+            out.update(
+                labels=int(len(counts)),
+                label_entropy_bits=float(-(p * np.log2(p)).sum()),
+                labels_per_batch_mean=float(np.mean(per_batch)),
+            )
             want = self.intended() if self.intended is not None else None
             if want is not None:  # (labels the plan uses that the viewed steps never reach)
-                out["labels_missing"] = int(np.setdiff1d(np.flatnonzero(np.asarray(want) > 0), labels).size)
+                out["labels_missing"] = int(
+                    np.setdiff1d(np.flatnonzero(np.asarray(want) > 0), labels).size
+                )
         if "bucket" in st and n:
             b, c = np.unique(st["bucket"], return_counts=True)
             out["batches_per_bucket"] = {int(k): int(v) for k, v in zip(b, c)}
@@ -268,8 +304,10 @@ class PlanView:
             if len(d):
                 out["duration_s"] = {q: float(np.percentile(d, q)) for q in (5, 50, 95)}
             total = float(st["samples"] @ st["batch_seconds"])
-            out.update(audio_seconds=float(st["audio_seconds"].sum()),
-                       padded_fraction=float(st["padded_seconds"].sum()) / max(total, 1e-9))
+            out.update(
+                audio_seconds=float(st["audio_seconds"].sum()),
+                padded_fraction=float(st["padded_seconds"].sum()) / max(total, 1e-9),
+            )
         if self.kind is ViewKind.VIDEO and n:
             d = sm["duration"][~np.isnan(sm["duration"])]
             if len(d):
@@ -277,23 +315,38 @@ class PlanView:
             out["repeats_per_video_mean"] = n / max(len(np.unique(sm["row"])), 1)
             if self.resolved:
                 ok = sm["ok"]
-                out.update(unplannable=int((~ok).sum()), aligned_fraction=float(sm["aligned"][ok].mean()) if ok.any() else 0.0,
-                           short_fraction=float(sm["short"][ok].mean()) if ok.any() else 0.0,
-                           decoded_per_shown=float(sm["decoded"][ok].sum() / max(sm["frames"][ok].sum(), 1)),
-                           decoded_px_per_step=float(st["decoded_px"].mean()))
+                out.update(
+                    unplannable=int((~ok).sum()),
+                    aligned_fraction=float(sm["aligned"][ok].mean()) if ok.any() else 0.0,
+                    short_fraction=float(sm["short"][ok].mean()) if ok.any() else 0.0,
+                    decoded_per_shown=float(
+                        sm["decoded"][ok].sum() / max(sm["frames"][ok].sum(), 1)
+                    ),
+                    decoded_px_per_step=float(st["decoded_px"].mean()),
+                )
         if "bytes" in sm and n and (self.kind is not ViewKind.VIDEO or self.resolved):
             out["bytes_per_sample"] = {q: float(np.percentile(sm["bytes"], q)) for q in (5, 50, 95)}
         if "gets" in st and (self.kind is not ViewKind.VIDEO or self.resolved):
             gets, fetched = float(st["gets"].sum()), float(st["fetched"].sum())
-            out.update(gets_per_step=gets / max(steps, 1), gets_per_sample=gets / max(n, 1),
-                       mb_per_get=fetched / max(gets, 1) / 1e6,
-                       over_read=fetched / max(float(st["bytes"].sum()), 1) - 1)
+            out.update(
+                gets_per_step=gets / max(steps, 1),
+                gets_per_sample=gets / max(n, 1),
+                mb_per_get=fetched / max(gets, 1) / 1e6,
+                over_read=fetched / max(float(st["bytes"].sum()), 1) - 1,
+            )
         return out
 
-    def estimate(self, latency_ms: float | None = None, bandwidth_gbps: float | None = None,
-                 concurrency: int | None = None, decode_ms_per_sample: float | None = None,
-                 decode_threads: int = 1, step_ms: float | None = None,
-                 decode_ms_per_audio_second: float | None = None, h2d_gbps: float | None = None) -> Estimate:
+    def estimate(
+        self,
+        latency_ms: float | None = None,
+        bandwidth_gbps: float | None = None,
+        concurrency: int | None = None,
+        decode_ms_per_sample: float | None = None,
+        decode_threads: int = 1,
+        step_ms: float | None = None,
+        decode_ms_per_audio_second: float | None = None,
+        h2d_gbps: float | None = None,
+    ) -> Estimate:
         """Estimate the throughput of these steps, from the costs of reading, decoding and training.
 
         ```python
@@ -345,7 +398,9 @@ class PlanView:
         nvdec_src: str | None = None
         io = st["gets"] / conc * lat + st["fetched"] / bw * 1e3
         if self.kind is ViewKind.VIDEO and not self.resolved and decode_ms_per_sample is None:
-            raise ValueError("video estimates need plan_view(resolve=True) (requests and decode work)")
+            raise ValueError(
+                "video estimates need plan_view(resolve=True) (requests and decode work)"
+            )
         if decode_ms_per_sample is not None:
             dec = st["samples"] * decode_ms_per_sample / decode_threads
             if "chunks" in st and "pool_hits" in st:  # patches: decompression scales with chunks
@@ -365,7 +420,9 @@ class PlanView:
             h2d = st["bytes"] / ((h2d_gbps or _h2d_gbps()) * 1e9) * 1e3
         else:
             h2d = np.zeros_like(io)
-        train = step_ms if step_ms is not None else (self.ceiling["step_ms"] if self.ceiling else None)
+        train = (
+            step_ms if step_ms is not None else (self.ceiling["step_ms"] if self.ceiling else None)
+        )
         tr = np.full_like(io, train if train is not None else 0.0)
         bound = np.maximum(np.maximum(np.maximum(io, dec), tr), h2d)
         samples = float(st["samples"].sum())
@@ -377,14 +434,24 @@ class PlanView:
         stages = {"io": rate(io), "decode": rate(dec), "train": rate(tr), "h2d": rate(h2d)}
         binding = min(stages, key=lambda k: stages[k])
         return {
-            "io_ms": io, "decode_ms": dec, "h2d_ms": h2d, "bound_ms": bound,
+            "io_ms": io,
+            "decode_ms": dec,
+            "h2d_ms": h2d,
+            "bound_ms": bound,
             "samples_per_s": stages[binding],
             "stage_samples_per_s": stages,
             "binding": binding,
-            "model": {"nvdec": nvdec_src if self.kind is ViewKind.VIDEO and decode_ms_per_sample is None else None,
-                      "latency_ms": lat, "bandwidth_gbps": bw / 1e9, "concurrency": conc,
-                      "decode_ms_per_sample": decode_ms_per_sample, "decode_threads": decode_threads,
-                      "step_ms": train},
+            "model": {
+                "nvdec": nvdec_src
+                if self.kind is ViewKind.VIDEO and decode_ms_per_sample is None
+                else None,
+                "latency_ms": lat,
+                "bandwidth_gbps": bw / 1e9,
+                "concurrency": conc,
+                "decode_ms_per_sample": decode_ms_per_sample,
+                "decode_threads": decode_threads,
+                "step_ms": train,
+            },
         }
 
 
@@ -405,7 +472,12 @@ def _nvdec() -> tuple[float, float, float, str]:
         f = c["nvdec_files"]
         return pp, f["px"], f["fps"], f"calibrated on {f['files']} of your videos"
     if c and c.get("nvdec_fps_720p"):
-        return pp, 1280 * 720, c["nvdec_fps_720p"], "calibrated on synthetic 720p (calibrate --video for yours)"
+        return (
+            pp,
+            1280 * 720,
+            c["nvdec_fps_720p"],
+            "calibrated on synthetic 720p (calibrate --video for yours)",
+        )
     return pp, 1280 * 720, NVDEC_FPS_720P, "defaults (RTX 2060 SUPER, synthetic 720p)"
 
 

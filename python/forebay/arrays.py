@@ -5,6 +5,7 @@ Rust allocated and wrote; `wrap_like` hands one to the caller's library zero-cop
 makes the consumer's stream wait for forebay's work). On the CPU (a pipeline delivering to
 `device=None`) the engines' batches are host tensors, handed to NumPy or PyTorch the same way.
 """
+
 from __future__ import annotations
 
 from collections.abc import Sequence
@@ -107,7 +108,9 @@ def wrap_like(t: DLPack, like: object) -> Array:
     if lib == "forebay":
         return t
     if lib == "torch":
-        from torch.utils.dlpack import from_dlpack  # (torch.from_dlpack, which its stubs do not export)
+        from torch.utils.dlpack import (
+            from_dlpack,
+        )  # (torch.from_dlpack, which its stubs do not export)
 
         return from_dlpack(t)
     if lib == "jax":
@@ -122,7 +125,9 @@ def wrap_like(t: DLPack, like: object) -> Array:
         import numpy as np
 
         return np.asarray(t)
-    raise TypeError(f"forebay: arrays of {type(like).__module__}.{type(like).__name__} are not supported")
+    raise TypeError(
+        f"forebay: arrays of {type(like).__module__}.{type(like).__name__} are not supported"
+    )
 
 
 class Library:
@@ -171,7 +176,6 @@ class Library:
             dtype: The dtype's name. `None`: the data's.
         """
         raise NotImplementedError
-
 
     def bytes_as(self, x: Array, dtype: str, shape: Sequence[int]) -> Array:
         """`uint8` device bytes reinterpreted as `dtype` with shape `[-1, *shape]`.
@@ -333,8 +337,10 @@ class JaxLibrary(Library):
 
     def __init__(self, device: int | None) -> None:
         if device is None:
-            raise RuntimeError("forebay: to_jax delivers to a CUDA device; on the CPU use to_numpy() (NumPy "
-                               "arrays JAX takes as they are) or to_dlpack(None)")
+            raise RuntimeError(
+                "forebay: to_jax delivers to a CUDA device; on the CPU use to_numpy() (NumPy "
+                "arrays JAX takes as they are) or to_dlpack(None)"
+            )
         super().__init__(device)
         import jax
         import jax.numpy as jnp
@@ -357,7 +363,6 @@ class JaxLibrary(Library):
         import numpy as np
 
         return self.jax.device_put(np.asarray(a, dtype), self.dev)
-
 
     def bytes_as(self, x: Array, dtype: str, shape: Sequence[int]) -> Array:
         """As [`Library.bytes_as`][forebay.arrays.Library.bytes_as]."""
@@ -382,7 +387,9 @@ class JaxLibrary(Library):
 
     def synchronize(self) -> None:
         """As [`Library.synchronize`][forebay.arrays.Library.synchronize]."""
-        (self.jax.device_put(0, self.dev) + 0).block_until_ready()  # (JAX's queue is in order per device)
+        (
+            self.jax.device_put(0, self.dev) + 0
+        ).block_until_ready()  # (JAX's queue is in order per device)
 
     def device_nbytes(self, x: Array) -> int:
         """As [`Library.device_nbytes`][forebay.arrays.Library.device_nbytes]."""
@@ -440,8 +447,10 @@ class DLPackLibrary(Library):
         return x.reinterpret(dtype, [n // (size(dtype) * max(math.prod(shape), 1)), *shape])
 
     def _unsupported(self, what: str) -> NotImplementedError:
-        return NotImplementedError(f"forebay: {what} needs an array library: use to_torch / to_jax "
-                                   "(to_dlpack delivers forebay's tensors as they are)")
+        return NotImplementedError(
+            f"forebay: {what} needs an array library: use to_torch / to_jax "
+            "(to_dlpack delivers forebay's tensors as they are)"
+        )
 
     def is_array(self, x: object) -> bool:
         """As [`Library.is_array`][forebay.arrays.Library.is_array]."""
@@ -460,7 +469,9 @@ class DLPackLibrary(Library):
                 x = x.copy()
             x[np.asarray(slots, np.int64)] = 0
             return x
-        raise self._unsupported("zeroing the samples of a step that every engine beside it lost (failed_step=)")
+        raise self._unsupported(
+            "zeroing the samples of a step that every engine beside it lost (failed_step=)"
+        )
 
     def synchronize(self) -> None:
         """As [`Library.synchronize`][forebay.arrays.Library.synchronize]."""
@@ -473,8 +484,10 @@ class DLPackLibrary(Library):
 
 
 #: The error of a bfloat16 batch array delivered as NumPy.
-BFLOAT16_NUMPY = ("forebay: NumPy has no bfloat16 dtype: deliver bfloat16 batches with to_torch / to_jax / to_dlpack, "
-                  "or use a float16 / float32 dtype with to_numpy")
+BFLOAT16_NUMPY = (
+    "forebay: NumPy has no bfloat16 dtype: deliver bfloat16 batches with to_torch / to_jax / to_dlpack, "
+    "or use a float16 / float32 dtype with to_numpy"
+)
 
 
 class NumpyLibrary(DLPackLibrary):
@@ -539,7 +552,9 @@ class NumpyLibrary(DLPackLibrary):
     def _host_batch(self, b: Any) -> Any:
         if not isinstance(b, dict):
             return b
-        return {k: self.to_host(v) if isinstance(v, self._fb.GpuTensor) else v for k, v in b.items()}
+        return {
+            k: self.to_host(v) if isinstance(v, self._fb.GpuTensor) else v for k, v in b.items()
+        }
 
     def to_host(self, t: Any) -> Any:
         """Forebay tensor `t` as a NumPy array (copied; consumes `t`).
@@ -561,11 +576,17 @@ class NumpyLibrary(DLPackLibrary):
         if strides is None:
             return raw.view(dt).reshape(shape)
         flat = raw.view(dt)
-        return np.ascontiguousarray(np.lib.stride_tricks.as_strided(flat, shape, [s * dt.itemsize for s in strides]))
+        return np.ascontiguousarray(
+            np.lib.stride_tricks.as_strided(flat, shape, [s * dt.itemsize for s in strides])
+        )
 
 
-_LIBRARIES: dict[str, type[Library]] = {"torch": TorchLibrary, "jax": JaxLibrary, "dlpack": DLPackLibrary,
-                                         "numpy": NumpyLibrary}
+_LIBRARIES: dict[str, type[Library]] = {
+    "torch": TorchLibrary,
+    "jax": JaxLibrary,
+    "dlpack": DLPackLibrary,
+    "numpy": NumpyLibrary,
+}
 
 
 def adapter(name: str, device: int | None) -> Library:

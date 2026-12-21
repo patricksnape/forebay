@@ -1,4 +1,5 @@
 """Priming as shard / run / commit: the same dataset as prime, resume, refusals, blobs shared across shards."""
+
 import os
 
 import numpy as np
@@ -19,13 +20,18 @@ def _ds(tmp_path, n=96, repeat=False):
     if repeat:  # every image twice, far apart: rows in different shards share a blob
         paths = paths + paths
     os.makedirs(tmp_path / "ds")
-    forebay.index.table(str(tmp_path / "ds"), {"image": paths, "label": [i % 3 for i in range(n)]},
-                        file_columns={"image": forebay.index.File()})
+    forebay.index.table(
+        str(tmp_path / "ds"),
+        {"image": paths, "label": [i % 3 for i in range(n)]},
+        file_columns={"image": forebay.index.File()},
+    )
     return forebay.Dataset(str(tmp_path / "ds"))
 
 
 def _pixels(ds, steps=4):
-    pipe = forebay.Pipeline(forebay.Plan(ds, global_batch_size=8, seed=0, shuffle=forebay.Shuffle.NONE), forebay.Image()).transform(forebay.Resize(18), forebay.CenterCrop(16))
+    pipe = forebay.Pipeline(
+        forebay.Plan(ds, global_batch_size=8, seed=0, shuffle=forebay.Shuffle.NONE), forebay.Image()
+    ).transform(forebay.Resize(18), forebay.CenterCrop(16))
     it = iter(pipe.to_numpy())
     try:
         return np.concatenate([b["image"] for _, (_s, b) in zip(range(steps), it)])
@@ -35,7 +41,11 @@ def _pixels(ds, steps=4):
 
 def test_shard_run_commit_matches_prime(tmp_path):
     ds = _ds(tmp_path)
-    kw = {"transcode": {"image": forebay.writer.Image(forebay.Codec.JPEG, short_side=16)}, "file_mb": 0, "group_rows": 8}
+    kw = {
+        "transcode": {"image": forebay.writer.Image(forebay.Codec.JPEG, short_side=16)},
+        "file_mb": 0,
+        "group_rows": 8,
+    }
     forebay.prime(ds, str(tmp_path / "a"), **kw)
     shards = priming.shard(ds, str(tmp_path / "b"), **kw)
     assert len(shards) == 12 and [s.first_row for s in shards[:2]] == [0, 8]
@@ -73,9 +83,17 @@ def test_blob_shared_across_shards_is_written_once(tmp_path):
 
 def test_two_passes_stage_then_write_the_same_dataset(tmp_path):
     ds = _ds(tmp_path, repeat=True)
-    pipe = forebay.Pipeline(forebay.Plan(ds, global_batch_size=8, seed=0), forebay.Image()).transform(forebay.RandomResizedCrop(16), forebay.HFlip())  # (a random order: blobs out of order)
-    kw = {"order": pipe, "transcode": {"image": forebay.writer.Image(forebay.Codec.JPEG, short_side=16)}, "file_mb": 0,
-          "group_rows": 8}
+    pipe = forebay.Pipeline(
+        forebay.Plan(ds, global_batch_size=8, seed=0), forebay.Image()
+    ).transform(
+        forebay.RandomResizedCrop(16), forebay.HFlip()
+    )  # (a random order: blobs out of order)
+    kw = {
+        "order": pipe,
+        "transcode": {"image": forebay.writer.Image(forebay.Codec.JPEG, short_side=16)},
+        "file_mb": 0,
+        "group_rows": 8,
+    }
     forebay.prime(ds, str(tmp_path / "one"), passes=1, **kw)
     out = str(tmp_path / "two")
     first = priming.shard(ds, out, passes=2, **kw)
@@ -101,7 +119,11 @@ def test_a_worker_checks_its_own_shard_without_listing(tmp_path, monkeypatch):
     from forebay import _table
 
     ds = _ds(tmp_path, n=32)
-    kw = {"transcode": {"image": forebay.writer.Image(forebay.Codec.JPEG, short_side=16)}, "file_mb": 0, "group_rows": 8}
+    kw = {
+        "transcode": {"image": forebay.writer.Image(forebay.Codec.JPEG, short_side=16)},
+        "file_mb": 0,
+        "group_rows": 8,
+    }
     shards = priming.shard(ds, str(tmp_path / "b"), **kw)
     assert priming.run(shards[0]) > 0
     listings = []
@@ -109,7 +131,11 @@ def test_a_worker_checks_its_own_shard_without_listing(tmp_path, monkeypatch):
     monkeypatch.setattr(_table, "listing", lambda *a, **k: listings.append(a) or real(*a, **k))
     assert priming.run(shards[0]) == 0  # (a retry of a finished shard: two lookups, no listing)
     assert listings == []
-    os.remove(shards[0].dataset_dir + "/data/" + priming._shards.load(shards[0].dataset_dir).data_path(0).rsplit("/", 1)[-1])
+    os.remove(
+        shards[0].dataset_dir
+        + "/data/"
+        + priming._shards.load(shards[0].dataset_dir).data_path(0).rsplit("/", 1)[-1]
+    )
     assert priming.run(shards[0]) > 0  # (its media file is gone: the retry writes it again)
 
 
@@ -118,8 +144,12 @@ def test_a_worker_reads_only_its_slice_of_the_plan(tmp_path, monkeypatch, passes
     from forebay import _table
 
     ds = _ds(tmp_path, n=32, repeat=True)  # (blobs shared across shards)
-    kw = {"transcode": {"image": forebay.writer.Image(forebay.Codec.JPEG, short_side=16)}, "file_mb": 0, "group_rows": 8,
-          "passes": passes}
+    kw = {
+        "transcode": {"image": forebay.writer.Image(forebay.Codec.JPEG, short_side=16)},
+        "file_mb": 0,
+        "group_rows": 8,
+        "passes": passes,
+    }
     forebay.prime(ds, str(tmp_path / "a"), **kw)
     priming.shard(ds, str(tmp_path / "b"), **kw)
     read = []
@@ -129,8 +159,14 @@ def test_a_worker_reads_only_its_slice_of_the_plan(tmp_path, monkeypatch, passes
     while todo := priming.pending(str(tmp_path / "b")):
         for s in todo:
             read.clear()
-            priming.run(s)  # (a shard of reused blobs writes none: they were written at their first use)
-            whole = [u for u in read if u.rsplit("/", 1)[-1] in ("rows.arrow", "blobs.arrow", "objects.arrow")]
+            priming.run(
+                s
+            )  # (a shard of reused blobs writes none: they were written at their first use)
+            whole = [
+                u
+                for u in read
+                if u.rsplit("/", 1)[-1] in ("rows.arrow", "blobs.arrow", "objects.arrow")
+            ]
             assert whole == [], whole  # (the task's own rows, blobs and objects only)
     b = priming.commit(str(tmp_path / "b"))
     assert np.array_equal(_pixels(forebay.Dataset(str(tmp_path / "a"))), _pixels(b))

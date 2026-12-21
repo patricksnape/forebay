@@ -1,4 +1,5 @@
 """The Rust executors and fused kernels equal the reference paths (torch; slice-filled boxes)."""
+
 import numpy as np
 import pytest
 
@@ -11,10 +12,26 @@ import forebay.augment as A  # noqa: E402
 import forebay.geometric as G  # noqa: E402
 
 OPS = [
-    (G.RandomScaleCrop((200, 300), scale=(-0.2, 0.6)), G.HFlip(0.5, pairs=((0, 1), (2, 4))), G.VFlip(0.3)),
-    (G.RandomAffine(degrees=20, translate=(0.1, 0.1), scale=(0.8, 1.2), shear=(-5, 5, -3, 3), p=0.8,
-                    fill=(124, 116, 104)), G.HFlip(0.5)),
-    (G.RandomScaleCrop((180, 260)), G.RandomAffine(degrees=10, dist=fb.Dist.NORMAL, translate=(0.05, 0.05), scale=0.1)),
+    (
+        G.RandomScaleCrop((200, 300), scale=(-0.2, 0.6)),
+        G.HFlip(0.5, pairs=((0, 1), (2, 4))),
+        G.VFlip(0.3),
+    ),
+    (
+        G.RandomAffine(
+            degrees=20,
+            translate=(0.1, 0.1),
+            scale=(0.8, 1.2),
+            shear=(-5, 5, -3, 3),
+            p=0.8,
+            fill=(124, 116, 104),
+        ),
+        G.HFlip(0.5),
+    ),
+    (
+        G.RandomScaleCrop((180, 260)),
+        G.RandomAffine(degrees=10, dist=fb.Dist.NORMAL, translate=(0.05, 0.05), scale=0.1),
+    ),
 ]
 
 
@@ -30,16 +47,39 @@ def test_geometric_exec_equals_reference(ops, layout):
     valid = torch.rand((B, H, W), device="cuda", generator=g) > 0.5
     depth = torch.rand((B, 1, H, W), device="cuda", generator=g).half()
     clip = torch.rand((B, 2, 3, H, W), device="cuda", generator=g)
-    pts = torch.rand((B, 6, 3), device="cuda", generator=g) * torch.tensor([W, H, 1.0], device="cuda")
+    pts = torch.rand((B, 6, 3), device="cuda", generator=g) * torch.tensor(
+        [W, H, 1.0], device="cuda"
+    )
     boxes = torch.rand((B, 4, 5), device="cuda", generator=g) * 100
     boxes[..., 2:4] += boxes[..., 0:2]
-    K = torch.tensor([[300.0, 0, W / 2], [0, 310.0, H / 2], [0, 0, 1]], device="cuda").repeat(B, 1, 1)
+    K = torch.tensor([[300.0, 0, W / 2], [0, 310.0, H / 2], [0, 0, 1]], device="cuda").repeat(
+        B, 1, 1
+    )
     if layout == "nhwc":
         img = img.permute(0, 2, 3, 1).contiguous()
-    batch = {"img": img, "flow": flow, "mask": mask, "valid": valid, "depth": depth, "clip": clip, "pts": pts,
-             "boxes": boxes, "K": K, "draw": np.arange(B) * 7 + 3}
-    roles = {"img": fb.Role.IMAGE, "flow": fb.Role.VECTOR_FIELD, "mask": fb.Role.MASK, "valid": fb.Role.MASK, "depth": fb.Role.DEPTH,
-             "clip": fb.Role.IMAGE, "pts": fb.Role.POINTS, "boxes": fb.Role.BOXES, "K": fb.Role.INTRINSICS}
+    batch = {
+        "img": img,
+        "flow": flow,
+        "mask": mask,
+        "valid": valid,
+        "depth": depth,
+        "clip": clip,
+        "pts": pts,
+        "boxes": boxes,
+        "K": K,
+        "draw": np.arange(B) * 7 + 3,
+    }
+    roles = {
+        "img": fb.Role.IMAGE,
+        "flow": fb.Role.VECTOR_FIELD,
+        "mask": fb.Role.MASK,
+        "valid": fb.Role.MASK,
+        "depth": fb.Role.DEPTH,
+        "clip": fb.Role.IMAGE,
+        "pts": fb.Role.POINTS,
+        "boxes": fb.Role.BOXES,
+        "K": fb.Role.INTRINSICS,
+    }
     want = G.apply_reference(dict(batch), ops, roles)
     got = G.apply(dict(batch), ops, roles)
     for c in roles:
@@ -71,11 +111,22 @@ def test_rust_mixup_equals_reference(mode, dtype, clip):
         b, tb = apply(x, labels, mx, np.arange(8) + 100 * seed)
         tol = 1e-6 if dtype == torch.float32 else 1e-2
         assert a.shape == b.shape and a.dtype == b.dtype
-        assert (a.float() - b.float()).abs().max() <= tol, (mode, seed, (a.float() - b.float()).abs().max().item())
+        assert (a.float() - b.float()).abs().max() <= tol, (
+            mode,
+            seed,
+            (a.float() - b.float()).abs().max().item(),
+        )
         assert torch.allclose(ta, tb)
 
 
-_LUT_OPS = ("AutoContrast", "Equalize", "Invert", "PosterizeIncreasing", "SolarizeIncreasing", "SolarizeAdd")
+_LUT_OPS = (
+    "AutoContrast",
+    "Equalize",
+    "Invert",
+    "PosterizeIncreasing",
+    "SolarizeIncreasing",
+    "SolarizeAdd",
+)
 
 
 @pytest.mark.parametrize("name", _LUT_OPS + ("BrightnessIncreasing",))
@@ -98,13 +149,32 @@ def test_rust_randaugment_lut_ops_equal_reference(name):
 
 
 _EXEC_OPS = [
-    (G.RandomScaleCrop((200, 300), scale=(-0.2, 0.3)), G.HFlip(0.5), A.ColorJitter(0.4, 0.4, 0.4, 0.1), A.Normalize()),
-    (G.RandomAffine(degrees=15, translate=(0.1, 0.1), scale=(0.9, 1.1), p=0.8, fill=(124, 116, 104)),
-     A.RandomGrayscale(0.3), A.RandomGamma(), A.RandomErasing(0.5, mode=fb.EraseMode.PIXEL)),
-    (A.ColorJitter(0.2, 0.5, 0.0, 0.0), A.GaussianBlur(9, (0.5, 2.0), 0.6), A.Normalize(), A.RandomErasing(0.6, mode=fb.EraseMode.RAND)),
+    (
+        G.RandomScaleCrop((200, 300), scale=(-0.2, 0.3)),
+        G.HFlip(0.5),
+        A.ColorJitter(0.4, 0.4, 0.4, 0.1),
+        A.Normalize(),
+    ),
+    (
+        G.RandomAffine(
+            degrees=15, translate=(0.1, 0.1), scale=(0.9, 1.1), p=0.8, fill=(124, 116, 104)
+        ),
+        A.RandomGrayscale(0.3),
+        A.RandomGamma(),
+        A.RandomErasing(0.5, mode=fb.EraseMode.PIXEL),
+    ),
+    (
+        A.ColorJitter(0.2, 0.5, 0.0, 0.0),
+        A.GaussianBlur(9, (0.5, 2.0), 0.6),
+        A.Normalize(),
+        A.RandomErasing(0.6, mode=fb.EraseMode.RAND),
+    ),
     (G.HFlip(0.5), A.RandomErasing(0.7, mode=fb.EraseMode.CONST, value=(0.1, 0.2, 0.3))),
-    (G.RandomScaleCrop((200, 300), scale=(-0.2, 0.3)), A.ColorJitter(0.4, 0.4, 0.4, 0.1),
-     A.Occlude(p=0.8, count=(1, 3), size=(20, 60))),
+    (
+        G.RandomScaleCrop((200, 300), scale=(-0.2, 0.3)),
+        A.ColorJitter(0.4, 0.4, 0.4, 0.1),
+        A.Occlude(p=0.8, count=(1, 3), size=(20, 60)),
+    ),
 ]
 
 
@@ -117,7 +187,9 @@ def test_rust_executor_equals_reference(ops, dtype, frames):
     rounding (affine)."""
     g = torch.Generator(device="cuda").manual_seed(4)
     n = 6
-    x = torch.randint(0, 256, (n * frames, 3, 240, 320), device="cuda", dtype=torch.uint8, generator=g)
+    x = torch.randint(
+        0, 256, (n * frames, 3, 240, 320), device="cuda", dtype=torch.uint8, generator=g
+    )
     pos = np.arange(n) * 3 + 11
     for column in (0, 1):
         a = A.reference(x, ops, pos, frames, column=column)
@@ -125,7 +197,7 @@ def test_rust_executor_equals_reference(ops, dtype, frames):
         assert a.shape == b.shape and b.dtype == dtype
         d = (a - b.float()).abs()
         # (float32: rounding through the fused colour ops, a tenth of one uint8 level after Normalize)
-        tol = 2e-3 if dtype == torch.float32 else 2 ** -7 * max(1.0, a.abs().max().item())
+        tol = 2e-3 if dtype == torch.float32 else 2**-7 * max(1.0, a.abs().max().item())
         assert (d > tol).float().mean().item() < 2e-4, (column, d.max().item())
 
 
@@ -142,14 +214,20 @@ def test_rust_executor_strided_and_clip_inputs():
     got = A.fused(clip, ops, pos)
     assert got.shape == (4, 2, *want.shape[1:])
     assert torch.equal(got.reshape(want.shape), want)
-    assert torch.equal(A.fused(flat.permute(0, 2, 3, 1).contiguous().permute(0, 3, 1, 2), ops, pos, 2), want)
+    assert torch.equal(
+        A.fused(flat.permute(0, 2, 3, 1).contiguous().permute(0, 3, 1, 2), ops, pos, 2), want
+    )
 
 
 def test_rust_randaugment_draws_equal_python():
     from forebay import _forebay
     from forebay.randaugment import NAMES, RandAugment, draws, draws_reference
 
-    for ra in (RandAugment(), RandAugment(m=7, n=3, mstd=float("inf"), p=0.8), RandAugment(m=10, mstd=0.0, p=1.0)):
+    for ra in (
+        RandAugment(),
+        RandAugment(m=7, n=3, mstd=float("inf"), p=0.8),
+        RandAugment(m=10, mstd=0.0, p=1.0),
+    ):
         pos = np.arange(500) * 7 + 3
         oi, a = draws_reference(ra, pos)
         bi, ba = draws(ra, pos)
@@ -165,11 +243,15 @@ def test_rust_randaugment_equals_reference(frames):
 
     g = torch.Generator(device="cuda").manual_seed(6)
     n = 16
-    x = torch.randint(0, 256, (n * frames, 3, 96, 128), device="cuda", dtype=torch.uint8, generator=g)
+    x = torch.randint(
+        0, 256, (n * frames, 3, 96, 128), device="cuda", dtype=torch.uint8, generator=g
+    )
     ops = (RandAugment(m=9, n=2, mstd=0.5, p=0.9), A.Normalize())
     for seed in range(4):
         pos = np.arange(n) * 5 + 100 * seed
         a = A.reference(x, ops, pos, frames)
         b = A.fused(x, ops, pos, frames)
         d = (a - b).abs()
-        assert (d > 1 / 255 / 0.224 + 1e-4).float().mean().item() < 1e-4, seed  # (one level, Normalize's std)
+        assert (d > 1 / 255 / 0.224 + 1e-4).float().mean().item() < 1e-4, (
+            seed
+        )  # (one level, Normalize's std)

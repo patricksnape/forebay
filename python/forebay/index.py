@@ -28,6 +28,7 @@ Choose the function by how the data is stored:
 See [Getting data in](../guides/ingest.md). Some of these also run from the command line, such as
 `python -m forebay.tools.index_files`.
 """
+
 from __future__ import annotations
 
 from forebay.tools._indexed import Indexed
@@ -45,4 +46,27 @@ from forebay.tools.from_loader import from_loader
 from forebay.tools.tokenize_corpus import Chat, Preference, tokenize
 from forebay.windows import index_zarr as zarr
 
-__all__ = ["Indexed", "files", "table", "File", "Template", "IMAGE_FOLDER", "PARENT", "shards", "tfrecord", "lines", "tokens", "tokenize", "Chat", "Preference", "from_loader", "TokenFormat", "Bytes", "Str", "Int", "Float", "FloatList", "zarr"]
+__all__ = [
+    "Indexed",
+    "files",
+    "table",
+    "File",
+    "Template",
+    "IMAGE_FOLDER",
+    "PARENT",
+    "shards",
+    "tfrecord",
+    "lines",
+    "tokens",
+    "tokenize",
+    "Chat",
+    "Preference",
+    "from_loader",
+    "TokenFormat",
+    "Bytes",
+    "Str",
+    "Int",
+    "Float",
+    "FloatList",
+    "zarr",
+]

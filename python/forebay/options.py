@@ -13,6 +13,7 @@ Strings are not accepted: `Plan(shuffle="global")` raises a `TypeError` naming `
 Convention: an enum option's automatic choice is its `AUTO` member (`forebay.Decompress.AUTO`); a numeric or other
 non-enum option's automatic choice is `None` (`prime_for(frames=None)`: measured).
 """
+
 from __future__ import annotations
 
 from collections.abc import Iterable
@@ -51,7 +52,9 @@ def public_name(t: type) -> str:
     """Return the spelling users write for a forebay type: `forebay.X` at the top level, else its module's path."""
     import forebay
 
-    return f"forebay.{t.__name__}" if t.__name__ in forebay.__all__ else f"{t.__module__}.{t.__name__}"
+    return (
+        f"forebay.{t.__name__}" if t.__name__ in forebay.__all__ else f"{t.__module__}.{t.__name__}"
+    )
 
 
 class Option(Enum):
@@ -142,11 +145,15 @@ def check_option(v: _T, types: tuple[type, ...], where: str) -> _T:
     if isinstance(v, str):
         for e in enums:
             if any(x.value == v or x.name.lower() == v.lower() for x in e):
-                e.of(v, where)   # (raises: the hint names the member)
-    shown = {t: ", ".join(repr(x) for x in t) for t in enums}  # (an enum by its members, other types by name)
+                e.of(v, where)  # (raises: the hint names the member)
+    shown = {
+        t: ", ".join(repr(x) for x in t) for t in enums
+    }  # (an enum by its members, other types by name)
     names = ", ".join(shown.get(t, public_name(t)) for t in types if t is not type(None))
     pre = "strings are not accepted, " if isinstance(v, str) else ""
-    raise TypeError(f"{where}: {pre}expected {names}{' or None' if type(None) in types else ''} (got {v!r})")
+    raise TypeError(
+        f"{where}: {pre}expected {names}{' or None' if type(None) in types else ''} (got {v!r})"
+    )
 
 
 # --- plans
@@ -157,6 +164,7 @@ class Shuffle(Option):
 
     `Plan(shuffle=)` also accepts [`Runs`][forebay.Runs] and [`Blocks`][forebay.Blocks], which keep neighbouring
     rows together to make reads larger."""
+
     GLOBAL = "global"
     """A new random permutation of all rows every epoch."""
     NONE = "none"
@@ -167,6 +175,7 @@ class Last(Option):
     """Choose what happens when an epoch's samples do not fill its last batch, for `Plan(last=)`.
 
     Use `WRAP` for training and `PARTIAL` for evaluation."""
+
     WRAP = "wrap"
     """Fill the batch with the first samples of the next epoch. A window plan repeats recently read samples of the
     current epoch instead."""
@@ -196,6 +205,7 @@ class Runs:
 
     Raises:
         ValueError: `k` is below 1."""
+
     k: int
 
     def __repr__(self) -> str:
@@ -233,11 +243,16 @@ class Blocks:
 
     Raises:
         ValueError: `block` or `window` is below 1."""
+
     block: int
     window: int | None = None
 
     def __repr__(self) -> str:
-        return f"forebay.Blocks({self.block}" + ("" if self.window is None else f", {self.window}") + ")"
+        return (
+            f"forebay.Blocks({self.block}"
+            + ("" if self.window is None else f", {self.window}")
+            + ")"
+        )
 
     def __post_init__(self) -> None:
         if int(self.block) < 1 or (self.window is not None and int(self.window) < 1):
@@ -324,6 +339,7 @@ class FIM:
 
 class DocumentOrder(Option):
     """Choose the order of documents before they are cut into windows, for `TokenWindows(order=)`."""
+
     STORAGE = "storage"
     """Keep the stored order. Documents that share a window share it in every epoch."""
     SHUFFLED = "shuffled"
@@ -414,6 +430,7 @@ class RulePolicy(Option):
 
     The rules are [`Distinct`][forebay.Distinct], [`Homogeneous`][forebay.Homogeneous] and
     [`PerBatch`][forebay.PerBatch]."""
+
     CARRY = "carry"
     """Keep the sample for a later batch."""
     RELAX = "relax"
@@ -424,6 +441,7 @@ class RulePolicy(Option):
 
 class Multi(Option):
     """Choose how `Balance(multi=)` weighs a sample that has several tags."""
+
     RAREST = "rarest"
     """Use the weight of the sample's rarest tag."""
     SUM = "sum"
@@ -432,6 +450,7 @@ class Multi(Option):
 
 class SourceKind(Option):
     """Choose how forebay opens a dataset, for `Dataset(kind=)`."""
+
     MANIFEST = "manifest"
     """A dataset with a forebay manifest. This covers all datasets made with `forebay.index`, `forebay.writer`,
     `forebay.prime` or `forebay.lance`."""
@@ -449,6 +468,7 @@ class Crop(Option):
 
     The mode an opening run of sizing transforms compiles to (`forebay.sizing`). Not an argument of any API: the
     transforms choose it."""
+
     RANDOM_RESIZED = "random_resized"
     """`RandomResizedCrop`: a random area and aspect ratio."""
     CENTER = "center"
@@ -464,6 +484,7 @@ class Crop(Option):
 
 class ResizeOn(Option):
     """Choose where images are resized, for `Image(resize_on=)`."""
+
     AUTO = "auto"
     """Resize on the output device: `GPU` for a CUDA output, otherwise `CPU`."""
     GPU = "gpu"
@@ -474,6 +495,7 @@ class ResizeOn(Option):
 
 class ImageFormat(Option):
     """Say how images are stored, for `Image(format=)`."""
+
     AUTO = "auto"
     """Detect the format of each image: JPEG, PNG, WebP, AVIF, TIFF or JPEG 2000."""
     FBZC = "fbzc"
@@ -482,6 +504,7 @@ class ImageFormat(Option):
 
 class Decompress(Option):
     """Choose where data that forebay compressed is decompressed: FBZC images, volumes and tensors."""
+
     AUTO = "auto"
     """Use the GPU when nvCOMP is installed, otherwise the CPU."""
     GPU = "gpu"
@@ -492,6 +515,7 @@ class Decompress(Option):
 
 class Jpeg(Option):
     """Choose the JPEG decoder, for `Image(jpeg=)`."""
+
     CPU = "cpu"
     """Decode on the CPU threads, reading only the crop's region at close to the output resolution."""
     GPU = "gpu"
@@ -505,6 +529,7 @@ class Jpeg2000(Option):
     """Choose the JPEG 2000 decoder, for `Image(jpeg2000=)`.
 
     `GPU` needs `pip install nvidia-nvjpeg2k-cu13`."""
+
     CPU = "cpu"
     """Decode whole images on the CPU threads."""
     GPU = "gpu"
@@ -516,6 +541,7 @@ class Tiff(Option):
     """Choose the TIFF decoder, for `Image(tiff=)`.
 
     `GPU` needs `pip install nvidia-nvtiff-cu13 nvidia-libnvcomp-cu13`."""
+
     CPU = "cpu"
     """Decode whole images on the CPU threads."""
     GPU = "gpu"
@@ -525,6 +551,7 @@ class Tiff(Option):
 
 class Interpolation(Option):
     """Choose the resampling filter of a sizing transform, such as `forebay.Resize(interpolation=)`."""
+
     BILINEAR = "bilinear"
     """Bilinear, averaged over the source area of each output pixel, so downscaled images do not alias."""
     BICUBIC = "bicubic"
@@ -541,6 +568,7 @@ class Interpolation(Option):
 
 class Align(Option):
     """Choose where clips start, for `Clips(align=)`."""
+
     RANDOM = "random"
     """Clips start anywhere in the row or span."""
     KEYFRAME = "keyframe"
@@ -552,6 +580,7 @@ class Align(Option):
 
 class Short(Option):
     """Choose what to do with videos shorter than the clip, for `Clips(short=)`."""
+
     PAD = "pad"
     """Repeat the last frame to fill the clip."""
     SKIP = "skip"
@@ -560,6 +589,7 @@ class Short(Option):
 
 class VideoDecode(Option):
     """Choose the video decoder, for `Video(decode=)`."""
+
     AUTO = "auto"
     """`HYBRID` for a CUDA output, otherwise `CPU`."""
     NVDEC = "nvdec"
@@ -572,6 +602,7 @@ class VideoDecode(Option):
 
 class Fit(Option):
     """How `forebay.Resize(fit=)` fits an image or a video frame to the output size."""
+
     SQUASH = "squash"
     """Stretch to the output size, without keeping the aspect ratio."""
     CONTAIN = "contain"
@@ -584,12 +615,14 @@ class VideoCrop(Option):
     """Choose where crop boxes come from, for `Clips(crop=)`.
 
     The argument also accepts one box per video, or `None` for the whole frame."""
+
     UNITS = "units"
     """Crop each clip to its unit's box, from the plan's crop boxes (`Clips(crop=)`, `views=`)."""
 
 
 class VideoOutput(Option):
     """Choose the frame layout that `forebay.VideoDecoder` returns, for `output=`."""
+
     RGB = "rgb"
     """Interleaved RGB, `[H, W, 3]`."""
     RGB_PLANAR = "rgb_planar"
@@ -603,6 +636,7 @@ class VideoOutput(Option):
 
 class OnError(Option):
     """Choose what happens when your function raises, for `Python(on_error=)`."""
+
     RAISE = "raise"
     """Stop the run with the function's error."""
     REPLACE = "replace"
@@ -614,6 +648,7 @@ class FailedStep(Option):
 
     When only some samples of a step fail, each is replaced by another sample of the same batch. This option applies
     when there is none left to copy. The step keeps its number either way, so all ranks stay in step."""
+
     RAISE = "raise"
     """Raise a `RuntimeError` at that step."""
     DELIVER = "deliver"
@@ -628,6 +663,7 @@ class FailedStep(Option):
 
 class Blobs(Option):
     """Choose how your function receives a column's bytes, for `Python(blobs=)`."""
+
     VIEW = "view"
     """Read-only views, without a copy. They are valid only while your function handles the sample."""
     BYTES = "bytes"
@@ -638,6 +674,7 @@ class DType(Option):
     """A data type, for tensor columns and kernel outputs.
 
     Arguments that take a `DType` also accept the types of NumPy, PyTorch and JAX, such as `np.float32`."""
+
     BOOL = "bool"
     """Boolean, one byte per element."""
     UINT8 = "uint8"
@@ -702,6 +739,7 @@ def dtype_of(d: DTypeArg, where: str) -> DType:
 
 class BlobFilter(Option):
     """Choose how bytes are rearranged before compression, for `forebay.writer.encode_blob(filter=)`."""
+
     RGB8 = "rgb8"
     """For `uint8 [H, W, 3]` images."""
     SHUFFLE = "shuffle"
@@ -715,6 +753,7 @@ class BlobFilter(Option):
 
 class Dist(Option):
     """Choose the distribution of random parameters, for `RandomAffine(dist=)` and `RandomNoise(dist=)`."""
+
     UNIFORM = "uniform"
     """Uniform over the op's ranges."""
     NORMAL = "normal"
@@ -723,6 +762,7 @@ class Dist(Option):
 
 class EraseMode(Option):
     """Choose what fills an erased box, for `RandomErasing(mode=)`."""
+
     CONST = "const"
     """The constant `value` (a number, or one per channel)."""
     RAND = "rand"
@@ -735,6 +775,7 @@ class MixupMode(Option):
     """Choose how often mixing parameters are drawn, for `Mixup(mode=)`.
 
     The modes are timm's. In each, sample `i` is mixed with sample `B - 1 - i`."""
+
     BATCH = "batch"
     """One draw per batch: the batch is mixed with its flip."""
     PAIR = "pair"
@@ -747,6 +788,7 @@ class Coords(Option):
     """Say where a pixel's centre is, for points given as `forebay.heatmap.apply(coords=)` or `crop_points(coords=)`.
 
     A pipeline's heatmaps take it from the points' role."""
+
     INDEX = "index"
     """Pixel indices: an integer is a pixel centre (300W, WFLW, STAR, COCO keypoints)."""
     CONTINUOUS = "continuous"
@@ -758,6 +800,7 @@ class Coords(Option):
 
 class Codec(Option):
     """The format that a column's bytes are stored in."""
+
     OPAQUE = "opaque"
     """Unknown data: bytes for `forebay.Bytes` or `forebay.Python`."""
     AUTO = "auto"
@@ -808,6 +851,7 @@ class Role(Option):
 
     Declare a role on the source (`forebay.Tensor("mask", role=forebay.Role.MASK, belongs_to="image")`), or on the
     `.map` that adds the key (`map(fn, targets={"mask": forebay.Target(forebay.Role.MASK, belongs_to="image")})`)."""
+
     IMAGE = "image"
     """Resampled."""
     MASK = "mask"
@@ -835,6 +879,7 @@ class PrimeOrder(Option):
     """Choose the row order of a primed dataset, for `forebay.prime(order=)`.
 
     The argument also accepts a pipeline, whose read order is then used, a column to group by, or a list of rows."""
+
     STORAGE = "storage"
     """The dataset's storage order."""
     PLAN = "plan"
@@ -843,6 +888,7 @@ class PrimeOrder(Option):
 
 class PrimeStore(Option):
     """Choose what `forebay.priming.prime_for(store=)` writes."""
+
     COMPACT = "compact"
     """FBZC / JPEG at the engine's sizes."""
     OUTPUT = "output"
@@ -851,6 +897,7 @@ class PrimeStore(Option):
 
 class Reads(Option):
     """Choose how a pipeline reads its primed dataset."""
+
     AUTO = "auto"
     """Object storage: blocks. Local: whichever measures faster here."""
     ITEMS = "items"
@@ -861,6 +908,7 @@ class Reads(Option):
 
 class EpochLength(Option):
     """Choose what `len()` returns after resuming in the middle of an epoch, for `Epochs(length=)`."""
+
     WHOLE = "whole"
     """The whole epoch's steps, as a torch `DataLoader`'s length: for trainers that count the steps they already ran
     in the epoch they resume (PyTorch Lightning)."""
@@ -874,6 +922,7 @@ class Draws(Option):
 
     This covers every built-in random choice: crops, flips, augmentation parameters and the starts of clips. See
     [Randomness](../concepts/randomness.md#which-uses-look-the-same)."""
+
     PER_USE = "per-use"
     """Every use draws afresh: each repeat within an epoch, and each epoch, is augmented anew."""
     PER_EPOCH = "per-epoch"
@@ -885,6 +934,7 @@ class Draws(Option):
 
 class CacheStore(Option):
     """Choose where the local cache of a remote dataset is kept, for `forebay.tuning.IO(cache_store=)`."""
+
     DISK = "disk"
     """Files on local disk, under `cache_dir`. Later runs find them again."""
     RAM = "ram"
@@ -901,6 +951,7 @@ class Gop(Option):
     """Let forebay choose the keyframe interval of re-encoded videos, for `forebay.writer.Video(gop=)`.
 
     The argument also accepts a number of seconds, or `{source row: seconds}`."""
+
     AUTO = "auto"
     """One GOP for the dataset (`forebay.gop.choose_gop`)."""
     PER_VIDEO = "per-video"
@@ -909,6 +960,7 @@ class Gop(Option):
 
 class Encoder(Option):
     """Choose the H.264 encoder, for `forebay.writer.Video(encoder=)`."""
+
     X264 = "x264"
     """libx264, on the CPU (in an ffmpeg program: `forebay.writer.Video(ffmpeg=)`)."""
     NVENC = "nvenc"
@@ -919,6 +971,7 @@ class X264Preset(Option):
     """Choose between encoding speed and file size, for `forebay.writer.Video(preset=)`.
 
     The presets are libx264's, from the fastest, with the largest files, to the slowest, with the smallest."""
+
     ULTRAFAST = "ultrafast"
     """libx264 preset `ultrafast`."""
     SUPERFAST = "superfast"
@@ -944,6 +997,7 @@ class X264Preset(Option):
 
 class AttrKind(Option):
     """The kind of an attribute, as reported by [`Attributes.kinds`][forebay.annotations.Attributes]."""
+
     CATEGORY = "category"
     """Int codes with names."""
     NUMERIC = "numeric"
@@ -954,6 +1008,7 @@ class AttrKind(Option):
 
 class Match(Option):
     """Choose how a table's rows are matched to the dataset's, for `Annotator.from_table(match=)`."""
+
     EXACT = "exact"
     """Equal to the row key."""
     BASENAME = "basename"
@@ -965,6 +1020,7 @@ class Match(Option):
 
 class ViewKind(Option):
     """The kind of data that a [`PlanView`][forebay.plan_view.PlanView] describes."""
+
     IMAGE = "image"
     """Rows of images (`forebay.Image`)."""
     VIDEO = "video"
@@ -985,6 +1041,7 @@ class ViewKind(Option):
 
 class FindingKind(Option):
     """What a finding of [`Pipeline.explain`][forebay.Pipeline.explain] would improve."""
+
     SPEED = "speed"
     """Loader throughput."""
     COST = "cost"
@@ -995,6 +1052,7 @@ class FindingKind(Option):
 
 class Severity(Option):
     """How serious an issue found by [`Pipeline.check`][forebay.Pipeline.check] is."""
+
     ERROR = "error"
     """The spec cannot do what it says."""
     WARNING = "warning"
@@ -1003,7 +1061,50 @@ class Severity(Option):
     """Informational."""
 
 
-__all__ = ["Option", "Shuffle", "Last", "Runs", "Blocks", "Documents", "DocumentPacking", "FIM", "RulePolicy", "Multi", "SourceKind", "Crop", "ResizeOn",
-           "ImageFormat", "Decompress", "Jpeg", "Interpolation", "Align", "Short", "VideoDecode", "Fit", "VideoCrop",
-           "VideoOutput", "OnError", "FailedStep", "Blobs", "DType", "BlobFilter", "Dist", "EraseMode", "MixupMode", "Coords", "Codec", "Role",
-           "PrimeOrder", "PrimeStore", "Reads", "Gop", "Encoder", "X264Preset", "AttrKind", "Match", "ViewKind", "FindingKind", "Severity"]
+__all__ = [
+    "Option",
+    "Shuffle",
+    "Last",
+    "Runs",
+    "Blocks",
+    "Documents",
+    "DocumentPacking",
+    "FIM",
+    "RulePolicy",
+    "Multi",
+    "SourceKind",
+    "Crop",
+    "ResizeOn",
+    "ImageFormat",
+    "Decompress",
+    "Jpeg",
+    "Interpolation",
+    "Align",
+    "Short",
+    "VideoDecode",
+    "Fit",
+    "VideoCrop",
+    "VideoOutput",
+    "OnError",
+    "FailedStep",
+    "Blobs",
+    "DType",
+    "BlobFilter",
+    "Dist",
+    "EraseMode",
+    "MixupMode",
+    "Coords",
+    "Codec",
+    "Role",
+    "PrimeOrder",
+    "PrimeStore",
+    "Reads",
+    "Gop",
+    "Encoder",
+    "X264Preset",
+    "AttrKind",
+    "Match",
+    "ViewKind",
+    "FindingKind",
+    "Severity",
+]

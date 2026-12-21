@@ -22,6 +22,7 @@ plan.view(steps=100).sql("SELECT row, COUNT(*) FROM samples GROUP BY row")
 
 `batching=` takes [`Buckets`][forebay.Buckets] or a [`Budget`][forebay.Budget].
 """
+
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
@@ -102,11 +103,15 @@ class Tile:
 
     def __post_init__(self) -> None:
         if (self.seconds is None) == (self.frames is None):
-            raise ValueError("Tile: give seconds= (windows of videos) or frames= (windows of frame rows)")
+            raise ValueError(
+                "Tile: give seconds= (windows of videos) or frames= (windows of frame rows)"
+            )
         length = self.seconds if self.seconds is not None else float(self.frames or 0)
         if not length > 0 or (self.stride is not None and not self.stride > 0):
-            raise ValueError(f"Tile(seconds={self.seconds}, frames={self.frames}, stride={self.stride}): lengths are "
-                             "positive")
+            raise ValueError(
+                f"Tile(seconds={self.seconds}, frames={self.frames}, stride={self.stride}): lengths are "
+                "positive"
+            )
         if self.frames is not None:
             object.__setattr__(self, "frames", int(self.frames))
 
@@ -285,34 +290,65 @@ class Clips:
         check_option(self.tile, (Tile, type(None)), "Clips(tile=)")
         check_option(self.views, (ThreeCrop, CentreCrop, type(None)), "Clips(views=)")
         if min(self.tiers) < 1 or (self.stride is not None and self.stride < 1) or self.per_row < 1:
-            raise ValueError(f"Clips(frames={self.frames}, stride={self.stride}, per_row={self.per_row}): at least 1")
+            raise ValueError(
+                f"Clips(frames={self.frames}, stride={self.stride}, per_row={self.per_row}): at least 1"
+            )
         if self.stride is not None and self.fps is not None:
             raise ValueError("Clips: give stride= or fps=, not both")
         if self.fps is not None and not self.fps > 0:
             raise ValueError(f"Clips(fps={self.fps}): a positive rate")
         if self.offsets is not None and (len(self.tiers) > 1 or len(self.offsets) != self.tiers[0]):
             raise ValueError(f"Clips(offsets=): one offset per frame ({self.frames} frames)")
-        if self.at is not None and (self.offsets is None or self.within is not None or self.per_row != 1
-                                    or self.views is not None or self.tile is not None):
-            raise ValueError("Clips(at=): anchors one clip per row at offsets= (no within=, tile=, per_row= or views=)")
+        if self.at is not None and (
+            self.offsets is None
+            or self.within is not None
+            or self.per_row != 1
+            or self.views is not None
+            or self.tile is not None
+        ):
+            raise ValueError(
+                "Clips(at=): anchors one clip per row at offsets= (no within=, tile=, per_row= or views=)"
+            )
         if self.clamp is not None and self.at is None:
             raise ValueError("Clips(clamp=): clamps the episodes of anchored clips: give at= too")
         if self.crop is not None and self.views is not None:
-            raise ValueError("Clips: give crop= (a box per span) or views= (boxes per clip), not both")
-        if min(self.jitter) < 0 or (self.crop is None and self.group is None and self.jitter != (0.0, 0.0)):
+            raise ValueError(
+                "Clips: give crop= (a box per span) or views= (boxes per clip), not both"
+            )
+        if min(self.jitter) < 0 or (
+            self.crop is None and self.group is None and self.jitter != (0.0, 0.0)
+        ):
             raise ValueError("Clips(jitter=): (scale, shift) of at least 0, with crop=")
-        froms = [n for n, v in (("within", self.within), ("tile", self.tile), ("cover", self.cover or None),
-                                ("at", self.at)) if v is not None]
+        froms = [
+            n
+            for n, v in (
+                ("within", self.within),
+                ("tile", self.tile),
+                ("cover", self.cover or None),
+                ("at", self.at),
+            )
+            if v is not None
+        ]
         if len(froms) > 1 and froms != ["within", "tile"]:
-            raise ValueError(f"Clips: {' and '.join(froms)} both say which part of a row clips come from")
+            raise ValueError(
+                f"Clips: {' and '.join(froms)} both say which part of a row clips come from"
+            )
         if self.align is Align.EVEN and (self.at is not None or self.cover):
-            raise ValueError("Clips(align=forebay.Align.EVEN) places per_row clips in each span: not with at= or cover=")
-        if self.group is not None and (self.within is not None or self.at is not None or self.views is not None):
-            raise ValueError("Clips(group=): clips of image rows come from runs of the group column (tile= cuts "
-                             "each run into windows, cover= into back-to-back clips)")
+            raise ValueError(
+                "Clips(align=forebay.Align.EVEN) places per_row clips in each span: not with at= or cover="
+            )
+        if self.group is not None and (
+            self.within is not None or self.at is not None or self.views is not None
+        ):
+            raise ValueError(
+                "Clips(group=): clips of image rows come from runs of the group column (tile= cuts "
+                "each run into windows, cover= into back-to-back clips)"
+            )
         if self.tile is not None and (self.tile.frames is None) != (self.group is None):
-            raise ValueError("Clips(tile=): a video's windows are in seconds (forebay.Tile(seconds)), frame rows' "
-                             "(Clips(group=)) in frames (forebay.Tile(frames=))")
+            raise ValueError(
+                "Clips(tile=): a video's windows are in seconds (forebay.Tile(seconds)), frame rows' "
+                "(Clips(group=)) in frames (forebay.Tile(frames=))"
+            )
 
     @property
     def tiers(self) -> tuple[int, ...]:
@@ -363,7 +399,9 @@ class Spans:
 
     def __post_init__(self) -> None:
         if (self.seconds is not None and not self.seconds > 0) or not self.max_seconds > 0:
-            raise ValueError(f"Spans(seconds={self.seconds}, max_seconds={self.max_seconds}): positive lengths")
+            raise ValueError(
+                f"Spans(seconds={self.seconds}, max_seconds={self.max_seconds}): positive lengths"
+            )
 
 
 @dataclass(frozen=True)
@@ -454,7 +492,9 @@ class Boxes:
         object.__setattr__(self, "size", sz)
         check_option(self.centre, (Anywhere, Foreground, ByClass), "Boxes(centre=)")
         if len(sz) != 3 or min(sz) < 1 or self.per_row < 1:
-            raise ValueError(f"Boxes(size={self.size}, per_row={self.per_row}): three sizes and a count, at least 1")
+            raise ValueError(
+                f"Boxes(size={self.size}, per_row={self.per_row}): three sizes and a count, at least 1"
+            )
 
     @property
     def shape(self) -> tuple[int, int, int]:
@@ -498,7 +538,9 @@ class TokenWindows:
         if int(self.n) < 1:
             raise ValueError(f"TokenWindows({self.n}): a positive number of tokens")
         if self.packing is not None and self.order is DocumentOrder.SHUFFLED:
-            raise ValueError("TokenWindows: packing and DocumentOrder.SHUFFLED together: packing orders the documents")
+            raise ValueError(
+                "TokenWindows: packing and DocumentOrder.SHUFFLED together: packing orders the documents"
+            )
 
 
 @dataclass(frozen=True)
@@ -532,9 +574,13 @@ class Grid:
     def __post_init__(self) -> None:
         object.__setattr__(self, "size", tuple(None if x is None else int(x) for x in self.size))
         if self.stride is not None:
-            object.__setattr__(self, "stride", tuple(None if x is None else int(x) for x in self.stride))
+            object.__setattr__(
+                self, "stride", tuple(None if x is None else int(x) for x in self.stride)
+            )
         if any(x is not None and x < 1 for x in (*self.size, *(self.stride or ()))):
-            raise ValueError(f"Grid({self.column!r}, size={self.size}, stride={self.stride}): entries of at least 1")
+            raise ValueError(
+                f"Grid({self.column!r}, size={self.size}, stride={self.stride}): entries of at least 1"
+            )
 
 
 #: What `Plan(units=)` takes.
@@ -601,17 +647,23 @@ class Buckets:
         check_option(self.metric, (BucketMetric,), "Buckets(metric=)")
         if (self.sizes is None) == (self.seconds is None):
             raise ValueError("Buckets: give sizes= (images, video) or seconds= (audio)")
-        if self.sizes is not None and (not self.sizes or any(len(b) not in (2, 3) for b in self.sizes)):
+        if self.sizes is not None and (
+            not self.sizes or any(len(b) not in (2, 3) for b in self.sizes)
+        ):
             raise ValueError("Buckets(sizes=): (height, width) or (frames, height, width) shapes")
         if self.batch is not None:
             sizes = self.sizes or ()
             if any(len(b) != 2 for b in sizes):
-                raise ValueError("Buckets(batch=): spatial sizes= only, (height, width); the frames come from the unit")
+                raise ValueError(
+                    "Buckets(batch=): spatial sizes= only, (height, width); the frames come from the unit"
+                )
             for key, n in self.batch.items():
                 k: tuple[int, ...] = tuple(key)
                 if len(k) != 3 or (k[1], k[2]) not in sizes or n < 1:
-                    raise ValueError(f"Buckets(batch=): {k!r}: {n!r}: keys (frames, height, width) of the sizes, "
-                                     "batch sizes of at least 1")
+                    raise ValueError(
+                        f"Buckets(batch=): {k!r}: {n!r}: keys (frames, height, width) of the sizes, "
+                        "batch sizes of at least 1"
+                    )
 
     @property
     def spatial(self) -> tuple[tuple[int, int], ...]:
@@ -671,5 +723,23 @@ Batching: TypeAlias = "Buckets | Budget"
 #: Every unit type, for checks.
 UNITS = (Rows, Clips, Spans, Boxes, Grid, TokenWindows)
 
-__all__ = ["Rows", "Clips", "Spans", "Boxes", "Grid", "TokenWindows", "Tile", "ThreeCrop", "CentreCrop", "RowOffsets",
-           "RowAt", "Anywhere", "Foreground", "ByClass", "Buckets", "BucketMetric", "Budget", "box_columns"]
+__all__ = [
+    "Rows",
+    "Clips",
+    "Spans",
+    "Boxes",
+    "Grid",
+    "TokenWindows",
+    "Tile",
+    "ThreeCrop",
+    "CentreCrop",
+    "RowOffsets",
+    "RowAt",
+    "Anywhere",
+    "Foreground",
+    "ByClass",
+    "Buckets",
+    "BucketMetric",
+    "Budget",
+    "box_columns",
+]

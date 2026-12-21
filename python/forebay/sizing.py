@@ -73,7 +73,9 @@ class Resize:
         if self.fill is not None:
             v = (self.fill,) * 3 if isinstance(self.fill, (int, float)) else tuple(self.fill)
             if len(v) != 3 or not all(0 <= x <= 255 for x in v):
-                raise ValueError(f"forebay.Resize(fill=): a grey level 0-255 or (r, g, b), got {self.fill!r}")
+                raise ValueError(
+                    f"forebay.Resize(fill=): a grey level 0-255 or (r, g, b), got {self.fill!r}"
+                )
 
 
 @dataclass(frozen=True)
@@ -177,16 +179,20 @@ def fuse(ops: Sequence[object]) -> tuple[Fused | None, tuple[object, ...]]:
         n += 1
     late = [type(o).__name__ for o in ops[n:] if isinstance(o, SIZING)]
     if late:
-        raise ValueError(f"transform: {', '.join(late)} after {type(ops[n]).__name__}: the sizing transforms "
-                         f"(Resize, CenterCrop, RandomResizedCrop, ResizeShortestEdge) open the chain, before any "
-                         f"other transform")
+        raise ValueError(
+            f"transform: {', '.join(late)} after {type(ops[n]).__name__}: the sizing transforms "
+            f"(Resize, CenterCrop, RandomResizedCrop, ResizeShortestEdge) open the chain, before any "
+            f"other transform"
+        )
     head, rest = ops[:n], ops[n:]
     if not head:
         return None, rest
     f = _decoder_run(head)
     if rest and isinstance(rest[0], HFlip) and f.crop in _FLIPS_IN_DECODER:
         flip = rest[0]
-        if flip.p == 0.5 and not flip.pairs:  # (the decoder flips half of the images, keypoints unswapped)
+        if (
+            flip.p == 0.5 and not flip.pairs
+        ):  # (the decoder flips half of the images, keypoints unswapped)
             f = replace(f, flip=True, ops=head + (flip,))
             rest = rest[1:]
     return f, rest
@@ -200,36 +206,62 @@ def _decoder_run(head: tuple[object, ...]) -> Fused:
     if len(head) > 2:
         raise ValueError(f"transform: {names}: at most a resize and a centre crop open the chain")
     if isinstance(a, RandomResizedCrop) and b is None:
-        return Fused(Crop.RANDOM_RESIZED, None if a.size is None else _hw(a.size, "RandomResizedCrop"),
-                     scale=(float(a.scale[0]), float(a.scale[1])), ratio=(float(a.ratio[0]), float(a.ratio[1])),
-                     interpolation=a.interpolation, ops=head)
+        return Fused(
+            Crop.RANDOM_RESIZED,
+            None if a.size is None else _hw(a.size, "RandomResizedCrop"),
+            scale=(float(a.scale[0]), float(a.scale[1])),
+            ratio=(float(a.ratio[0]), float(a.ratio[1])),
+            interpolation=a.interpolation,
+            ops=head,
+        )
     if isinstance(a, ResizeShortestEdge) and b is None:
         sizes = (a.sizes,) if isinstance(a.sizes, int) else tuple(int(x) for x in a.sizes)
         if not sizes or len(sizes) > 16:
             raise ValueError("ResizeShortestEdge: 1-16 short-side lengths")
         m = -(-int(a.max_size) // int(a.divisibility)) * int(a.divisibility)
-        return Fused(Crop.SHORT_EDGE, (m, m), crop_resize=sizes + (int(a.max_size), int(a.divisibility)),
-                     interpolation=a.interpolation, ops=head)
+        return Fused(
+            Crop.SHORT_EDGE,
+            (m, m),
+            crop_resize=sizes + (int(a.max_size), int(a.divisibility)),
+            interpolation=a.interpolation,
+            ops=head,
+        )
     if isinstance(a, CenterCrop) and b is None:
         return Fused(Crop.CENTER, _hw(a.size, "CenterCrop"), stored_crop=True, ops=head)
     if isinstance(a, Resize) and isinstance(b, CenterCrop):
         out = _hw(b.size, "CenterCrop")
         if isinstance(a.size, int):
             if a.fit is not Fit.SQUASH:
-                raise ValueError(f"transform: {names}: Resize(int) keeps the aspect ratio already; fit= is for a "
-                                 f"(height, width) size")
-            return Fused(Crop.CENTER, out, crop_resize=(int(a.size),), interpolation=a.interpolation, ops=head)
+                raise ValueError(
+                    f"transform: {names}: Resize(int) keeps the aspect ratio already; fit= is for a "
+                    f"(height, width) size"
+                )
+            return Fused(
+                Crop.CENTER,
+                out,
+                crop_resize=(int(a.size),),
+                interpolation=a.interpolation,
+                ops=head,
+            )
         if a.size is None:
             raise ValueError(f"transform: {names}: Resize(None) is for Buckets(sizes=)")
         rs = _hw(a.size, "Resize")
         if a.fit is Fit.COVER:
             raise ValueError(f"transform: {names}: Resize(fit=Fit.COVER) already crops to its size")
-        return Fused(Crop.CENTER, out, crop_resize=rs, letterbox=a.fit is Fit.CONTAIN, interpolation=a.interpolation,
-                     ops=head)
+        return Fused(
+            Crop.CENTER,
+            out,
+            crop_resize=rs,
+            letterbox=a.fit is Fit.CONTAIN,
+            interpolation=a.interpolation,
+            ops=head,
+        )
     if isinstance(a, Resize) and b is None:
         if isinstance(a.size, int):
-            raise ValueError(f"transform: Resize({a.size}) keeps each image's aspect ratio, so the images differ in "
-                             f"shape and do not batch: follow it with CenterCrop, or give Resize a (height, width)")
+            raise ValueError(
+                f"transform: Resize({a.size}) keeps each image's aspect ratio, so the images differ in "
+                f"shape and do not batch: follow it with CenterCrop, or give Resize a (height, width)"
+            )
         size = None if a.size is None else _hw(a.size, "Resize")
         if a.fit is Fit.COVER:
             return Fused(Crop.COVER, size, interpolation=a.interpolation, ops=head)
@@ -238,14 +270,28 @@ def _decoder_run(head: tuple[object, ...]) -> Fused:
             fill = (int(a.fill), int(a.fill), int(a.fill))
         elif a.fill is not None:
             fill = (int(a.fill[0]), int(a.fill[1]), int(a.fill[2]))
-        return Fused(Crop.NONE, size, letterbox=a.fit is Fit.CONTAIN, interpolation=a.interpolation, fill=fill,
-                     ops=head)
-    raise ValueError(f"transform: {names}: not a chain the image decoder runs; the sizing transforms open the chain "
-                     f"as one of: RandomResizedCrop; Resize, CenterCrop; Resize; CenterCrop; ResizeShortestEdge")
+        return Fused(
+            Crop.NONE,
+            size,
+            letterbox=a.fit is Fit.CONTAIN,
+            interpolation=a.interpolation,
+            fill=fill,
+            ops=head,
+        )
+    raise ValueError(
+        f"transform: {names}: not a chain the image decoder runs; the sizing transforms open the chain "
+        f"as one of: RandomResizedCrop; Resize, CenterCrop; Resize; CenterCrop; ResizeShortestEdge"
+    )
 
 
-def short_edge_sizes(seed: int, draw_keys: ArrayLike, widths: Iterable[float], heights: Iterable[float],
-                     choices: Sequence[int], max_size: int) -> I64:
+def short_edge_sizes(
+    seed: int,
+    draw_keys: ArrayLike,
+    widths: Iterable[float],
+    heights: Iterable[float],
+    choices: Sequence[int],
+    max_size: int,
+) -> I64:
     """Compute the resized `(h, w)` of each item for `forebay.ResizeShortestEdge`.
 
     The engine's first draw for the item (splitmix64 keyed by the seed and the draw key) picks the short side from

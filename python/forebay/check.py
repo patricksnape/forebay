@@ -14,6 +14,7 @@ Two levels:
 Every finding carries a measured number and the change that addresses it. `check()` raises `CheckFailed` when it
 finds an error, unless `raise_on=None`.
 """
+
 from __future__ import annotations
 
 import math
@@ -93,21 +94,36 @@ def _tuning_issues(pipe: Pipeline) -> list[Issue]:
     if t is None:
         return []
     lanes = _lanes(pipe)
-    want = {"image": {"image"}, "video": {"video"}, "tensor": {"tensor"}, "python": {"python"},
-            "pools": {"audio", "patches", "windows"}}
+    want = {
+        "image": {"image"},
+        "video": {"video"},
+        "tensor": {"tensor"},
+        "python": {"python"},
+        "pools": {"audio", "patches", "windows"},
+    }
     out: list[Issue] = []
     for name, needs in want.items():
         sec = getattr(t, name)
         if sec != type(sec)() and not (lanes & needs):
-            out.append(Issue(Severity.WARNING, f"tuning.{name} is ignored",
-                             f"{sec} is set, but the pipeline has no {' or '.join(sorted(needs))} engine",
-                             f"set the section of the engine the pipeline has ({', '.join(sorted(lanes)) or 'none'})"))
+            out.append(
+                Issue(
+                    Severity.WARNING,
+                    f"tuning.{name} is ignored",
+                    f"{sec} is set, but the pipeline has no {' or '.join(sorted(needs))} engine",
+                    f"set the section of the engine the pipeline has ({', '.join(sorted(lanes)) or 'none'})",
+                )
+            )
     texts = set(pipe._text_outputs()) if hasattr(pipe, "_text_outputs") else set()
     for k in sorted(set(t.text) - texts):
-        out.append(Issue(Severity.WARNING, f"tuning.text[{k!r}] is ignored",
-                         f"no forebay.Text source tokenizes into {k!r}" + (f" (they write {sorted(texts)})" if texts
-                                                                          else ""),
-                         "key Tuning(text=...) by the tokens' key, forebay.keys.tokens_of(name)"))
+        out.append(
+            Issue(
+                Severity.WARNING,
+                f"tuning.text[{k!r}] is ignored",
+                f"no forebay.Text source tokenizes into {k!r}"
+                + (f" (they write {sorted(texts)})" if texts else ""),
+                "key Tuning(text=...) by the tokens' key, forebay.keys.tokens_of(name)",
+            )
+        )
     return out
 
 
@@ -116,32 +132,61 @@ def _spec_checks(pipe: Pipeline) -> list[Issue]:
     p = pipe.plan
     size = p.world_size
     if p.global_batch_size % size:
-        out.append(Issue(Severity.ERROR, "batch not divisible", f"global batch {p.global_batch_size} over {size} data-parallel ranks",
-                         f"Plan(global_batch_size=...) a multiple of {size}"))
+        out.append(
+            Issue(
+                Severity.ERROR,
+                "batch not divisible",
+                f"global batch {p.global_batch_size} over {size} data-parallel ranks",
+                f"Plan(global_batch_size=...) a multiple of {size}",
+            )
+        )
         return out
     w, rule, groups = _units_and_groups(pipe)
     win = p.window
     if w is not None:
         kept = (w > 0).mean()
         if kept < 0.01:
-            out.append(Issue(Severity.WARNING, "where keeps almost nothing",
-                             f"{kept:.2%} of {len(w)} units have weight > 0", "check the where= expression"))
+            out.append(
+                Issue(
+                    Severity.WARNING,
+                    "where keeps almost nothing",
+                    f"{kept:.2%} of {len(w)} units have weight > 0",
+                    "check the where= expression",
+                )
+            )
         mx = float(w.max())
         reuse = win.reuse if win is not None else 1
         if mx > 1.5 and win is None:
-            out.append(Issue(Severity.WARNING, "oversampling costs reads",
-                             f"some units are used up to {mx:.1f}x per epoch; without a window plan each use is "
-                             f"another read", f"Plan(window=forebay.StorageWindow(reuse={min(16, math.ceil(mx))})): a read "
-                             f"serves up to `reuse` uses"))
+            out.append(
+                Issue(
+                    Severity.WARNING,
+                    "oversampling costs reads",
+                    f"some units are used up to {mx:.1f}x per epoch; without a window plan each use is "
+                    f"another read",
+                    f"Plan(window=forebay.StorageWindow(reuse={min(16, math.ceil(mx))})): a read "
+                    f"serves up to `reuse` uses",
+                )
+            )
         elif win is not None and mx > reuse:
-            out.append(Issue(Severity.INFO, "weights above the reuse budget",
-                             f"max {mx:.1f} uses per epoch vs reuse {reuse}: units above it are read "
-                             f"{math.ceil(mx / reuse)}x per epoch", f"StorageWindow(reuse={math.ceil(mx)}) reads each once"))
-        ess = w.sum() ** 2 / max((w ** 2).sum(), 1e-12)
+            out.append(
+                Issue(
+                    Severity.INFO,
+                    "weights above the reuse budget",
+                    f"max {mx:.1f} uses per epoch vs reuse {reuse}: units above it are read "
+                    f"{math.ceil(mx / reuse)}x per epoch",
+                    f"StorageWindow(reuse={math.ceil(mx)}) reads each once",
+                )
+            )
+        ess = w.sum() ** 2 / max((w**2).sum(), 1e-12)
         if ess < 0.05 * (w > 0).sum():
-            out.append(Issue(Severity.INFO, "weights concentrate the epoch",
-                             f"effective sample size {ess:.0f} of {(w > 0).sum()} kept units",
-                             "fine if intended (e.g. strong balancing); check Balance(alpha=...)"))
+            out.append(
+                Issue(
+                    Severity.INFO,
+                    "weights concentrate the epoch",
+                    f"effective sample size {ess:.0f} of {(w > 0).sum()} kept units",
+                    "fine if intended (e.g. strong balancing); check Balance(alpha=...)",
+                )
+            )
     if rule is not None and groups is not None:
         uses = w if w is not None else np.ones(len(groups))
         total = uses.sum()
@@ -152,59 +197,116 @@ def _spec_checks(pipe: Pipeline) -> list[Issue]:
             over = gu[gu > steps]
             if len(over):
                 share = float((over - steps).sum() / total)
-                out.append(Issue(Severity.ERROR if rule.policy is RulePolicy.STRICT else Severity.WARNING, "Distinct cannot hold",
-                                 f"{len(over)} {rule.attr!r} values have more uses per epoch ({over.max():.0f}) than "
-                                 f"there are steps ({steps:.0f}): >= {share:.1%} of uses must share a batch",
-                                 "lower those values' weights (Balance) or use a coarser attribute"))
+                out.append(
+                    Issue(
+                        Severity.ERROR if rule.policy is RulePolicy.STRICT else Severity.WARNING,
+                        "Distinct cannot hold",
+                        f"{len(over)} {rule.attr!r} values have more uses per epoch ({over.max():.0f}) than "
+                        f"there are steps ({steps:.0f}): >= {share:.1%} of uses must share a batch",
+                        "lower those values' weights (Balance) or use a coarser attribute",
+                    )
+                )
             if len(gu) < p.global_batch_size:
-                out.append(Issue(Severity.ERROR, "Distinct cannot hold",
-                                 f"{len(gu)} {rule.attr!r} values < batch {p.global_batch_size}", "a smaller batch or another attribute"))
+                out.append(
+                    Issue(
+                        Severity.ERROR,
+                        "Distinct cannot hold",
+                        f"{len(gu)} {rule.attr!r} values < batch {p.global_batch_size}",
+                        "a smaller batch or another attribute",
+                    )
+                )
         elif isinstance(rule, Homogeneous):
             small = gu[gu < p.global_batch_size]
             if len(small):
-                out.append(Issue(Severity.WARNING, "Homogeneous leftovers",
-                                 f"{len(small)} of {len(gu)} {rule.attr!r} values have fewer uses per epoch than a "
-                                 f"batch ({p.global_batch_size}): {small.sum() / total:.1%} of uses cannot fill a batch of their own",
-                                 "merge small groups (derive a coarser attribute) or policy=forebay.RulePolicy.RELAX"))
+                out.append(
+                    Issue(
+                        Severity.WARNING,
+                        "Homogeneous leftovers",
+                        f"{len(small)} of {len(gu)} {rule.attr!r} values have fewer uses per epoch than a "
+                        f"batch ({p.global_batch_size}): {small.sum() / total:.1%} of uses cannot fill a batch of their own",
+                        "merge small groups (derive a coarser attribute) or policy=forebay.RulePolicy.RELAX",
+                    )
+                )
         elif isinstance(rule, PerBatch):
             k = rule.k
             if p.global_batch_size % k:
-                out.append(Issue(Severity.ERROR, "PerBatch k does not divide the batch", f"k={k}, batch {p.global_batch_size}",
-                                 f"a batch that is a multiple of {k}"))
+                out.append(
+                    Issue(
+                        Severity.ERROR,
+                        "PerBatch k does not divide the batch",
+                        f"k={k}, batch {p.global_batch_size}",
+                        f"a batch that is a multiple of {k}",
+                    )
+                )
             few = gu[gu < k]
             if len(few):
-                out.append(Issue(Severity.WARNING, "PerBatch groups below k",
-                                 f"{len(few)} {rule.attr!r} values have fewer than k={k} uses per epoch "
-                                 f"({few.sum() / total:.1%} of uses)", "drop them with where= or lower k"))
+                out.append(
+                    Issue(
+                        Severity.WARNING,
+                        "PerBatch groups below k",
+                        f"{len(few)} {rule.attr!r} values have fewer than k={k} uses per epoch "
+                        f"({few.sum() / total:.1%} of uses)",
+                        "drop them with where= or lower k",
+                    )
+                )
             if len(gu) < p.global_batch_size // max(k, 1):
-                out.append(Issue(Severity.ERROR, "PerBatch cannot hold",
-                                 f"{len(gu)} {rule.attr!r} values < {p.global_batch_size // k} needed per batch", "lower the batch or k"))
+                out.append(
+                    Issue(
+                        Severity.ERROR,
+                        "PerBatch cannot hold",
+                        f"{len(gu)} {rule.attr!r} values < {p.global_batch_size // k} needed per batch",
+                        "lower the batch or k",
+                    )
+                )
     if win is not None:
         if win.block_mb * 2 > win.pool_mb:
-            out.append(Issue(Severity.WARNING, "window holds few blocks",
-                             f"pool {win.pool_mb} MB / block {win.block_mb} MB: a window mixes at most "
-                             f"{max(1, win.pool_mb // max(win.block_mb, 1))} blocks (low diversity, rules fail)",
-                             "StorageWindow(pool_mb >= 8 x block_mb)"))
+            out.append(
+                Issue(
+                    Severity.WARNING,
+                    "window holds few blocks",
+                    f"pool {win.pool_mb} MB / block {win.block_mb} MB: a window mixes at most "
+                    f"{max(1, win.pool_mb // max(win.block_mb, 1))} blocks (low diversity, rules fail)",
+                    "StorageWindow(pool_mb >= 8 x block_mb)",
+                )
+            )
     tuning = getattr(pipe, "_tuning", None)  # (Plan.check passes a stand-in without one)
     gpu_pool_mb = (tuning.image.gpu_pool_mb or 0) if tuning is not None else 0
     if win is not None and gpu_pool_mb:
         if gpu_pool_mb < 4 * win.pool_mb:
-            out.append(Issue(Severity.WARNING, "GPU decoded pool smaller than a window",
-                             f"gpu_pool_mb={gpu_pool_mb} for windows of {win.pool_mb} MB compressed: decoded "
-                             f"images are ~4-10x their JPEG bytes and a unit's uses spread over its window, so "
-                             f"most reuses miss", f"forebay.tuning.Image(gpu_pool_mb >= {8 * win.pool_mb}) or a smaller pool_mb"))
+            out.append(
+                Issue(
+                    Severity.WARNING,
+                    "GPU decoded pool smaller than a window",
+                    f"gpu_pool_mb={gpu_pool_mb} for windows of {win.pool_mb} MB compressed: decoded "
+                    f"images are ~4-10x their JPEG bytes and a unit's uses spread over its window, so "
+                    f"most reuses miss",
+                    f"forebay.tuning.Image(gpu_pool_mb >= {8 * win.pool_mb}) or a smaller pool_mb",
+                )
+            )
         if win.reuse <= 1 and (w is None or float(np.max(w)) <= 1):
-            out.append(Issue(Severity.INFO, "GPU decoded pool without reuse",
-                             "every unit is used once per read: the pool only adds whole-image decodes",
-                             "StorageWindow(reuse > 1) with oversampling weights, or no pool (forebay.tuning.Image(gpu_pool_mb=0))"))
+            out.append(
+                Issue(
+                    Severity.INFO,
+                    "GPU decoded pool without reuse",
+                    "every unit is used once per read: the pool only adds whole-image decodes",
+                    "StorageWindow(reuse > 1) with oversampling weights, or no pool (forebay.tuning.Image(gpu_pool_mb=0))",
+                )
+            )
     if pipe._patches is not None and pipe._patches.samples > 1 and win is None:
-        out.append(Issue(Severity.INFO, "patches re-read their volume",
-                         f"{pipe._patches.samples} patches per volume, each reading its chunks",
-                         f"Plan(window=forebay.StorageWindow(reuse={pipe._patches.samples})) reads a volume once for all of them"))
+        out.append(
+            Issue(
+                Severity.INFO,
+                "patches re-read their volume",
+                f"{pipe._patches.samples} patches per volume, each reading its chunks",
+                f"Plan(window=forebay.StorageWindow(reuse={pipe._patches.samples})) reads a volume once for all of them",
+            )
+        )
     return out
 
 
-def _rule_share(rule: Rule | None, groups: I64 | None, sm: Mapping[str, NDArray], key: str) -> float | None:
+def _rule_share(
+    rule: Rule | None, groups: I64 | None, sm: Mapping[str, NDArray], key: str
+) -> float | None:
     """Share of the viewed batches that meet `rule` (group codes per unit, plan_view samples)."""
     if rule is None or groups is None or key not in sm:
         return None
@@ -233,22 +335,38 @@ def _plan_checks(pipe: Pipeline, steps: int) -> list[Issue]:
     if share is None and "well_formed" in st and len(st["well_formed"]):
         share = float(np.mean(st["well_formed"]))
     if share is not None and rule is not None and share < rule.min_share:
-        out.append(Issue(Severity.ERROR, f"{type(rule).__name__} rule met in {share:.1%} of batches",
-                         f"over {len(np.unique(sm['step']))} planned steps, below min_share={rule.min_share:g} "
-                         f"(policy {rule.policy!r})",
-                         "smaller StorageWindow(block_mb) or larger pool_mb mixes more groups per window; or a coarser "
-                         f"attribute; or {type(rule).__name__}(..., min_share=...) to accept the plan"))
+        out.append(
+            Issue(
+                Severity.ERROR,
+                f"{type(rule).__name__} rule met in {share:.1%} of batches",
+                f"over {len(np.unique(sm['step']))} planned steps, below min_share={rule.min_share:g} "
+                f"(policy {rule.policy!r})",
+                "smaller StorageWindow(block_mb) or larger pool_mb mixes more groups per window; or a coarser "
+                f"attribute; or {type(rule).__name__}(..., min_share=...) to accept the plan",
+            )
+        )
     remote = "://" in pipe.plan.dataset._root
     s = view.summary()
     gps = s.get("gets_per_sample")
     if remote and gps is not None and gps > GETS_PER_SAMPLE_MAX:
-        out.append(Issue(Severity.WARNING, "many requests per sample",
-                         f"{gps:.2f} GETs per sample on {pipe.plan.dataset._root} (each ~20-50 ms on object storage)",
-                         "Plan(window=forebay.StorageWindow(...)) or shuffle=forebay.Runs(k) merges reads; pipe.tradeoffs() compares them"))
+        out.append(
+            Issue(
+                Severity.WARNING,
+                "many requests per sample",
+                f"{gps:.2f} GETs per sample on {pipe.plan.dataset._root} (each ~20-50 ms on object storage)",
+                "Plan(window=forebay.StorageWindow(...)) or shuffle=forebay.Runs(k) merges reads; pipe.tradeoffs() compares them",
+            )
+        )
     over = s.get("over_read")
     if over is not None and over > 1.0:
-        out.append(Issue(Severity.INFO, "reads fetch more than samples use",
-                         f"fetched bytes are {over + 1:.1f}x the samples' bytes", "smaller blocks or clip windows"))
+        out.append(
+            Issue(
+                Severity.INFO,
+                "reads fetch more than samples use",
+                f"fetched bytes are {over + 1:.1f}x the samples' bytes",
+                "smaller blocks or clip windows",
+            )
+        )
     tk = pipe._tokens
     if tk is not None and tk.packing is not None and tk.loss_mask:
         out += _cut_issues(pipe, tk.seq_len)
@@ -264,9 +382,14 @@ def _plan_checks(pipe: Pipeline, steps: int) -> list[Issue]:
             dims = planner.volume(int(sm["row"][i]))[2]
             pad += any(int(sm[f"start_{a}"][i]) + size[k] > dims[k] for k, a in enumerate("dhw"))
         if pad:
-            out.append(Issue(Severity.INFO, "padded patches",
-                             f"{pad / len(sm['row']):.1%} of patches extend past their volume (padded with pad_value)",
-                             "smaller patches or resample volumes at ingest"))
+            out.append(
+                Issue(
+                    Severity.INFO,
+                    "padded patches",
+                    f"{pad / len(sm['row']):.1%} of patches extend past their volume (padded with pad_value)",
+                    "smaller patches or resample volumes at ingest",
+                )
+            )
     return out
 
 
@@ -278,15 +401,26 @@ def _cut_issues(pipe: Pipeline, seq_len: int) -> list[Issue]:
     assert isinstance(planner, _forebay.TokenPlanner)
     documents, cut, lost = planner.cuts()
     if lost:
-        return [Issue(Severity.WARNING, "packing cuts away every supervised target",
-                      f"{lost} of {documents} documents are longer than a sample ({seq_len + 1} ids) and no target "
-                      f"they keep counts in the loss ({cut} documents are cut in all)",
-                      "a larger seq_len, or shorter prompts when preparing the data (cut the prompt, keep the "
-                      "answer), or leave these documents out")]
+        return [
+            Issue(
+                Severity.WARNING,
+                "packing cuts away every supervised target",
+                f"{lost} of {documents} documents are longer than a sample ({seq_len + 1} ids) and no target "
+                f"they keep counts in the loss ({cut} documents are cut in all)",
+                "a larger seq_len, or shorter prompts when preparing the data (cut the prompt, keep the "
+                "answer), or leave these documents out",
+            )
+        ]
     if cut:
-        return [Issue(Severity.INFO, "packing cuts long documents",
-                      f"{cut} of {documents} documents are longer than a sample ({seq_len + 1} ids): their ids "
-                      "past it are never delivered", "a larger seq_len keeps them whole")]
+        return [
+            Issue(
+                Severity.INFO,
+                "packing cuts long documents",
+                f"{cut} of {documents} documents are longer than a sample ({seq_len + 1} ids): their ids "
+                "past it are never delivered",
+                "a larger seq_len keeps them whole",
+            )
+        ]
     return []
 
 
@@ -302,8 +436,13 @@ class CheckFailed(Exception):
         super().__init__("forebay check failed:\n" + report.text())
 
 
-def check(pipe: Pipeline, plan: bool = True, steps: int = 300, print_report: bool = True,
-          raise_on: Severity | None = Severity.ERROR) -> CheckReport:
+def check(
+    pipe: Pipeline,
+    plan: bool = True,
+    steps: int = 300,
+    print_report: bool = True,
+    raise_on: Severity | None = Severity.ERROR,
+) -> CheckReport:
     """Check a pipeline's spec, and optionally its plan, before reading a byte.
 
     Spec checks are instant (attributes and the compiled spec only). Plan checks run `plan_view` over
@@ -353,4 +492,7 @@ def warn_on_start(pipe: Pipeline) -> None:
         return
     for i in issues:
         if i.severity in (Severity.ERROR, Severity.WARNING):
-            warnings.warn(f"forebay: {i.title}: {i.detail}" + (f" (fix: {i.fix})" if i.fix else ""), stacklevel=3)
+            warnings.warn(
+                f"forebay: {i.title}: {i.detail}" + (f" (fix: {i.fix})" if i.fix else ""),
+                stacklevel=3,
+            )

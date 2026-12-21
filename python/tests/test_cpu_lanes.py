@@ -1,6 +1,7 @@
 """The CPU path of the video, audio, tensor and patch lanes (and Fields(rows=RowOffsets)): batches made with no GPU
 (to_numpy(), to_torch("cpu"), or no to_*() call). These tests need no GPU and pass with CUDA_VISIBLE_DEVICES="";
 the comparisons against the GPU lanes need FOREBAY_GPU_TESTS=1."""
+
 import os
 import shutil
 import subprocess
@@ -14,8 +15,10 @@ import forebay as fb
 from forebay import _forebay
 
 pytestmark = pytest.mark.skipif(not hasattr(_forebay, "VideoLane"), reason="needs forebay's engine")
-gpu = pytest.mark.skipif(os.environ.get("FOREBAY_GPU_TESTS") != "1",
-                         reason="needs FOREBAY_GPU_TESTS=1 (compares with the GPU lanes)")
+gpu = pytest.mark.skipif(
+    os.environ.get("FOREBAY_GPU_TESTS") != "1",
+    reason="needs FOREBAY_GPU_TESTS=1 (compares with the GPU lanes)",
+)
 media = pytest.mark.skipif(not shutil.which("ffmpeg"), reason="needs ffmpeg")
 
 
@@ -31,8 +34,13 @@ def _take(p, n=2):
 
 
 def _run(code, **env):
-    r = subprocess.run([sys.executable, "-c", textwrap.dedent(code)], capture_output=True, text=True, timeout=300,
-                       env={**os.environ, **env})
+    r = subprocess.run(
+        [sys.executable, "-c", textwrap.dedent(code)],
+        capture_output=True,
+        text=True,
+        timeout=300,
+        env={**os.environ, **env},
+    )
     assert r.returncode == 0, r.stdout[-2000:] + r.stderr[-4000:]
     return r.stdout
 
@@ -63,17 +71,39 @@ def vds(tmp_path_factory):
         for k, size in enumerate(("96x80", "128x72")):
             for cam, src in (("front", "testsrc2"), ("side", "smptebars")):
                 p = str(d / f"{name}_{k}_{cam}.mp4")
-                _ffmpeg("-f", "lavfi", "-i", f"{src}=duration=3:size={size}:rate=16", "-f", "lavfi", "-i",
-                        f"sine=frequency={220 * (c + 1)}:sample_rate=16000:duration=3", *enc, "-g", "16",
-                        "-pix_fmt", pix, "-c:a", "aac", "-shortest", p)
+                _ffmpeg(
+                    "-f",
+                    "lavfi",
+                    "-i",
+                    f"{src}=duration=3:size={size}:rate=16",
+                    "-f",
+                    "lavfi",
+                    "-i",
+                    f"sine=frequency={220 * (c + 1)}:sample_rate=16000:duration=3",
+                    *enc,
+                    "-g",
+                    "16",
+                    "-pix_fmt",
+                    pix,
+                    "-c:a",
+                    "aac",
+                    "-shortest",
+                    p,
+                )
                 (front if cam == "front" else side).append(p)
             labels.append(c)
     out = str(d / "ds")
     n = len(front)
-    boxes = {f"{name}_{a}": [v] * n for name, box in (("pad", (-20, -10, 60, 50)), ("box", (4, 2, 90, 70)))
-             for a, v in zip(("x0", "y0", "x1", "y1"), box)}
-    fb.index.table(out, {"media": front, "side": side, "label": labels, **boxes},
-                   file_columns={"media": fb.index.File(), "side": fb.index.File()})
+    boxes = {
+        f"{name}_{a}": [v] * n
+        for name, box in (("pad", (-20, -10, 60, 50)), ("box", (4, 2, 90, 70)))
+        for a, v in zip(("x0", "y0", "x1", "y1"), box)
+    }
+    fb.index.table(
+        out,
+        {"media": front, "side": side, "label": labels, **boxes},
+        file_columns={"media": fb.index.File(), "side": fb.index.File()},
+    )
     return out
 
 
@@ -81,12 +111,15 @@ def _video(vds, batch=4, plan=None, ops=(fb.Resize((48, 64)),), clips=None, **vi
     """The video pipeline: `plan` the Plan's options, `clips` the Clips options (4 frames), `video` the Video's."""
     plan = dict(plan or dict(seed=1))
     plan.setdefault("units", fb.Clips(**{"frames": 4, **(clips or {})}))
-    return fb.Pipeline(fb.Plan(fb.Dataset(vds), global_batch_size=batch, **plan), fb.Video(**video)).transform(*ops)
+    return fb.Pipeline(
+        fb.Plan(fb.Dataset(vds), global_batch_size=batch, **plan), fb.Video(**video)
+    ).transform(*ops)
 
 
 @media
 def test_video_default_is_host_numpy_without_cuda(vds):
-    out = _run(f"""
+    out = _run(
+        f"""
         import sys
         import numpy as np
         import forebay as fb
@@ -101,7 +134,9 @@ def test_video_default_is_host_numpy_without_cuda(vds):
         assert "torch" not in sys.modules
         assert "libcuda" not in (open("/proc/self/maps").read() if sys.platform == "linux" else "")
         print("ok")
-    """, CUDA_VISIBLE_DEVICES="")
+    """,
+        CUDA_VISIBLE_DEVICES="",
+    )
     assert out.strip().endswith("ok")
 
 
@@ -110,8 +145,12 @@ def test_video_on_cpu_every_codec(vds):
     # Every row decodes (H.264, HEVC, AV1 4:2:0, H.264 4:4:4 BT.709), deterministic whatever the threads.
     rows = set()
     a = _take(_video(vds, plan=dict(seed=1, shuffle=fb.Shuffle.NONE)), 2)
-    b = _take(_video(vds, plan=dict(seed=1, shuffle=fb.Shuffle.NONE))
-              .tuned(fb.Tuning(video=fb.tuning.Video(cpu_decoders=1))), 2)
+    b = _take(
+        _video(vds, plan=dict(seed=1, shuffle=fb.Shuffle.NONE)).tuned(
+            fb.Tuning(video=fb.tuning.Video(cpu_decoders=1))
+        ),
+        2,
+    )
     for x, y in zip(a, b):
         assert x["failures"] == 0 and x["video"].std() > 0
         assert np.array_equal(x["video"], y["video"]) and list(x["start"]) == list(y["start"])
@@ -124,9 +163,11 @@ def test_video_on_cpu_every_codec(vds):
 def test_video_features_on_cpu(vds):
     # Two video columns, segments units, offsets, crops with padding, fit=CONTAIN, aspect buckets, the clip's audio.
     plan = fb.Plan(fb.Dataset(vds), global_batch_size=4, seed=1, units=fb.Clips(frames=4))
-    two = (fb.Pipeline(plan, fb.Video(name="media"), fb.Video("side", name="side"))
-           .transform(fb.Resize((48, 64)), columns=["media"])
-           .transform(fb.Resize((32, 32)), columns=["side"]))
+    two = (
+        fb.Pipeline(plan, fb.Video(name="media"), fb.Video("side", name="side"))
+        .transform(fb.Resize((48, 64)), columns=["media"])
+        .transform(fb.Resize((32, 32)), columns=["side"])
+    )
     b = _take(two, 1)[0]
     assert b["media"].shape == (4, 4, 3, 48, 64) and b["side"].shape == (4, 4, 3, 32, 32)
     assert b["side"].std() > 0 and not np.array_equal(b["media"][:, :, :, :32, :32], b["side"])
@@ -135,18 +176,38 @@ def test_video_features_on_cpu(vds):
     b = _take(_video(vds, clips=dict(frames=3, offsets=[-0.125, 0.0, 0.0625])), 1)[0]
     assert b["video"].shape == (4, 3, 3, 48, 64)
     fr = np.asarray(b["frame"])
-    assert ((fr[:, 1] - fr[:, 0] == 2) | (fr[:, 0] == -1)).all() and (fr[:, 2] - fr[:, 1] == 1).all()
-    b = _take(_video(vds, clips=dict(crop="pad"), ops=(fb.Resize((48, 64), fill=(255, 0, 0)),)), 1)[0]
+    assert ((fr[:, 1] - fr[:, 0] == 2) | (fr[:, 0] == -1)).all() and (
+        fr[:, 2] - fr[:, 1] == 1
+    ).all()
+    b = _take(_video(vds, clips=dict(crop="pad"), ops=(fb.Resize((48, 64), fill=(255, 0, 0)),)), 1)[
+        0
+    ]
     v = b["video"]
-    assert (v[:, :, 0, 0, 0] == 255).all() and (v[:, :, 1:, 0, 0] == 0).all()  # (the pad colour past the frame)
+    assert (v[:, :, 0, 0, 0] == 255).all() and (
+        v[:, :, 1:, 0, 0] == 0
+    ).all()  # (the pad colour past the frame)
     b = _take(_video(vds, ops=(fb.Resize((48, 48), fit=fb.Fit.CONTAIN),)), 2)
-    wide = [x["video"][i] for x in b for i in range(4) if x["row"][i] % 2 == 1]  # (128 x 72: bars top and bottom)
+    wide = [
+        x["video"][i] for x in b for i in range(4) if x["row"][i] % 2 == 1
+    ]  # (128 x 72: bars top and bottom)
     assert wide and all((w[:, :, :2] == 0).all() and w[:, :, 24].std() > 0 for w in wide)
-    bs = _take(_video(vds, plan=dict(seed=1, units=fb.Clips(frames=4), batching=fb.Buckets(sizes=[(48, 64), (36, 64)])),
-                      ops=()), 4)
+    bs = _take(
+        _video(
+            vds,
+            plan=dict(
+                seed=1, units=fb.Clips(frames=4), batching=fb.Buckets(sizes=[(48, 64), (36, 64)])
+            ),
+            ops=(),
+        ),
+        4,
+    )
     assert {x["video"].shape[3:] for x in bs} <= {(48, 64), (36, 64)}
     b = _take(_video(vds, clips=dict(fps=8), audio=fb.ClipAudio(rate=8000)), 1)[0]
-    assert b["audio"].shape == (4, 1, 4000) and b["audio"].dtype == np.float32 and np.abs(b["audio"]).max() > 0.1
+    assert (
+        b["audio"].shape == (4, 1, 4000)
+        and b["audio"].dtype == np.float32
+        and np.abs(b["audio"]).max() > 0.1
+    )
 
 
 @media
@@ -154,19 +215,30 @@ def test_video_to_torch_cpu(vds):
     torch = pytest.importorskip("torch")
     audio = fb.ClipAudio(rate=8000, seconds=0.5)
     ref = _take(_video(vds, plan=dict(seed=1, shuffle=fb.Shuffle.NONE), audio=audio), 1)[0]
-    b = _take(_video(vds, plan=dict(seed=1, shuffle=fb.Shuffle.NONE), audio=audio).to_torch("cpu"), 1)[0]
+    b = _take(
+        _video(vds, plan=dict(seed=1, shuffle=fb.Shuffle.NONE), audio=audio).to_torch("cpu"), 1
+    )[0]
     assert isinstance(b["video"], torch.Tensor) and b["video"].device.type == "cpu"
-    assert np.array_equal(b["video"].numpy(), ref["video"]) and np.array_equal(b["audio"].numpy(), ref["audio"])
+    assert np.array_equal(b["video"].numpy(), ref["video"]) and np.array_equal(
+        b["audio"].numpy(), ref["audio"]
+    )
 
 
 @media
 def test_video_gpu_only_options_raise_on_cpu(vds):
-    for kw, msg in [(dict(decode=fb.VideoDecode.NVDEC), "decode="), (dict(decode=fb.VideoDecode.HYBRID), "decode=")]:
+    for kw, msg in [
+        (dict(decode=fb.VideoDecode.NVDEC), "decode="),
+        (dict(decode=fb.VideoDecode.HYBRID), "decode="),
+    ]:
         with pytest.raises(RuntimeError, match=msg):
             _take(_video(vds, **kw), 1)
     with pytest.raises(RuntimeError, match="gpu_pool_mb"):
-        _take(_video(vds, ops=(fb.Resize((32, 32)),)).to_numpy(tuning=fb.Tuning(video=fb.tuning.Video(gpu_pool_mb=64))),
-              1)
+        _take(
+            _video(vds, ops=(fb.Resize((32, 32)),)).to_numpy(
+                tuning=fb.Tuning(video=fb.tuning.Video(gpu_pool_mb=64))
+            ),
+            1,
+        )
     with pytest.raises(RuntimeError, match="NVDEC sessions"):
         _forebay.VideoLane(vds, 4, 4, device=None, sessions=1)
 
@@ -177,16 +249,24 @@ def test_video_cpu_vs_gpu(vds):
     # The CPU lane's conversion + resize is the GPU kernel's maths: against the GPU lane with the same (CPU)
     # decoder, at most one level apart on a few pixels (the GPU's fused multiply-adds); against NVDEC (H.264, which
     # decodes bit-exactly everywhere) the same.
-    kw = dict(plan=dict(seed=1, shuffle=fb.Shuffle.NONE), clips=dict(crop="box", jitter=(0.1, 0.05)))
+    kw = dict(
+        plan=dict(seed=1, shuffle=fb.Shuffle.NONE), clips=dict(crop="box", jitter=(0.1, 0.05))
+    )
     cpu = _take(_video(vds, **kw), 2)
     dev = _take(_video(vds, decode=fb.VideoDecode.CPU, **kw).to_numpy(0), 2)
-    d = np.concatenate([np.abs(a["video"].astype(np.int16) - b["video"].astype(np.int16)).ravel()
-                        for a, b in zip(cpu, dev)])
+    d = np.concatenate(
+        [
+            np.abs(a["video"].astype(np.int16) - b["video"].astype(np.int16)).ravel()
+            for a, b in zip(cpu, dev)
+        ]
+    )
     print(f"video cpu vs gpu convert: max {d.max()} differing {100 * (d > 0).mean():.4f}%")
     assert d.max() <= 1 and (d > 0).mean() < 1e-3
     for a, b in zip(cpu, dev):
         assert list(a["row"]) == list(b["row"]) and np.array_equal(a["frame"], b["frame"])
-        assert np.allclose(a["start"], b["start"]) and np.allclose(a["crop"], b["crop"], equal_nan=True)
+        assert np.allclose(a["start"], b["start"]) and np.allclose(
+            a["crop"], b["crop"], equal_nan=True
+        )
     h264 = dict(seed=1, shuffle=fb.Shuffle.NONE)
     cpu = _take(_video(vds, batch=2, plan=h264), 1)[0]
     nv = _take(_video(vds, batch=2, plan=h264).to_numpy(0), 1)[0]
@@ -197,6 +277,7 @@ def test_video_cpu_vs_gpu(vds):
 
 
 # The audio lane: decoded on the CPU threads either way; on the CPU the batch is laid out in host memory.
+
 
 @pytest.fixture(scope="module")
 def ads(tmp_path_factory):
@@ -210,28 +291,54 @@ def ads(tmp_path_factory):
         dur = 0.5 + (i % 6) * 0.5
         p = str(d / f"{i:02d}.flac")
         if i % 4 == 3:
-            _ffmpeg("-f", "lavfi", "-i", f"sine=frequency={150 * (i + 1)}:duration={dur}:sample_rate=22050",
-                    "-ac", "2", p)
+            _ffmpeg(
+                "-f",
+                "lavfi",
+                "-i",
+                f"sine=frequency={150 * (i + 1)}:duration={dur}:sample_rate=22050",
+                "-ac",
+                "2",
+                p,
+            )
         else:
-            _ffmpeg("-f", "lavfi", "-i", f"sine=frequency={150 * (i + 1)}:duration={dur}:sample_rate=16000", p)
+            _ffmpeg(
+                "-f",
+                "lavfi",
+                "-i",
+                f"sine=frequency={150 * (i + 1)}:duration={dur}:sample_rate=16000",
+                p,
+            )
         paths.append(p)
         durs.append(dur)
     out = str(d / "ds")
-    fb.index.table(out, {"audio": paths, "duration": durs, "label": [i % 3 for i in range(12)]}, file_columns={"audio": fb.index.File()})
+    fb.index.table(
+        out,
+        {"audio": paths, "duration": durs, "label": [i % 3 for i in range(12)]},
+        file_columns={"audio": fb.index.File()},
+    )
     return out
 
 
 def _audio(ads, batch=4, seconds=None, buckets=None, **kw):
     """The audio pipeline: `seconds` the Spans' length (whole rows without), `buckets` duration buckets, `kw` the
     Audio's options."""
-    plan = fb.Plan(fb.Dataset(ads), global_batch_size=batch, seed=2, units=fb.Spans(seconds=seconds),
-                   batching=None if buckets is None else fb.Buckets(seconds=buckets))
+    plan = fb.Plan(
+        fb.Dataset(ads),
+        global_batch_size=batch,
+        seed=2,
+        units=fb.Spans(seconds=seconds),
+        batching=None if buckets is None else fb.Buckets(seconds=buckets),
+    )
     return fb.Pipeline(plan, fb.Audio(**kw))
 
 
 #: name -> _audio() options.
-_AUDIO = {"whole": dict(), "window": dict(seconds=1.0), "stereo": dict(mono=False, rate=8000),
-          "buckets": dict(buckets=(1.0, 2.0))}
+_AUDIO = {
+    "whole": dict(),
+    "window": dict(seconds=1.0),
+    "stereo": dict(mono=False, rate=8000),
+    "buckets": dict(buckets=(1.0, 2.0)),
+}
 
 
 @pytest.mark.parametrize("mode", list(_AUDIO))
@@ -240,15 +347,20 @@ def test_audio_on_cpu(ads, mode):
     for b in bs:
         a, n = b["audio"], b["length"]
         assert isinstance(a, np.ndarray) and a.dtype == np.float32 and b["failures"] == 0
-        assert a.ndim == (3 if mode == "stereo" else 2) and a.shape[0] == 4 and a.shape[-1] == n.max()
+        assert (
+            a.ndim == (3 if mode == "stereo" else 2) and a.shape[0] == 4 and a.shape[-1] == n.max()
+        )
         for i in range(4):
-            assert np.abs(a[i, ..., :n[i]]).max() > 0.05 and not a[i, ..., n[i]:].any()  # (zero-padded)
+            assert (
+                np.abs(a[i, ..., : n[i]]).max() > 0.05 and not a[i, ..., n[i] :].any()
+            )  # (zero-padded)
     if mode == "window":
         assert all(b["audio"].shape[-1] == 16000 and (b["length"] <= 16000).all() for b in bs)
 
 
 def test_audio_default_no_cuda(ads):
-    out = _run(f"""
+    out = _run(
+        f"""
         import sys
         import numpy as np
         import forebay as fb
@@ -260,7 +372,9 @@ def test_audio_default_no_cuda(ads):
         it.close()
         assert "torch" not in sys.modules and "libcuda" not in (open("/proc/self/maps").read() if sys.platform == "linux" else "")
         print("ok")
-    """, CUDA_VISIBLE_DEVICES="")
+    """,
+        CUDA_VISIBLE_DEVICES="",
+    )
     assert out.strip().endswith("ok")
 
 
@@ -287,6 +401,7 @@ def test_audio_cpu_equals_gpu(ads, mode):
 
 # The tensor lane: items read straight into host batch buffers.
 
+
 @pytest.fixture(scope="module")
 def tds(tmp_path_factory):
     """40 rows: float32 [4, 3], bfloat16 [8] and a ragged int32 [<= 5, 2] tensor column (raw bytes), a float `state`
@@ -295,31 +410,46 @@ def tds(tmp_path_factory):
     d = tmp_path_factory.mktemp("tensors")
     cols: dict[str, list[str]] = {"f": [], "h": [], "r": []}
     for i in range(40):
-        f = (np.arange(12, dtype=np.float32).reshape(4, 3) + 100 * i)
-        h = ((np.arange(8, dtype=np.float32) + i).view(np.uint32) >> 16).astype(np.uint16)  # (bfloat16 bits)
+        f = np.arange(12, dtype=np.float32).reshape(4, 3) + 100 * i
+        h = ((np.arange(8, dtype=np.float32) + i).view(np.uint32) >> 16).astype(
+            np.uint16
+        )  # (bfloat16 bits)
         r = np.full((1 + i % 5, 2), i, np.int32)
         for k, a in (("f", f), ("h", h), ("r", r)):
             p = d / f"{k}{i:02d}.bin"
             p.write_bytes(a.tobytes())
             cols[k].append(str(p))
     out = str(d / "ds")
-    fb.index.table(out, {**cols, "label": list(range(40)), "state": [10.0 * i for i in range(40)],
-                         "episode": [i // 10 for i in range(40)]}, file_columns={k: fb.index.File() for k in cols})
+    fb.index.table(
+        out,
+        {
+            **cols,
+            "label": list(range(40)),
+            "state": [10.0 * i for i in range(40)],
+            "episode": [i // 10 for i in range(40)],
+        },
+        file_columns={k: fb.index.File() for k in cols},
+    )
     return out
 
 
 def _tensors(tds, h=fb.DType.UINT16, **kw):
     """The tensor columns; `h` holds bfloat16 bits: NumPy reads them as uint16 (it has no bfloat16)."""
-    return fb.Pipeline(fb.Plan(fb.Dataset(tds), global_batch_size=8, seed=5, **kw),
-                       fb.Tensor("f", dtype=fb.DType.FLOAT32, shape=(4, 3)), fb.Tensor("h", dtype=h, shape=(8,)),
-                       fb.Tensor("r", dtype=fb.DType.INT32, shape=(None, 2), pad=5))
+    return fb.Pipeline(
+        fb.Plan(fb.Dataset(tds), global_batch_size=8, seed=5, **kw),
+        fb.Tensor("f", dtype=fb.DType.FLOAT32, shape=(4, 3)),
+        fb.Tensor("h", dtype=h, shape=(8,)),
+        fb.Tensor("r", dtype=fb.DType.INT32, shape=(None, 2), pad=5),
+    )
 
 
 def _check_tensors(b):
     rows = np.asarray(b["row"])
     f, h, r = b["f"], b["h"], b["r"]
     assert isinstance(f, np.ndarray) and f.shape == (8, 4, 3) and f.dtype == np.float32
-    assert np.array_equal(f, np.arange(12, dtype=np.float32).reshape(1, 4, 3) + 100 * rows[:, None, None])
+    assert np.array_equal(
+        f, np.arange(12, dtype=np.float32).reshape(1, 4, 3) + 100 * rows[:, None, None]
+    )
     assert h.shape == (8, 8) and h.dtype == np.uint16
     want = (np.arange(8, dtype=np.float32)[None] + rows[:, None]).astype(np.float32)
     assert np.array_equal(h, (want.view(np.uint32) >> 16).astype(np.uint16))
@@ -346,16 +476,25 @@ def test_tensor_lane_on_cpu_failed_reads_are_replaced(tmp_path):
         p = tmp_path / f"t{i:02d}.bin"
         np.full((256, 1024), i + 1, np.float32).tofile(p)
         paths.append(str(p))
-    fb.index.table(str(tmp_path / "ds"), {"t": paths, "label": list(range(16))}, file_columns={"t": fb.index.File()})
-    os.truncate(paths[3], (1 << 20) // 2 + 100)  # (1 MiB items read as four 256 KiB parts: two land, two fail)
+    fb.index.table(
+        str(tmp_path / "ds"),
+        {"t": paths, "label": list(range(16))},
+        file_columns={"t": fb.index.File()},
+    )
+    os.truncate(
+        paths[3], (1 << 20) // 2 + 100
+    )  # (1 MiB items read as four 256 KiB parts: two land, two fail)
     os.remove(paths[5])
     tuning = fb.Tuning(io=fb.tuning.IO(part_mb=0.25))
-    pipe = (fb.Pipeline(fb.Plan(fb.Dataset(str(tmp_path / "ds")), global_batch_size=4, seed=1),
-                        fb.Tensor("t", dtype=fb.DType.FLOAT32, shape=(256, 1024)))
-            .to_numpy(tuning=tuning, max_failures=100))
+    pipe = fb.Pipeline(
+        fb.Plan(fb.Dataset(str(tmp_path / "ds")), global_batch_size=4, seed=1),
+        fb.Tensor("t", dtype=fb.DType.FLOAT32, shape=(256, 1024)),
+    ).to_numpy(tuning=tuning, max_failures=100)
     failed = 0
     it = iter(pipe)
-    for _ in range(8):  # (each batch checked and released, so its slots are refilled by later batches)
+    for _ in range(
+        8
+    ):  # (each batch checked and released, so its slots are refilled by later batches)
         _, b = next(it)
         rows = np.asarray(b["row"])
         assert not np.isin(rows, [3, 5]).any()
@@ -369,7 +508,8 @@ def test_tensor_lane_on_cpu_failed_reads_are_replaced(tmp_path):
 
 def test_tensor_lane_no_cuda_and_torch_cpu(tds):
     torch = pytest.importorskip("torch")
-    out = _run(f"""
+    out = _run(
+        f"""
         import sys
         import numpy as np
         import forebay as fb
@@ -382,10 +522,16 @@ def test_tensor_lane_no_cuda_and_torch_cpu(tds):
         it.close()
         assert "torch" not in sys.modules and "libcuda" not in (open("/proc/self/maps").read() if sys.platform == "linux" else "")
         print("ok")
-    """, CUDA_VISIBLE_DEVICES="")
+    """,
+        CUDA_VISIBLE_DEVICES="",
+    )
     assert out.strip().endswith("ok")
     b = _take(_tensors(tds, h=fb.DType.BFLOAT16).to_torch("cpu"), 1)[0]
-    assert b["h"].dtype == torch.bfloat16 and b["h"].device.type == "cpu" and b["f"].device.type == "cpu"
+    assert (
+        b["h"].dtype == torch.bfloat16
+        and b["h"].device.type == "cpu"
+        and b["f"].device.type == "cpu"
+    )
 
 
 def test_tensor_lane_bfloat16_numpy_raises(tds):
@@ -404,6 +550,7 @@ def test_tensor_lane_cpu_equals_gpu(tds):
 
 
 # The patch lane (3D volumes): CPU workers decompress chunks into the host batch itself.
+
 
 @pytest.fixture(scope="module")
 def vols(tmp_path_factory):
@@ -425,10 +572,17 @@ def vols(tmp_path_factory):
 
 def _patches(uri, **kw):
     """Two boxes of (24, 20, 16) per volume, half centred on the label's foreground; `kw` the image's options."""
-    plan = fb.Plan(fb.Dataset(uri), global_batch_size=4, seed=3,
-                   units=fb.Boxes(size=(24, 20, 16), per_row=2, centre=fb.Foreground("label", fraction=0.5)))
-    return fb.Pipeline(plan, fb.Tensor("image", role=fb.Role.IMAGE, **kw),
-                       fb.Tensor("label", role=fb.Role.MASK, belongs_to="image"))
+    plan = fb.Plan(
+        fb.Dataset(uri),
+        global_batch_size=4,
+        seed=3,
+        units=fb.Boxes(size=(24, 20, 16), per_row=2, centre=fb.Foreground("label", fraction=0.5)),
+    )
+    return fb.Pipeline(
+        plan,
+        fb.Tensor("image", role=fb.Role.IMAGE, **kw),
+        fb.Tensor("label", role=fb.Role.MASK, belongs_to="image"),
+    )
 
 
 def test_patches_on_cpu_match_the_volumes(vols):
@@ -436,7 +590,11 @@ def test_patches_on_cpu_match_the_volumes(vols):
     bs = _take(_patches(uri), 4)
     for b in bs:
         img, lab = b["image"], b["label"]
-        assert isinstance(img, np.ndarray) and img.shape == (4, 1, 24, 20, 16) and img.dtype == np.int16
+        assert (
+            isinstance(img, np.ndarray)
+            and img.shape == (4, 1, 24, 20, 16)
+            and img.dtype == np.int16
+        )
         assert lab.shape == (4, 1, 24, 20, 16) and lab.dtype == np.uint8 and b["failures"] == 0
         for i, (r, s) in enumerate(zip(np.asarray(b["row"]), np.asarray(b["start"]))):
             vi, vl = cases[r][0], cases[r][1]
@@ -452,7 +610,8 @@ def test_patches_on_cpu_match_the_volumes(vols):
 
 def test_patches_no_cuda(vols):
     uri, _ = vols
-    out = _run(f"""
+    out = _run(
+        f"""
         import sys
         import numpy as np
         import forebay as fb
@@ -467,7 +626,9 @@ def test_patches_no_cuda(vols):
         it.close()
         assert "torch" not in sys.modules and "libcuda" not in (open("/proc/self/maps").read() if sys.platform == "linux" else "")
         print("ok")
-    """, CUDA_VISIBLE_DEVICES="")
+    """,
+        CUDA_VISIBLE_DEVICES="",
+    )
     assert out.strip().endswith("ok")
 
 
@@ -479,7 +640,9 @@ def test_patches_cpu_equals_gpu(vols, decompress):
     cpu = _take(_patches(uri), 3)
     dev = _take(_patches(uri, decompress=decompress).to_torch("cuda:0"), 3)
     for a, b in zip(cpu, dev):
-        assert np.array_equal(a["image"], b["image"].cpu().numpy()) and np.array_equal(a["label"], b["label"].cpu().numpy())
+        assert np.array_equal(a["image"], b["image"].cpu().numpy()) and np.array_equal(
+            a["label"], b["label"].cpu().numpy()
+        )
         assert list(a["row"]) == list(b["row"]) and np.array_equal(a["start"], b["start"])
     f = _take(_patches(uri, intensity=(-500.0, 500.0, 0.0, 1.0)), 1)[0]["image"]
     g = _take(_patches(uri, intensity=(-500.0, 500.0, 0.0, 1.0)).to_torch("cuda:0"), 1)[0]["image"]
@@ -503,12 +666,17 @@ def test_patches_intensity_is_the_mapped_stored_batch(vols, where, clip):
 
     def take(p):
         p = p.to_torch("cuda:0") if where != "cpu" else p
-        return [np.asarray(b["image"].cpu() if hasattr(b["image"], "cpu") else b["image"]) for b in _take(p, 2)]
+        return [
+            np.asarray(b["image"].cpu() if hasattr(b["image"], "cpu") else b["image"])
+            for b in _take(p, 2)
+        ]
 
     stored = take(_patches(uri, **kw))
     mapped = take(_patches(uri, intensity=spec, **kw))
     for s_, m in zip(stored, mapped):
-        want = (s_.astype(np.float32) - np.float32(-500.0)) * np.float32(-2.0 / 1000.0) + np.float32(1.0)
+        want = (s_.astype(np.float32) - np.float32(-500.0)) * np.float32(
+            -2.0 / 1000.0
+        ) + np.float32(1.0)
         if clip:
             want = np.clip(want, -1.0, 1.0)
         assert m.dtype == np.float32 and m.shape == s_.shape
@@ -524,8 +692,10 @@ def _forebay_nvcomp():
 
 # Fields(rows=RowOffsets) follows the batch's array library: NumPy on the CPU path (no torch import).
 
+
 def test_offsets_on_cpu_numpy_without_torch(tds):
-    out = _run(f"""
+    out = _run(
+        f"""
         import sys
         import numpy as np
         import forebay as fb
@@ -544,26 +714,32 @@ def test_offsets_on_cpu_numpy_without_torch(tds):
         it.close()
         assert "torch" not in sys.modules and "libcuda" not in (open("/proc/self/maps").read() if sys.platform == "linux" else "")
         print("ok")
-    """, CUDA_VISIBLE_DEVICES="")
+    """,
+        CUDA_VISIBLE_DEVICES="",
+    )
     assert out.strip().endswith("ok")
 
 
 def test_offsets_follow_the_library(tds):
     torch = pytest.importorskip("torch")
-    p = fb.Pipeline(fb.Plan(fb.Dataset(tds), global_batch_size=8, seed=5),
-                    fb.Tensor("f", dtype=fb.DType.FLOAT32, shape=(4, 3)),
-                    fb.Fields("state", rows=fb.RowOffsets([-1, 1], group="episode")))
+    p = fb.Pipeline(
+        fb.Plan(fb.Dataset(tds), global_batch_size=8, seed=5),
+        fb.Tensor("f", dtype=fb.DType.FLOAT32, shape=(4, 3)),
+        fb.Fields("state", rows=fb.RowOffsets([-1, 1], group="episode")),
+    )
     b = _take(p.to_torch("cpu"), 1)[0]
     assert isinstance(b["state"], torch.Tensor) and b["state"].device.type == "cpu"
     ref = _take(p, 1)[0]
-    assert np.array_equal(b["state"].numpy(), ref["state"]) and np.array_equal(b["state_is_pad"].numpy(),
-                                                                                ref["state_is_pad"])
+    assert np.array_equal(b["state"].numpy(), ref["state"]) and np.array_equal(
+        b["state_is_pad"].numpy(), ref["state_is_pad"]
+    )
     if os.environ.get("FOREBAY_GPU_TESTS") == "1":
         g = _take(p.to_torch("cuda:0"), 1)[0]
         assert g["state"].is_cuda and np.array_equal(g["state"].cpu().numpy(), ref["state"])
 
 
 # explain() on the CPU path.
+
 
 def _explain(p, n=6):
     it = iter(p)
@@ -576,7 +752,11 @@ def _explain(p, n=6):
 
 @media
 def test_explain_reports_the_cpu_path(vds, ads, tds):
-    for p, gpu_path in [(_video(vds), "NVDEC"), (_audio(ads), "uploaded"), (_tensors(tds), "device memory")]:
+    for p, gpu_path in [
+        (_video(vds), "NVDEC"),
+        (_audio(ads), "uploaded"),
+        (_tensors(tds), "device memory"),
+    ]:
         r = _explain(p)
         f = [x for x in r.findings if x.title == "This pipeline runs on the CPU"]
         assert len(f) == 1 and gpu_path in f[0].why and 'to_torch("cuda")' in f[0].do, r.text()

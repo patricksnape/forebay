@@ -5,6 +5,7 @@ Checked against independent references: the plan's view (which rows each rank's 
 weights), ffmpeg's own decode of every video (each delivered frame shows the source frame it names, spaced at the
 clip's rate) and PIL's decode of every image. A pipeline started at any step (a resume) and the other rank deliver
 the plan's rows of their steps."""
+
 from __future__ import annotations
 
 import os
@@ -22,8 +23,10 @@ from PIL import Image
 import forebay
 from forebay import _bind, _media
 
-pytestmark = [pytest.mark.skipif(not shutil.which("ffmpeg"), reason="needs ffmpeg"),
-              pytest.mark.filterwarnings("ignore::RuntimeWarning", "ignore::UserWarning")]
+pytestmark = [
+    pytest.mark.skipif(not shutil.which("ffmpeg"), reason="needs ffmpeg"),
+    pytest.mark.filterwarnings("ignore::RuntimeWarning", "ignore::UserWarning"),
+]
 
 GPU = os.environ.get("FOREBAY_GPU_TESTS") == "1"
 DEVICES = [None, pytest.param(0, marks=pytest.mark.skipif(not GPU, reason="FOREBAY_GPU_TESTS=1"))]
@@ -44,16 +47,49 @@ def ds(tmp_path_factory: pytest.TempPathFactory) -> str:
     """40 rows: every third a video of 7 to 40 frames at 10 fps (each frame one grey), the others images; half
     landscape, half portrait."""
     d = tmp_path_factory.mktemp("media-pipeline")
-    rows: dict[str, list[Any]] = {"image": [], "video": [], "frames": [], "fps": [], "width": [], "height": []}
+    rows: dict[str, list[Any]] = {
+        "image": [],
+        "video": [],
+        "frames": [],
+        "fps": [],
+        "width": [],
+        "height": [],
+    }
     for r in range(40):
         w, h = (96, 64) if r % 2 else (64, 96)
         if r % 3 == 0:
             n = (12, 20, 40, 7)[r % 4]
             frames = np.stack([np.full((h, w), _level(r, k), np.uint8) for k in range(n)])
             p = d / f"v{r}.mp4"
-            subprocess.run(["ffmpeg", "-loglevel", "error", "-y", "-f", "rawvideo", "-pix_fmt", "gray",
-                            "-s", f"{w}x{h}", "-r", str(SRC_FPS), "-i", "-", "-c:v", "libx264", "-qp", "0", "-g", "4",
-                            "-pix_fmt", "yuv420p", str(p)], input=frames.tobytes(), check=True)
+            subprocess.run(
+                [
+                    "ffmpeg",
+                    "-loglevel",
+                    "error",
+                    "-y",
+                    "-f",
+                    "rawvideo",
+                    "-pix_fmt",
+                    "gray",
+                    "-s",
+                    f"{w}x{h}",
+                    "-r",
+                    str(SRC_FPS),
+                    "-i",
+                    "-",
+                    "-c:v",
+                    "libx264",
+                    "-qp",
+                    "0",
+                    "-g",
+                    "4",
+                    "-pix_fmt",
+                    "yuv420p",
+                    str(p),
+                ],
+                input=frames.tobytes(),
+                check=True,
+            )
             rows["video"].append(str(p))
             rows["image"].append(None)
             for k in ("frames", "fps", "width", "height"):
@@ -67,14 +103,27 @@ def ds(tmp_path_factory: pytest.TempPathFactory) -> str:
             rows["fps"].append(0.0)
             rows["width"].append(w)
             rows["height"].append(h)
-    forebay.index.table(str(d / "ds"), rows, file_columns={"image": forebay.index.File(), "video": forebay.index.File()})
+    forebay.index.table(
+        str(d / "ds"),
+        rows,
+        file_columns={"image": forebay.index.File(), "video": forebay.index.File()},
+    )
     return str(d / "ds")
 
 
-def _plan(ds: str, world: int = 1, rank: int = 0, last: forebay.Last = forebay.Last.WRAP) -> _media.MediaPlan:
-    plan = forebay.Plan(forebay.Dataset(ds), global_batch_size=4, world_size=world, rank=rank, seed=3, last=last)
-    return _bind.media_plan(replace(plan, units=forebay.Clips(frames=TIERS, fps=FPS, column="video"),
-                                    batching=forebay.Buckets(sizes=SIZES, batch=BATCH)))
+def _plan(
+    ds: str, world: int = 1, rank: int = 0, last: forebay.Last = forebay.Last.WRAP
+) -> _media.MediaPlan:
+    plan = forebay.Plan(
+        forebay.Dataset(ds), global_batch_size=4, world_size=world, rank=rank, seed=3, last=last
+    )
+    return _bind.media_plan(
+        replace(
+            plan,
+            units=forebay.Clips(frames=TIERS, fps=FPS, column="video"),
+            batching=forebay.Buckets(sizes=SIZES, batch=BATCH),
+        )
+    )
 
 
 def _pipe(mp: _media.MediaPlan, device: int | None) -> forebay.Pipeline:
@@ -91,12 +140,28 @@ def _reference_frames(ds: str, row: int) -> np.ndarray:
     a = forebay.attributes(forebay.Dataset(ds))
     w, h = int(a["width"][row]), int(a["height"][row])
     path = Path(ds).parent / f"v{row}.mp4"
-    out = subprocess.run(["ffmpeg", "-loglevel", "error", "-i", str(path), "-f", "rawvideo", "-pix_fmt", "rgb24",
-                          "-"], capture_output=True, check=True).stdout
+    out = subprocess.run(
+        [
+            "ffmpeg",
+            "-loglevel",
+            "error",
+            "-i",
+            str(path),
+            "-f",
+            "rawvideo",
+            "-pix_fmt",
+            "rgb24",
+            "-",
+        ],
+        capture_output=True,
+        check=True,
+    ).stdout
     return np.frombuffer(out, np.uint8).reshape(-1, h, w, 3).mean(axis=(1, 2, 3))
 
 
-def _check_steps(ds: str, mp: _media.MediaPlan, got: list[tuple[int, dict[str, Any]]], rank: int) -> None:
+def _check_steps(
+    ds: str, mp: _media.MediaPlan, got: list[tuple[int, dict[str, Any]]], rank: int
+) -> None:
     refs: dict[int, np.ndarray] = {}
     for s, b in got:
         v = mp.view(1, s)
@@ -106,7 +171,9 @@ def _check_steps(ds: str, mp: _media.MediaPlan, got: list[tuple[int, dict[str, A
         assert b["row"].tolist() == rows.tolist(), s
         assert b["position"].tolist() == v["position"][mine].tolist(), s
         assert b["epoch"].tolist() == v["sample_epoch"][mine].tolist(), s
-        assert b["real"].tolist() == real.tolist() and np.allclose(b["weight"], v["weight"][mine]), s
+        assert b["real"].tolist() == real.tolist() and np.allclose(
+            b["weight"], v["weight"][mine]
+        ), s
         assert b["frames"] == f and b["medium"] == int(v["medium"][mine][0])
         px = _host(b["video"])
         assert px.shape == (len(rows), f, 3, h, w), s
@@ -117,7 +184,11 @@ def _check_steps(ds: str, mp: _media.MediaPlan, got: list[tuple[int, dict[str, A
             continue
         idx = _host(b["frame"]).reshape(len(rows), f)
         for i, r in enumerate(rows.tolist()):
-            assert (np.diff(idx[i]) == SRC_FPS / FPS).all(), (s, r, idx[i])  # (frames at the clip's rate)
+            assert (np.diff(idx[i]) == SRC_FPS / FPS).all(), (
+                s,
+                r,
+                idx[i],
+            )  # (frames at the clip's rate)
             ref = refs.setdefault(r, _reference_frames(ds, r))
             np.testing.assert_allclose(means[i], ref[idx[i]], atol=2.0, err_msg=f"step {s} row {r}")
 
@@ -163,7 +234,9 @@ def test_a_resume_and_the_other_rank_deliver_their_plan(ds: str) -> None:
 def test_a_media_pipeline_reads_one_image_and_one_video_column(ds: str) -> None:
     mp = _plan(ds)
     with pytest.raises(ValueError, match=r"forebay.Bytes\('text'\) reads Rows"):
-        forebay.Pipeline(mp.plan, forebay.Image("image"), forebay.Video("video"), forebay.Bytes("text"))
+        forebay.Pipeline(
+            mp.plan, forebay.Image("image"), forebay.Video("video"), forebay.Bytes("text")
+        )
 
 
 def test_a_media_plan_finds_where_a_row_is_delivered(ds: str) -> None:

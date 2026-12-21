@@ -1,5 +1,6 @@
 """forebay.Epochs: a pipeline as a trainer's data loader. One epoch per pass, its length the steps left after a
 resume, the epoch and position as checkpoint state, set_epoch, and evaluation passes that stay on one epoch."""
+
 import numpy as np
 import pytest
 from PIL import Image
@@ -15,9 +16,15 @@ def pipe(tmp_path_factory):
         p = d / f"{i}.png"
         Image.fromarray(np.random.default_rng(i).integers(0, 255, (12, 12, 3), np.uint8)).save(p)
         paths.append(str(p))
-    forebay.index.table(str(d / "ds"), {"image": paths, "label": [0] * 20}, file_columns={"image": forebay.index.File()})
+    forebay.index.table(
+        str(d / "ds"),
+        {"image": paths, "label": [0] * 20},
+        file_columns={"image": forebay.index.File()},
+    )
     plan = forebay.Plan(forebay.Dataset(str(d / "ds")), global_batch_size=4, seed=0)
-    return forebay.Pipeline(plan, forebay.Image()).transform(forebay.RandomResizedCrop(8)).to_numpy()
+    return (
+        forebay.Pipeline(plan, forebay.Image()).transform(forebay.RandomResizedCrop(8)).to_numpy()
+    )
 
 
 def _rows(batches):

@@ -3,6 +3,7 @@
 Every lane is stopped (every lane signalled before any is waited for, so a helper thread
 waiting in a lane's `next` returns) and closed when their loop ends. A loop that raised leaves no thread or buffer
 behind that a second loop of the same pipeline, or a new pipeline, would wait for."""
+
 from __future__ import annotations
 
 import sys
@@ -34,16 +35,33 @@ def data(tmp_path_factory: pytest.TempPathFactory) -> dict[str, str]:
         t = root / f"{i}.bin"
         t.write_bytes((np.arange(12, dtype=np.float32) + 100 * i).tobytes())
         tensors.append(str(t))
-    forebay.index.table(str(root / "images"), {"image": images, "label": list(range(16))},
-                        file_columns={"image": forebay.index.File()})
-    forebay.index.table(str(root / "tensors"), {"t": tensors, "label": list(range(16))},
-                        file_columns={"t": forebay.index.File()})
-    forebay.index.table(str(root / "both"), {"image": images, "t": tensors, "label": list(range(16))},
-                        file_columns={"image": forebay.index.File(), "t": forebay.index.File()})
-    writer.write(str(root / "npy"), {"emb": writer.Tensor(forebay.DType.FLOAT32, (None, 3)), "label": np.int64},
-                 [{"emb": [np.full((i, 3), i, np.float32) for i in range(16)], "label": list(range(16))}])
-    return {"tokens": text.dataset.dataset_dir, "images": str(root / "images"), "tensors": str(root / "tensors"),
-            "both": str(root / "both"), "decoder": str(root / "npy")}
+    forebay.index.table(
+        str(root / "images"),
+        {"image": images, "label": list(range(16))},
+        file_columns={"image": forebay.index.File()},
+    )
+    forebay.index.table(
+        str(root / "tensors"),
+        {"t": tensors, "label": list(range(16))},
+        file_columns={"t": forebay.index.File()},
+    )
+    forebay.index.table(
+        str(root / "both"),
+        {"image": images, "t": tensors, "label": list(range(16))},
+        file_columns={"image": forebay.index.File(), "t": forebay.index.File()},
+    )
+    writer.write(
+        str(root / "npy"),
+        {"emb": writer.Tensor(forebay.DType.FLOAT32, (None, 3)), "label": np.int64},
+        [{"emb": [np.full((i, 3), i, np.float32) for i in range(16)], "label": list(range(16))}],
+    )
+    return {
+        "tokens": text.dataset.dataset_dir,
+        "images": str(root / "images"),
+        "tensors": str(root / "tensors"),
+        "both": str(root / "both"),
+        "decoder": str(root / "npy"),
+    }
 
 
 def _plan(uri: str, **kw: Any) -> forebay.Plan:
@@ -52,10 +70,20 @@ def _plan(uri: str, **kw: Any) -> forebay.Plan:
 
 PIPELINES: dict[str, tuple[Callable[[str], forebay.Pipeline], str]] = {
     "decoder": (lambda uri: forebay.Pipeline(_plan(uri), forebay.Tensor("emb")), "emb"),
-    "tokens": (lambda uri: forebay.Pipeline(_plan(uri, units=forebay.TokenWindows(16)), forebay.Tokens()), "tokens"),
-    "images": (lambda uri: forebay.Pipeline(_plan(uri), forebay.Image()).transform(forebay.Resize((8, 8))), "image"),
-    "tensors": (lambda uri: forebay.Pipeline(_plan(uri), forebay.Tensor("t", dtype=forebay.DType.FLOAT32, shape=(4, 3))),
-                "t"),
+    "tokens": (
+        lambda uri: forebay.Pipeline(_plan(uri, units=forebay.TokenWindows(16)), forebay.Tokens()),
+        "tokens",
+    ),
+    "images": (
+        lambda uri: forebay.Pipeline(_plan(uri), forebay.Image()).transform(forebay.Resize((8, 8))),
+        "image",
+    ),
+    "tensors": (
+        lambda uri: forebay.Pipeline(
+            _plan(uri), forebay.Tensor("t", dtype=forebay.DType.FLOAT32, shape=(4, 3))
+        ),
+        "t",
+    ),
 }
 
 
@@ -81,8 +109,9 @@ def _take(pipe: forebay.Pipeline, key: str, n: int) -> list[np.ndarray]:
 
 @pytest.mark.parametrize("prefetch", [0, 2])
 @pytest.mark.parametrize("kind", sorted(PIPELINES))
-def test_a_loop_that_raised_is_closed_and_the_process_reopens(data: dict[str, str], kind: str,
-                                                                prefetch: int) -> None:
+def test_a_loop_that_raised_is_closed_and_the_process_reopens(
+    data: dict[str, str], kind: str, prefetch: int
+) -> None:
     make, key = PIPELINES[kind]
     uri = data[kind]
     tuning = forebay.Tuning(loader=Loader(prefetch=prefetch))
@@ -112,7 +141,9 @@ def test_a_loop_that_raised_is_closed_and_the_process_reopens(data: dict[str, st
 
 
 @pytest.mark.parametrize("kind", sorted(PIPELINES))
-def test_a_loop_closed_early_many_times_leaves_nothing_waiting(data: dict[str, str], kind: str) -> None:
+def test_a_loop_closed_early_many_times_leaves_nothing_waiting(
+    data: dict[str, str], kind: str
+) -> None:
     """Fifty loops of one batch each, with two batches produced ahead: each close stops a helper thread that may be
     waiting in the lane's `next`, and the next loop starts at once."""
     make, key = PIPELINES[kind]
@@ -163,7 +194,7 @@ LEAKS = {
     "images": "forebay.Pipeline(plan(d['images']), forebay.Image()).transform(forebay.Resize((64, 64)))",
     "tensors": "forebay.Pipeline(plan(d['tensors']), forebay.Tensor('t', dtype=forebay.DType.FLOAT32, shape=(4, 3)))",
     "join": "forebay.Pipeline(plan(d['both']), forebay.Image(), "
-            "forebay.Tensor('t', dtype=forebay.DType.FLOAT32, shape=(4, 3))).transform(forebay.Resize((64, 64)))",
+    "forebay.Tensor('t', dtype=forebay.DType.FLOAT32, shape=(4, 3))).transform(forebay.Resize((64, 64)))",
     "decoder": "forebay.Pipeline(plan(d['decoder']), forebay.Tensor('emb'))",
     "python": "forebay.Pipeline(plan(d['images']), forebay.Python(lambda s: {'n': s['row']}, columns=['image']))",
 }
@@ -171,7 +202,9 @@ LEAKS = {
 
 @pytest.mark.skipif(sys.platform != "linux", reason="reads the resident set from /proc/self/statm")
 @pytest.mark.parametrize("kind", sorted(LEAKS))
-def test_a_closed_loop_in_a_reference_cycle_holds_no_memory(data: dict[str, str], kind: str) -> None:
+def test_a_closed_loop_in_a_reference_cycle_holds_no_memory(
+    data: dict[str, str], kind: str
+) -> None:
     """Twenty loops that end in an error, each pipeline kept alive in a reference cycle with its traceback (as a
     test's `excinfo` keeps it), with the cycle collector off: the lanes are freed when the loop ends, so the
     process's resident memory stays flat (a lane holds its read arena and buffers: tens of MiB each)."""
@@ -208,6 +241,11 @@ def test_a_closed_loop_in_a_reference_cycle_holds_no_memory(data: dict[str, str]
         grew = min(sizes[-5:]) - min(sizes[:5])
         print("ok" if len(sizes) == 20 and grew < 64 else f"grew {{grew:.0f}} MiB: {{[round(s) for s in sizes]}}")
         """
-    out = subprocess.run([sys.executable, "-c", textwrap.dedent(code)], capture_output=True, text=True, timeout=300,
-                         env={**os.environ, "CUDA_VISIBLE_DEVICES": ""})
+    out = subprocess.run(
+        [sys.executable, "-c", textwrap.dedent(code)],
+        capture_output=True,
+        text=True,
+        timeout=300,
+        env={**os.environ, "CUDA_VISIBLE_DEVICES": ""},
+    )
     assert out.returncode == 0 and out.stdout.strip() == "ok", (out.stdout, out.stderr[-3000:])

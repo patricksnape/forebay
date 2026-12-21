@@ -2,6 +2,7 @@
 RandomGamma with ranges, Occlude with fractional / centred boxes and a constant fill, Normalize's
 BGR output. Fused kernels == the torch reference on the same draws; BoxBlur == cv2.blur; the draw
 distributions as specified; Rust draws == Python draws."""
+
 import numpy as np
 import pytest
 
@@ -23,10 +24,20 @@ CASES = {
     "bgr": [fb.Normalize((0.5, 0.5, 0.5), (0.5, 0.5, 0.5), bgr=True)],
     "occlude_rwsa": [fb.Normalize((0.5, 0.5, 0.5), (0.5, 0.5, 0.5)), RWSA],
     "occlude_px_jitter": [fb.Occlude(1.0, (1, 3), (5, 20), aspect_jitter=3, fill=(255, 0, 0))],
-    "rwsa_texture": [fb.RandomScaleCrop((48, 64)), fb.RandomGrayscale(0.2), fb.RandomGamma(((0.25, 1.0), (1.0, 4.0)), 0.2),
-                     fb.BoxBlur((0.0, 3.2), 0.3), fb.RandomNoise((0.0, 0.5), 0.2),
-                     fb.Normalize((0.5, 0.5, 0.5), (0.5, 0.5, 0.5), bgr=True), RWSA],
-    "noise_no_blur_bgr": [fb.RandomNoise((0.1, 0.5), 1.0), fb.Normalize(bgr=True), fb.RandomErasing(0.5, mode=fb.EraseMode.PIXEL)],
+    "rwsa_texture": [
+        fb.RandomScaleCrop((48, 64)),
+        fb.RandomGrayscale(0.2),
+        fb.RandomGamma(((0.25, 1.0), (1.0, 4.0)), 0.2),
+        fb.BoxBlur((0.0, 3.2), 0.3),
+        fb.RandomNoise((0.0, 0.5), 0.2),
+        fb.Normalize((0.5, 0.5, 0.5), (0.5, 0.5, 0.5), bgr=True),
+        RWSA,
+    ],
+    "noise_no_blur_bgr": [
+        fb.RandomNoise((0.1, 0.5), 1.0),
+        fb.Normalize(bgr=True),
+        fb.RandomErasing(0.5, mode=fb.EraseMode.PIXEL),
+    ],
 }
 
 
@@ -65,7 +76,14 @@ def test_box_blur_equals_cv2():
 
 
 def test_draws_native_equal_python():
-    for name in ("box_blur", "noise_uniform", "gamma_ranges", "occlude_rwsa", "occlude_px_jitter", "rwsa_texture"):
+    for name in (
+        "box_blur",
+        "noise_uniform",
+        "gamma_ranges",
+        "occlude_rwsa",
+        "occlude_px_jitter",
+        "rwsa_texture",
+    ):
         ops = CASES[name]
         pos = np.arange(1000)
         a, b = A.params(ops, pos, 256, 256), A.params_reference(ops, pos, 256, 256)
@@ -75,8 +93,17 @@ def test_draws_native_equal_python():
 
 def test_distributions():
     pos = np.arange(20000)
-    pr = A.params([fb.RandomGamma(((0.25, 1.0), (1.0, 4.0)), p=0.2), fb.BoxBlur((0.0, 12.8), 0.3),
-                   fb.RandomNoise((0.0, 0.5), 0.2), RWSA], pos, 256, 256)
+    pr = A.params(
+        [
+            fb.RandomGamma(((0.25, 1.0), (1.0, 4.0)), p=0.2),
+            fb.BoxBlur((0.0, 12.8), 0.3),
+            fb.RandomNoise((0.0, 0.5), 0.2),
+            RWSA,
+        ],
+        pos,
+        256,
+        256,
+    )
     g = pr["gamma"][pr["gamma"] != 1.0]
     assert abs(len(g) / len(pos) - 0.2) < 0.01 and abs((g < 1).mean() - 0.5) < 0.03
     assert g.min() >= 0.25 and g.max() <= 4.0
@@ -89,7 +116,9 @@ def test_distributions():
     on = bx[:, 2] > 0
     assert abs(on.mean() - 0.4) < 0.015
     h, w = bx[on, 2] / 256, bx[on, 3] / 256
-    assert h.min() >= 0.1 - 1 / 256 and h.max() < 0.4  # (sides floored to whole pixels) and np.abs(w - h).max() <= 0.1 + 1 / 256
+    assert (
+        h.min() >= 0.1 - 1 / 256 and h.max() < 0.4
+    )  # (sides floored to whole pixels) and np.abs(w - h).max() <= 0.1 + 1 / 256
 
 
 def test_bgr_reverses_channels():

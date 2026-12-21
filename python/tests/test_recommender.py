@@ -1,6 +1,7 @@
 """A recommender's Parquet table, indexed in place with `forebay.index.table` and read with `forebay.Fields`: int64 IDs
 past 2**53, nullable integer, float and categorical features, and a ragged history list, exact through delivery,
 previews and resume."""
+
 from __future__ import annotations
 
 from pathlib import Path
@@ -47,21 +48,28 @@ def _history(i: int) -> list[int] | None:
 def table(tmp_path_factory: pytest.TempPathFactory) -> forebay.Dataset:
     d = tmp_path_factory.mktemp("recommender")
     rows = range(N)
-    t = pa.table({
-        "user_id": pa.array([_user(i) for i in rows], pa.int64()),
-        "item_id": pa.array([2**62 + i for i in rows], pa.int64()),
-        "age": pa.array([_age(i) for i in rows], pa.int64()),
-        "score": pa.array([_score(i) for i in rows], pa.float64()),
-        "country": pa.array([_country(i) for i in rows]),
-        "history": pa.array([_history(i) for i in rows], pa.list_(pa.int64())),
-    })
+    t = pa.table(
+        {
+            "user_id": pa.array([_user(i) for i in rows], pa.int64()),
+            "item_id": pa.array([2**62 + i for i in rows], pa.int64()),
+            "age": pa.array([_age(i) for i in rows], pa.int64()),
+            "score": pa.array([_score(i) for i in rows], pa.float64()),
+            "country": pa.array([_country(i) for i in rows]),
+            "history": pa.array([_history(i) for i in rows], pa.list_(pa.int64())),
+        }
+    )
     pq.write_table(t, str(d / "interactions.parquet"))
-    return forebay.index.table(str(d), rows_path=str(d / "interactions.parquet"), key="item_id").dataset
+    return forebay.index.table(
+        str(d), rows_path=str(d / "interactions.parquet"), key="item_id"
+    ).dataset
 
 
-def _pipe(ds: forebay.Dataset, last: forebay.Last = forebay.Last.PARTIAL, world: int = 1,
-          rank: int = 0) -> forebay.Pipeline:
-    plan = forebay.Plan(ds, global_batch_size=8 * world, seed=2, last=last, world_size=world, rank=rank)
+def _pipe(
+    ds: forebay.Dataset, last: forebay.Last = forebay.Last.PARTIAL, world: int = 1, rank: int = 0
+) -> forebay.Pipeline:
+    plan = forebay.Plan(
+        ds, global_batch_size=8 * world, seed=2, last=last, world_size=world, rank=rank
+    )
     return forebay.Pipeline(plan, forebay.Fields(*FIELDS)).to_numpy()
 
 
@@ -74,7 +82,9 @@ def _check(b: dict[str, Any], countries: list[Any]) -> None:
         assert int(b["user_id"][i]) == (0 if u is None else u)  # (exact: past float64's 2**53)
         assert int(b["item_id"][i]) == 2**62 + r
         a = _age(r)
-        assert bool(b[is_null_of("age")][i]) == (a is None) and int(b["age"][i]) == (0 if a is None else a)
+        assert bool(b[is_null_of("age")][i]) == (a is None) and int(b["age"][i]) == (
+            0 if a is None else a
+        )
         s = _score(r)
         assert np.isnan(b["score"][i]) if s is None else b["score"][i] == s
         c = int(b["country"][i])
@@ -83,7 +93,9 @@ def _check(b: dict[str, Any], countries: list[Any]) -> None:
     assert off[0] == 0 and len(off) == len(rows) + 1
     np.testing.assert_array_equal(b[length_of("history")], np.diff(off))
     for i, r in enumerate(rows):
-        assert b["history"][off[i]:off[i + 1]].tolist() == (_history(r) or [])  # (a missing list is empty)
+        assert b["history"][off[i] : off[i + 1]].tolist() == (
+            _history(r) or []
+        )  # (a missing list is empty)
 
 
 def test_ids_nulls_and_histories_are_exact_and_declared(table: forebay.Dataset) -> None:
@@ -136,7 +148,13 @@ def test_resume_and_two_ranks_deliver_the_straight_rows(table: forebay.Dataset) 
 def test_an_empty_int64_list_keeps_the_column_int64(tmp_path: Path) -> None:
     rows = {"x": [1, 2, 3], "ids": [[], [2**60 + 1], None]}
     ds = forebay.index.table(str(tmp_path), rows, file_columns={}).dataset
-    b = forebay.Pipeline(forebay.Plan(ds, global_batch_size=3, seed=0,
-                                      shuffle=forebay.Shuffle.NONE), forebay.Fields("ids")).to_numpy().batch_at(0)
+    b = (
+        forebay.Pipeline(
+            forebay.Plan(ds, global_batch_size=3, seed=0, shuffle=forebay.Shuffle.NONE),
+            forebay.Fields("ids"),
+        )
+        .to_numpy()
+        .batch_at(0)
+    )
     assert b["ids"].dtype == np.int64 and b["ids"].tolist() == [2**60 + 1]
     np.testing.assert_array_equal(b[offsets_of("ids")], [0, 0, 1, 1])

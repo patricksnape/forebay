@@ -2,6 +2,7 @@
 kept by derived pipelines; iteration progress and caches are per pipeline, so a pipeline derived
 from an iterated one starts at the resume point, not at the parent's progress; every iteration of a
 pipeline starts at its resume point. CPU only (Python stage)."""
+
 import numpy as np
 import pytest
 
@@ -22,7 +23,10 @@ def ds(tmp_path):
 
 
 def pipe(ds):
-    return (fb.Pipeline(fb.Plan(fb.Dataset(ds), global_batch_size=4, seed=3), fb.Python(lambda s: {"row": np.int64(s["row"])})).tuned(fb.Tuning(python=fb.tuning.Python(threads=2))))
+    return fb.Pipeline(
+        fb.Plan(fb.Dataset(ds), global_batch_size=4, seed=3),
+        fb.Python(lambda s: {"row": np.int64(s["row"])}),
+    ).tuned(fb.Tuning(python=fb.tuning.Python(threads=2)))
 
 
 def rows(p, n, it=None):
@@ -40,7 +44,9 @@ def test_derived_pipeline_starts_at_resume_point_not_parent_progress(ds):
     base = pipe(ds)
     first = rows(base, 5)
     assert base.state_dict()["step"] == 5
-    derived = base.tuned(fb.Tuning(python=fb.tuning.Python(steps_in_flight=1)))  # any builder method
+    derived = base.tuned(
+        fb.Tuning(python=fb.tuning.Python(steps_in_flight=1))
+    )  # any builder method
     assert derived.state_dict()["step"] == 0
     assert rows(derived, 5) == first
 
@@ -73,10 +79,16 @@ def test_iter_start_step(ds):
 def test_plan_pickles_and_refuses_functions(ds):
     import pickle
 
-    plan = fb.Plan(fb.Dataset(ds), global_batch_size=4, seed=3, shuffle=fb.Blocks(4, 2), where="label == 1")
+    plan = fb.Plan(
+        fb.Dataset(ds), global_batch_size=4, seed=3, shuffle=fb.Blocks(4, 2), where="label == 1"
+    )
     assert pickle.loads(pickle.dumps(plan)) == plan
     with pytest.raises(TypeError, match="does not serialize Python functions"):
-        pickle.dumps(fb.Plan(fb.Dataset(ds), global_batch_size=4, order=fb.Order(lambda e, rng, a: [0, 1, 2, 3])))
+        pickle.dumps(
+            fb.Plan(
+                fb.Dataset(ds), global_batch_size=4, order=fb.Order(lambda e, rng, a: [0, 1, 2, 3])
+            )
+        )
 
 
 def test_state_checks_the_plan(ds, tmp_path):
@@ -86,15 +98,23 @@ def test_state_checks_the_plan(ds, tmp_path):
     rows(p, 3)
     state = p.state_dict()
     assert state["step"] == 3 and len(state["plan"]) == 16
-    pipe(ds).load_state_dict(state)                          # the same plan
+    pipe(ds).load_state_dict(state)  # the same plan
     moved = str(tmp_path.parent / (tmp_path.name + "-moved"))
     shutil.copytree(ds, moved)
-    q = fb.Pipeline(fb.Plan(fb.Dataset(moved), global_batch_size=4, seed=3), fb.Python(lambda s: {"v": np.zeros(1)})).to_numpy(None)
-    q.load_state_dict(state)                                 # the same rows, elsewhere
-    other = fb.Pipeline(fb.Plan(fb.Dataset(ds), global_batch_size=8, seed=3), fb.Python(lambda s: {"v": np.zeros(1)})).to_numpy(None)
+    q = fb.Pipeline(
+        fb.Plan(fb.Dataset(moved), global_batch_size=4, seed=3),
+        fb.Python(lambda s: {"v": np.zeros(1)}),
+    ).to_numpy(None)
+    q.load_state_dict(state)  # the same rows, elsewhere
+    other = fb.Pipeline(
+        fb.Plan(fb.Dataset(ds), global_batch_size=8, seed=3),
+        fb.Python(lambda s: {"v": np.zeros(1)}),
+    ).to_numpy(None)
     with pytest.raises(ValueError, match=r"global_batch_size: 4 -> 8"):
         other.load_state_dict(state)
-    other.load_state_dict({k: v for k, v in state.items() if k not in ("plan", "plan_fields")})   # explicit override
+    other.load_state_dict(
+        {k: v for k, v in state.items() if k not in ("plan", "plan_fields")}
+    )  # explicit override
     assert other.state_dict()["step"] == 3
 
 
@@ -118,11 +138,15 @@ def test_a_state_names_the_data_its_iterator_read(tmp_path):
     def write(base):
         (tmp_path / "img").mkdir(exist_ok=True)
         for i in range(8):
-            Image.fromarray(np.full((8, 8, 3), base + i, np.uint8)).save(tmp_path / "img" / f"{i}.png")
+            Image.fromarray(np.full((8, 8, 3), base + i, np.uint8)).save(
+                tmp_path / "img" / f"{i}.png"
+            )
         fb.index.files(str(tmp_path / "ds"), str(tmp_path / "img" / "*.png"))
 
     def pipe():
-        plan = fb.Plan(fb.Dataset(str(tmp_path / "ds")), global_batch_size=2, shuffle=fb.Shuffle.NONE)
+        plan = fb.Plan(
+            fb.Dataset(str(tmp_path / "ds")), global_batch_size=2, shuffle=fb.Shuffle.NONE
+        )
         return fb.Pipeline(plan, fb.Image()).to_numpy()
 
     write(0)
@@ -160,15 +184,26 @@ def clips(tmp_path):
             w.setframerate(8000)
             w.writeframes((np.sin(np.arange(2000) / (9 + i)) * 8000).astype(np.int16).tobytes())
         paths.append(str(p))
-    fb.index.table(str(tmp_path / "ds"), {"audio": paths, "duration": [0.25] * 12, "label": [0] * 12},
-                   file_columns={"audio": fb.index.File()})
+    fb.index.table(
+        str(tmp_path / "ds"),
+        {"audio": paths, "duration": [0.25] * 12, "label": [0] * 12},
+        file_columns={"audio": fb.index.File()},
+    )
     return str(tmp_path / "ds")
 
 
 def budgeted(ds, world_size=1, rank=0, buckets=None, seconds=0.5):
-    plan = fb.Plan(fb.Dataset(ds), global_batch_size=12, seed=1, world_size=world_size, rank=rank,
-                   shuffle=fb.Shuffle.NONE, last=fb.Last.PARTIAL, units=fb.Spans(max_seconds=0.25),
-                   batching=fb.Budget(seconds=seconds, buckets=buckets))
+    plan = fb.Plan(
+        fb.Dataset(ds),
+        global_batch_size=12,
+        seed=1,
+        world_size=world_size,
+        rank=rank,
+        shuffle=fb.Shuffle.NONE,
+        last=fb.Last.PARTIAL,
+        units=fb.Spans(max_seconds=0.25),
+        batching=fb.Budget(seconds=seconds, buckets=buckets),
+    )
     return fb.Pipeline(plan, fb.Audio(rate=8000)).to_numpy()
 
 

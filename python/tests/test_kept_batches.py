@@ -1,6 +1,7 @@
 """A loop that keeps batches never stalls the pipeline: when it holds every output buffer of a lane and asks for the
 next batch, the lane makes another (a trainer with gradient accumulation holds an optimizer step's micro-batches
 while it fetches the next step's). The batches it keeps stay intact."""
+
 import os
 import shutil
 import subprocess
@@ -16,7 +17,9 @@ import forebay as fb
 #: Batches kept: more than any lane's output buffers by default (10 with prefetch, 4 without).
 KEPT = 24
 
-gpu = pytest.mark.skipif(os.environ.get("FOREBAY_GPU_TESTS") != "1", reason="needs FOREBAY_GPU_TESTS=1")
+gpu = pytest.mark.skipif(
+    os.environ.get("FOREBAY_GPU_TESTS") != "1", reason="needs FOREBAY_GPU_TESTS=1"
+)
 media = pytest.mark.skipif(not shutil.which("ffmpeg"), reason="needs ffmpeg")
 DEVICES = ["cpu", pytest.param("cuda", marks=gpu)]
 
@@ -59,11 +62,15 @@ def _keep(pipe: fb.Pipeline, device: str, n: int = KEPT, timeout: float = 120) -
     for i, (b, c) in enumerate(zip(kept, copies)):
         for k, v in c.items():
             if isinstance(v, np.ndarray):
-                assert np.array_equal(_host(b[k]), v, equal_nan=v.dtype.kind == "f"), f"kept batch {i}: {k} changed"
+                assert np.array_equal(_host(b[k]), v, equal_nan=v.dtype.kind == "f"), (
+                    f"kept batch {i}: {k} changed"
+                )
 
 
 def _plan(ds: Any, batch: int = 2, **kw: Any) -> fb.Plan:
-    return fb.Plan(ds if isinstance(ds, fb.Dataset) else fb.Dataset(ds), global_batch_size=batch, seed=0, **kw)
+    return fb.Plan(
+        ds if isinstance(ds, fb.Dataset) else fb.Dataset(ds), global_batch_size=batch, seed=0, **kw
+    )
 
 
 @pytest.fixture(scope="module")
@@ -74,7 +81,11 @@ def images(tmp_path_factory: Any) -> str:
         p = d / f"{i}.png"
         Image.fromarray(np.full((8, 12, 3), 10 * i, np.uint8)).save(p)
         paths.append(str(p))
-    fb.index.table(str(d / "ds"), {"image": paths, "label": list(range(16))}, file_columns={"image": fb.index.File()})
+    fb.index.table(
+        str(d / "ds"),
+        {"image": paths, "label": list(range(16))},
+        file_columns={"image": fb.index.File()},
+    )
     return str(d / "ds")
 
 
@@ -85,7 +96,10 @@ def test_image_lane(images: str, device: str) -> None:
 
 @pytest.mark.parametrize("device", DEVICES)
 def test_image_lane_with_transforms(images: str, device: str) -> None:
-    _keep(fb.Pipeline(_plan(images), fb.Image()).transform(fb.RandomResizedCrop(8), fb.HFlip()), device)
+    _keep(
+        fb.Pipeline(_plan(images), fb.Image()).transform(fb.RandomResizedCrop(8), fb.HFlip()),
+        device,
+    )
 
 
 @pytest.mark.parametrize("device", DEVICES)
@@ -95,8 +109,17 @@ def test_tensor_lane(tmp_path: Any, device: str) -> None:
         p = tmp_path / f"{i}.bin"
         p.write_bytes(np.full((3, 5), i, np.float32).tobytes())
         paths.append(str(p))
-    fb.index.table(str(tmp_path / "ds"), {"x": paths, "label": list(range(16))}, file_columns={"x": fb.index.File()})
-    _keep(fb.Pipeline(_plan(str(tmp_path / "ds")), fb.Tensor("x", dtype=fb.DType.FLOAT32, shape=(3, 5))), device)
+    fb.index.table(
+        str(tmp_path / "ds"),
+        {"x": paths, "label": list(range(16))},
+        file_columns={"x": fb.index.File()},
+    )
+    _keep(
+        fb.Pipeline(
+            _plan(str(tmp_path / "ds")), fb.Tensor("x", dtype=fb.DType.FLOAT32, shape=(3, 5))
+        ),
+        device,
+    )
 
 
 @pytest.mark.parametrize("device", DEVICES)
@@ -111,7 +134,10 @@ def test_token_lane(tmp_path: Any, device: str, mapped: bool) -> None:
 
 @pytest.mark.parametrize("device", DEVICES)
 def test_python_rows(images: str, device: str) -> None:
-    _keep(fb.Pipeline(_plan(images), fb.Python(lambda s: {"x": np.full(4, s["row"], np.float32)})), device)
+    _keep(
+        fb.Pipeline(_plan(images), fb.Python(lambda s: {"x": np.full(4, s["row"], np.float32)})),
+        device,
+    )
 
 
 @pytest.mark.parametrize("device", DEVICES)
@@ -120,7 +146,9 @@ def test_decode_lane(tmp_path: Any, device: str, pinned_mb: float | None) -> Non
     # (on a GPU the outputs are decoded into pinned staging, reused once their upload completes; 0: none)
     rows = [np.full((1 + r % 5, 8), r, np.float32).tobytes() for r in range(40)]
     kind = fb.kinds.Kind(fb.Codec.RAW, dtype=fb.DType.FLOAT32, shape=(None, 8))
-    fb.writer.write(str(tmp_path / "ds"), {"emb": fb.writer.Blob()}, [{"emb": rows}], kinds={"emb": kind})
+    fb.writer.write(
+        str(tmp_path / "ds"), {"emb": fb.writer.Blob()}, [{"emb": rows}], kinds={"emb": kind}
+    )
     t = fb.Tuning(python=fb.tuning.Python(pinned_mb=pinned_mb))
     _keep(fb.Pipeline(_plan(str(tmp_path / "ds")), fb.Tensor("emb")).tuned(t), device)
 
@@ -137,9 +165,15 @@ def sounds(tmp_path_factory: Any) -> str:
     paths = []
     for i in range(4):
         p = str(d / f"{i}.flac")
-        _ffmpeg("-f", "lavfi", "-i", f"sine=frequency={200 * (i + 1)}:duration=1:sample_rate=16000", p)
+        _ffmpeg(
+            "-f", "lavfi", "-i", f"sine=frequency={200 * (i + 1)}:duration=1:sample_rate=16000", p
+        )
         paths.append(p)
-    fb.index.table(str(d / "ds"), {"audio": paths, "label": list(range(4))}, file_columns={"audio": fb.index.File()})
+    fb.index.table(
+        str(d / "ds"),
+        {"audio": paths, "label": list(range(4))},
+        file_columns={"audio": fb.index.File()},
+    )
     return str(d / "ds")
 
 
@@ -158,19 +192,43 @@ def videos(tmp_path_factory: Any) -> str:
     paths = []
     for i in range(2):
         p = str(d / f"{i}.mp4")
-        _ffmpeg("-f", "lavfi", "-i", "testsrc2=duration=1:size=64x48:rate=16", "-f", "lavfi", "-i",
-                f"sine=frequency={300 * (i + 1)}:sample_rate=16000:duration=1", "-c:v", "libx264", "-g", "8",
-                "-pix_fmt", "yuv420p", "-c:a", "aac", "-shortest", p)
+        _ffmpeg(
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc2=duration=1:size=64x48:rate=16",
+            "-f",
+            "lavfi",
+            "-i",
+            f"sine=frequency={300 * (i + 1)}:sample_rate=16000:duration=1",
+            "-c:v",
+            "libx264",
+            "-g",
+            "8",
+            "-pix_fmt",
+            "yuv420p",
+            "-c:a",
+            "aac",
+            "-shortest",
+            p,
+        )
         paths.append(p)
-    fb.index.table(str(d / "ds"), {"media": paths, "label": [0, 1]}, file_columns={"media": fb.index.File()})
+    fb.index.table(
+        str(d / "ds"), {"media": paths, "label": [0, 1]}, file_columns={"media": fb.index.File()}
+    )
     return str(d / "ds")
 
 
 @media
 @pytest.mark.parametrize("device", DEVICES)
 def test_video_lane_with_audio(videos: str, device: str) -> None:
-    _keep(fb.Pipeline(_plan(videos, units=fb.Clips(frames=2)),
-                      fb.Video(audio=fb.ClipAudio(rate=8000, seconds=0.25))), device)
+    _keep(
+        fb.Pipeline(
+            _plan(videos, units=fb.Clips(frames=2)),
+            fb.Video(audio=fb.ClipAudio(rate=8000, seconds=0.25)),
+        ),
+        device,
+    )
 
 
 @pytest.mark.parametrize("device", DEVICES)
@@ -181,7 +239,15 @@ def test_patch_lane(tmp_path: Any, device: str) -> None:
     img = rng.integers(-1000, 1000, (20, 20, 20)).astype(np.int16)
     lab = np.zeros(img.shape, np.uint8)
     lab[5:10, 5:10, 5:10] = 1
-    ingest(str(tmp_path / "vols"), [(img, lab, "case0"), (img[::-1].copy(), lab, "case1")], chunk=16)
+    ingest(
+        str(tmp_path / "vols"), [(img, lab, "case0"), (img[::-1].copy(), lab, "case1")], chunk=16
+    )
     units = fb.Boxes(size=(8, 8, 8), per_row=1, centre=fb.Foreground("label", fraction=0.5))
-    _keep(fb.Pipeline(_plan(str(tmp_path / "vols"), units=units), fb.Tensor("image", role=fb.Role.IMAGE),
-                      fb.Tensor("label", role=fb.Role.MASK, belongs_to="image")), device)
+    _keep(
+        fb.Pipeline(
+            _plan(str(tmp_path / "vols"), units=units),
+            fb.Tensor("image", role=fb.Role.IMAGE),
+            fb.Tensor("label", role=fb.Role.MASK, belongs_to="image"),
+        ),
+        device,
+    )

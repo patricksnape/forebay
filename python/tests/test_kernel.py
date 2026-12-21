@@ -2,6 +2,7 @@
 outputs allocated by forebay); several launches with scratch outputs; constant tables; keyed
 randomness equal to the built-in draws; the disk cache, offline bundles and the load-only mode;
 built-ins on the same path (Heatmaps)."""
+
 import numpy as np
 import pytest
 
@@ -43,25 +44,53 @@ def draws(keys, out, OP: tl.constexpr):
 
 
 def rows(column="x", block=128, variants=()):
-    return K.Kernel(row_sum, args={"x": fb.In(column), "out": fb.Out("s", fb.DType.FLOAT32, (K.dim(column, 0),)),
-                                   "cols": K.numel(column) // K.dim(column, 0)},
-                    grid=(K.dim(column, 0),), constexprs={"BLOCK": block}, variants=variants)
+    return K.Kernel(
+        row_sum,
+        args={
+            "x": fb.In(column),
+            "out": fb.Out("s", fb.DType.FLOAT32, (K.dim(column, 0),)),
+            "cols": K.numel(column) // K.dim(column, 0),
+        },
+        grid=(K.dim(column, 0),),
+        constexprs={"BLOCK": block},
+        variants=variants,
+    )
 
 
 def test_user_kernel_chain_tables_and_dtypes():
     table = np.array([0.0, 1.0, 2.0, 3.0], np.float32)
-    ks = [K.Kernel(scale_add, args={"x": fb.In("img"), "t": table, "out": fb.Out("y", fb.DType.FLOAT32, K.like("img"), keep=False),
-                                    "n": K.numel("img"), "gain": 2.0},
-                   grid=(K.cdiv(K.numel("img"), 256),), constexprs={"BLOCK": 256}),
-          K.Kernel(row_sum, args={"x": fb.In("y"), "out": fb.Out("s", fb.DType.FLOAT32, (K.dim("img", 0),)),
-                                  "cols": K.numel("img") // K.dim("img", 0)},
-                   grid=(K.dim("img", 0),), constexprs={"BLOCK": 128})]
+    ks = [
+        K.Kernel(
+            scale_add,
+            args={
+                "x": fb.In("img"),
+                "t": table,
+                "out": fb.Out("y", fb.DType.FLOAT32, K.like("img"), keep=False),
+                "n": K.numel("img"),
+                "gain": 2.0,
+            },
+            grid=(K.cdiv(K.numel("img"), 256),),
+            constexprs={"BLOCK": 256},
+        ),
+        K.Kernel(
+            row_sum,
+            args={
+                "x": fb.In("y"),
+                "out": fb.Out("s", fb.DType.FLOAT32, (K.dim("img", 0),)),
+                "cols": K.numel("img") // K.dim("img", 0),
+            },
+            grid=(K.dim("img", 0),),
+            constexprs={"BLOCK": 128},
+        ),
+    ]
     for dt in (torch.uint8, torch.float32, torch.float16):
         x = (torch.arange(5 * 3 * 7 * 9, device="cuda") % 200).to(dt).view(5, 3, 7, 9)
         out = K.run(ks, {"img": x})
         assert set(out) == {"s"}  # (y: scratch)
         t = torch.as_tensor(table, device="cuda")[torch.arange(x.numel(), device="cuda") % 4]
-        assert torch.allclose(out["s"], (x.float().reshape(-1) * 2 + t).view(5, -1).sum(1), rtol=1e-5), dt
+        assert torch.allclose(
+            out["s"], (x.float().reshape(-1) * 2 + t).view(5, -1).sum(1), rtol=1e-5
+        ), dt
 
 
 def test_strided_inputs_are_made_contiguous():
@@ -70,15 +99,26 @@ def test_strided_inputs_are_made_contiguous():
 
 
 def test_keyed_draws_equal_the_built_in_ones():
-    keys = np.array([0, 5, 1 << 40, 123456789, -1, -(1 << 62)], np.int64)  # (draw keys are int64 bit patterns)
-    k = K.Kernel(draws, args={"keys": K.DRAWS, "out": fb.Out("u", fb.DType.FLOAT64, (K.samples(),))},
-                 grid=(K.samples(),), constexprs={"OP": 300})
+    keys = np.array(
+        [0, 5, 1 << 40, 123456789, -1, -(1 << 62)], np.int64
+    )  # (draw keys are int64 bit patterns)
+    k = K.Kernel(
+        draws,
+        args={"keys": K.DRAWS, "out": fb.Out("u", fb.DType.FLOAT64, (K.samples(),))},
+        grid=(K.samples(),),
+        constexprs={"OP": 300},
+    )
     got = K.run(k, {"d": torch.zeros(1, device="cuda")}, draws=keys)["u"]  # (d: picks the GPU)
     assert np.array_equal(got.cpu().numpy(), fb.random.uniform(keys, 300, 3))
 
 
 def test_bindings_are_checked():
-    k = K.Kernel(row_sum, args={"x": fb.In("x"), "out": fb.Out("s", fb.DType.FLOAT32, (4,))}, grid=(4,), constexprs={"BLOCK": 32})
+    k = K.Kernel(
+        row_sum,
+        args={"x": fb.In("x"), "out": fb.Out("s", fb.DType.FLOAT32, (4,))},
+        grid=(4,),
+        constexprs={"BLOCK": 32},
+    )
     with pytest.raises(ValueError, match="missing"):
         K.run(k, {"x": torch.zeros(4, 4, device="cuda")})
 
@@ -91,7 +131,10 @@ def test_disk_cache_bundle_and_load_only(tmp_path):
     try:
         kernels.cache(cache)
         k = rows(block=64, variants=({"x": fb.DType.FLOAT32},))
-        assert k.compile({"x": "float32"}, arch)["source"] == "compiled" and len(list(cache.glob("*.json"))) == 1
+        assert (
+            k.compile({"x": "float32"}, arch)["source"] == "compiled"
+            and len(list(cache.glob("*.json"))) == 1
+        )
         assert k.compile({"x": "float32"}, arch)["source"] == "cached"
         # Native cubins (built-ins too) to ship; copied from the cache where it holds them.
         done = kernels.bundle(ship, [k], archs=(arch,), builtins=True)
@@ -131,4 +174,6 @@ def test_pipeline_kernel_stage():
     st = K.KernelStage([rows("image")], seed=3)
     b = {"image": torch.ones(4, 3, 5, 5, device="cuda"), "draw": np.arange(4)}
     out = st(b)
-    assert torch.equal(out["s"], torch.full((4,), 75.0, device="cuda")) and out["image"] is b["image"]
+    assert (
+        torch.equal(out["s"], torch.full((4,), 75.0, device="cuda")) and out["image"] is b["image"]
+    )

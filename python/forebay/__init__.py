@@ -30,8 +30,18 @@ import weakref
 from collections.abc import Callable, Generator, Iterable, Iterator, Mapping, Sequence
 import dataclasses
 from dataclasses import dataclass, field, replace
-from typing import (TYPE_CHECKING, Any, NotRequired, Protocol, Self, TypeAlias, TypedDict, Unpack, cast,
-                    runtime_checkable)
+from typing import (
+    TYPE_CHECKING,
+    Any,
+    NotRequired,
+    Protocol,
+    Self,
+    TypeAlias,
+    TypedDict,
+    Unpack,
+    cast,
+    runtime_checkable,
+)
 
 import numpy as np
 from numpy.typing import ArrayLike
@@ -40,19 +50,104 @@ from forebay import _forebay
 from forebay import options as _options
 from forebay import _routing
 from forebay import _trace
-from forebay.keys import (_ZEROED, AudioKey, ImageKey, Meta, PatchKey, TokenKey, VideoKey, _copy_key, camera_key,
-                          length_of, meta_of, offsets_of)
-from forebay.options import (frozen, Align, BlobFilter, Blobs, Blocks, Documents, DocumentOrder, DocumentPacking, FIM, CacheStore, Codec, Coords, Crop, Decompress, Dist, Draws, DType, DTypeArg, EpochLength,
-                             EraseMode, Fit, ImageFormat, Interpolation, Jpeg, Jpeg2000, Last, Tiff, MixupMode, Multi, OnError, FailedStep, Reads,
-                             ResizeOn, Role, RulePolicy, Runs, Short, Shuffle, SourceKind, VideoDecode,
-                             VideoOutput, ShuffleSpec, check_option, dtype_of, shuffle_of)
+from forebay.keys import (
+    _ZEROED,
+    AudioKey,
+    ImageKey,
+    Meta,
+    PatchKey,
+    TokenKey,
+    VideoKey,
+    _copy_key,
+    camera_key,
+    length_of,
+    meta_of,
+    offsets_of,
+)
+from forebay.options import (
+    frozen,
+    Align,
+    BlobFilter,
+    Blobs,
+    Blocks,
+    Documents,
+    DocumentOrder,
+    DocumentPacking,
+    FIM,
+    CacheStore,
+    Codec,
+    Coords,
+    Crop,
+    Decompress,
+    Dist,
+    Draws,
+    DType,
+    DTypeArg,
+    EpochLength,
+    EraseMode,
+    Fit,
+    ImageFormat,
+    Interpolation,
+    Jpeg,
+    Jpeg2000,
+    Last,
+    Tiff,
+    MixupMode,
+    Multi,
+    OnError,
+    FailedStep,
+    Reads,
+    ResizeOn,
+    Role,
+    RulePolicy,
+    Runs,
+    Short,
+    Shuffle,
+    SourceKind,
+    VideoDecode,
+    VideoOutput,
+    ShuffleSpec,
+    check_option,
+    dtype_of,
+    shuffle_of,
+)
 from forebay.options import VideoCrop as _VideoCrop
 from forebay.capabilities import Capabilities, Gpu, capabilities, gpu_available
 from forebay.clips import FrameClips
 from forebay import units as _units_mod
-from forebay.units import (Anywhere, BucketMetric, Budget, Buckets, ByClass, CentreCrop, Clips, Boxes, Foreground, Grid,
-                           RowAt, RowOffsets, Rows, Spans, ThreeCrop, Tile, TokenWindows)
-from forebay.sources import Audio, Bytes, ClipAudio, Fields, Image, Python, Target, Tensor, Text, Tiles, Tokens, Video
+from forebay.units import (
+    Anywhere,
+    BucketMetric,
+    Budget,
+    Buckets,
+    ByClass,
+    CentreCrop,
+    Clips,
+    Boxes,
+    Foreground,
+    Grid,
+    RowAt,
+    RowOffsets,
+    Rows,
+    Spans,
+    ThreeCrop,
+    Tile,
+    TokenWindows,
+)
+from forebay.sources import (
+    Audio,
+    Bytes,
+    ClipAudio,
+    Fields,
+    Image,
+    Python,
+    Target,
+    Tensor,
+    Text,
+    Tiles,
+    Tokens,
+    Video,
+)
 from forebay._decode import Decoder
 from forebay._paths import location
 from forebay._typing import Array, Batch, I64, JSON, NDArray
@@ -86,8 +181,15 @@ _LaneKw: TypeAlias = dict[str, Any]
 #: What the pipelined helper threads hand over: (item, the pipeline state to restore or "error", ready event).
 _Handoff: TypeAlias = "tuple[object, dict[str, Any] | str | None, torch.cuda.Event | None]"
 #: A lane planner (_planner): what the plan view and epoch bounds read.
-_Planner: TypeAlias = (_forebay.RowSource | _forebay.PatchPlanner | _forebay.TensorPlanner | _forebay.VideoPlanner
-                       | _forebay.AudioPlanner | _forebay.ImagePlanner | _forebay.TokenPlanner)
+_Planner: TypeAlias = (
+    _forebay.RowSource
+    | _forebay.PatchPlanner
+    | _forebay.TensorPlanner
+    | _forebay.VideoPlanner
+    | _forebay.AudioPlanner
+    | _forebay.ImagePlanner
+    | _forebay.TokenPlanner
+)
 #: What iterating a pipeline yields: (step, batch). The batch is a Batch, a list of Batches with several devices
 #: (to_torch(device=[...])), or what `.python(collate=)` returns (Any: user code).
 _Step: TypeAlias = tuple[int, Any]
@@ -95,8 +197,12 @@ _Step: TypeAlias = tuple[int, Any]
 _Gen: TypeAlias = Generator[_Step, None, None]
 
 
-def VideoDecoder(codec: Codec = Codec.H264, output: VideoOutput = VideoOutput.RGB,
-                 size: tuple[int, int] | None = None, device: int = 0) -> _forebay.VideoDecoder:
+def VideoDecoder(
+    codec: Codec = Codec.H264,
+    output: VideoOutput = VideoOutput.RGB,
+    size: tuple[int, int] | None = None,
+    device: int = 0,
+) -> _forebay.VideoDecoder:
     """Decode an H.264 or HEVC elementary stream on the GPU with NVDEC.
 
     Pass the stream's bytes to `feed(bytes)`, and call `finish()` at the end; both return the frames decoded so far.
@@ -118,6 +224,8 @@ def VideoDecoder(codec: Codec = Codec.H264, output: VideoOutput = VideoOutput.RG
     codec = Codec.of_any(codec, "VideoDecoder(codec=)", (Codec.H264, Codec.HEVC))
     output = VideoOutput.of(output, "VideoDecoder(output=)")
     return _forebay.VideoDecoder(codec.value, output.value, size, device)
+
+
 from forebay.annotations import attributes
 from forebay import _working  # noqa: E402 (plan working sets)
 from forebay import index  # noqa: E402 (forebay.index: indexing data where it is)
@@ -130,8 +238,17 @@ from forebay.tuning import Tuning, tune
 from forebay.geometric import HFlip, RandomAffine, RandomScaleCrop, VFlip
 from forebay.sizing import CenterCrop, Fused, RandomResizedCrop, Resize, ResizeShortestEdge
 from forebay import schema as _schema
-from forebay.augment import (BoxBlur, ColorJitter, GaussianBlur, Normalize, Occlude, RandomErasing, RandomGamma,
-                             RandomGrayscale, RandomNoise)
+from forebay.augment import (
+    BoxBlur,
+    ColorJitter,
+    GaussianBlur,
+    Normalize,
+    Occlude,
+    RandomErasing,
+    RandomGamma,
+    RandomGrayscale,
+    RandomNoise,
+)
 from forebay.randaugment import RandAugment
 from forebay.heatmap import Heatmaps
 
@@ -143,16 +260,41 @@ if hasattr(_forebay, "quiesce"):
 from forebay.kernel import In, Kernel, Out
 from forebay.mixup import Mixup
 from forebay.mosaic import Mosaic
+
 #: A geometric op (.transform), and the ops .transform takes in total (in this order: geometric,
 #: RandAugment, ColorJitter, RandomGrayscale, RandomGamma, GaussianBlur / BoxBlur, RandomNoise, Normalize,
 #: RandomErasing, Occlude).
 _GeometricOp: TypeAlias = RandomScaleCrop | HFlip | VFlip | RandomAffine
-_AugmentOp: TypeAlias = (RandomScaleCrop | HFlip | VFlip | RandomAffine | RandAugment | ColorJitter | RandomGrayscale
-                         | RandomGamma | GaussianBlur | BoxBlur | RandomNoise | Normalize | RandomErasing | Occlude)
+_AugmentOp: TypeAlias = (
+    RandomScaleCrop
+    | HFlip
+    | VFlip
+    | RandomAffine
+    | RandAugment
+    | ColorJitter
+    | RandomGrayscale
+    | RandomGamma
+    | GaussianBlur
+    | BoxBlur
+    | RandomNoise
+    | Normalize
+    | RandomErasing
+    | Occlude
+)
 #: What .transform takes: the sizing transforms (forebay.sizing), then the ops above.
 _TransformOp: TypeAlias = Resize | CenterCrop | RandomResizedCrop | ResizeShortestEdge | _AugmentOp
 from forebay import text as _text  # noqa: F401 (forebay.text, loaded with forebay)
-from forebay.spec import (Balance, Distinct, Homogeneous, Mixture, PerBatch, RepeatFactor, Rule, Term, Weight)
+from forebay.spec import (
+    Balance,
+    Distinct,
+    Homogeneous,
+    Mixture,
+    PerBatch,
+    RepeatFactor,
+    Rule,
+    Term,
+    Weight,
+)
 from forebay.spec import Intervals as _Intervals, TimeWindows as _TimeWindows
 
 
@@ -168,24 +310,162 @@ def _dist_version() -> str:
 
 __version__ = _dist_version()
 
-__all__ = ["__version__", "index", "keys", "Batch", "Epochs", "ResumeState", "trace", "debug", "Tuning", "tune", "prime", "Resize",
-           "CenterCrop", "RandomResizedCrop", "ResizeShortestEdge", "RandomScaleCrop", "HFlip", "VFlip",
-           "RandomAffine", "ColorJitter", "RandomGrayscale", "RandomGamma", "GaussianBlur", "BoxBlur", "RandomNoise",
-           "Normalize", "RandomErasing", "Occlude", "RandAugment", "Mixup", "Mosaic", "Budget", "Pixels", "Dataset", "Pack",
-           "Plan", "Order", "StorageWindow", "capabilities", "gpu_available", "Capabilities", "Gpu", "Pipeline",
-           "source_rows", "row_keys", "attributes", "Balance", "Mixture", "RepeatFactor", "Weight", "Distinct",
-           "Homogeneous", "PerBatch", "Rows", "Clips", "Spans", "Boxes", "Grid", "TokenWindows", "Tile", "ThreeCrop",
-           "CentreCrop", "RowOffsets", "RowAt", "Anywhere", "Foreground", "ByClass", "Buckets", "BucketMetric", "Image",
-           "Video", "ClipAudio", "Audio", "Tokens", "Text", "Target", "Tensor", "Fields", "Bytes", "Python", "Tiles", "data_parallel", "Rule", "Shuffle", "Last", "Runs", "Blocks", "Documents", "DocumentOrder", "DocumentPacking", "FIM", "RulePolicy", "Multi",
-           "SourceKind", "Crop", "ResizeOn", "ImageFormat", "Decompress", "Jpeg", "Jpeg2000", "Tiff", "CacheStore", "Draws", "EpochLength", "Interpolation", "Align", "Short",
-           "VideoDecode", "Fit", "VideoOutput", "OnError", "FailedStep", "Blobs", "DType", "Dist", "EraseMode",
-           "MixupMode", "Coords", "Codec", "Role", "BlobFilter", "Reads", "Kernel", "In", "Out", "Heatmaps",
-           "PipelineStats", "VideoDecoder", "Decoder"]
+__all__ = [
+    "__version__",
+    "index",
+    "keys",
+    "Batch",
+    "Epochs",
+    "ResumeState",
+    "trace",
+    "debug",
+    "Tuning",
+    "tune",
+    "prime",
+    "Resize",
+    "CenterCrop",
+    "RandomResizedCrop",
+    "ResizeShortestEdge",
+    "RandomScaleCrop",
+    "HFlip",
+    "VFlip",
+    "RandomAffine",
+    "ColorJitter",
+    "RandomGrayscale",
+    "RandomGamma",
+    "GaussianBlur",
+    "BoxBlur",
+    "RandomNoise",
+    "Normalize",
+    "RandomErasing",
+    "Occlude",
+    "RandAugment",
+    "Mixup",
+    "Mosaic",
+    "Budget",
+    "Pixels",
+    "Dataset",
+    "Pack",
+    "Plan",
+    "Order",
+    "StorageWindow",
+    "capabilities",
+    "gpu_available",
+    "Capabilities",
+    "Gpu",
+    "Pipeline",
+    "source_rows",
+    "row_keys",
+    "attributes",
+    "Balance",
+    "Mixture",
+    "RepeatFactor",
+    "Weight",
+    "Distinct",
+    "Homogeneous",
+    "PerBatch",
+    "Rows",
+    "Clips",
+    "Spans",
+    "Boxes",
+    "Grid",
+    "TokenWindows",
+    "Tile",
+    "ThreeCrop",
+    "CentreCrop",
+    "RowOffsets",
+    "RowAt",
+    "Anywhere",
+    "Foreground",
+    "ByClass",
+    "Buckets",
+    "BucketMetric",
+    "Image",
+    "Video",
+    "ClipAudio",
+    "Audio",
+    "Tokens",
+    "Text",
+    "Target",
+    "Tensor",
+    "Fields",
+    "Bytes",
+    "Python",
+    "Tiles",
+    "data_parallel",
+    "Rule",
+    "Shuffle",
+    "Last",
+    "Runs",
+    "Blocks",
+    "Documents",
+    "DocumentOrder",
+    "DocumentPacking",
+    "FIM",
+    "RulePolicy",
+    "Multi",
+    "SourceKind",
+    "Crop",
+    "ResizeOn",
+    "ImageFormat",
+    "Decompress",
+    "Jpeg",
+    "Jpeg2000",
+    "Tiff",
+    "CacheStore",
+    "Draws",
+    "EpochLength",
+    "Interpolation",
+    "Align",
+    "Short",
+    "VideoDecode",
+    "Fit",
+    "VideoOutput",
+    "OnError",
+    "FailedStep",
+    "Blobs",
+    "DType",
+    "Dist",
+    "EraseMode",
+    "MixupMode",
+    "Coords",
+    "Codec",
+    "Role",
+    "BlobFilter",
+    "Reads",
+    "Kernel",
+    "In",
+    "Out",
+    "Heatmaps",
+    "PipelineStats",
+    "VideoDecoder",
+    "Decoder",
+]
 
 #: The submodules a user reaches through `forebay.`: what `dir(forebay)` lists besides `__all__`.
-_SUBMODULES = ("annotations", "augment", "geometric", "gop", "heatmap", "index", "kernel", "kinds", "lance", "mixup",
-               "mosaic", "options", "priming", "randaugment", "resources", "schema", "sizing", "text", "token_budget", "tuning",
-               "writer")
+_SUBMODULES = (
+    "annotations",
+    "augment",
+    "geometric",
+    "gop",
+    "heatmap",
+    "index",
+    "kernel",
+    "kinds",
+    "lance",
+    "mixup",
+    "mosaic",
+    "options",
+    "priming",
+    "randaugment",
+    "resources",
+    "schema",
+    "sizing",
+    "text",
+    "token_budget",
+    "tuning",
+    "writer",
+)
 
 
 def __dir__() -> list[str]:
@@ -221,7 +501,9 @@ def data_parallel(mesh: DeviceMesh, data: Sequence[str]) -> tuple[int, int]:
 
 
 #: The dtypes a lane delivers a field in; others widen to the next of these that holds every value (`_WIDER`).
-_FIELD_DTYPES = frozenset({"bool", "uint8", "int16", "uint16", "int32", "int64", "float16", "float32", "float64"})
+_FIELD_DTYPES = frozenset(
+    {"bool", "uint8", "int16", "uint16", "int32", "int64", "float16", "float32", "float64"}
+)
 _WIDER = {"int8": "int16", "uint32": "int64", "uint64": "int64"}
 
 
@@ -247,17 +529,32 @@ def _resolve_fields(pipe: Pipeline) -> dict[str, NDArray]:
             raise ValueError(f"fields: unknown attribute {n!r} (have {sorted(attrs.keys())})")
         kind = attrs.kinds[n]
         if kind is _options.AttrKind.TAGS:
-            raise ValueError(f"fields: {n!r} is a tags attribute (several values per row); not deliverable yet")
-        col = (attrs.stored[n] if n in attrs.stored else
-               attrs[n].astype(np.int64) if kind is _options.AttrKind.CATEGORY else attrs[n])
-        null = np.ma.getmaskarray(col) if isinstance(col, np.ma.MaskedArray) and col.dtype.kind in "biu" else None
+            raise ValueError(
+                f"fields: {n!r} is a tags attribute (several values per row); not deliverable yet"
+            )
+        col = (
+            attrs.stored[n]
+            if n in attrs.stored
+            else attrs[n].astype(np.int64)
+            if kind is _options.AttrKind.CATEGORY
+            else attrs[n]
+        )
+        null = (
+            np.ma.getmaskarray(col)
+            if isinstance(col, np.ma.MaskedArray) and col.dtype.kind in "biu"
+            else None
+        )
         v = np.asarray(np.ma.getdata(col))
         dt = _WIDER.get(v.dtype.name, v.dtype.name)
         if dt not in _FIELD_DTYPES:
             raise ValueError(f"fields: {n!r} has dtype {v.dtype}, which a batch cannot carry")
         if v.dtype.name == "uint64" and len(v) and int(v.max()) > np.iinfo(np.int64).max:
-            raise ValueError(f"fields: {n!r} is uint64 with values past int64, which a batch cannot carry")
-        out[n] = np.ascontiguousarray(v if null is None else np.where(null, 0, v).astype(v.dtype), dt)
+            raise ValueError(
+                f"fields: {n!r} is uint64 with values past int64, which a batch cannot carry"
+            )
+        out[n] = np.ascontiguousarray(
+            v if null is None else np.where(null, 0, v).astype(v.dtype), dt
+        )
         if null is not None:
             out[is_null_of(n)] = np.ascontiguousarray(null, bool)
     return out
@@ -275,7 +572,9 @@ def _list_fields(pipe: Pipeline) -> dict[str, tuple[NDArray, I64]]:
     if not pipe._fields:
         return {}
     # (cached as (the names looked at, the lists): a lane's sub-pipeline shares the state and may deliver fewer)
-    cache: tuple[frozenset[str], dict[str, tuple[NDArray, I64]]] | None = pipe._state.get("_list_fields")
+    cache: tuple[frozenset[str], dict[str, tuple[NDArray, I64]]] | None = pipe._state.get(
+        "_list_fields"
+    )
     if cache is not None and cache[0] >= set(pipe._fields):
         return {n: v for n, v in cache[1].items() if n in pipe._fields}
     out: dict[str, tuple[NDArray, I64]] = {}
@@ -301,7 +600,11 @@ def _list_fields(pipe: Pipeline) -> dict[str, tuple[NDArray, I64]]:
             name = _WIDER.get(dt.name, dt.name)
             if name not in _FIELD_DTYPES:
                 raise ValueError(f"fields: {n!r} holds lists of {dt}, which a batch cannot carry")
-            values = np.concatenate([p.astype(name, copy=False) for p in parts]) if parts else np.empty(0, name)
+            values = (
+                np.concatenate([p.astype(name, copy=False) for p in parts])
+                if parts
+                else np.empty(0, name)
+            )
             offsets = np.zeros(len(parts) + 1, np.int64)
             np.cumsum([len(p) for p in parts], out=offsets[1:])
             out[n] = (np.ascontiguousarray(values, name), offsets)
@@ -428,7 +731,10 @@ class _LaneSnapshot:
         if isinstance(lane, _LaneSnapshot):
             self._c, self._f, self._io = lane._c, lane._f, lane._io
             return
-        def get(name: str, default: Any) -> Any:  # (a counters / facts / io_stats result; none once closed)
+
+        def get(
+            name: str, default: Any
+        ) -> Any:  # (a counters / facts / io_stats result; none once closed)
             try:
                 return getattr(lane, name)() if hasattr(lane, name) else default
             except RuntimeError:
@@ -461,15 +767,26 @@ def _lane_fields(pipe: Pipeline, by_unit: bool = False) -> list[_forebay._FieldA
     if not pipe._fields:
         return None
 
-    out: list[_forebay._FieldArg] = [(n, v.view(np.uint8), v.dtype.name, None)
-                                      for n, v in _resolve_fields(pipe).items()]
+    out: list[_forebay._FieldArg] = [
+        (n, v.view(np.uint8), v.dtype.name, None) for n, v in _resolve_fields(pipe).items()
+    ]
     lists = _list_fields(pipe)
     ua = pipe._unit_attributes() if by_unit and lists else None
     for n, (values, offsets) in lists.items():
         if ua is not None:
             values, offsets, _ = _gather_lists(values, offsets, np.asarray(ua.row, np.int64))
-        out.append((n, values.view(np.uint8), values.dtype.name,
-                    (np.ascontiguousarray(offsets, np.int64).view(np.uint8), offsets_of(n), length_of(n))))
+        out.append(
+            (
+                n,
+                values.view(np.uint8),
+                values.dtype.name,
+                (
+                    np.ascontiguousarray(offsets, np.int64).view(np.uint8),
+                    offsets_of(n),
+                    length_of(n),
+                ),
+            )
+        )
     return out or None
 
 
@@ -510,8 +827,10 @@ def _nvcomp_path() -> str | None:
     if sys.platform == "win32":
         libs = sorted(glob.glob(os.path.join(root, "bin", "nvcomp64_*.dll")))
     else:
-        libs = sorted(glob.glob(os.path.join(root, "lib64", "libnvcomp.so.*")) +
-                      glob.glob(os.path.join(root, "lib", "libnvcomp.so.*")))
+        libs = sorted(
+            glob.glob(os.path.join(root, "lib64", "libnvcomp.so.*"))
+            + glob.glob(os.path.join(root, "lib", "libnvcomp.so.*"))
+        )
     libs = [p for p in libs if "_cpu" not in os.path.basename(p)]
     return libs[0] if libs else None
 
@@ -545,7 +864,11 @@ def _batch_tensors(x: object, is_array: Callable[[object], bool]) -> Iterator[Ar
     elif isinstance(x, dict):
         for v in x.values():
             yield from _batch_tensors(v, is_array)
-    elif isinstance(x, (list, tuple)) and x and (is_array(x[0]) or isinstance(x[0], (dict, list, tuple))):
+    elif (
+        isinstance(x, (list, tuple))
+        and x
+        and (is_array(x[0]) or isinstance(x[0], (dict, list, tuple)))
+    ):
         for v in x:
             yield from _batch_tensors(v, is_array)
 
@@ -558,13 +881,17 @@ def _device_index(device: _DeviceArg | None) -> int | None:
     if device is None or isinstance(device, int):
         return device
     if isinstance(device, str):
-        if device == "cpu" or device.startswith("cpu:") and device[4:].isdigit():  # (torch's "cpu:0" is the CPU)
+        if (
+            device == "cpu" or device.startswith("cpu:") and device[4:].isdigit()
+        ):  # (torch's "cpu:0" is the CPU)
             return None
         if device == "cuda":
             return 0
         if device.startswith("cuda:") and device[5:].isdigit():
             return int(device[5:])
-        raise ValueError(f"device: 'cuda', 'cuda:N', 'cpu', 'cpu:N', an index or a torch.device, got {device!r}")
+        raise ValueError(
+            f"device: 'cuda', 'cuda:N', 'cpu', 'cpu:N', an index or a torch.device, got {device!r}"
+        )
     if getattr(device, "type", "cuda") == "cpu":  # torch.device
         return None
     return getattr(device, "index", None) or 0
@@ -579,7 +906,9 @@ def _nvidia_lib(name: str) -> str | None:
     import os
     import sys
 
-    sub, pattern = ("bin", f"{name}_*.dll") if sys.platform == "win32" else ("lib", f"lib{name}.so.*")
+    sub, pattern = (
+        ("bin", f"{name}_*.dll") if sys.platform == "win32" else ("lib", f"lib{name}.so.*")
+    )
     try:
         spec = importlib.util.find_spec(f"nvidia.{name}")
     except (ImportError, ValueError):
@@ -601,8 +930,11 @@ def _nvjpeg_path() -> str | None:
     import os
     import sys
 
-    found = (("bin", "nvjpeg64_*.dll"), (os.path.join("bin", "x86_64"), "nvjpeg64_*.dll")) \
-        if sys.platform == "win32" else (("lib", "libnvjpeg.so.*"),)
+    found = (
+        (("bin", "nvjpeg64_*.dll"), (os.path.join("bin", "x86_64"), "nvjpeg64_*.dll"))
+        if sys.platform == "win32"
+        else (("lib", "libnvjpeg.so.*"),)
+    )
 
     for mod in ("nvidia.nvjpeg", "nvidia.cu13"):
         try:
@@ -627,7 +959,9 @@ def _volume_frame_kb(source: Dataset | Pack) -> int:
         from forebay.tools import _manifest as M
 
         ep = getattr(source, "endpoint", None)
-        t = _table.read(M.manifest_path(source._root.rstrip("/") + "/_forebay", ep) + "/volumes.arrow", ep)
+        t = _table.read(
+            M.manifest_path(source._root.rstrip("/") + "/_forebay", ep) + "/volumes.arrow", ep
+        )
     except FileNotFoundError:
         return 64
     return int(t["frame_kb"][0]) if "frame_kb" in t else 64
@@ -642,10 +976,14 @@ def _stored_channels(source: Dataset | Pack | None, column: str) -> int:
     from forebay.tools.union import _objects_at, _read_manifest
 
     if source is None:
-        raise ValueError("Pixels(channels=None): the pipeline has no dataset to read the first image from")
+        raise ValueError(
+            "Pixels(channels=None): the pipeline has no dataset to read the first image from"
+        )
     rows, objs, meta = _read_manifest(source._root, getattr(source, "endpoint", None))
     if f"{column}_object" not in rows or rows.num_rows == 0:
-        raise ValueError(f"Pixels(channels=None): no images in column {column!r} to read the channels from")
+        raise ValueError(
+            f"Pixels(channels=None): no images in column {column!r} to read the channels from"
+        )
     objs = _objects_at(objs, meta["dataset_uri"], source._root)
     obj, off, ln = (int(np.asarray(rows[f"{column}_{k}"])[0]) for k in ("object", "offset", "len"))
     data = _read(_obj_uri(source._root, objs[obj]), off, ln, getattr(source, "endpoint", None))
@@ -661,11 +999,12 @@ def _decompress_args(im: _Image, cuda: bool = True) -> _LaneKw:
     lib = _nvcomp_path()
     if lib is None:
         if im.decompress is Decompress.GPU:
-            raise ImportError('decompress=forebay.Decompress.GPU needs nvCOMP: pip install nvidia-libnvcomp-cu13 (CUDA 13) '
-                              "or nvidia-libnvcomp-cu12")
+            raise ImportError(
+                "decompress=forebay.Decompress.GPU needs nvCOMP: pip install nvidia-libnvcomp-cu13 (CUDA 13) "
+                "or nvidia-libnvcomp-cu12"
+            )
         return {"gpu_decompress": False, "nvcomp_lib": None}
     return {"gpu_decompress": True, "nvcomp_lib": lib}
-
 
 
 def _check_local(uri: str, what: str) -> None:
@@ -723,8 +1062,10 @@ class Dataset:
 
     def _manifest(self, what: str) -> None:
         if self.kind is SourceKind.FOLDER:
-            raise TypeError(f"Dataset({self.dataset_dir!r}, kind=SourceKind.FOLDER).{what}: a folder of videos has no "
-                            "manifest until it is indexed; index it with forebay.index.files to count or read its rows")
+            raise TypeError(
+                f"Dataset({self.dataset_dir!r}, kind=SourceKind.FOLDER).{what}: a folder of videos has no "
+                "manifest until it is indexed; index it with forebay.index.files to count or read its rows"
+            )
 
     def __len__(self) -> int:
         """Return the number of rows in the dataset's current manifest.
@@ -791,8 +1132,10 @@ class Dataset:
         self._manifest("classes")
         t = _manifest_scalars(self)
         if "label" not in t or "class" not in t:
-            raise ValueError(f"{self.dataset_dir}: the manifest has no label and class columns (a path template with a label "
-                             "records them: forebay.index.files(..., fields_from_path=forebay.index.IMAGE_FOLDER))")
+            raise ValueError(
+                f"{self.dataset_dir}: the manifest has no label and class columns (a path template with a label "
+                "records them: forebay.index.files(..., fields_from_path=forebay.index.IMAGE_FOLDER))"
+            )
         names: dict[int, str] = {}
         for code, name in zip(np.asarray(t["label"], np.int64).tolist(), t["class"]):
             names.setdefault(code, str(name))
@@ -808,8 +1151,12 @@ class Dataset:
 
         return M.manifest_path(self.dataset_dir.rstrip("/") + "/_forebay", self.endpoint)
 
-    def prune(self, keep: int = 1, min_age: datetime.timedelta = datetime.timedelta(days=1),
-              dry_run: bool = False) -> list[tuple[str, int]]:
+    def prune(
+        self,
+        keep: int = 1,
+        min_age: datetime.timedelta = datetime.timedelta(days=1),
+        dry_run: bool = False,
+    ) -> list[tuple[str, int]]:
         """Delete old versions of the dataset's manifest, and what only they used.
 
         Every index, prime, annotation commit or `set_kinds` call publishes a new manifest version, and the old ones
@@ -894,7 +1241,11 @@ class _Segments:
     min_tail: float | None = None
 
     def _args(self) -> tuple[float, float, float]:
-        return (self.len, self.stride or self.len, self.len / 2 if self.min_tail is None else self.min_tail)
+        return (
+            self.len,
+            self.stride or self.len,
+            self.len / 2 if self.min_tail is None else self.min_tail,
+        )
 
 
 @dataclass(frozen=True)
@@ -931,8 +1282,10 @@ class _UnitTable:
             raise ValueError(f"UnitTable.chunks(frames={frames}): must be positive")
         rows, _, _ = _read_manifest(ds._root, getattr(ds, "endpoint", None))
         if "frames" not in rows or "fps" not in rows:
-            raise ValueError(f"{ds._root}: the manifest has no frames / fps columns (index the videos with "
-                             "forebay.index.files to record them)")
+            raise ValueError(
+                f"{ds._root}: the manifest has no frames / fps columns (index the videos with "
+                "forebay.index.files to record them)"
+            )
         n_frames = np.asarray(rows["frames"], np.int64)
         fps = np.asarray(rows["fps"], float)
         keep = np.ones(len(n_frames), bool) if where is None else where_mask(where, attributes(ds))
@@ -982,8 +1335,10 @@ class Order:
     keys: bool = False
 
     @classmethod
-    def from_keys(cls, source: "Callable[[int, Any, Attributes | UnitAttributes], Sequence[Any]] | Sequence[Any]"
-                  ) -> Order:
+    def from_keys(
+        cls,
+        source: "Callable[[int, Any, Attributes | UnitAttributes], Sequence[Any]] | Sequence[Any]",
+    ) -> Order:
         """Build an order whose entries are row keys (paths or ids, as `row_keys` gives them), not rows.
 
         For an order made elsewhere: another tool's sampled file list, a recorded order. Each key must name
@@ -1012,12 +1367,16 @@ def _check_source(source: object) -> None:
         raise TypeError(f"Plan(dataset={str(source)!r}): pass forebay.Dataset({str(source)!r})")
     root = getattr(source, "root", None)
     if isinstance(root, (str, os.PathLike)):
-        raise TypeError(f"Plan(dataset=): {type(source).__name__} is not a forebay dataset. Index its files once with "
-                        f"forebay.index.files(manifest_dir, \"{root}/**/*.jpg\", fields_from_path=forebay.index.IMAGE_FOLDER) "
-                        "and pass forebay.Dataset(manifest_dir)")
-    raise TypeError(f"Plan(dataset=): expected a forebay.Dataset or forebay.Pack, got {type(source).__name__}. "
-                    "Index the data once with forebay.index (files, shards or records) and pass "
-                    "forebay.Dataset(manifest_dir)")
+        raise TypeError(
+            f"Plan(dataset=): {type(source).__name__} is not a forebay dataset. Index its files once with "
+            f'forebay.index.files(manifest_dir, "{root}/**/*.jpg", fields_from_path=forebay.index.IMAGE_FOLDER) '
+            "and pass forebay.Dataset(manifest_dir)"
+        )
+    raise TypeError(
+        f"Plan(dataset=): expected a forebay.Dataset or forebay.Pack, got {type(source).__name__}. "
+        "Index the data once with forebay.index (files, shards or records) and pass "
+        "forebay.Dataset(manifest_dir)"
+    )
 
 
 #: Keyword arguments of torch's DataLoader that `Plan` spells differently, and what to pass instead.
@@ -1029,7 +1388,7 @@ _PLAN_TORCH_ARGS = {
     "batch_sampler": "pass order= (forebay.Order) with global_batch_size=",
     "generator": "pass seed=",
     "num_workers": "threads are a runtime setting, forebay.Tuning(loader=forebay.tuning.Loader(threads=)), "
-                   "measured by forebay.tune",
+    "measured by forebay.tune",
     "pin_memory": "batches arrive on the output device that .to_torch(device) names",
     "collate_fn": "batches are dicts; per-batch code goes in Pipeline.map",
     "num_replicas": "pass world_size=",
@@ -1132,7 +1491,9 @@ class Plan:
     shuffle: "Shuffle | Runs | Blocks" = Shuffle.GLOBAL
     world_size: int = 1
     rank: int = 0
-    units: "Rows | Clips | Spans | Boxes | Grid | TokenWindows" = field(default_factory=lambda: Rows())
+    units: "Rows | Clips | Spans | Boxes | Grid | TokenWindows" = field(
+        default_factory=lambda: Rows()
+    )
     batching: "Buckets | Budget | None" = None
     weights: "Sequence[float] | Term | None" = None
     window: "StorageWindow | None" = None
@@ -1155,25 +1516,46 @@ class Plan:
         check_option(self.units, _units_mod.UNITS, "Plan(units=)")
         check_option(self.batching, (Buckets, Budget, type(None)), "Plan(batching=)")
         if self.global_batch_size < 1:
-            raise ValueError(f"Plan(global_batch_size={self.global_batch_size}): the batch must be positive")
+            raise ValueError(
+                f"Plan(global_batch_size={self.global_batch_size}): the batch must be positive"
+            )
         size, r = self.world_size, self.rank
         if size < 1 or not 0 <= r < size:
-            raise ValueError(f"Plan(world_size={size}, rank={r}): rank must satisfy 0 <= rank < world_size")
+            raise ValueError(
+                f"Plan(world_size={size}, rank={r}): rank must satisfy 0 <= rank < world_size"
+            )
         if self.epoch_size is not None and not self.epoch_size > 0:
             raise ValueError(f"Plan(epoch_size={self.epoch_size}): must be positive")
         check_option(self.order, (Order, type(None)), "Plan(order=)")
         if self.order is not None:
-            clash = [n for n, v in (("weights", self.weights), ("where", self.where), ("rows", self.rows),
-                                    ("epoch_size", self.epoch_size),
-                                    ("window", self.window), ("rule", self.rule)) if v is not None]
+            clash = [
+                n
+                for n, v in (
+                    ("weights", self.weights),
+                    ("where", self.where),
+                    ("rows", self.rows),
+                    ("epoch_size", self.epoch_size),
+                    ("window", self.window),
+                    ("rule", self.rule),
+                )
+                if v is not None
+            ]
             if self.shuffle is not Shuffle.GLOBAL:
                 clash.append("shuffle")
-            if isinstance(self.units, Clips) and self.units.tile is not None and self.units.within is None:
-                raise ValueError("Plan(order=) over Clips(tile=) of whole rows: the order indexes units; cut annotated "
-                                 "spans (within=) instead")
+            if (
+                isinstance(self.units, Clips)
+                and self.units.tile is not None
+                and self.units.within is None
+            ):
+                raise ValueError(
+                    "Plan(order=) over Clips(tile=) of whole rows: the order indexes units; cut annotated "
+                    "spans (within=) instead"
+                )
             if clash:
-                raise ValueError(f"Plan(order=) sets each epoch's sequence; {', '.join(clash)} do not apply with it "
-                                 "(filter, weight or shuffle inside the order)")
+                raise ValueError(
+                    f"Plan(order=) sets each epoch's sequence; {', '.join(clash)} do not apply with it "
+                    "(filter, weight or shuffle inside the order)"
+                )
             if self.order.keys and not isinstance(self.units, Rows):
                 raise ValueError("Order.from_keys names rows; a plan with units= takes unit ids")
 
@@ -1183,10 +1565,15 @@ class Plan:
         Raises:
             TypeError: The plan's `Order` is a Python function: forebay does not serialize Python functions."""
         if self.order is not None and callable(self.order.source):
-            raise TypeError("forebay does not serialize Python functions: this Plan's Order is a function "
-                            f"({getattr(self.order.source, '__qualname__', self.order.source)!r}); build the plan "
-                            "again with the function instead of pickling it")
-        return {"version": 3, "fields": {f.name: getattr(self, f.name) for f in dataclasses.fields(self)}}
+            raise TypeError(
+                "forebay does not serialize Python functions: this Plan's Order is a function "
+                f"({getattr(self.order.source, '__qualname__', self.order.source)!r}); build the plan "
+                "again with the function instead of pickling it"
+            )
+        return {
+            "version": 3,
+            "fields": {f.name: getattr(self, f.name) for f in dataclasses.fields(self)},
+        }
 
     def __setstate__(self, state: dict[str, Any]) -> None:
         """Unpickle a plan written by `__getstate__`.
@@ -1194,8 +1581,10 @@ class Plan:
         Raises:
             ValueError: The pickle is from an unknown format version."""
         if state.get("version") != 3:
-            raise ValueError(f"forebay.Plan: pickle format version {state.get('version')!r}; this forebay reads "
-                             "version 3 (re-create the plan)")
+            raise ValueError(
+                f"forebay.Plan: pickle format version {state.get('version')!r}; this forebay reads "
+                "version 3 (re-create the plan)"
+            )
         for name, value in state["fields"].items():
             object.__setattr__(self, name, value)
 
@@ -1207,8 +1596,10 @@ class Plan:
             ValueError: `global_batch_size` is not divisible by `world_size`.
         """
         if self.global_batch_size % self.world_size:
-            raise ValueError(f"global_batch_size {self.global_batch_size} is not divisible by world_size "
-                             f"{self.world_size}")
+            raise ValueError(
+                f"global_batch_size {self.global_batch_size} is not divisible by world_size "
+                f"{self.world_size}"
+            )
         return self.global_batch_size // self.world_size
 
     def samples(self, epoch: int = 0) -> int:
@@ -1245,8 +1636,15 @@ class Plan:
             `(first, end)`, where `end` is not part of the epoch."""
         return self._pipeline()._epoch_bounds(epoch)
 
-    def view(self, steps: int = 200, start: int = 0, shuffle: ShuffleSpec | None = None,
-             columns: Sequence[str] = (), resolve: bool = False, media_sample: int = 32) -> PlanView:
+    def view(
+        self,
+        steps: int = 200,
+        start: int = 0,
+        shuffle: ShuffleSpec | None = None,
+        columns: Sequence[str] = (),
+        resolve: bool = False,
+        media_sample: int = 32,
+    ) -> PlanView:
         """Plan some steps and return every sample's address, without reading data or using a GPU.
 
         ```python
@@ -1278,7 +1676,9 @@ class Plan:
             ValueError: A name in `columns` does not exist."""
         pipe = self._pipeline()
         if isinstance(self.units, Grid):  # (a window's address: its origin on each axis)
-            origins = [c for c in pipe._attributes().keys() if c.startswith("origin_") and c not in columns]
+            origins = [
+                c for c in pipe._attributes().keys() if c.startswith("origin_") and c not in columns
+            ]
             columns = (*columns, *origins)
         return pipe._view(steps, start, shuffle, resolve, media_sample, columns)
 
@@ -1315,7 +1715,9 @@ class Plan:
         return cast("Pipeline", got)
 
 
-_NARROWABLE = tuple(getattr(_forebay, c) for c in ("GpuTensor", "HostTensor") if hasattr(_forebay, c))
+_NARROWABLE = tuple(
+    getattr(_forebay, c) for c in ("GpuTensor", "HostTensor") if hasattr(_forebay, c)
+)
 
 
 def _renamed(pairs: Sequence[tuple[str, str]], key: str) -> str:
@@ -1333,7 +1735,7 @@ def _renamed(pairs: Sequence[tuple[str, str]], key: str) -> str:
         for d_old, d_new in zip(_derived(old), _derived(new)):
             if key == d_old:
                 return d_new
-        rest = key[len(old):]
+        rest = key[len(old) :]
         if key.startswith(old) and rest.startswith("_dim") and rest[4:].isdigit():
             return new + rest
     return key
@@ -1352,7 +1754,9 @@ def _forebay_stage(f: object) -> bool:
     return mod == "forebay" or mod.startswith("forebay.")
 
 
-def _check_stage_keys(f: object, before: Mapping[str, object], out: object, owned: Mapping[str, str]) -> None:
+def _check_stage_keys(
+    f: object, before: Mapping[str, object], out: object, owned: Mapping[str, str]
+) -> None:
     """Raise when a user stage removed or replaced a key forebay wrote (its first batch).
 
     Raises:
@@ -1362,14 +1766,20 @@ def _check_stage_keys(f: object, before: Mapping[str, object], out: object, owne
     name = getattr(f, "__qualname__", type(f).__qualname__)
     for k, v in before.items():
         if k not in out:
-            raise RuntimeError(f"forebay: the map stage {name} removed batch[{k!r}], which forebay writes "
-                               f"({owned[k]}): keep it in the batch it returns")
+            raise RuntimeError(
+                f"forebay: the map stage {name} removed batch[{k!r}], which forebay writes "
+                f"({owned[k]}): keep it in the batch it returns"
+            )
         if out[k] is not v:
-            raise RuntimeError(f"forebay: the map stage {name} replaced batch[{k!r}], which forebay writes "
-                               f"({owned[k]}): put its values under another key")
+            raise RuntimeError(
+                f"forebay: the map stage {name} replaced batch[{k!r}], which forebay writes "
+                f"({owned[k]}): put its values under another key"
+            )
 
 
-def _narrow(b: dict[str, Any], n: int, local: int, ragged: Mapping[str, str] | None = None) -> dict[str, Any]:
+def _narrow(
+    b: dict[str, Any], n: int, local: int, ragged: Mapping[str, str] | None = None
+) -> dict[str, Any]:
     """`b` with every per-item value (leading dimension `local`) cut to its first `n` items (views).
 
     `ragged`: {offsets key: values key} of list outputs whose padding items hold empty lists: the offsets are cut
@@ -1380,7 +1790,9 @@ def _narrow(b: dict[str, Any], n: int, local: int, ragged: Mapping[str, str] | N
     values = set(ragged.values())
     for k, v in b.items():
         if k in ragged:
-            per = max(1, (v.shape[0] - 1) // local)  # (lists per item; offsets of fewer items are cut as items)
+            per = max(
+                1, (v.shape[0] - 1) // local
+            )  # (lists per item; offsets of fewer items are cut as items)
             m = min(v.shape[0], n * per + 1)
             out[k] = v.narrow(m) if isinstance(v, _NARROWABLE) else v[:m]
         elif k in values:
@@ -1455,7 +1867,9 @@ class StorageWindow:
             ValueError: `columns` names a column the dataset does not store."""
         if not isinstance(dataset, Dataset):
             if self.columns is not None:
-                raise ValueError("StorageWindow(columns=): windows sized by columns need a forebay.Dataset")
+                raise ValueError(
+                    "StorageWindow(columns=): windows sized by columns need a forebay.Dataset"
+                )
             return None
         from forebay.tools.union import _read_manifest
 
@@ -1465,7 +1879,9 @@ class StorageWindow:
             return tuple(blobs) or None
         missing = [c for c in self.columns if c not in meta["blob_columns"]]
         if missing:
-            raise ValueError(f"StorageWindow: no stored column {missing} to size windows by (stored: {blobs})")
+            raise ValueError(
+                f"StorageWindow: no stored column {missing} to size windows by (stored: {blobs})"
+            )
         return self.columns
 
     @property
@@ -1640,7 +2056,6 @@ class _Patches:
     uniform: bool = False
 
 
-
 #: The token lane's source code of a row in no stream (`Plan(rows=)` leaves it out).
 _UNSELECTED = (1 << 32) - 1
 
@@ -1668,14 +2083,23 @@ def _check_rule_feasible(rule: Rule, groups: NDArray, batch: int) -> None:
     import warnings
 
     n = len(np.unique(groups))
-    need = batch if isinstance(rule, Distinct) else batch // rule.k if isinstance(rule, PerBatch) else 0
+    need = (
+        batch
+        if isinstance(rule, Distinct)
+        else batch // rule.k
+        if isinstance(rule, PerBatch)
+        else 0
+    )
     if n >= need:
         return
-    msg = (f"{type(rule).__name__}(attr={rule.attr!r}) needs {need} distinct values per batch of {batch}, but the "
-           f"kept rows have {n}")
+    msg = (
+        f"{type(rule).__name__}(attr={rule.attr!r}) needs {need} distinct values per batch of {batch}, but the "
+        f"kept rows have {n}"
+    )
     if rule.policy is RulePolicy.STRICT:
         raise ValueError(msg + ": no batch can satisfy it")
     warnings.warn(msg + f": batches will break the rule ({rule.policy!r})", stacklevel=4)
+
 
 @dataclass(frozen=True, repr=False, init=False)
 class Pipeline:
@@ -1815,11 +2239,15 @@ class Pipeline:
             object.__setattr__(self, f.name, v)
         object.__setattr__(self, "_state", {})
         if fields:
-            raise TypeError(f"forebay.Pipeline: unexpected arguments {sorted(fields)}: give sources positionally, "
-                            "after the plan")
+            raise TypeError(
+                f"forebay.Pipeline: unexpected arguments {sorted(fields)}: give sources positionally, "
+                "after the plan"
+            )
         if not isinstance(plan, Plan):
-            raise TypeError(f"forebay.Pipeline(plan, *sources): the first argument is a forebay.Plan, not "
-                            f"{type(plan).__name__}")
+            raise TypeError(
+                f"forebay.Pipeline(plan, *sources): the first argument is a forebay.Plan, not "
+                f"{type(plan).__name__}"
+            )
         if sources:
             from forebay import _bind
 
@@ -1832,12 +2260,16 @@ class Pipeline:
         src = self.plan.dataset
         srcs = [repr(x) for x in self._sources] or ["(none)"]
         stages = [type(f).__name__ for f in self._maps]
-        out = {"numpy": "to_numpy()", "torch": "to_torch", "jax": "to_jax", "dlpack": "to_dlpack"}[self._library]
+        out = {"numpy": "to_numpy()", "torch": "to_torch", "jax": "to_jax", "dlpack": "to_dlpack"}[
+            self._library
+        ]
         if self._library != "numpy":
             out += f"({'cpu' if self._device is None else f'cuda:{self._device}'})"
-        return (f"forebay.Pipeline({type(src).__name__}({getattr(src, 'uri', src)!r}), "
-                f"global_batch_size={self.plan.global_batch_size}, units={self.plan.units!r}, "
-                f"sources=[{', '.join(srcs)}], stages={stages}, output={out})")
+        return (
+            f"forebay.Pipeline({type(src).__name__}({getattr(src, 'uri', src)!r}), "
+            f"global_batch_size={self.plan.global_batch_size}, units={self.plan.units!r}, "
+            f"sources=[{', '.join(srcs)}], stages={stages}, output={out})"
+        )
 
     def _declarations(self) -> list[Any]:
         """What the batch's keys are, by key.
@@ -1856,12 +2288,22 @@ class Pipeline:
         """The key an engine writes for batch key `key` (the inverse of `_key_of`)."""
         return _renamed(tuple((n, e) for e, n in self._names), key)
 
-    def _add_image(self, column: str = "image", format: ImageFormat = ImageFormat.AUTO,
-              decompress: Decompress = Decompress.AUTO, jpeg: Jpeg = Jpeg.CPU, jpeg_share: float = 0.25,
-              resize_on: ResizeOn = ResizeOn.AUTO, dct_scaling: bool = True, clips: FrameClips | None = None,
-              buckets: Sequence[Sequence[int]] | None = None,
-              bucket_of: Sequence[int] | NDArray | str | None = None, pixels: Pixels | None = None,
-              jpeg2000: Jpeg2000 = Jpeg2000.CPU, tiff: Tiff = Tiff.CPU) -> Pipeline:
+    def _add_image(
+        self,
+        column: str = "image",
+        format: ImageFormat = ImageFormat.AUTO,
+        decompress: Decompress = Decompress.AUTO,
+        jpeg: Jpeg = Jpeg.CPU,
+        jpeg_share: float = 0.25,
+        resize_on: ResizeOn = ResizeOn.AUTO,
+        dct_scaling: bool = True,
+        clips: FrameClips | None = None,
+        buckets: Sequence[Sequence[int]] | None = None,
+        bucket_of: Sequence[int] | NDArray | str | None = None,
+        pixels: Pixels | None = None,
+        jpeg2000: Jpeg2000 = Jpeg2000.CPU,
+        tiff: Tiff = Tiff.CPU,
+    ) -> Pipeline:
         """Read a column of images (`forebay.Image`, bound by `forebay._bind`)."""
         resize_on = ResizeOn.of(resize_on, "Image(resize_on=)")
         format = ImageFormat.of(format, "Image(format=)")
@@ -1869,7 +2311,10 @@ class Pipeline:
         jpeg = Jpeg.of(jpeg, "Image(jpeg=)")
         jpeg2000 = Jpeg2000.of(jpeg2000, "Image(jpeg2000=)")
         tiff = Tiff.of(tiff, "Image(tiff=)")
-        for gpu, what in ((jpeg2000 is Jpeg2000.GPU, "jpeg2000=forebay.Jpeg2000.GPU"), (tiff is Tiff.GPU, "tiff=forebay.Tiff.GPU")):
+        for gpu, what in (
+            (jpeg2000 is Jpeg2000.GPU, "jpeg2000=forebay.Jpeg2000.GPU"),
+            (tiff is Tiff.GPU, "tiff=forebay.Tiff.GPU"),
+        ):
             if gpu and resize_on is ResizeOn.CPU:
                 raise ValueError(f"{what} needs resize_on=forebay.ResizeOn.GPU")
         if not 0.0 <= jpeg_share <= 1.0:
@@ -1882,22 +2327,49 @@ class Pipeline:
             clips = clips.windowed()
         pixels = Pixels() if pixels is None else pixels
         if not isinstance(pixels, Pixels):
-            raise TypeError(f"Image(pixels=): expected forebay.Pixels (got {type(pixels).__name__})")
+            raise TypeError(
+                f"Image(pixels=): expected forebay.Pixels (got {type(pixels).__name__})"
+            )
         if not pixels.rgb8:
-            for bad, why in ((jpeg is not Jpeg.CPU, f"jpeg={jpeg!r}"), (format is not ImageFormat.AUTO, "FBZC"),
-                             (clips is not None, "clips")):
+            for bad, why in (
+                (jpeg is not Jpeg.CPU, f"jpeg={jpeg!r}"),
+                (format is not ImageFormat.AUTO, "FBZC"),
+                (clips is not None, "clips"),
+            ):
                 if bad:
                     raise ValueError(f"Image(pixels={pixels!r}): {why} decodes 8-bit RGB only")
         bk = None if buckets is None else tuple((int(h), int(w)) for h, w in buckets)
         # (no transform yet: the stored size (None, resolved when the pipeline is built), or the largest bucket)
         size = None if bk is None else (max(h for h, _ in bk), max(w for _, w in bk))
-        spec = _Image(size, (0.08, 1.0), (3 / 4, 4 / 3), False, dct_scaling, resize_on, clips, format, decompress,
-                      Crop.NONE, None, False, bk, bucket_of, column, jpeg, Interpolation.BILINEAR,
-                      float(jpeg_share), pixels=pixels, jpeg2000=jpeg2000, tiff=tiff)
+        spec = _Image(
+            size,
+            (0.08, 1.0),
+            (3 / 4, 4 / 3),
+            False,
+            dct_scaling,
+            resize_on,
+            clips,
+            format,
+            decompress,
+            Crop.NONE,
+            None,
+            False,
+            bk,
+            bucket_of,
+            column,
+            jpeg,
+            Interpolation.BILINEAR,
+            float(jpeg_share),
+            pixels=pixels,
+            jpeg2000=jpeg2000,
+            tiff=tiff,
+        )
         p = self._without_implicit_lane()
         if p._image is not None and p._image.column != column:
             if any(m.column == column for m in p._more_images):
-                return replace(p, _more_images=tuple(spec if m.column == column else m for m in p._more_images))
+                return replace(
+                    p, _more_images=tuple(spec if m.column == column else m for m in p._more_images)
+                )
             return replace(p, _more_images=p._more_images + (spec,))
         return replace(p, _image=spec)
 
@@ -1905,46 +2377,72 @@ class Pipeline:
         """`im` with a transform chain's opening sizing run (forebay.sizing.fuse) as its decoder settings."""
         what = ", ".join(type(o).__name__ for o in fused.ops)
         if im.sized:
-            raise ValueError(f"transform: {what}: column {im.column!r} is sized already; one chain sizes it")
+            raise ValueError(
+                f"transform: {what}: column {im.column!r} is sized already; one chain sizes it"
+            )
         size = fused.size
         if im.buckets is not None:
             if size is not None:
-                raise ValueError(f"transform: {what}: with Buckets(sizes=) each batch's shape is its "
-                                 f"bucket's: give the sizing transform no size, as in forebay.Resize(None)")
+                raise ValueError(
+                    f"transform: {what}: with Buckets(sizes=) each batch's shape is its "
+                    f"bucket's: give the sizing transform no size, as in forebay.Resize(None)"
+                )
             size = im.size
         elif size is None:
             raise ValueError(f"transform: {what}: a size, or Buckets(sizes=)")
         if fused.fill is not None:
             raise ValueError(f"transform: {what}: images letterbox in black; fill= is for video")
         if im.clips is not None and (fused.crop is not Crop.NONE or fused.letterbox):
-            raise ValueError(f"transform: {what}: image clips are cropped to their units' boxes; size them with "
-                             f"forebay.Resize((height, width))")
-        crop = Crop.RANDOM_RESIZED if im.clips is not None else fused.crop  # (clips: the lane's clip-box mode)
-        return replace(im, size=size, crop=crop, crop_resize=fused.crop_resize, letterbox=fused.letterbox,
-                       scale=fused.scale, ratio=fused.ratio, flip=fused.flip, interpolation=fused.interpolation,
-                       stored_crop=fused.stored_crop, sized=True,
-                       sized_by=", ".join(type(o).__name__ for o in fused.ops))
+            raise ValueError(
+                f"transform: {what}: image clips are cropped to their units' boxes; size them with "
+                f"forebay.Resize((height, width))"
+            )
+        crop = (
+            Crop.RANDOM_RESIZED if im.clips is not None else fused.crop
+        )  # (clips: the lane's clip-box mode)
+        return replace(
+            im,
+            size=size,
+            crop=crop,
+            crop_resize=fused.crop_resize,
+            letterbox=fused.letterbox,
+            scale=fused.scale,
+            ratio=fused.ratio,
+            flip=fused.flip,
+            interpolation=fused.interpolation,
+            stored_crop=fused.stored_crop,
+            sized=True,
+            sized_by=", ".join(type(o).__name__ for o in fused.ops),
+        )
 
     def _sized_video(self, vd: _Video, fused: Fused) -> _Video:
         """`vd` with a transform chain's opening sizing run as its decoder's output size and fit."""
         what = ", ".join(type(o).__name__ for o in fused.ops)
         if vd.sized:
-            raise ValueError(f"transform: {what}: video column {vd.column!r} is sized already; one chain sizes it")
+            raise ValueError(
+                f"transform: {what}: video column {vd.column!r} is sized already; one chain sizes it"
+            )
         if fused.crop is not Crop.NONE:
-            raise ValueError(f"transform: {what}: the video decoder resizes each clip's region to a size, so a video "
-                             f"chain opens with forebay.Resize((height, width)), fit=forebay.Fit.CONTAIN for a "
-                             f"letterbox; random crops follow it on the decoded clips (forebay.RandomScaleCrop, "
-                             f"forebay.RandomAffine)")
+            raise ValueError(
+                f"transform: {what}: the video decoder resizes each clip's region to a size, so a video "
+                f"chain opens with forebay.Resize((height, width)), fit=forebay.Fit.CONTAIN for a "
+                f"letterbox; random crops follow it on the decoded clips (forebay.RandomScaleCrop, "
+                f"forebay.RandomAffine)"
+            )
         size = fused.size
         if vd.buckets is not None:
             if size is not None:
-                raise ValueError(f"transform: {what}: with Buckets(sizes=) each batch's shape is its "
-                                 f"bucket's: forebay.Resize(None)")
+                raise ValueError(
+                    f"transform: {what}: with Buckets(sizes=) each batch's shape is its "
+                    f"bucket's: forebay.Resize(None)"
+                )
             size = vd.size
         elif size is None:
             raise ValueError(f"transform: {what}: a size, or Buckets(sizes=)")
         pad = fused.fill if fused.fill is not None else ((0, 0, 0) if fused.letterbox else None)
-        return replace(vd, size=size, fit=Fit.CONTAIN if fused.letterbox else Fit.SQUASH, pad=pad, sized=True)
+        return replace(
+            vd, size=size, fit=Fit.CONTAIN if fused.letterbox else Fit.SQUASH, pad=pad, sized=True
+        )
 
     def _resolved_video(self, vd: _Video) -> _Video:
         """`vd` with its stored size filled in (a video column no transform sized)."""
@@ -1969,10 +2467,17 @@ class Pipeline:
             raise ValueError(
                 f"transform: {what} run in the decoder, before the batch exists, and {listed} cannot follow them: "
                 f"{why}. Size everything after decoding instead: keep the images' stored size and use a geometric op "
-                f"such as RandomScaleCrop, which moves every target by its role")
+                f"such as RandomScaleCrop, which moves every target by its role"
+            )
 
-    def _followers(self, what: str, specs: Sequence[_Image], cols: Sequence[str], left: Mapping[str, Role],
-                   video: bool) -> tuple[dict[str, Role], list[str]]:
+    def _followers(
+        self,
+        what: str,
+        specs: Sequence[_Image],
+        cols: Sequence[str],
+        left: Mapping[str, Role],
+        video: bool,
+    ) -> tuple[dict[str, Role], list[str]]:
         """Split a sizing chain's spatial targets into those `FollowCrops` moves and mask image columns.
 
         The decoder sizes mask image columns itself, by nearest neighbour, with the images' crops.
@@ -1983,22 +2488,33 @@ class Pipeline:
         if not left:
             return {}, []
         if video:
-            self._refuse_left_behind(what, left, "video clips are sized in the video decoder, which moves no targets")
+            self._refuse_left_behind(
+                what, left, "video clips are sized in the video decoder, which moves no targets"
+            )
         if any(m.clips is not None and m.column in cols for m in specs):
-            self._refuse_left_behind(what, left, "image clips are cropped to their units' boxes, which move no "
-                                                 "targets")
+            self._refuse_left_behind(
+                what, left, "image clips are cropped to their units' boxes, which move no targets"
+            )
         by_col = {m.column: m for m in specs}
         images = {c: r for c, r in left.items() if c in by_col}
         bad = {c: r for c, r in images.items() if r is not Role.MASK}
         if bad:
-            self._refuse_left_behind(what, bad, "the image decoder reads 8-bit RGB, so only masks follow as image "
-                                                "columns; read the others with Tensor")
+            self._refuse_left_behind(
+                what,
+                bad,
+                "the image decoder reads 8-bit RGB, so only masks follow as image "
+                "columns; read the others with Tensor",
+            )
         masks = [c for c in images if by_col[c].sized]
         if masks:
-            self._refuse_left_behind(what, {c: images[c] for c in masks}, "they are sized by an earlier chain")
+            self._refuse_left_behind(
+                what, {c: images[c] for c in masks}, "they are sized by an earlier chain"
+            )
         if not any(c in by_col and c not in images for c in cols):
-            raise ValueError(f"transform: {what}: {list(cols)} are masks; the chain sizes an image column, and its "
-                             f"masks follow it")
+            raise ValueError(
+                f"transform: {what}: {list(cols)} are masks; the chain sizes an image column, and its "
+                f"masks follow it"
+            )
         return {c: r for c, r in left.items() if c not in by_col}, list(images)
 
     def _following(self, targets: Mapping[str, Role]) -> Pipeline:
@@ -2010,15 +2526,24 @@ class Pipeline:
 
         specs = ([self._image] if self._image is not None else []) + list(self._more_images)
         sized = [m for m in specs if m.sized]
-        spatial = {self._engine_key(c): r for c, r in targets.items() if r not in (Role.IMAGE, Role.NONE)}
+        spatial = {
+            self._engine_key(c): r for c, r in targets.items() if r not in (Role.IMAGE, Role.NONE)
+        }
         if not sized or not spatial:
             return self
         by_col = {m.column: m for m in specs}
-        bad = {c: r for c, r in spatial.items()
-               if c in by_col and (r is not Role.MASK or by_col[c].interpolation is not Interpolation.NEAREST)}
-        self._refuse_left_behind(sized[0].sized_by or "the sizing transforms", bad,
-                                 "the decoder sized them as photos; name them in the targets of the chain that sizes "
-                                 "the images")
+        bad = {
+            c: r
+            for c, r in spatial.items()
+            if c in by_col
+            and (r is not Role.MASK or by_col[c].interpolation is not Interpolation.NEAREST)
+        }
+        self._refuse_left_behind(
+            sized[0].sized_by or "the sizing transforms",
+            bad,
+            "the decoder sized them as photos; name them in the targets of the chain that sizes "
+            "the images",
+        )
         follow = {self._key_of(c): r for c, r in spatial.items() if c not in by_col}
         if not follow:
             return self
@@ -2026,7 +2551,9 @@ class Pipeline:
         at = next((i for i, f in enumerate(maps) if isinstance(f, FollowCrops)), None)
         if at is None:
             image = next(m.column for m in sized if m.interpolation is not Interpolation.NEAREST)
-            crop = ImageKey.CROP.value if specs[0].column == image else meta_of(image, ImageKey.CROP)
+            crop = (
+                ImageKey.CROP.value if specs[0].column == image else meta_of(image, ImageKey.CROP)
+            )
             # (first: before any stage changes the batch)
             maps.insert(0, FollowCrops(follow, self._key_of(image), self._key_of(crop)))
         else:
@@ -2048,23 +2575,34 @@ class Pipeline:
             return
         # (later stages' targets count when the lanes read them; a key a .map makes after decoding is already in the
         # sized images' coordinates)
-        read = ({t[0] for t in self._tensors} | set(self._fields) | {m.column for m in specs})
+        read = {t[0] for t in self._tensors} | set(self._fields) | {m.column for m in specs}
         stage_targets: dict[str, Role | str] = {}
         for m in self._maps:
             t = getattr(m, "targets", None)
             if isinstance(t, Mapping) and not isinstance(m, FollowCrops):
-                stage_targets.update({e: v for k, v in t.items() if (e := self._engine_key(k)) in read})
+                stage_targets.update(
+                    {e: v for k, v in t.items() if (e := self._engine_key(k)) in read}
+                )
         left = self._left_behind(stage_targets or None)
         followed: set[str] = set()
         for f in self._maps:
             if isinstance(f, FollowCrops):
                 followed |= {self._engine_key(k) for k in (*f.targets, *f.masks)}
         by_col = {m.column: m for m in specs}
-        missed = {c: r for c, r in left.items() if c not in followed and not (
-            c in by_col and r is Role.MASK and by_col[c].interpolation is Interpolation.NEAREST)}
-        self._refuse_left_behind(sized[0].sized_by or "the sizing transforms", missed,
-                                 "they were added after the chain that sizes the images; read them as sources (role=, "
-                                 "belongs_to=) so they follow the chain that sizes the images")
+        missed = {
+            c: r
+            for c, r in left.items()
+            if c not in followed
+            and not (
+                c in by_col and r is Role.MASK and by_col[c].interpolation is Interpolation.NEAREST
+            )
+        }
+        self._refuse_left_behind(
+            sized[0].sized_by or "the sizing transforms",
+            missed,
+            "they were added after the chain that sizes the images; read them as sources (role=, "
+            "belongs_to=) so they follow the chain that sizes the images",
+        )
 
     def _stored_size(self, column: str) -> tuple[int, int]:
         """The one `(height, width)` every image of `column` is stored at, from the dataset's recorded sizes.
@@ -2078,25 +2616,33 @@ class Pipeline:
         a = self._attributes()
         names = _forebay.size_columns(column, list(a.keys()))
         if names is None:
-            raise ValueError("Image: the images keep their stored size until a transform sizes them, and "
-                             f"this dataset records no sizes of column {column!r} (width, height) to check that they "
-                             "are all one "
-                             "size: open .transform() with a sizing transform such as forebay.Resize((224, 224)). "
-                             "forebay.index.files records the sizes of local images when every file's header "
-                             "reads, and warns which files it could not read")
+            raise ValueError(
+                "Image: the images keep their stored size until a transform sizes them, and "
+                f"this dataset records no sizes of column {column!r} (width, height) to check that they "
+                "are all one "
+                "size: open .transform() with a sizing transform such as forebay.Resize((224, 224)). "
+                "forebay.index.files records the sizes of local images when every file's header "
+                "reads, and warns which files it could not read"
+            )
         both = np.stack([np.asarray(a[names[1]], np.int64), np.asarray(a[names[0]], np.int64)], 1)
         shapes, counts = np.unique(both, axis=0, return_counts=True)
         if len(shapes) != 1:
             top = np.argsort(-counts)[:3]
-            seen = ", ".join(f"{int(counts[i])} at {int(shapes[i][0])}x{int(shapes[i][1])}" for i in top)
-            raise ValueError(f"Image: the images are not all one size, so they do not batch ({len(shapes)} "
-                             f"sizes, height x width: {seen}, ...): open .transform() with a sizing transform, such "
-                             f"as forebay.Resize((224, 224)) or forebay.RandomResizedCrop(224)")
+            seen = ", ".join(
+                f"{int(counts[i])} at {int(shapes[i][0])}x{int(shapes[i][1])}" for i in top
+            )
+            raise ValueError(
+                f"Image: the images are not all one size, so they do not batch ({len(shapes)} "
+                f"sizes, height x width: {seen}, ...): open .transform() with a sizing transform, such "
+                f"as forebay.Resize((224, 224)) or forebay.RandomResizedCrop(224)"
+            )
         hw = (int(shapes[0][0]), int(shapes[0][1]))
         self._state[k] = hw
         return hw
 
-    def _pixel_stages(self, specs: Sequence[_Image], rest: Sequence[object], dtype: DTypeArg | None) -> Pipeline:
+    def _pixel_stages(
+        self, specs: Sequence[_Image], rest: Sequence[object], dtype: DTypeArg | None
+    ) -> Pipeline:
         """Apply the transforms after the sizing ones to columns read with `Pixels` other than 8-bit RGB.
 
         They are `Normalize` alone, as a `forebay.pixels.PixelNormalize` stage.
@@ -2110,15 +2656,25 @@ class Pipeline:
         what = f"columns {[m.column for m in specs]} read with {specs[0].pixels!r}"
         others = [type(o).__name__ for o in rest if not isinstance(o, Normalize)]
         if others or dtype is not None:
-            raise ValueError(f"transform: {what} take the sizing transforms, HFlip and Normalize; "
-                             f"{others or ['dtype=']} work on 8-bit RGB")
+            raise ValueError(
+                f"transform: {what} take the sizing transforms, HFlip and Normalize; "
+                f"{others or ['dtype=']} work on 8-bit RGB"
+            )
         if not rest:
             return self
         if len({m.pixels for m in specs}) > 1:
-            raise ValueError(f"transform: Normalize: {what} differ in their pixels; normalise them separately")
+            raise ValueError(
+                f"transform: Normalize: {what} differ in their pixels; normalise them separately"
+            )
         px = specs[0].pixels
-        channels = px.channels if px.channels is not None else _stored_channels(self.plan.dataset, specs[0].column)
-        stage = PixelNormalize(cast("Normalize", rest[0]), tuple(m.column for m in specs), channels, px.dtype)
+        channels = (
+            px.channels
+            if px.channels is not None
+            else _stored_channels(self.plan.dataset, specs[0].column)
+        )
+        stage = PixelNormalize(
+            cast("Normalize", rest[0]), tuple(m.column for m in specs), channels, px.dtype
+        )
         return replace(self, _maps=self._maps + (stage,))
 
     def _pixels_wire(self, im: _Image) -> tuple[int, str] | None:
@@ -2139,7 +2695,9 @@ class Pipeline:
         hw = self._stored_size(im.column)
         if im.size is None:
             return replace(im, size=hw)
-        return replace(im, crop_resize=hw)  # (CenterCrop alone: the centre of the stored size, not resized)
+        return replace(
+            im, crop_resize=hw
+        )  # (CenterCrop alone: the centre of the stored size, not resized)
 
     def _reserved(self) -> dict[str, str]:
         """The keys this pipeline's engines write, each with what writes it (`forebay.keys`)."""
@@ -2160,7 +2718,10 @@ class Pipeline:
             add(K.VideoKey)
             for vd in (self._video, *self._more_videos):
                 for feat in vd.feats:
-                    owned.setdefault(K.length_of(feat[0]), f"the lengths of tensor {feat[0]!r} (forebay.keys.length_of)")
+                    owned.setdefault(
+                        K.length_of(feat[0]),
+                        f"the lengths of tensor {feat[0]!r} (forebay.keys.length_of)",
+                    )
         if self._audio is not None:
             add(K.AudioKey)
         if self._media is not None:
@@ -2177,11 +2738,17 @@ class Pipeline:
         if self._python is not None and self._windowed() is None:
             add(K.SampleKey)
         for name, (_vals, _offs) in _list_fields(self).items():
-            owned.setdefault(K.offsets_of(name), f"the offsets of list field {name!r} (forebay.keys.offsets_of)")
-            owned.setdefault(K.length_of(name), f"the lengths of list field {name!r} (forebay.keys.length_of)")
+            owned.setdefault(
+                K.offsets_of(name), f"the offsets of list field {name!r} (forebay.keys.offsets_of)"
+            )
+            owned.setdefault(
+                K.length_of(name), f"the lengths of list field {name!r} (forebay.keys.length_of)"
+            )
         for name, _dt, _shape, ragged, _dec in self._tensors:
             if ragged:
-                owned.setdefault(K.length_of(name), f"the lengths of tensor {name!r} (forebay.keys.length_of)")
+                owned.setdefault(
+                    K.length_of(name), f"the lengths of tensor {name!r} (forebay.keys.length_of)"
+                )
         return owned
 
     def _named(self) -> list[tuple[str, str]]:
@@ -2197,12 +2764,26 @@ class Pipeline:
             if self._more_videos:
                 out.append((vd.column, "video column"))
             out.extend((feat[0], "tensor column") for feat in vd.feats)
-        cut = {c for src in _routing.sources(self) if src.content in _routing.CHUNKED.values() for c in src.columns}
-        out.extend((t[0], "tensor column") for t in self._tensors if t[0] not in cut)  # (cut: the box engine's keys)
-        if self._python is not None and self._python.columns is not None and self._windowed() is None:
+        cut = {
+            c
+            for src in _routing.sources(self)
+            if src.content in _routing.CHUNKED.values()
+            for c in src.columns
+        }
+        out.extend(
+            (t[0], "tensor column") for t in self._tensors if t[0] not in cut
+        )  # (cut: the box engine's keys)
+        if (
+            self._python is not None
+            and self._python.columns is not None
+            and self._windowed() is None
+        ):
             out.extend((c, "column") for c in self._python.columns)
         out.extend((f, ".fields(...) name") for f in self._fields)
-        out.extend((K.is_null_of(f), ".fields(...) null mask (forebay.keys.is_null_of)") for f in self._fields)
+        out.extend(
+            (K.is_null_of(f), ".fields(...) null mask (forebay.keys.is_null_of)")
+            for f in self._fields
+        )
         if self._python is None:
             out.extend((c, "Bytes column") for c in self._bytes)
         out = [(self._key_of(k), what) for k, what in out]  # (the sources' names)
@@ -2226,8 +2807,10 @@ class Pipeline:
             if key in same and what == ".fields(...) name":
                 continue
             if key in owned:
-                raise ValueError(f"forebay: the {what} {key!r} is a key forebay writes into this pipeline's batches "
-                                 f"({owned[key]}): give it another name (its source's name=, or a stage's out=)")
+                raise ValueError(
+                    f"forebay: the {what} {key!r} is a key forebay writes into this pipeline's batches "
+                    f"({owned[key]}): give it another name (its source's name=, or a stage's out=)"
+                )
 
     def _route(self) -> _routing.Route:
         """The engines of this pipeline's sources, from the routing table (`forebay._routing`).
@@ -2248,16 +2831,28 @@ class Pipeline:
         route = self._route()
         if route.joined and self._audio is not None:
             au, p = self._audio, self.plan
-            given = [n for n, v in (("Buckets(seconds=)", au.buckets), ("Budget", au.budget),
-                                    ("Plan(window=)", p.window), ("Plan(rule=)", p.rule)) if v is not None]
+            given = [
+                n
+                for n, v in (
+                    ("Buckets(seconds=)", au.buckets),
+                    ("Budget", au.budget),
+                    ("Plan(window=)", p.window),
+                    ("Plan(rule=)", p.rule),
+                )
+                if v is not None
+            ]
             if given:
-                raise ValueError(f"forebay: beside other sources, audio batches a fixed number of clips per step: "
-                                 f"{', '.join(given)} cannot be used with them")
+                raise ValueError(
+                    f"forebay: beside other sources, audio batches a fixed number of clips per step: "
+                    f"{', '.join(given)} cannot be used with them"
+                )
         if self._tokens is not None:
             self._check_token_plan()
         if self._fields and route.unit is _routing.Unit.TOKEN_WINDOWS:
-            raise ValueError("forebay: Fields: the tokens engine does not deliver dataset fields; read them "
-                             "from forebay.attributes by batch['row'] in a .map")
+            raise ValueError(
+                "forebay: Fields: the tokens engine does not deliver dataset fields; read them "
+                "from forebay.attributes by batch['row'] in a .map"
+            )
 
     def _finalized(self) -> Pipeline:
         """Return this pipeline with every image column's stored size resolved.
@@ -2268,20 +2863,37 @@ class Pipeline:
         self._check_built_targets()
         p = self
         if self._image is not None:
-            p = replace(p, _image=self._resolved(self._image),
-                        _more_images=tuple(self._resolved(m) for m in self._more_images))
+            p = replace(
+                p,
+                _image=self._resolved(self._image),
+                _more_images=tuple(self._resolved(m) for m in self._more_images),
+            )
         if self._video is not None:
-            p = replace(p, _video=self._resolved_video(self._video),
-                        _more_videos=tuple(self._resolved_video(m) for m in self._more_videos))
+            p = replace(
+                p,
+                _video=self._resolved_video(self._video),
+                _more_videos=tuple(self._resolved_video(m) for m in self._more_videos),
+            )
         return p
 
-    def _add_video(self, frames: int = 16, stride: int | None = None, fps: float | None = None,
-              align: Align = Align.RANDOM, short: Short = Short.PAD,
-              buckets: Sequence[Sequence[int]] | None = None, bucket_of: Sequence[int] | None = None,
-              manifest: str | None = None, decode: VideoDecode = VideoDecode.AUTO,
-              crop: _VideoCrop | Sequence[Sequence[float]] | None = None,
-              crop_jitter: tuple[float, float] = (0.0, 0.0), offsets: Sequence[float] | None = None,
-              spread: float | None = None, whole: bool = False, column: str = "media") -> Pipeline:
+    def _add_video(
+        self,
+        frames: int = 16,
+        stride: int | None = None,
+        fps: float | None = None,
+        align: Align = Align.RANDOM,
+        short: Short = Short.PAD,
+        buckets: Sequence[Sequence[int]] | None = None,
+        bucket_of: Sequence[int] | None = None,
+        manifest: str | None = None,
+        decode: VideoDecode = VideoDecode.AUTO,
+        crop: _VideoCrop | Sequence[Sequence[float]] | None = None,
+        crop_jitter: tuple[float, float] = (0.0, 0.0),
+        offsets: Sequence[float] | None = None,
+        spread: float | None = None,
+        whole: bool = False,
+        column: str = "media",
+    ) -> Pipeline:
         """Read clips of a column of videos (`forebay.Video` under `forebay.Clips`)."""
         align = Align.of(align, "Clips(align=)")
         short = Short.of(short, "Clips(short=)")
@@ -2291,48 +2903,102 @@ class Pipeline:
         if stride is not None and fps is not None:
             raise ValueError("give stride or fps, not both")
         shapes: tuple[tuple[int, int, int], ...] | None = None
-        hw: tuple[int, int] | None = None  # (no transform yet: the stored size, resolved when the pipeline is built)
+        hw: tuple[int, int] | None = (
+            None  # (no transform yet: the stored size, resolved when the pipeline is built)
+        )
         if buckets is not None:
-            shapes = tuple((frames, int(s[0]), int(s[1])) if len(s) == 2 else (int(s[0]), int(s[1]), int(s[2]))
-                           for s in buckets)
+            shapes = tuple(
+                (frames, int(s[0]), int(s[1])) if len(s) == 2 else (int(s[0]), int(s[1]), int(s[2]))
+                for s in buckets
+            )
             hw = (shapes[0][1], shapes[0][2])
-        spec = _Video(frames, stride, fps, hw, manifest,
-                      align=align, short=short, decode=decode,
-                      crop=crop, crop_jitter=(crop_jitter[0], crop_jitter[1]),
-                      offsets=None if offsets is None else tuple(float(x) for x in offsets),
-                      spread=None if spread is None else float(spread), whole=bool(whole),
-                      buckets=shapes,
-                      sample_buckets=None if bucket_of is None else tuple(int(b) for b in bucket_of), column=column)
+        spec = _Video(
+            frames,
+            stride,
+            fps,
+            hw,
+            manifest,
+            align=align,
+            short=short,
+            decode=decode,
+            crop=crop,
+            crop_jitter=(crop_jitter[0], crop_jitter[1]),
+            offsets=None if offsets is None else tuple(float(x) for x in offsets),
+            spread=None if spread is None else float(spread),
+            whole=bool(whole),
+            buckets=shapes,
+            sample_buckets=None if bucket_of is None else tuple(int(b) for b in bucket_of),
+            column=column,
+        )
         if self._video is not None and self._video.column != column:
             # Another camera: its own video lane over the same plan (same units, starts and draws), and the first
             # camera's buckets: every camera of a clip is batched at its bucket (`_camera_buckets`).
             first = self._video
             if spec.buckets is not None and spec.buckets != first.buckets or bucket_of is not None:
-                raise ValueError("Video: a further camera shares the first camera's buckets: give buckets= "
-                                 "and bucket_of= on the first .video() only")
-            spec = replace(spec, buckets=first.buckets, sample_buckets=first.sample_buckets,
-                           size=spec.size if first.buckets is None else (first.buckets[0][1], first.buckets[0][2]))
+                raise ValueError(
+                    "Video: a further camera shares the first camera's buckets: give buckets= "
+                    "and bucket_of= on the first .video() only"
+                )
+            spec = replace(
+                spec,
+                buckets=first.buckets,
+                sample_buckets=first.sample_buckets,
+                size=spec.size
+                if first.buckets is None
+                else (first.buckets[0][1], first.buckets[0][2]),
+            )
             others = tuple(m for m in self._more_videos if m.column != column)
             return replace(self, _more_videos=others + (spec,))
         return replace(self._without_implicit_lane(), _video=spec)
 
-    def _add_audio(self, rate: int = 16000, mono: bool = True, seconds: float | None = None,
-              max_seconds: float = 30.0, buckets: Sequence[float] | None = None, column: str = "audio",
-              budget: "Budget | None" = None) -> Pipeline:
+    def _add_audio(
+        self,
+        rate: int = 16000,
+        mono: bool = True,
+        seconds: float | None = None,
+        max_seconds: float = 30.0,
+        buckets: Sequence[float] | None = None,
+        column: str = "audio",
+        budget: "Budget | None" = None,
+    ) -> Pipeline:
         """Read a column of audio, or a video's clips' audio after `_add_video` (`forebay.Audio`, `ClipAudio`)."""
         if self._video is not None:
-            return replace(self, _video=replace(self._video, audio_rate=rate, audio_channels=1 if mono else 2,
-                                                audio_seconds=seconds))
-        out = replace(self._without_implicit_lane(), _audio=_Audio(rate, 1 if mono else 2, max_seconds, seconds,
-                                          None if buckets is None else tuple(float(b) for b in buckets), column,
-                                          budget))
+            return replace(
+                self,
+                _video=replace(
+                    self._video,
+                    audio_rate=rate,
+                    audio_channels=1 if mono else 2,
+                    audio_seconds=seconds,
+                ),
+            )
+        out = replace(
+            self._without_implicit_lane(),
+            _audio=_Audio(
+                rate,
+                1 if mono else 2,
+                max_seconds,
+                seconds,
+                None if buckets is None else tuple(float(b) for b in buckets),
+                column,
+                budget,
+            ),
+        )
         out._check_resume_layout(out._start_step, out._resume_ranks)
         return out
 
-    def _add_patches(self, size: int | tuple[int, int, int] = (96, 96, 96), samples: int = 4, pos: float = 1.0,
-                neg: float = 1.0, ratios: Sequence[float] | None = None, pad_value: float = 0.0,
-                intensity: Sequence[float] | None = None, decompress: Decompress = Decompress.AUTO,
-                uniform: bool = False) -> Pipeline:
+    def _add_patches(
+        self,
+        size: int | tuple[int, int, int] = (96, 96, 96),
+        samples: int = 4,
+        pos: float = 1.0,
+        neg: float = 1.0,
+        ratios: Sequence[float] | None = None,
+        pad_value: float = 0.0,
+        intensity: Sequence[float] | None = None,
+        decompress: Decompress = Decompress.AUTO,
+        uniform: bool = False,
+    ) -> Pipeline:
         """Cut boxes of a volume dataset's arrays (`forebay.Boxes` with `forebay.Tensor`)."""
         decompress = Decompress.of(decompress, "Tensor(decompress=)")
         sz = (size,) * 3 if isinstance(size, int) else tuple(int(x) for x in size)
@@ -2340,38 +3006,80 @@ class Pipeline:
             raise ValueError("size: (D, H, W) or an int")
         if intensity is not None and len(intensity) not in (4, 5):
             raise ValueError("intensity: (a_min, a_max, b_min, b_max[, clip])")
-        return replace(self._without_implicit_lane(), _patches=_Patches((sz[0], sz[1], sz[2]), int(samples), float(pos), float(neg),
-                                               None if ratios is None else tuple(float(r) for r in ratios),
-                                               float(pad_value), None if intensity is None else tuple(intensity),
-                                               decompress, bool(uniform)))
+        return replace(
+            self._without_implicit_lane(),
+            _patches=_Patches(
+                (sz[0], sz[1], sz[2]),
+                int(samples),
+                float(pos),
+                float(neg),
+                None if ratios is None else tuple(float(r) for r in ratios),
+                float(pad_value),
+                None if intensity is None else tuple(intensity),
+                decompress,
+                bool(uniform),
+            ),
+        )
 
-    def _add_python(self, fn: Callable[..., Any], columns: Sequence[str] | None = None,
-               collate: Callable[[list[Any]], Any] | None = None, device: _DeviceArg | None = None,
-               on_error: OnError = OnError.RAISE, blobs: Blobs = Blobs.VIEW,
-               worker_init: Callable[[Worker], Any] | None = None) -> Pipeline:
+    def _add_python(
+        self,
+        fn: Callable[..., Any],
+        columns: Sequence[str] | None = None,
+        collate: Callable[[list[Any]], Any] | None = None,
+        device: _DeviceArg | None = None,
+        on_error: OnError = OnError.RAISE,
+        blobs: Blobs = Blobs.VIEW,
+        worker_init: Callable[[Worker], Any] | None = None,
+    ) -> Pipeline:
         """Run a per-sample Python function (`forebay.Python`)."""
         from forebay.python_stage import _Python
 
         if self._decoders or self._windowed() is not None:
-            raise ValueError("forebay: Python on a pipeline with a decode or window engine (Tensor(decoder=), a "
-                             "column of rows of different lengths, forebay.Tensor of a Zarr array): a Python source "
-                             "joins no other engine; read those columns in its function, or the ragged ones padded "
-                             "(forebay.Tensor(column, pad=n))")
+            raise ValueError(
+                "forebay: Python on a pipeline with a decode or window engine (Tensor(decoder=), a "
+                "column of rows of different lengths, forebay.Tensor of a Zarr array): a Python source "
+                "joins no other engine; read those columns in its function, or the ragged ones padded "
+                "(forebay.Tensor(column, pad=n))"
+            )
         on_error = OnError.of(on_error, "Python(on_error=)")
         blobs = Blobs.of(blobs, "Python(blobs=)")
-        return replace(self, _python=_Python(fn, None if columns is None else tuple(columns), collate,
-                                             device, on_error, blobs, worker_init))
+        return replace(
+            self,
+            _python=_Python(
+                fn,
+                None if columns is None else tuple(columns),
+                collate,
+                device,
+                on_error,
+                blobs,
+                worker_init,
+            ),
+        )
 
     def _patch_args(self) -> tuple[tuple[str, int, tuple[int, int, int]], _LaneKw]:
         """The box engine's (`BoxLane.boxes`) and its planner's (`PatchPlanner`) arguments of this pipeline."""
         pa, p = self._patches, self.plan
         assert pa is not None
-        kw: _LaneKw = dict(samples=pa.samples, pos=pa.pos, neg=pa.neg, ratios=None if pa.ratios is None else list(pa.ratios),
-                  uniform=pa.uniform,
-                  pad_value=pa.pad_value, seed=p.seed, start_step=self._start_step, dp_size=p.world_size,
-                  dp_rank=p.rank, shuffle=p.shuffle.value, threads=self._worker_threads(), lookahead=self._lookahead,
-                  device=self._device, max_batches_out=self._max_batches_out, io_limit=max(self._io_limit, 32),
-                  endpoint=p.dataset.endpoint, region=p.dataset.region)
+        kw: _LaneKw = dict(
+            samples=pa.samples,
+            pos=pa.pos,
+            neg=pa.neg,
+            ratios=None if pa.ratios is None else list(pa.ratios),
+            uniform=pa.uniform,
+            pad_value=pa.pad_value,
+            seed=p.seed,
+            start_step=self._start_step,
+            dp_size=p.world_size,
+            dp_rank=p.rank,
+            shuffle=p.shuffle.value,
+            threads=self._worker_threads(),
+            lookahead=self._lookahead,
+            device=self._device,
+            max_batches_out=self._max_batches_out,
+            io_limit=max(self._io_limit, 32),
+            endpoint=p.dataset.endpoint,
+            region=p.dataset.region,
+        )
         if self._device is None:
             pass  # the CPU path: CPU workers decompress (decompress=GPU raises in _check_cpu)
         elif pa.decompress is Decompress.AUTO and _volume_frame_kb(p.dataset) > 16:
@@ -2379,12 +3087,16 @@ class Pipeline:
         elif pa.decompress is not Decompress.CPU:
             lib = _nvcomp_path()
             if lib is None and pa.decompress is Decompress.GPU:
-                raise ImportError('patches(decompress=forebay.Decompress.GPU) needs nvCOMP: pip install nvidia-libnvcomp-cu13 or -cu12')
+                raise ImportError(
+                    "patches(decompress=forebay.Decompress.GPU) needs nvCOMP: pip install nvidia-libnvcomp-cu13 or -cu12"
+                )
             if lib is not None:
                 kw.update(gpu_decompress=True, nvcomp_lib=lib)
         if pa.intensity is not None:
             a0, a1, b0, b1 = (float(x) for x in pa.intensity[:4])
-            kw.update(intensity=(a0, a1, b0, b1, bool(pa.intensity[4]) if len(pa.intensity) > 4 else True))
+            kw.update(
+                intensity=(a0, a1, b0, b1, bool(pa.intensity[4]) if len(pa.intensity) > 4 else True)
+            )
         kw.update(self._spec_kw())
         if self._tuning is not None:
             kw.update(self._tuning._engine_kw("patches"))
@@ -2397,28 +3109,50 @@ class Pipeline:
             self._propose(step + 1)
             yield step, batch
 
-    def _patch_lane(self, lanes: list[_Lane],
-                    feed: _forebay.JoinFeed | None = None) -> tuple[Any, Callable[[Any], _Step]]:
+    def _patch_lane(
+        self, lanes: list[_Lane], feed: _forebay.JoinFeed | None = None
+    ) -> tuple[Any, Callable[[Any], _Step]]:
         """The box engine of this pipeline's patches (appended to `engines`) and the function that makes its batches.
 
         The function turns the engine's `next()` into a step's batch. `feed`: the engine takes its groups from a native join's shared feed and reports its failures to that join."""
         lib = self._lib
         args, kw = self._patch_args()
-        lane = _forebay.BoxLane.boxes(*args, **kw, fields=_lane_fields(self), failed_step=self._failed_step.value,
-                                      report_failures=feed is not None, feed=feed)
+        lane = _forebay.BoxLane.boxes(
+            *args,
+            **kw,
+            fields=_lane_fields(self),
+            failed_step=self._failed_step.value,
+            report_failures=feed is not None,
+            feed=feed,
+        )
         lanes.append(lane)
 
         def batch_of(got: Any) -> _Step:
-            step, (image, label), (row_b, pos_b, epoch_b, _), (start_b, class_b, centre_b), failures, valid, \
-                (replaced, zeroed), field_ts = got
-            batch = {PatchKey.IMAGE.value: lib.wrap(image),  # (float32 with intensity: mapped by the engine)
-                     PatchKey.LABEL.value: lib.wrap(label), Meta.ROW.value: np.frombuffer(row_b, np.int64),
-                     Meta.POSITION.value: np.frombuffer(pos_b, np.int64),
-                     Meta.EPOCH.value: np.frombuffer(epoch_b, np.int64),
-                     PatchKey.CLASS.value: lib.host(np.frombuffer(class_b, np.int64)),
-                     PatchKey.CENTRE.value: lib.host(np.frombuffer(centre_b, np.int64).reshape(-1, 3)),
-                     PatchKey.START.value: lib.host(np.frombuffer(start_b, np.int64).reshape(-1, 3)),
-                     Meta.FAILURES.value: failures, PatchKey.REPLACED.value: replaced, "_valid": valid}
+            (
+                step,
+                (image, label),
+                (row_b, pos_b, epoch_b, _),
+                (start_b, class_b, centre_b),
+                failures,
+                valid,
+                (replaced, zeroed),
+                field_ts,
+            ) = got
+            batch = {
+                PatchKey.IMAGE.value: lib.wrap(
+                    image
+                ),  # (float32 with intensity: mapped by the engine)
+                PatchKey.LABEL.value: lib.wrap(label),
+                Meta.ROW.value: np.frombuffer(row_b, np.int64),
+                Meta.POSITION.value: np.frombuffer(pos_b, np.int64),
+                Meta.EPOCH.value: np.frombuffer(epoch_b, np.int64),
+                PatchKey.CLASS.value: lib.host(np.frombuffer(class_b, np.int64)),
+                PatchKey.CENTRE.value: lib.host(np.frombuffer(centre_b, np.int64).reshape(-1, 3)),
+                PatchKey.START.value: lib.host(np.frombuffer(start_b, np.int64).reshape(-1, 3)),
+                Meta.FAILURES.value: failures,
+                PatchKey.REPLACED.value: replaced,
+                "_valid": valid,
+            }
             batch.update({n: lib.wrap(t) for n, t in field_ts})
             if zeroed:
                 batch[_ZEROED] = zeroed
@@ -2447,10 +3181,18 @@ class Pipeline:
         """Whether the pipeline reads anything besides its fields: a media, tensor, token, patch or Python engine."""
         from forebay.python_stage import FieldsOf
 
-        return (self._image is not None or bool(self._more_images) or bool(self._tensors) or self._video is not None
-                or self._audio is not None or self._patches is not None or self._tokens is not None
-                or bool(self._bytes) or bool(self._decoders)
-                or (self._python is not None and not isinstance(self._python.fn, FieldsOf)))
+        return (
+            self._image is not None
+            or bool(self._more_images)
+            or bool(self._tensors)
+            or self._video is not None
+            or self._audio is not None
+            or self._patches is not None
+            or self._tokens is not None
+            or bool(self._bytes)
+            or bool(self._decoders)
+            or (self._python is not None and not isinstance(self._python.fn, FieldsOf))
+        )
 
     def _ragged_decoded(self) -> list[str]:
         """The ragged outputs of this pipeline's decoders."""
@@ -2475,8 +3217,10 @@ class Pipeline:
 
         base = self._without_implicit_lane()
         if (base._python is not None and base._windowed() is None) or base._decoders:
-            raise ValueError("forebay: forebay.Tensor of a Zarr array on a pipeline with a .python stage or a decode "
-                             "engine: a grid's windows join tensor and raw byte columns only")
+            raise ValueError(
+                "forebay: forebay.Tensor of a Zarr array on a pipeline with a .python stage or a decode "
+                "engine: a grid's windows join tensor and raw byte columns only"
+            )
         side = sidecar(base)
         fn = Windowed(str(side["name"]), DType(side["dtype"]), tuple(int(n) for n in side["size"]))
         return replace(base, _python=_Python(fn, (), on_error=OnError.REPLACE))
@@ -2489,45 +3233,87 @@ class Pipeline:
         if not isinstance(decoder, Decoder):
             raise TypeError(f"Tensor(decoder=): a forebay.Decoder, not {type(decoder).__name__}")
         src = self.plan.dataset
-        kind = (kinds(src).get(decoder.column) if isinstance(src, Dataset) and src.kind is SourceKind.MANIFEST
-                else None)
-        decoder.outputs(kind)  # (checks the name, the options and the column's kind now, before anything is read)
+        kind = (
+            kinds(src).get(decoder.column)
+            if isinstance(src, Dataset) and src.kind is SourceKind.MANIFEST
+            else None
+        )
+        decoder.outputs(
+            kind
+        )  # (checks the name, the options and the column's kind now, before anything is read)
         base = self._without_implicit_lane()
         if base._python is not None:
-            raise ValueError("forebay: Tensor(decoder=) or a column of rows of different lengths on a pipeline with a "
-                             ".python stage or a window engine: those join no decode engine; read the column in the "
-                             "Python function, or padded (forebay.Tensor(column, pad=n))")
+            raise ValueError(
+                "forebay: Tensor(decoder=) or a column of rows of different lengths on a pipeline with a "
+                ".python stage or a window engine: those join no decode engine; read the column in the "
+                "Python function, or padded (forebay.Tensor(column, pad=n))"
+            )
         others = tuple(d for d in base._decoders if d.decoder.column != decoder.column)
         return replace(base, _decoders=(*others, Decoded(decoder, kind)))
 
-    def _add_tokens(self, seq_len: int, column: str = "tokens", documents: Documents | None = None,
-               fim: FIM | None = None, loss_mask: bool = False,
-               packing: DocumentPacking | None = None, dtype: DType = DType.INT64,
-               document_order: DocumentOrder = DocumentOrder.STORAGE) -> Pipeline:
+    def _add_tokens(
+        self,
+        seq_len: int,
+        column: str = "tokens",
+        documents: Documents | None = None,
+        fim: FIM | None = None,
+        loss_mask: bool = False,
+        packing: DocumentPacking | None = None,
+        dtype: DType = DType.INT64,
+        document_order: DocumentOrder = DocumentOrder.STORAGE,
+    ) -> Pipeline:
         """Read windows of a token stream (`forebay.Tokens` under `forebay.TokenWindows`)."""
         if int(seq_len) < 1:
             raise ValueError("Tokens(seq_len=): a positive number of tokens")
-        if (documents is not None and fim is not None and None not in (documents.eos, fim.eos)
-                and documents.eos != fim.eos):
+        if (
+            documents is not None
+            and fim is not None
+            and None not in (documents.eos, fim.eos)
+            and documents.eos != fim.eos
+        ):
             raise ValueError("Tokens: Documents(eos=) and FIM(eos=) differ")
         if loss_mask and fim is not None:
-            raise ValueError("Tokens: loss_mask and fim together: the rewrite moves the ids the mask covers")
+            raise ValueError(
+                "Tokens: loss_mask and fim together: the rewrite moves the ids the mask covers"
+            )
         if packing is not None and fim is not None:
-            raise ValueError("Tokens: packing and fim together: pack the documents, or rewrite them")
+            raise ValueError(
+                "Tokens: packing and fim together: pack the documents, or rewrite them"
+            )
         dtype = dtype_of(dtype, "Tokens(dtype=)")
         if dtype not in (DType.INT64, DType.INT32):
             raise ValueError("Tokens(dtype=): forebay.DType.INT64 or forebay.DType.INT32")
         if not isinstance(document_order, DocumentOrder):
             raise TypeError("TokenWindows(order=): a forebay.DocumentOrder")
         if packing is not None and document_order is DocumentOrder.SHUFFLED:
-            raise ValueError("Tokens: packing and DocumentOrder.SHUFFLED together: packing orders the "
-                             "documents itself")
-        return replace(self._without_implicit_lane(), _tokens=_Tokens(column, int(seq_len), documents, fim, bool(loss_mask), packing,
-                                             dtype, document_order))
+            raise ValueError(
+                "Tokens: packing and DocumentOrder.SHUFFLED together: packing orders the "
+                "documents itself"
+            )
+        return replace(
+            self._without_implicit_lane(),
+            _tokens=_Tokens(
+                column,
+                int(seq_len),
+                documents,
+                fim,
+                bool(loss_mask),
+                packing,
+                dtype,
+                document_order,
+            ),
+        )
 
-    def _add_tensor(self, column: str, dtype: DType = DType.BFLOAT16, shape: Sequence[int] = (),
-               ragged: bool = False, rate: float | None = None, seconds: float | None = None,
-               decompress: Decompress = Decompress.AUTO) -> Pipeline:
+    def _add_tensor(
+        self,
+        column: str,
+        dtype: DType = DType.BFLOAT16,
+        shape: Sequence[int] = (),
+        ragged: bool = False,
+        rate: float | None = None,
+        seconds: float | None = None,
+        decompress: Decompress = Decompress.AUTO,
+    ) -> Pipeline:
         """Read a tensor column, or a clip's tensor after `_add_video` (`forebay.Tensor`)."""
         dtype = dtype_of(dtype, "Tensor(dtype=)")
         decompress = Decompress.of(decompress, "Tensor(decompress=)")
@@ -2544,20 +3330,33 @@ class Pipeline:
                 entry = (column, None, None, dtype, shp)
             else:
                 if not rate > 0:
-                    raise ValueError("Tensor after .video(): rate= must be positive (rows per second)")
+                    raise ValueError(
+                        "Tensor after .video(): rate= must be positive (rows per second)"
+                    )
                 if seconds is None and self._video.fps is None:
-                    raise ValueError("Tensor after .video(stride=): give seconds= (a clip's span in "
-                                     "seconds differs per video)")
+                    raise ValueError(
+                        "Tensor after .video(stride=): give seconds= (a clip's span in "
+                        "seconds differs per video)"
+                    )
                 entry = (column, float(rate), seconds, dtype, shp)
             return replace(self, _video=replace(self._video, feats=self._video.feats + (entry,)))
         if rate is not None or seconds is not None:
-            raise ValueError("Tensor(rate=, seconds=) are for a window per clip: call .video() first")
+            raise ValueError(
+                "Tensor(rate=, seconds=) are for a window per clip: call .video() first"
+            )
         p = self._without_implicit_lane()
-        return replace(p, _tensors=p._tensors + ((column, dtype, list(shape), bool(ragged), decompress),))
+        return replace(
+            p, _tensors=p._tensors + ((column, dtype, list(shape), bool(ragged), decompress),)
+        )
 
-    def to_torch(self, device: _DeviceArg | list[_DeviceArg] | tuple[_DeviceArg, ...] = "cuda",
-                 max_failures: int | None = None, max_failure_rate: float | None = None,
-                 failed_step: FailedStep | None = None, tuning: Tuning | None = None) -> Pipeline:
+    def to_torch(
+        self,
+        device: _DeviceArg | list[_DeviceArg] | tuple[_DeviceArg, ...] = "cuda",
+        max_failures: int | None = None,
+        max_failure_rate: float | None = None,
+        failed_step: FailedStep | None = None,
+        tuning: Tuning | None = None,
+    ) -> Pipeline:
         """Deliver batches as PyTorch tensors.
 
         ```python
@@ -2586,22 +3385,41 @@ class Pipeline:
         Returns:
             A pipeline that delivers PyTorch tensors."""
         tuning = self._tuning if tuning is None else tuning
-        knobs: dict[str, Any] = tuning.pipeline_overrides() if tuning is not None else {}  # (replace's kwargs)
-        fail: dict[str, Any] = dict(_max_failures=self._max_failures if max_failures is None else max_failures,
-                    _max_failure_rate=self._max_failure_rate if max_failure_rate is None else max_failure_rate,
-                    _failed_step=self._failed_step if failed_step is None
-                    else FailedStep.of(failed_step, "to_torch(failed_step=)"),
-                    _tuning=tuning)
+        knobs: dict[str, Any] = (
+            tuning.pipeline_overrides() if tuning is not None else {}
+        )  # (replace's kwargs)
+        fail: dict[str, Any] = dict(
+            _max_failures=self._max_failures if max_failures is None else max_failures,
+            _max_failure_rate=self._max_failure_rate
+            if max_failure_rate is None
+            else max_failure_rate,
+            _failed_step=self._failed_step
+            if failed_step is None
+            else FailedStep.of(failed_step, "to_torch(failed_step=)"),
+            _tuning=tuning,
+        )
         if isinstance(device, (list, tuple)):
             idx = [_device_index(x) for x in device]
             devs = tuple(d for d in idx if d is not None)
             if len(devs) != len(idx):
-                raise ValueError("to_torch(device=[...]): a list of CUDA devices (one CPU pipeline: device='cpu')")
-            return replace(self, _devices=devs, _device=devs[0], _library="torch", **knobs, **fail)._finalized()
-        return replace(self, _device=_device_index(device), _library="torch", **knobs, **fail)._finalized()
+                raise ValueError(
+                    "to_torch(device=[...]): a list of CUDA devices (one CPU pipeline: device='cpu')"
+                )
+            return replace(
+                self, _devices=devs, _device=devs[0], _library="torch", **knobs, **fail
+            )._finalized()
+        return replace(
+            self, _device=_device_index(device), _library="torch", **knobs, **fail
+        )._finalized()
 
-    def to_jax(self, device: int = 0, max_failures: int | None = None, max_failure_rate: float | None = None,
-               failed_step: FailedStep | None = None, tuning: Tuning | None = None) -> Pipeline:
+    def to_jax(
+        self,
+        device: int = 0,
+        max_failures: int | None = None,
+        max_failure_rate: float | None = None,
+        failed_step: FailedStep | None = None,
+        tuning: Tuning | None = None,
+    ) -> Pipeline:
         """Deliver batches as JAX arrays on a GPU.
 
         ```python
@@ -2624,13 +3442,23 @@ class Pipeline:
 
         Returns:
             A pipeline that delivers JAX arrays."""
-        p = self.to_torch(device, max_failures=max_failures, max_failure_rate=max_failure_rate,
-                          failed_step=failed_step, tuning=tuning)
+        p = self.to_torch(
+            device,
+            max_failures=max_failures,
+            max_failure_rate=max_failure_rate,
+            failed_step=failed_step,
+            tuning=tuning,
+        )
         return replace(p, _library="jax")._finalized()
 
-    def to_dlpack(self, device: int | None = 0, max_failures: int | None = None,
-                  max_failure_rate: float | None = None, failed_step: FailedStep | None = None,
-                  tuning: Tuning | None = None) -> Pipeline:
+    def to_dlpack(
+        self,
+        device: int | None = 0,
+        max_failures: int | None = None,
+        max_failure_rate: float | None = None,
+        failed_step: FailedStep | None = None,
+        tuning: Tuning | None = None,
+    ) -> Pipeline:
         """Deliver batches as forebay's own tensors, for any library that reads DLPack or a raw pointer.
 
         ```python
@@ -2661,13 +3489,23 @@ class Pipeline:
 
         Returns:
             A pipeline that delivers forebay tensors."""
-        p = self.to_torch("cpu" if device is None else device, max_failures=max_failures,
-                          max_failure_rate=max_failure_rate, failed_step=failed_step, tuning=tuning)
+        p = self.to_torch(
+            "cpu" if device is None else device,
+            max_failures=max_failures,
+            max_failure_rate=max_failure_rate,
+            failed_step=failed_step,
+            tuning=tuning,
+        )
         return replace(p, _library="dlpack")._finalized()
 
-    def to_numpy(self, device: int | None = None, max_failures: int | None = None,
-                 max_failure_rate: float | None = None, failed_step: FailedStep | None = None,
-                 tuning: Tuning | None = None) -> Pipeline:
+    def to_numpy(
+        self,
+        device: int | None = None,
+        max_failures: int | None = None,
+        max_failure_rate: float | None = None,
+        failed_step: FailedStep | None = None,
+        tuning: Tuning | None = None,
+    ) -> Pipeline:
         """Deliver batches as NumPy arrays in host memory.
 
         ```python
@@ -2692,8 +3530,16 @@ class Pipeline:
         Raises:
             RuntimeError: The pipeline runs on the CPU but uses a GPU-only feature, such as NVDEC or a Triton kernel.
             TypeError: An array is bfloat16, which NumPy does not have."""
-        return replace(self.to_dlpack(device, max_failures=max_failures, max_failure_rate=max_failure_rate,
-                                      failed_step=failed_step, tuning=tuning), _library="numpy")
+        return replace(
+            self.to_dlpack(
+                device,
+                max_failures=max_failures,
+                max_failure_rate=max_failure_rate,
+                failed_step=failed_step,
+                tuning=tuning,
+            ),
+            _library="numpy",
+        )
 
     @property
     def _lib(self) -> Library:
@@ -2715,7 +3561,9 @@ class Pipeline:
 
         Returns:
             A pipeline with the settings."""
-        overrides: dict[str, Any] = tuning.pipeline_overrides() if tuning is not None else {}  # (replace's kwargs)
+        overrides: dict[str, Any] = (
+            tuning.pipeline_overrides() if tuning is not None else {}
+        )  # (replace's kwargs)
         return replace(self, _tuning=tuning, **overrides)
 
     def _add_fields(self, *names: str) -> Pipeline:
@@ -2763,15 +3611,24 @@ class Pipeline:
             ValueError: `by` names an attribute that does not group rows (fractions or tags)."""
         if self._units is not None:
             return None
-        attr = by if by is not None else (self.plan.rule.attr if self.plan.rule is not None and
-                                          self.plan.rule.attr is not None else "label")
+        attr = (
+            by
+            if by is not None
+            else (
+                self.plan.rule.attr
+                if self.plan.rule is not None and self.plan.rule.attr is not None
+                else "label"
+            )
+        )
         try:
             a = self._attributes()
         except (FileNotFoundError, KeyError, ValueError):  # (no attribute table)
             return None
         if attr not in a:
             if by is not None:
-                raise ValueError(f"diversity by {by!r}: the dataset has no such attribute (have {sorted(a.keys())})")
+                raise ValueError(
+                    f"diversity by {by!r}: the dataset has no such attribute (have {sorted(a.keys())})"
+                )
             return None
         from forebay.spec import _groups
 
@@ -2780,11 +3637,15 @@ class Pipeline:
         except ValueError as e:
             raise ValueError(f"diversity by {attr!r}: {e}") from e
         if codes_or_none is None or tags is not None:
-            raise ValueError(f"diversity by {attr!r}: tags give a row several groups; group by a category")
+            raise ValueError(
+                f"diversity by {attr!r}: tags give a row several groups; group by a category"
+            )
         codes = np.asarray(codes_or_none).astype(np.int64)
         import warnings
 
-        with warnings.catch_warnings():  # (the spec's rule warnings are raised where the plan is checked, once)
+        with (
+            warnings.catch_warnings()
+        ):  # (the spec's rule warnings are raised where the plan is checked, once)
             warnings.simplefilter("ignore")
             w_list, _, _, _ = self._spec()
         w = np.ones(len(codes)) if w_list is None else np.asarray(w_list, np.float64)
@@ -2810,13 +3671,24 @@ class Pipeline:
         if self._image is not None and self._image.buckets:
             # Variable-size batches: every batch one bucket (strict: never mixed shapes).
             if p.rule is not None:
-                raise ValueError("image buckets set the batch rule (one bucket per batch): drop rule=")
+                raise ValueError(
+                    "image buckets set the batch rule (one bucket per batch): drop rule="
+                )
             bucket_groups = np.ascontiguousarray(self._image_buckets(), np.uint32)
             bucket_w: NDArray | None = None
-            if p.where is not None or p.rows is not None or isinstance(p.weights, Term) or p.epoch_size is not None:
+            if (
+                p.where is not None
+                or p.rows is not None
+                or isinstance(p.weights, Term)
+                or p.epoch_size is not None
+            ):
                 attrs: Attributes | UnitAttributes = self._attributes()
-                wa = compile_weights(attrs, p.where, p.weights if isinstance(p.weights, Term) else None,
-                                     keep=None if p.rows is None else _working.selection(p.rows, attrs.rows))
+                wa = compile_weights(
+                    attrs,
+                    p.where,
+                    p.weights if isinstance(p.weights, Term) else None,
+                    keep=None if p.rows is None else _working.selection(p.rows, attrs.rows),
+                )
                 if p.weights is not None and not isinstance(p.weights, Term):
                     wa = wa * np.asarray(p.weights, float)
                 if p.epoch_size is not None:
@@ -2828,11 +3700,19 @@ class Pipeline:
         rule = None if p.rule is None else p.rule.spec()
         policy = RulePolicy.CARRY.value if p.rule is None else p.rule.policy.value
         on_attr = p.rule is not None and p.rule.attr is not None
-        uses_attrs = (p.where is not None or p.rows is not None or isinstance(p.weights, Term) or on_attr
-                      or p.epoch_size is not None)
+        uses_attrs = (
+            p.where is not None
+            or p.rows is not None
+            or isinstance(p.weights, Term)
+            or on_attr
+            or p.epoch_size is not None
+        )
         if not uses_attrs:
-            plain_w = (None if p.weights is None or isinstance(p.weights, Term)
-                       else np.asarray(p.weights, np.float64))
+            plain_w = (
+                None
+                if p.weights is None or isinstance(p.weights, Term)
+                else np.asarray(p.weights, np.float64)
+            )
             self._check_label_rule(plain_w)
             return plain_w, rule, policy, None
         # The working set (expected uses per row) is cached per plan and dataset version: a hit skips loading the
@@ -2850,7 +3730,9 @@ class Pipeline:
         if p.rows is not None:
             sel = _working.selection(p.rows, self._attributes().rows)
             keep = sel[units.row] if units is not None else sel
-        w = compile_weights(attrs, p.where, p.weights if isinstance(p.weights, Term) else None, keep=keep)
+        w = compile_weights(
+            attrs, p.where, p.weights if isinstance(p.weights, Term) else None, keep=keep
+        )
         if p.weights is not None and not isinstance(p.weights, Term):
             pw = np.asarray(p.weights, float)
             w = w * (pw[units.row] if units is not None and len(pw) != attrs.rows else pw)
@@ -2868,8 +3750,12 @@ class Pipeline:
             vid = np.asarray(self._units.video, np.int64)
             w = w[vid]
             groups = None if groups is None else groups[vid]
-        return (np.ascontiguousarray(w, np.float64), rule, policy,
-                None if groups is None else np.ascontiguousarray(groups, np.uint32))
+        return (
+            np.ascontiguousarray(w, np.float64),
+            rule,
+            policy,
+            None if groups is None else np.ascontiguousarray(groups, np.uint32),
+        )
 
     def _check_label_rule(self, w: NDArray | None) -> None:
         """Check a batch rule over the rows' labels (`attr=None`) against the labels of the kept rows (`w > 0`)."""
@@ -2878,15 +3764,26 @@ class Pipeline:
             return
         try:
             a = self._attributes()
-        except (FileNotFoundError, KeyError):  # (no attribute table: the planner reads the labels itself)
+        except (
+            FileNotFoundError,
+            KeyError,
+        ):  # (no attribute table: the planner reads the labels itself)
             return
         if "label" not in a:
             return
         labels = np.asarray(a["label"])
-        _check_rule_feasible(rule, labels if w is None or len(w) != len(labels) else labels[w > 0], self.plan.global_batch_size)
+        _check_rule_feasible(
+            rule,
+            labels if w is None or len(w) != len(labels) else labels[w > 0],
+            self.plan.global_batch_size,
+        )
 
-    def transform(self, *ops: _TransformOp, columns: Sequence[str] | None = None,
-                  dtype: DTypeArg | None = None) -> Pipeline:
+    def transform(
+        self,
+        *ops: _TransformOp,
+        columns: Sequence[str] | None = None,
+        dtype: DTypeArg | None = None,
+    ) -> Pipeline:
         """Resize, crop, flip and augment images or video, then convert them to floating point.
 
         The transforms match torchvision's, and their random draws come from the plan's seed, so a resumed run
@@ -2948,7 +3845,9 @@ class Pipeline:
             TypeError: An argument is not a transform.
             ValueError: The transforms are out of order or repeated, an image column is sized twice, a transform's
                 options are invalid, or a target cannot follow the sizing transforms."""
-        ops = tuple(frozen(o) for o in ops)  # (list arguments, as torchvision takes them, become tuples)
+        ops = tuple(
+            frozen(o) for o in ops
+        )  # (list arguments, as torchvision takes them, become tuples)
         from forebay.augment import Augment
         from forebay.sizing import fuse
 
@@ -2957,7 +3856,9 @@ class Pipeline:
         # (the followers declared on the sources and by earlier maps move with their images)
         targets: Mapping[str, Role] | None = _declare.targets(self._declarations()) or None
         cols = tuple(columns) if columns is not None else self._default_columns()
-        ecols = tuple(self._engine_key(c) for c in cols)  # (the keys the engines write: their specs' columns)
+        ecols = tuple(
+            self._engine_key(c) for c in cols
+        )  # (the keys the engines write: their specs' columns)
         fused, rest = fuse(ops)
         p = self
         from forebay.offsets import Offsets
@@ -2965,37 +3866,66 @@ class Pipeline:
 
         # (row gathers and texts: any order, they read no pixels)
         if fused is not None and any(not isinstance(m, (Offsets, _TextStage)) for m in self._maps):
-            raise ValueError(f"transform: {', '.join(type(o).__name__ for o in fused.ops)} run in the decoder, before "
-                             f"every stage, so they cannot follow the {type(self._maps[-1]).__name__} stage added "
-                             f"before them: put the transform chain that sizes the images before .map() and the "
-                             f"other stages")
-        from forebay.geometric import FollowCrops, Geometric, HFlip, RandomAffine, RandomScaleCrop, VFlip
+            raise ValueError(
+                f"transform: {', '.join(type(o).__name__ for o in fused.ops)} run in the decoder, before "
+                f"every stage, so they cannot follow the {type(self._maps[-1]).__name__} stage added "
+                f"before them: put the transform chain that sizes the images before .map() and the "
+                f"other stages"
+            )
+        from forebay.geometric import (
+            FollowCrops,
+            Geometric,
+            HFlip,
+            RandomAffine,
+            RandomScaleCrop,
+            VFlip,
+        )
 
         if fused is not None:
             what = ", ".join(type(o).__name__ for o in fused.ops)
             specs = ([self._image] if self._image is not None else []) + list(self._more_images)
             videos = ([self._video] if self._video is not None else []) + list(self._more_videos)
             # (a video's engine key: "video" for the one camera, each camera's column for several)
-            vcols = [m for m in videos if (m.column if self._more_videos else VideoKey.VIDEO.value) in ecols]
+            vcols = [
+                m
+                for m in videos
+                if (m.column if self._more_videos else VideoKey.VIDEO.value) in ecols
+            ]
             if not any(m.column in ecols for m in specs) and not vcols:
-                raise ValueError(f"transform: {what} size image and video columns, and none of {list(cols)} is one")
-            etargets = None if targets is None else {self._engine_key(k): r for k, r in targets.items()}
+                raise ValueError(
+                    f"transform: {what} size image and video columns, and none of {list(cols)} is one"
+                )
+            etargets = (
+                None if targets is None else {self._engine_key(k): r for k, r in targets.items()}
+            )
             left = self._left_behind(etargets)
             follow, masks = self._followers(what, specs, ecols, left, bool(vcols))
             if specs:
                 nearest = replace(fused, interpolation=Interpolation.NEAREST)
-                sized = [self._sized(m, nearest if m.column in masks else fused)
-                         if m.column in ecols or m.column in masks else m for m in specs]
+                sized = [
+                    self._sized(m, nearest if m.column in masks else fused)
+                    if m.column in ecols or m.column in masks
+                    else m
+                    for m in specs
+                ]
                 p = replace(p, _image=sized[0], _more_images=tuple(sized[1:]))
             if videos:
                 vs = [self._sized_video(m, fused) if m in vcols else m for m in videos]
                 p = replace(p, _video=vs[0], _more_videos=tuple(vs[1:]))
             if follow or masks:
                 image = next(m.column for m in specs if m.column in ecols and m.column not in masks)
-                crop = ImageKey.CROP.value if specs[0].column == image else meta_of(image, ImageKey.CROP)
+                crop = (
+                    ImageKey.CROP.value
+                    if specs[0].column == image
+                    else meta_of(image, ImageKey.CROP)
+                )
                 key_of = self._key_of
-                stage = FollowCrops({key_of(c): r for c, r in follow.items()}, key_of(image), key_of(crop),
-                                    tuple(key_of(c) for c in masks))
+                stage = FollowCrops(
+                    {key_of(c): r for c, r in follow.items()},
+                    key_of(image),
+                    key_of(crop),
+                    tuple(key_of(c) for c in masks),
+                )
                 p = replace(p, _maps=p._maps + (stage,))
         elif targets is not None:
             from forebay.geometric import _targets_of
@@ -3003,16 +3933,25 @@ class Pipeline:
             # (targets named by a later chain follow the decoder's crops too, when an earlier chain sized the images)
             p = p._following(_targets_of(targets))
 
-        native = [m for m in ([p._image] if p._image is not None else []) + list(p._more_images)
-                  if m.column in ecols and not m.pixels.rgb8]
+        native = [
+            m
+            for m in ([p._image] if p._image is not None else []) + list(p._more_images)
+            if m.column in ecols and not m.pixels.rgb8
+        ]
         if native:
             return p._pixel_stages(native, rest, dtype)
-        if rest and dtype is None and all(isinstance(o, (RandomScaleCrop, HFlip, VFlip, RandomAffine)) for o in rest):
+        if (
+            rest
+            and dtype is None
+            and all(isinstance(o, (RandomScaleCrop, HFlip, VFlip, RandomAffine)) for o in rest)
+        ):
             # Geometric ops only: every target, the columns included, keeps its dtype (uint8 stays uint8).
             geo = cast("tuple[_GeometricOp, ...]", rest)
             return replace(p, _maps=p._maps + (Geometric(geo, targets, cols),))
         if rest or dtype is not None:  # (dtype alone: a conversion to float in [0, 1])
-            aug = cast("tuple[_AugmentOp, ...]", rest)  # (fuse() leaves no sizing transform in the rest)
+            aug = cast(
+                "tuple[_AugmentOp, ...]", rest
+            )  # (fuse() leaves no sizing transform in the rest)
             p = replace(p, _maps=p._maps + (Augment(aug, cols, targets, dtype),))
         return p
 
@@ -3025,14 +3964,18 @@ class Pipeline:
 
         videos = [s.key for s in self._sources if isinstance(s, _VideoSrc)]
         if self._video is not None and len(videos) > 1:
-            raise ValueError(f"transform: the pipeline reads several videos ({', '.join(map(repr, videos))}): name the "
-                             "ones to transform with columns=")
+            raise ValueError(
+                f"transform: the pipeline reads several videos ({', '.join(map(repr, videos))}): name the "
+                "ones to transform with columns="
+            )
         if self._video is not None:
             return (videos[0],) if videos else (VideoKey.VIDEO.value,)
         images = [s.key for s in self._sources if isinstance(s, _ImageSrc) and s.role is Role.IMAGE]
         if len(images) > 1:
-            raise ValueError(f"transform: the pipeline reads several images ({', '.join(map(repr, images))}): name the "
-                             "ones to transform with columns=")
+            raise ValueError(
+                f"transform: the pipeline reads several images ({', '.join(map(repr, images))}): name the "
+                "ones to transform with columns="
+            )
         return (images[0],) if images else ("image",)
 
     def mosaic(self, m: Mosaic) -> Pipeline:
@@ -3175,8 +4118,10 @@ class Pipeline:
         if t is not None and t.text:
             unknown = sorted(set(t.text) - set(self._text_outputs()))
             if unknown:
-                raise ValueError(f"forebay.Tuning(text=): no forebay.Text source tokenizes into {unknown}; this "
-                                 f"pipeline's tokens are {self._text_outputs()} (forebay.keys.tokens_of(name))")
+                raise ValueError(
+                    f"forebay.Tuning(text=): no forebay.Text source tokenizes into {unknown}; this "
+                    f"pipeline's tokens are {self._text_outputs()} (forebay.keys.tokens_of(name))"
+                )
         out: list[Any] = []
         for f in self._maps:
             if isinstance(f, Text):
@@ -3189,8 +4134,12 @@ class Pipeline:
         self._state["_maps_tuned"] = (t, self._maps, maps)
         return maps
 
-    def map(self, fn: Callable[[Batch], Batch], overlap: bool = True,
-            targets: Mapping[str, Target] | None = None) -> Pipeline:
+    def map(
+        self,
+        fn: Callable[[Batch], Batch],
+        overlap: bool = True,
+        targets: Mapping[str, Target] | None = None,
+    ) -> Pipeline:
         """Call your own function on each batch.
 
         The function receives the batch dict, and returns it with entries added or changed.
@@ -3233,7 +4182,9 @@ class Pipeline:
             check_option(t, (Target,), f"map(targets={{{k!r}: ...}})")
             declared.append(_declare.Source(k, t.role, t.belongs_to))
         p = replace(self, _maps=self._maps + (fn,), _map_overlap=overlap, _declared=tuple(declared))
-        _declare.by_column(p._declarations())  # (checked together: each belongs to a declared image or follower)
+        _declare.by_column(
+            p._declarations()
+        )  # (checked together: each belongs to a declared image or follower)
         return p
 
     def _lanes_max_batches_out(self) -> int:
@@ -3274,7 +4225,16 @@ class Pipeline:
         from forebay.mosaic import MosaicStage
         from forebay.offsets import Offsets
 
-        builtin = (Geometric, FollowCrops, Augment, Offsets, MosaicStage, KernelStage, HeatmapStage, MixupStage)
+        builtin = (
+            Geometric,
+            FollowCrops,
+            Augment,
+            Offsets,
+            MosaicStage,
+            KernelStage,
+            HeatmapStage,
+            MixupStage,
+        )
         if all(isinstance(f, builtin) for f in self._maps):
             return 2
         return 0
@@ -3362,7 +4322,11 @@ class Pipeline:
                         if cuda:
                             evg = _cuda_event()
                             evg.record()  # (after this batch's hand-off waits and label copies on the side stream)
-                        if not put(q1, (item, {k: pg._state[k] for k in keys if k in pg._state}, evg), stop_g):
+                        if not put(
+                            q1,
+                            (item, {k: pg._state[k] for k in keys if k in pg._state}, evg),
+                            stop_g,
+                        ):
                             return
                     put(q1, (end, None, None), stop_g)
                 except BaseException as e:  # noqa: BLE001 (re-raised on the consumer's thread)
@@ -3399,7 +4363,11 @@ class Pipeline:
                         if cuda:
                             ev = _cuda_event()
                             ev.record()  # (this thread's side stream: the maps' work is queued before it)
-                        if not put(q2, (item, {k: pm._state[k] for k in keys if k in pm._state}, ev), stop_m):
+                        if not put(
+                            q2,
+                            (item, {k: pm._state[k] for k in keys if k in pm._state}, ev),
+                            stop_m,
+                        ):
                             return
                     put(q2, (end, None, None), stop_m)
                 except BaseException as e:  # noqa: BLE001
@@ -3409,8 +4377,10 @@ class Pipeline:
 
         tensors = _batch_tensors
 
-        threads = [threading.Thread(target=gather, name="forebay-gather", daemon=True),
-                   threading.Thread(target=mapper, name="forebay-map", daemon=True)]
+        threads = [
+            threading.Thread(target=gather, name="forebay-gather", daemon=True),
+            threading.Thread(target=mapper, name="forebay-map", daemon=True),
+        ]
         for t in threads:
             t.start()
         try:
@@ -3419,7 +4389,9 @@ class Pipeline:
                     x, snap, ev = q2.get(timeout=0.5)
                 except queue.Empty:
                     if not threads[1].is_alive():
-                        raise RuntimeError("forebay: the map thread stopped without a batch or an error")
+                        raise RuntimeError(
+                            "forebay: the map thread stopped without a batch or an error"
+                        )
                     continue
                 if x is end:
                     return
@@ -3478,7 +4450,9 @@ class Pipeline:
             if lists is not None and isinstance(b, dict) and Meta.ROW in b and probe not in b:
                 got = _gathered(lists, np.asarray(b[Meta.ROW], np.int64))
                 b.update({k: lib.device(v) for k, v in got.items()})
-            if names and isinstance(b, dict):  # (the sources' names: before any stage, which takes batch keys)
+            if names and isinstance(
+                b, dict
+            ):  # (the sources' names: before any stage, which takes batch keys)
                 for k in b.keys() - renamed.keys():
                     renamed[k] = _renamed(names, k)
                 item = (item[0], {renamed[k]: v for k, v in b.items()})
@@ -3501,13 +4475,17 @@ class Pipeline:
         import time as _time
 
         owned = self._reserved()
-        unchecked = {id(f) for f in maps if not _forebay_stage(f)}  # (user stages: checked on their first batch)
+        unchecked = {
+            id(f) for f in maps if not _forebay_stage(f)
+        }  # (user stages: checked on their first batch)
 
         def run(f: Callable[[Batch], Batch], b: Batch) -> Batch:
             # Host time of each stage (its launches are asynchronous, so this is what it costs the
             # consumer's thread): summed per stage for explain(), and a trace span map.<Stage>.
             t0 = _time.monotonic_ns()  # (the clock of the python.wait / python.step spans)
-            valid = b.pop("_valid", None)  # (the lane's real items, for _epoch_post: no stage sees it)
+            valid = b.pop(
+                "_valid", None
+            )  # (the lane's real items, for _epoch_post: no stage sees it)
             before = {k: v for k, v in b.items() if k in owned} if id(f) in unchecked else None
             with _nvtx_range(f"map.{type(f).__name__}"):
                 out = f(b)
@@ -3551,8 +4529,12 @@ class Pipeline:
 
         def launch(item: _Step) -> tuple[int, Batch, Batch, dict[str, Any], torch.cuda.Event]:
             step, b = item
-            snap: dict[str, Any] = {k: self._state[k] for k in (_NEXT_STEP, _NEXT_POSITION) if k in self._state}
-            side.wait_stream(torch.cuda.current_stream(dev))  # the batch is ready on the current stream
+            snap: dict[str, Any] = {
+                k: self._state[k] for k in (_NEXT_STEP, _NEXT_POSITION) if k in self._state
+            }
+            side.wait_stream(
+                torch.cuda.current_stream(dev)
+            )  # the batch is ready on the current stream
             with torch.cuda.stream(side):
                 out = b
                 for f in maps:
@@ -3570,14 +4552,18 @@ class Pipeline:
         try:
             launched.append(launch(next(gen)))
             for nxt in gen:
-                launched.append(launch(nxt))  # batch k+1's transforms queue before batch k is handed out
+                launched.append(
+                    launch(nxt)
+                )  # batch k+1's transforms queue before batch k is handed out
                 step, inp, out, snap, ev = launched.pop(0)
                 cs = torch.cuda.current_stream(dev)
                 cs.wait_event(ev)
                 for t in tensors(out, lib.is_array):
                     if t.is_cuda:
                         t.record_stream(cs)  # made on the side stream, used on the consumer's
-                after: dict[str, Any] = {k: self._state[k] for k in (_NEXT_STEP, _NEXT_POSITION) if k in self._state}
+                after: dict[str, Any] = {
+                    k: self._state[k] for k in (_NEXT_STEP, _NEXT_POSITION) if k in self._state
+                }
                 self._state.update(snap)
                 self._state["_mapped_n"] = count(inp)
                 del inp  # released after the consumer stream's wait: covers the side-stream reads
@@ -3608,12 +4594,21 @@ class Pipeline:
             # (a token pipeline's settings choose each sample's tokens: its window, boundaries, packing, FIM, mask)
             if tk is not None:
                 own["tokens"] = {
-                    "column": tk.column, "seq_len": tk.seq_len, "documents": tk.documents, "fim": tk.fim,
-                    "loss_mask": tk.loss_mask, "packing": tk.packing, "document_order": tk.document_order}
+                    "column": tk.column,
+                    "seq_len": tk.seq_len,
+                    "documents": tk.documents,
+                    "fim": tk.fim,
+                    "loss_mask": tk.loss_mask,
+                    "packing": tk.packing,
+                    "document_order": tk.document_order,
+                }
             # (a lane's buckets, an audio budget and its clip limit choose which samples share a batch)
             if im is not None and (im.buckets is not None or im.bucket_of is not None):
-                bucket_of = im.bucket_of if isinstance(im.bucket_of, (str, np.ndarray)) or im.bucket_of is None \
+                bucket_of = (
+                    im.bucket_of
+                    if isinstance(im.bucket_of, (str, np.ndarray)) or im.bucket_of is None
                     else np.asarray(im.bucket_of, np.int64)
+                )
                 own["image_buckets"] = {"buckets": im.buckets, "bucket_of": bucket_of}
             if au is not None and (au.buckets is not None or au.budget is not None):
                 own["audio_buckets"] = au.buckets
@@ -3626,7 +4621,10 @@ class Pipeline:
                 own["failures"] = self._python.on_error
             elif self._decoders:  # (a decode engine replaces each failed example)
                 own["failures"] = OnError.REPLACE
-            cache[key] = (self.plan, _resume.fingerprint(self.plan, own or None))  # (the plan kept alive: ids stay unique)
+            cache[key] = (
+                self.plan,
+                _resume.fingerprint(self.plan, own or None),
+            )  # (the plan kept alive: ids stay unique)
         fp: tuple[str, dict[str, str]] = cache[key][1]
         return fp
 
@@ -3724,41 +4722,60 @@ class Pipeline:
         Raises:
             ValueError: The state belongs to another plan or dataset (the message lists the differences), comes from
                 an incompatible forebay version, or was saved on another world size under a `Budget`."""
-        if "plan" in state and not (self.plan.order is not None and callable(self.plan.order.source)):
+        if "plan" in state and not (
+            self.plan.order is not None and callable(self.plan.order.source)
+        ):
             from forebay import _resume
 
             if state.get("format") != _resume.FORMAT:
-                raise ValueError(f"forebay: this state's plan fingerprint is of format {state.get('format', 1)}, and "
-                                 f"this forebay checks format {_resume.FORMAT}, so it cannot tell whether the plan is "
-                                 "the same; pass the state without its 'plan' key to resume at the step regardless")
+                raise ValueError(
+                    f"forebay: this state's plan fingerprint is of format {state.get('format', 1)}, and "
+                    f"this forebay checks format {_resume.FORMAT}, so it cannot tell whether the plan is "
+                    "the same; pass the state without its 'plan' key to resume at the step regardless"
+                )
             fp, fields = self._plan_fingerprint()
             if state["plan"] != fp:
                 old = state.get("plan_fields") or {}
                 changed = [k for k in sorted({*fields, *old}) if old.get(k) != fields.get(k)]
                 parts = list(dict.fromkeys(_resume.part_of(k).value for k in changed))
                 diff = [f"{k}: {old.get(k, '-')} -> {fields.get(k, '-')}" for k in changed]
-                raise ValueError("forebay: this state was saved from a different plan (" + ", ".join(parts or ["its "
-                                 "fields"]) + " changed), so resuming here would train on another sequence of samples; "
-                                 "build the same plan (" + "; ".join(diff or ["fields"]) + "), or pass the state "
-                                 "without its 'plan' key to resume at the step regardless")
+                raise ValueError(
+                    "forebay: this state was saved from a different plan ("
+                    + ", ".join(parts or ["its fields"])
+                    + " changed), so resuming here would train on another sequence of samples; "
+                    "build the same plan ("
+                    + "; ".join(diff or ["fields"])
+                    + "), or pass the state "
+                    "without its 'plan' key to resume at the step regardless"
+                )
         if "data" in state:
             now = self._data_identity()
             if now is not None and now != state["data"]:
-                raise ValueError("forebay: the dataset was indexed again since this state was saved, and its rows' "
-                                 "data changed (the manifest's rows and locations differ), so resuming here would "
-                                 "train on other samples; resume against the version it was saved from, or pass the "
-                                 "state without its 'data' key to resume at the step regardless")
-        self._check_resume_layout(int(state["step"]), None if state.get("ranks") is None else int(state["ranks"]))
+                raise ValueError(
+                    "forebay: the dataset was indexed again since this state was saved, and its rows' "
+                    "data changed (the manifest's rows and locations differ), so resuming here would "
+                    "train on other samples; resume against the version it was saved from, or pass the "
+                    "state without its 'data' key to resume at the step regardless"
+                )
+        self._check_resume_layout(
+            int(state["step"]), None if state.get("ranks") is None else int(state["ranks"])
+        )
         layout = (state.get("ranks"), state.get("rank"))
-        same = "position" in state and (layout == (None, None) or layout == (self.plan.world_size, self.plan.rank))
+        same = "position" in state and (
+            layout == (None, None) or layout == (self.plan.world_size, self.plan.rank)
+        )
         position = int(state["position"]) if same else None
         object.__setattr__(self, "_start_step", int(state["step"]))
         object.__setattr__(self, "_start_position", position)
         for k in ("position", _NEXT_STEP, _NEXT_POSITION):
             self._state.pop(k, None)
         self._state["step"] = int(state["step"])
-        object.__setattr__(self, "_resume_step", int(state["step"]))  # (an epoch(e) loop continues from it)
-        object.__setattr__(self, "_resume_ranks", None if state.get("ranks") is None else int(state["ranks"]))
+        object.__setattr__(
+            self, "_resume_step", int(state["step"])
+        )  # (an epoch(e) loop continues from it)
+        object.__setattr__(
+            self, "_resume_ranks", None if state.get("ranks") is None else int(state["ranks"])
+        )
         if position is not None:
             self._state["position"] = position
 
@@ -3772,14 +4789,22 @@ class Pipeline:
         Raises:
             ValueError: The state was saved past step 0 of a budgeted audio plan under another world size."""
         au = self._audio
-        if au is None or au.budget is None or ranks is None or ranks == self.plan.world_size or step == 0:
+        if (
+            au is None
+            or au.budget is None
+            or ranks is None
+            or ranks == self.plan.world_size
+            or step == 0
+        ):
             return
-        raise ValueError(f"forebay: this state was saved at step {step} on {ranks} ranks, and this "
-                         f"pipeline runs on {self.plan.world_size}; a Budget plan's batches depend on the world size "
-                         "(each rank's batch holds at most global_batch_size // world_size clips, and a step takes "
-                         "world_size consecutive batches), so no step of this layout continues the saved one. Resume "
-                         f"on {ranks} ranks, or pass the state without its 'ranks' key to replay this layout's "
-                         "schedule to the saved step regardless")
+        raise ValueError(
+            f"forebay: this state was saved at step {step} on {ranks} ranks, and this "
+            f"pipeline runs on {self.plan.world_size}; a Budget plan's batches depend on the world size "
+            "(each rank's batch holds at most global_batch_size // world_size clips, and a step takes "
+            "world_size consecutive batches), so no step of this layout continues the saved one. Resume "
+            f"on {ranks} ranks, or pass the state without its 'ranks' key to replay this layout's "
+            "schedule to the saved step regardless"
+        )
 
     def positions_of(self, row: int, epochs: Iterable[int] = (0,)) -> list[int]:
         """Find where a dataset row is delivered.
@@ -3808,7 +4833,9 @@ class Pipeline:
         import numpy as np
 
         if isinstance(epochs, int):
-            raise TypeError(f"positions_of(epochs={epochs}): pass the epochs, such as [{epochs}] or range({epochs})")
+            raise TypeError(
+                f"positions_of(epochs={epochs}): pass the epochs, such as [{epochs}] or range({epochs})"
+            )
         es = [int(e) for e in epochs]
         if self._media is not None:
             return self._media_positions(row, es)
@@ -3872,9 +4899,14 @@ class Pipeline:
 
         The pipeline's own resume point is unchanged. With `progress`, the copy reports its progress to this
         pipeline (`state_dict`, `stats`): the step stream; without, it is an inspection that leaves it as it was."""
-        sub = replace(self, _start_step=step, _start_position=None if start_position is None else int(start_position),
-                      _resume_step=None, _window_plan=self._shared_window_plan(),
-                      _token_plan=self._shared_token_plan() if self._tokens is not None else None)
+        sub = replace(
+            self,
+            _start_step=step,
+            _start_position=None if start_position is None else int(start_position),
+            _resume_step=None,
+            _window_plan=self._shared_window_plan(),
+            _token_plan=self._shared_token_plan() if self._tokens is not None else None,
+        )
         if progress:
             object.__setattr__(sub, "_state", self._state)
         return sub.__iter__()
@@ -3890,20 +4922,26 @@ class Pipeline:
         if self._media is not None:
             mp, rank = self._media, self.plan.rank
             e = 0
-            while True:  # (an epoch's steps deliver its own samples and, under Last.WRAP, the one before's)
+            while (
+                True
+            ):  # (an epoch's steps deliver its own samples and, under Last.WRAP, the one before's)
                 a, b = mp.epoch_bounds(e)
                 lowest = None
                 for s0 in range(a, b, 2048):
                     v = mp.view(min(2048, b - s0), s0)
-                    hit = np.flatnonzero((v["position"] == position) & (v["rank"] == rank) & v["real"])
+                    hit = np.flatnonzero(
+                        (v["position"] == position) & (v["rank"] == rank) & v["real"]
+                    )
                     if len(hit):
                         return int(v["step"][hit[0]])
                     if len(v["position"]):
                         m = int(v["position"].min())
                         lowest = m if lowest is None else min(lowest, m)
                 if b <= a or (lowest is not None and lowest > position):
-                    raise ValueError(f"item_at({position}): rank {rank} of {self.plan.world_size} does not deliver "
-                                     "it")
+                    raise ValueError(
+                        f"item_at({position}): rank {rank} of {self.plan.world_size} does not deliver "
+                        "it"
+                    )
                 e += 1
         if self._positional():
             return position // self.plan.global_batch_size
@@ -3915,11 +4953,14 @@ class Pipeline:
             hit = np.flatnonzero(np.asarray(sm["position"]) == position)
             if len(hit):
                 return int(sm["step"][hit[0]])
-        raise ValueError(f"item_at({position}): no step of epochs {e} and {e + 1} delivers position {position} on "
-                         f"rank {self.plan.rank} of {self.plan.world_size}")
+        raise ValueError(
+            f"item_at({position}): no step of epochs {e} and {e + 1} delivers position {position} on "
+            f"rank {self.plan.rank} of {self.plan.world_size}"
+        )
 
-    def item_at(self, position: int, start_step: int | None = None,
-                start_position: int | None = None) -> dict[str, Any]:
+    def item_at(
+        self, position: int, start_step: int | None = None, start_position: int | None = None
+    ) -> dict[str, Any]:
         """Return one sample exactly as training will receive it, augmentation included.
 
         Use it to check an augmentation on a particular image, or to look at a sample named in a log. For many
@@ -3952,19 +4993,25 @@ class Pipeline:
         if self._media is None and self._positional():
             i = position % p.global_batch_size
             if i // p.local_batch_size != rank:
-                raise ValueError(f"item_at({position}): rank {i // p.local_batch_size} of {size} delivers it, not "
-                                 f"rank {rank}")
+                raise ValueError(
+                    f"item_at({position}): rank {i // p.local_batch_size} of {size} delivers it, not "
+                    f"rank {rank}"
+                )
         if start_position is not None and start_step is None:
-            raise ValueError(f"item_at({position}): start_position is a position at a step: pass that state's "
-                             "start_step too")
+            raise ValueError(
+                f"item_at({position}): start_position is a position at a step: pass that state's "
+                "start_step too"
+            )
         if start_step is None:
             step = self._step_of(position)
             batch = self.batch_at(step)
             hit = np.flatnonzero(np.asarray(batch.get("position", [])) == position)
             if not len(hit):
-                raise ValueError(f"item_at({position}): step {step}'s batch does not hold it: its read failed and was "
-                                 "replaced, or a failed read before it moved it on (pass a saved state's start_step "
-                                 "and start_position)")
+                raise ValueError(
+                    f"item_at({position}): step {step}'s batch does not hold it: its read failed and was "
+                    "replaced, or a failed read before it moved it on (pass a saved state's start_step "
+                    "and start_position)"
+                )
         else:
             step, batch, hit = self._find(position, start_step, start_position)
         item = self._sample_of(batch, int(hit[0]))
@@ -3991,8 +5038,10 @@ class Pipeline:
         from forebay._outputs import Output, Place, Slicing
 
         sample, host = Slicing.SAMPLE, Place.HOST
-        out: dict[str, Output] = {k.value: Output(sample, DType.INT64, host)
-                                  for k in (K.Meta.ROW, K.Meta.POSITION, K.Meta.EPOCH, K.Meta.DRAW)}
+        out: dict[str, Output] = {
+            k.value: Output(sample, DType.INT64, host)
+            for k in (K.Meta.ROW, K.Meta.POSITION, K.Meta.EPOCH, K.Meta.DRAW)
+        }
         out[K.Meta.FAILURES.value] = out[K.Meta.SKIPPED.value] = Output(Slicing.BATCH)
         if self._failed_step is FailedStep.DELIVER:
             out[K.Meta.VALID.value] = Output(sample, DType.BOOL, Place.OUTPUT)
@@ -4010,8 +5059,9 @@ class Pipeline:
             if docs is not None and docs.position_ids:
                 out[T.POSITION_IDS.value] = Output(sample, DType.INT32, dev)
             if docs is not None and docs.cu_seqlens:
-                out[T.CU_SEQLENS.value] = Output(Slicing.OFFSETS, DType.INT32, dev, of=T.TOKENS.value,
-                                                 span=tk.seq_len)
+                out[T.CU_SEQLENS.value] = Output(
+                    Slicing.OFFSETS, DType.INT32, dev, of=T.TOKENS.value, span=tk.seq_len
+                )
                 out[T.MAX_SEQLEN.value] = Output(Slicing.LONGEST, of=T.CU_SEQLENS.value)
         for name, dt, _shape, ragged, _dec in self._tensors:
             out[name] = Output(sample, dt, Place.OUTPUT)
@@ -4021,7 +5071,9 @@ class Pipeline:
             out.update(eng.declarations())
         lists = _list_fields(self)
         for n, (vals, _) in lists.items():
-            out[n] = Output(Slicing.RAGGED, DType(vals.dtype.name), Place.OUTPUT, offsets=K.offsets_of(n))
+            out[n] = Output(
+                Slicing.RAGGED, DType(vals.dtype.name), Place.OUTPUT, offsets=K.offsets_of(n)
+            )
             out[K.offsets_of(n)] = Output(Slicing.OFFSETS, DType.INT64, Place.OUTPUT, of=n)
             out[K.length_of(n)] = Output(sample, DType.INT64, Place.OUTPUT)
         if self._fields:
@@ -4031,26 +5083,43 @@ class Pipeline:
                     continue
                 mask = K.is_null_of(n)
                 nullable = mask in values
-                out[n] = Output(sample, DType(values[n].dtype.name), Place.OUTPUT,
-                                null_mask=mask if nullable else None)
+                out[n] = Output(
+                    sample,
+                    DType(values[n].dtype.name),
+                    Place.OUTPUT,
+                    null_mask=mask if nullable else None,
+                )
                 if nullable:
                     out[mask] = Output(sample, DType.BOOL, Place.OUTPUT, mask_of=n)
         if self._names:  # (the sources' names, as every batch has them)
+
             def ren(k: str | None) -> str | None:
                 return None if k is None else self._key_of(k)
 
-            out = {self._key_of(k): replace(o, null_mask=ren(o.null_mask), mask_of=ren(o.mask_of), of=ren(o.of),
-                                            offsets=ren(o.offsets)) for k, o in out.items()}
+            out = {
+                self._key_of(k): replace(
+                    o,
+                    null_mask=ren(o.null_mask),
+                    mask_of=ren(o.mask_of),
+                    of=ren(o.of),
+                    offsets=ren(o.offsets),
+                )
+                for k, o in out.items()
+            }
         from forebay.text import Text as TextStage, Tokenizer
 
         for f in self._maps:
-            if isinstance(f, TextStage):  # (its strings; the tokens of a tokenizer that declares them)
+            if isinstance(
+                f, TextStage
+            ):  # (its strings; the tokens of a tokenizer that declares them)
                 out[f.key] = Output(sample)
                 if isinstance(f.tokenizer, Tokenizer):
                     out[f.out] = Output(sample, DType.INT64, Place.OUTPUT)
         return out
 
-    def _find(self, position: int, start_step: int, start_position: int | None) -> tuple[int, Batch, Any]:
+    def _find(
+        self, position: int, start_step: int, start_position: int | None
+    ) -> tuple[int, Batch, Any]:
         """The step and batch holding `position` in a run resumed at (`start_step`, `start_position`), and its slots.
 
         Raises:
@@ -4070,8 +5139,10 @@ class Pipeline:
                     break
         finally:
             it.close()
-        raise ValueError(f"item_at({position}): no batch from step {start_step} (at position {start_position}) holds "
-                         "it: its read failed and it was replaced, or it lies before that state")
+        raise ValueError(
+            f"item_at({position}): no batch from step {start_step} (at position {start_position}) holds "
+            "it: its read failed and it was replaced, or it lies before that state"
+        )
 
     def steps(self, start_step: int | None = None) -> _Gen:
         """Iterate over steps without end, continuing from one epoch into the next.
@@ -4175,12 +5246,21 @@ class Pipeline:
 
         return explain(self, print_report=print_report)
 
-    def _timed(self, gen: _Gen, lanes: list[_Lane], n_of: Callable[[_Step], int]) -> Iterator[_Step]:
+    def _timed(
+        self, gen: _Gen, lanes: list[_Lane], n_of: Callable[[_Step], int]
+    ) -> Iterator[_Step]:
         import time
 
         t0 = time.perf_counter()
-        st: _Stats = {"steps": 0, "samples": 0, "waits": collections.deque(maxlen=10000), "wait_s": 0.0,
-                      "lanes": lanes, "t0": t0, "last": t0}
+        st: _Stats = {
+            "steps": 0,
+            "samples": 0,
+            "waits": collections.deque(maxlen=10000),
+            "wait_s": 0.0,
+            "lanes": lanes,
+            "t0": t0,
+            "last": t0,
+        }
         self._state["stats"] = st
         import os
 
@@ -4213,8 +5293,14 @@ class Pipeline:
             if late is not None and not failed:
                 raise late
 
-    def _timed_loop(self, gen: _Gen, st: _Stats, nsys: bool, rec: Callable[[str, int, int], None],
-                    n_of: Callable[[_Step], int]) -> Iterator[_Step]:
+    def _timed_loop(
+        self,
+        gen: _Gen,
+        st: _Stats,
+        nsys: bool,
+        rec: Callable[[str, int, int], None],
+        n_of: Callable[[_Step], int],
+    ) -> Iterator[_Step]:
         import time
 
         lib = self._lib
@@ -4279,11 +5365,19 @@ class Pipeline:
             return planner[0]
 
         p = self.plan
-        if p.last is Last.DROP and p.window is None and p.weights is None and p.where is None and p.epoch_size is None \
-                and self._media is None:
+        if (
+            p.last is Last.DROP
+            and p.window is None
+            and p.weights is None
+            and p.where is None
+            and p.epoch_size is None
+            and self._media is None
+        ):
             rows = int(get().len)
             if rows < p.global_batch_size:
-                raise ValueError(f"Plan(last=forebay.Last.DROP): an epoch of {rows} items holds no whole batch of {p.global_batch_size}")
+                raise ValueError(
+                    f"Plan(last=forebay.Last.DROP): an epoch of {rows} items holds no whole batch of {p.global_batch_size}"
+                )
 
         # (made here, before the lanes' threads copy the state, so an order error recorded there reaches this thread)
         errors: list[BaseException] = self._state.setdefault("_order_errors", [])
@@ -4293,12 +5387,17 @@ class Pipeline:
         seen_epoch = [-1]
         # Every key a lane writes is declared: forebay.keys for the lanes, and the pipeline's own names. (A
         # .python function's batches hold what it and its collate return.)
-        declared: set[str] | None = None if self._python is not None else (
-            set(self._reserved()) | {self._engine_key(k) for k, _ in self._named()})  # (before the names)
+        declared: set[str] | None = (
+            None
+            if self._python is not None
+            else (set(self._reserved()) | {self._engine_key(k) for k, _ in self._named()})
+        )  # (before the names)
         # (list fields and decoders' ragged outputs: padding items hold empty lists)
         ragged = {offsets_of(n): n for n in [*_list_fields(self), *self._ragged_decoded()]}
         deliver = self._failed_step is FailedStep.DELIVER
-        lib = self._lib if deliver else None  # (Meta.VALID goes to the output device: the loss is masked there)
+        lib = (
+            self._lib if deliver else None
+        )  # (Meta.VALID goes to the output device: the loss is masked there)
 
         def post(item: _Step) -> _Step:
             if errors:
@@ -4311,11 +5410,14 @@ class Pipeline:
             if declared is not None:
                 undeclared = b.keys() - declared
                 if undeclared and not all(_derived(k, declared) for k in undeclared):
-                    raise RuntimeError(f"forebay: an engine wrote {sorted(undeclared)}, which forebay.keys does not "
-                                       "declare for this pipeline (a forebay bug: please report it)")
+                    raise RuntimeError(
+                        f"forebay: an engine wrote {sorted(undeclared)}, which forebay.keys does not "
+                        "declare for this pipeline (a forebay bug: please report it)"
+                    )
             if Meta.EPOCH not in b and Meta.POSITION in b:
-                b[Meta.EPOCH.value] = np.asarray(get().epochs_of(np.asarray(b[Meta.POSITION], np.int64).tolist()),
-                                                 np.int64)
+                b[Meta.EPOCH.value] = np.asarray(
+                    get().epochs_of(np.asarray(b[Meta.POSITION], np.int64).tolist()), np.int64
+                )
             if Meta.DRAW not in b and Meta.POSITION in b:
                 b[Meta.DRAW.value] = _draw_keys(p.draws, p.seed, b)
             if order is not None and b.get("epoch") is not None and len(b["epoch"]):
@@ -4324,9 +5426,13 @@ class Pipeline:
                     seen_epoch[0] = e
                     order.prefetch(e + 1)
             held = len(b["position"]) if "position" in b else local
-            if lib is not None and Meta.ROW in b:  # (per item, before the padding is cut: narrowed with the rest)
+            if (
+                lib is not None and Meta.ROW in b
+            ):  # (per item, before the padding is cut: narrowed with the rest)
                 b[Meta.VALID.value] = lib.device(_valid_mask(held, zeroed), "bool")
-            if valid is not None:  # (a lane that reports its real items: a budget's filler, a trimmed tail)
+            if (
+                valid is not None
+            ):  # (a lane that reports its real items: a budget's filler, a trimmed tail)
                 if valid < held:
                     b = _narrow(b, valid, held, ragged)
             elif partial:
@@ -4337,7 +5443,9 @@ class Pipeline:
 
         return post
 
-    def _check_failures(self, st: _Stats, item: _Step, counted: int | None = None, samples: int = 0) -> None:
+    def _check_failures(
+        self, st: _Stats, item: _Step, counted: int | None = None, samples: int = 0
+    ) -> None:
         """Warn at the loop's first failed sample, and raise once the failure budget is exceeded.
 
         The budget is `to_torch(max_failures=, max_failure_rate=)`, checked against the totals this batch would
@@ -4347,30 +5455,49 @@ class Pipeline:
         bs = item[1] if isinstance(item[1], list) else [item[1]]
         # Failed samples: decode / read failures replaced in the batch, and unreadable items skipped
         # (the batch filled from the following ones).
-        new = counted if counted is not None else sum(
-            _count(b.get("failures")) + _count(b.get("skipped")) for b in bs if isinstance(b, dict))
+        new = (
+            counted
+            if counted is not None
+            else sum(
+                _count(b.get("failures")) + _count(b.get("skipped"))
+                for b in bs
+                if isinstance(b, dict)
+            )
+        )
         if not new:
             return
         before = st.get("failures", 0)
         st["failures"] = before + new
         f, n = st["failures"], st["samples"] + samples
         if not before and self._max_failures != 0:
-            warnings.warn(f"forebay: {new} sample(s) of step {item[0]} failed to read or decode: a failed sample is "
-                          "replaced, whole (every output of its slot), by another sample of its batch, and an "
-                          "unreadable one is skipped for the samples after it (batch['failures'] and "
-                          "batch['skipped'] count them); pipe.explain() shows "
-                          "the engines' counters, and to_torch(max_failures=0) raises instead. Warned once per loop.",
-                          RuntimeWarning, skip_file_prefixes=(os.path.dirname(os.path.abspath(__file__)),))
+            warnings.warn(
+                f"forebay: {new} sample(s) of step {item[0]} failed to read or decode: a failed sample is "
+                "replaced, whole (every output of its slot), by another sample of its batch, and an "
+                "unreadable one is skipped for the samples after it (batch['failures'] and "
+                "batch['skipped'] count them); pipe.explain() shows "
+                "the engines' counters, and to_torch(max_failures=0) raises instead. Warned once per loop.",
+                RuntimeWarning,
+                skip_file_prefixes=(os.path.dirname(os.path.abspath(__file__)),),
+            )
         if self._max_failures is not None and f > self._max_failures:
-            raise RuntimeError(f"forebay: {f} failed samples in {n} delivered exceeds max_failures="
-                               f"{self._max_failures} (each failed sample was replaced by another sample of its batch; "
-                               f"pipe.stats() / pipe.explain() show the engines' counters)")
+            raise RuntimeError(
+                f"forebay: {f} failed samples in {n} delivered exceeds max_failures="
+                f"{self._max_failures} (each failed sample was replaced by another sample of its batch; "
+                f"pipe.stats() / pipe.explain() show the engines' counters)"
+            )
         if self._max_failure_rate is not None and n >= 1000 and f / n > self._max_failure_rate:
-            raise RuntimeError(f"forebay: failure rate {f / n:.2%} ({f} of {n}) exceeds max_failure_rate="
-                               f"{self._max_failure_rate:.2%}")
+            raise RuntimeError(
+                f"forebay: failure rate {f / n:.2%} ({f} of {n}) exceeds max_failure_rate="
+                f"{self._max_failure_rate:.2%}"
+            )
 
-    def check(self, plan: bool = True, steps: int = 300, print_report: bool = True,
-              raise_on: _options.Severity | None = _options.Severity.ERROR) -> CheckReport:
+    def check(
+        self,
+        plan: bool = True,
+        steps: int = 300,
+        print_report: bool = True,
+        raise_on: _options.Severity | None = _options.Severity.ERROR,
+    ) -> CheckReport:
         """Look for mistakes in the plan and pipeline, before training.
 
         ```python
@@ -4396,7 +5523,9 @@ class Pipeline:
 
         return check(self, plan=plan, steps=steps, print_report=print_report, raise_on=raise_on)
 
-    def diversity(self, windows: int = 8, steps: int = 50, epochs: int = 2, by: str | None = None) -> Across:
+    def diversity(
+        self, windows: int = 8, steps: int = 50, epochs: int = 2, by: str | None = None
+    ) -> Across:
         """Measure how well a plan mixes its batches, without reading data.
 
         A plan can mix well at the start and badly later on, or on another rank. This samples several stretches of the
@@ -4423,8 +5552,13 @@ class Pipeline:
 
         return diversity_across(self, windows, steps, epochs, by)
 
-    def tradeoffs(self, candidates: list[Candidate] | None = None, steps: int = 300, print_report: bool = True,
-                  **estimate_kw: Unpack[EstimateKw]) -> Tradeoffs:
+    def tradeoffs(
+        self,
+        candidates: list[Candidate] | None = None,
+        steps: int = 300,
+        print_report: bool = True,
+        **estimate_kw: Unpack[EstimateKw],
+    ) -> Tradeoffs:
         """Compare ways to shuffle: what each costs in reads, and how well it mixes batches.
 
         ```python
@@ -4453,34 +5587,52 @@ class Pipeline:
     def _check_cpu(self) -> None:
         """A CPU pipeline (device None) uses only what runs without CUDA; the GPU-only parts raise (named)."""
         if self._patches is not None and self._patches.decompress is Decompress.GPU:
-            raise RuntimeError("forebay: Tensor(decompress=forebay.Decompress.GPU) needs a CUDA device, and this "
-                               "pipeline runs on the CPU (to_numpy(), to_torch('cpu'), or no to_*() call): decompress on "
-                               "the CPU (decompress=forebay.Decompress.CPU / AUTO) or pick a GPU with to_torch('cuda')")
-        for vd in ([self._video, *self._more_videos] if self._video is not None else []):
-            gpu_only = [(vd.decode in (VideoDecode.NVDEC, VideoDecode.HYBRID), f"decode={vd.decode!r}"),
-                        (self._tuning is not None and bool(self._tuning.video.gpu_pool_mb),
-                         "a GPU decoded pool (forebay.tuning.Video(gpu_pool_mb=))")]
+            raise RuntimeError(
+                "forebay: Tensor(decompress=forebay.Decompress.GPU) needs a CUDA device, and this "
+                "pipeline runs on the CPU (to_numpy(), to_torch('cpu'), or no to_*() call): decompress on "
+                "the CPU (decompress=forebay.Decompress.CPU / AUTO) or pick a GPU with to_torch('cuda')"
+            )
+        for vd in [self._video, *self._more_videos] if self._video is not None else []:
+            gpu_only = [
+                (vd.decode in (VideoDecode.NVDEC, VideoDecode.HYBRID), f"decode={vd.decode!r}"),
+                (
+                    self._tuning is not None and bool(self._tuning.video.gpu_pool_mb),
+                    "a GPU decoded pool (forebay.tuning.Video(gpu_pool_mb=))",
+                ),
+            ]
             for on, what in gpu_only:
                 if on:
-                    raise RuntimeError(f"forebay: Video({what}) needs a CUDA device, and this pipeline runs on "
-                                       "the CPU (to_numpy(), to_torch('cpu'), or no to_*() call): decode on the CPU "
-                                       "(decode=forebay.VideoDecode.CPU / AUTO) or pick a GPU with to_torch('cuda')")
+                    raise RuntimeError(
+                        f"forebay: Video({what}) needs a CUDA device, and this pipeline runs on "
+                        "the CPU (to_numpy(), to_torch('cpu'), or no to_*() call): decode on the CPU "
+                        "(decode=forebay.VideoDecode.CPU / AUTO) or pick a GPU with to_torch('cuda')"
+                    )
         for f in self._maps:
             if getattr(f, "cuda_only", False):
-                raise RuntimeError(f"forebay: the {type(f).__name__} stage runs on a CUDA device only so far; the CPU "
-                                   "path (to_numpy(), to_torch('cpu'), or no to_*() call) runs .map stages and "
-                                   "forebay.Text sources: pick a GPU with to_torch('cuda')")
+                raise RuntimeError(
+                    f"forebay: the {type(f).__name__} stage runs on a CUDA device only so far; the CPU "
+                    "path (to_numpy(), to_torch('cpu'), or no to_*() call) runs .map stages and "
+                    "forebay.Text sources: pick a GPU with to_torch('cuda')"
+                )
 
     def __iter__(self) -> _Gen:
         g = self._iterate()
-        _LIVE_ITERATORS.add(g)  # (closed at interpreter exit if still open: see _close_live_iterators)
+        _LIVE_ITERATORS.add(
+            g
+        )  # (closed at interpreter exit if still open: see _close_live_iterators)
         return g
 
     def _iterate(self) -> _Gen:
-        object.__setattr__(self, "_resume_step", None)  # (this iteration starts at the resume point itself)
-        self._state.pop(_NEXT_STEP, None)  # (a proposal of an earlier iteration is not this one's progress)
+        object.__setattr__(
+            self, "_resume_step", None
+        )  # (this iteration starts at the resume point itself)
+        self._state.pop(
+            _NEXT_STEP, None
+        )  # (a proposal of an earlier iteration is not this one's progress)
         self._state.pop(_NEXT_POSITION, None)
-        self._state.pop("_supervised", None)  # (a token lane's loss-mask counts: this iteration's own, if any)
+        self._state.pop(
+            "_supervised", None
+        )  # (a token lane's loss-mask counts: this iteration's own, if any)
         self._pin_fingerprint()
         self._check_lanes()
         self._check_built_targets()
@@ -4489,7 +5641,9 @@ class Pipeline:
 
             self._state["_checked"] = True
             warn_on_start(self)
-        if self._library == "numpy" and any(dt is DType.BFLOAT16 for _, dt, _, _, _ in self._tensors):
+        if self._library == "numpy" and any(
+            dt is DType.BFLOAT16 for _, dt, _, _, _ in self._tensors
+        ):
             from forebay.arrays import BFLOAT16_NUMPY
 
             raise TypeError(BFLOAT16_NUMPY)
@@ -4502,15 +5656,25 @@ class Pipeline:
             # process; on failure they run from the embedded baseline PTX, with a warning).
             from forebay.kernels import ensure_compiled
 
-            for d in (self._devices or ((self._device,) if self._device is not None else ())):
+            for d in self._devices or ((self._device,) if self._device is not None else ()):
                 ensure_compiled(d)
         lanes: list[_Lane] = []
         if self._devices and len(self._devices) > 1:
             # One lane per device in this process: device i is data-parallel rank r * n + i.
             n, size, r = len(self._devices), self.plan.world_size, self.plan.rank
-            subs = [_checked(replace(self, plan=replace(self.plan, world_size=size * n, rank=r * n + i), _devices=(),
-                                     _device=d)) for i, d in enumerate(self._devices)]
+            subs = [
+                _checked(
+                    replace(
+                        self,
+                        plan=replace(self.plan, world_size=size * n, rank=r * n + i),
+                        _devices=(),
+                        _device=d,
+                    )
+                )
+                for i, d in enumerate(self._devices)
+            ]
             its = [iter(sp) for sp in subs]
+
             def gen() -> _Gen:
                 while True:
                     outs = [next(it) for it in its]
@@ -4532,6 +5696,7 @@ class Pipeline:
             if isinstance(b, dict):
                 return len(b["row"] if "row" in b else b.get("position", []))
             return self.plan.local_batch_size  # a custom collate's non-dict batch
+
         route = self._route()
         if route.joined:
             yield from self._timed(self._pipelined(lambda p: p._iter_joined(lanes)), lanes, n_of)
@@ -4543,7 +5708,9 @@ class Pipeline:
         engine = route.engine
         if engine is E.TOKENS:
             assert self._tokens is not None
-            if self._tokens.loss_mask:  # (each batch's supervised targets per source, which _timed_loop adds up)
+            if (
+                self._tokens.loss_mask
+            ):  # (each batch's supervised targets per source, which _timed_loop adds up)
                 self._state["_supervised"] = collections.deque()
         if engine in (E.ROWS, E.DECODE):
             from forebay.python_stage import iter_python
@@ -4554,11 +5721,14 @@ class Pipeline:
 
             run = lambda p: iter_windows(p, lanes)
         else:
-            run = {E.IMAGE: lambda p: p._iter_image(lanes), E.TENSOR: lambda p: p._iter_tensors(lanes),
-                   E.TOKENS: lambda p: p._iter_tokens(lanes), E.BOXES: lambda p: p._iter_patches(lanes),
-                   E.AUDIO: lambda p: p._iter_audio(lanes),
-                   E.VIDEO: lambda p: p._iter_video(lanes),
-                   }[engine]
+            run = {
+                E.IMAGE: lambda p: p._iter_image(lanes),
+                E.TENSOR: lambda p: p._iter_tensors(lanes),
+                E.TOKENS: lambda p: p._iter_tokens(lanes),
+                E.BOXES: lambda p: p._iter_patches(lanes),
+                E.AUDIO: lambda p: p._iter_audio(lanes),
+                E.VIDEO: lambda p: p._iter_video(lanes),
+            }[engine]
         yield from self._timed(self._pipelined(run), lanes, n_of)
 
     def _several_lanes(self) -> bool:
@@ -4569,7 +5739,9 @@ class Pipeline:
         """Whether every engine has a join adapter and reads a window plan a join shares."""
         route = self._route()
         joins = _routing.JOINS.get(route.unit, frozenset())
-        return all(b.engine in joins and b.engine not in _routing.OWN_WINDOWS for b in route.branches)
+        return all(
+            b.engine in joins and b.engine not in _routing.OWN_WINDOWS for b in route.branches
+        )
 
     def _sized_columns(self) -> tuple[str, ...] | None:
         """The columns whose stored bytes size the window plan's blocks.
@@ -4581,8 +5753,10 @@ class Pipeline:
             return self._window_columns
         if not self._joinable_rows():  # (audio and video plan their own windows, by their column)
             if w.columns is not None:
-                raise ValueError("StorageWindow(columns=): windows sized by named columns plan rows of images, "
-                                 "tensors, decoded and raw byte columns only")
+                raise ValueError(
+                    "StorageWindow(columns=): windows sized by named columns plan rows of images, "
+                    "tensors, decoded and raw byte columns only"
+                )
             return self._window_columns
         named = w._columns_of(self.plan.dataset)
         return self._window_columns if named is None else named
@@ -4614,7 +5788,9 @@ class Pipeline:
         if "_token_plan" not in self._state:
             if "_planner" not in self._state:
                 self._state["_planner"] = self._planner()
-            self._state["_token_plan"] = cast(_forebay.TokenPlanner, self._state["_planner"]).token_plan
+            self._state["_token_plan"] = cast(
+                _forebay.TokenPlanner, self._state["_planner"]
+            ).token_plan
         shared: _forebay.TokenPlan = self._state["_token_plan"]
         return shared
 
@@ -4639,12 +5815,16 @@ class Pipeline:
             a = self._attributes()
             names = _forebay.size_columns(vd.column, list(a.keys()))
             if names is None:
-                raise ValueError(f"Video: bucketed cameras take each clip's bucket from the first camera's "
-                                 f"size, and the dataset records no sizes of {vd.column!r}: give bucket_of=")
+                raise ValueError(
+                    f"Video: bucketed cameras take each clip's bucket from the first camera's "
+                    f"size, and the dataset records no sizes of {vd.column!r}: give bucket_of="
+                )
             w, h = (np.asarray(a[n], np.float64) for n in names)
             ar = np.log(np.maximum(w, 1) / np.maximum(h, 1))
             shapes = np.log(np.asarray([s[2] / s[1] for s in vd.buckets]))
-            self._state["_camera_buckets"] = tuple(int(x) for x in np.abs(ar[:, None] - shapes[None, :]).argmin(1))
+            self._state["_camera_buckets"] = tuple(
+                int(x) for x in np.abs(ar[:, None] - shapes[None, :]).argmin(1)
+            )
         out: tuple[int, ...] = self._state["_camera_buckets"]
         return out
 
@@ -4662,12 +5842,32 @@ class Pipeline:
         shared = self._known_window_plan()
         lists = _list_fields(self)
         own = tuple(n for n in self._fields if n not in lists)
-        bare = replace(self, _image=None, _more_images=(), _tensors=(), _bytes=(), _python=None, _decoders=(),
-                       _fields=(), _maps=(), _patches=None, _audio=None, _video=None, _more_videos=(),
-                       _window_columns=wc, _window_plan=shared,
-                       _box_uses=self._patches.samples if self._patches is not None else 1)
-        images = {m.column: m for m in ([self._image] if self._image is not None else []) + list(self._more_images)}
-        videos = {m.column: m for m in ([self._video] if self._video is not None else []) + list(self._more_videos)}
+        bare = replace(
+            self,
+            _image=None,
+            _more_images=(),
+            _tensors=(),
+            _bytes=(),
+            _python=None,
+            _decoders=(),
+            _fields=(),
+            _maps=(),
+            _patches=None,
+            _audio=None,
+            _video=None,
+            _more_videos=(),
+            _window_columns=wc,
+            _window_plan=shared,
+            _box_uses=self._patches.samples if self._patches is not None else 1,
+        )
+        images = {
+            m.column: m
+            for m in ([self._image] if self._image is not None else []) + list(self._more_images)
+        }
+        videos = {
+            m.column: m
+            for m in ([self._video] if self._video is not None else []) + list(self._more_videos)
+        }
         E, C = _routing.Engine, _routing.Content
         subs: list[tuple[str, Self]] = []
         for i, b in enumerate(route.branches):
@@ -4675,22 +5875,35 @@ class Pipeline:
             src = b.sources[0]
             if b.engine is E.IMAGE:
                 sub = replace(bare, _image=images[src.columns[0]], _fields=fields)
-            elif b.engine is E.VIDEO:  # (a camera: the first reads the clip's audio and tensors too)
+            elif (
+                b.engine is E.VIDEO
+            ):  # (a camera: the first reads the clip's audio and tensors too)
                 vd = videos[src.columns[0]]
-                if vd.buckets is not None:  # (every camera at the first camera's bucket of each clip)
+                if (
+                    vd.buckets is not None
+                ):  # (every camera at the first camera's bucket of each clip)
                     vd = replace(vd, sample_buckets=self._camera_buckets())
                 sub = replace(bare, _video=vd, _more_videos=(), _fields=fields)
             elif b.engine is E.AUDIO:
                 sub = replace(bare, _audio=self._audio, _fields=fields)
-            elif b.engine is E.TENSOR:  # (the per-row tensors: the box engine cuts the chunked ones)
-                sub = replace(bare, _tensors=tuple(t for t in self._tensors if t[0] in src.columns), _fields=fields)
+            elif (
+                b.engine is E.TENSOR
+            ):  # (the per-row tensors: the box engine cuts the chunked ones)
+                sub = replace(
+                    bare,
+                    _tensors=tuple(t for t in self._tensors if t[0] in src.columns),
+                    _fields=fields,
+                )
             elif b.engine is E.BOXES and src.content is C.VOLUME:
                 sub = replace(bare, _patches=self._patches, _fields=fields, _box_uses=1)
             elif b.engine is E.BOXES:
                 sub = replace(bare, _python=self._python, _fields=fields)
             elif b.engine is E.DECODE and src.content is C.DECODED:
-                sub = replace(bare, _decoders=tuple(d for d in self._decoders if d.decoder.column in src.columns),
-                              _fields=fields)
+                sub = replace(
+                    bare,
+                    _decoders=tuple(d for d in self._decoders if d.decoder.column in src.columns),
+                    _fields=fields,
+                )
             elif b.engine is E.DECODE:
                 sub = replace(bare, _bytes=src.columns, _fields=fields)
             else:
@@ -4698,7 +5911,9 @@ class Pipeline:
             subs.append((b.name, sub))
         return subs
 
-    def _plan_view_lanes(self, steps: int, start: int | None, shuffle: ShuffleSpec | None) -> PlanView:
+    def _plan_view_lanes(
+        self, steps: int, start: int | None, shuffle: ShuffleSpec | None
+    ) -> PlanView:
         """The plan view of a pipeline of several engines.
 
         The first engine's samples and steps, with every engine's bytes and requests as columns of their own
@@ -4710,17 +5925,29 @@ class Pipeline:
         samples, steps_t = dict(first.samples), dict(first.steps)
         for name, v in views:
             if not np.array_equal(v.samples["row"], first.samples["row"]):
-                raise RuntimeError(f"forebay: plan_view: the {name} engine plans other rows than the {views[0][0]} engine")
+                raise RuntimeError(
+                    f"forebay: plan_view: the {name} engine plans other rows than the {views[0][0]} engine"
+                )
             samples[f"bytes_{name}"] = v.samples["bytes"]
             for k in ("reads", "bytes", "gets", "fetched"):
                 if k in v.steps:
                     steps_t[f"{k}_{name}"] = v.steps[k]
-        samples["bytes"] = np.sum([np.asarray(v.samples["bytes"], np.int64) for _, v in views], axis=0)
+        samples["bytes"] = np.sum(
+            [np.asarray(v.samples["bytes"], np.int64) for _, v in views], axis=0
+        )
         for k in ("reads", "bytes", "gets", "fetched"):
             if all(k in v.steps for _, v in views):
                 steps_t[k] = np.sum([np.asarray(v.steps[k], np.int64) for _, v in views], axis=0)
-        return PlanView(samples, steps_t, kind=first.kind, shuffle=first.shuffle, epoch_samples=first.epoch_samples,
-                        dataset_dir=first.dataset_dir, batch=first.batch, ceiling=first.ceiling)
+        return PlanView(
+            samples,
+            steps_t,
+            kind=first.kind,
+            shuffle=first.shuffle,
+            epoch_samples=first.epoch_samples,
+            dataset_dir=first.dataset_dir,
+            batch=first.batch,
+            ceiling=first.ceiling,
+        )
 
     def _iter_joined(self, lanes: list[_Lane]) -> _Gen:
         """The engines of a joined route over one plan, as one native join.
@@ -4732,9 +5959,14 @@ class Pipeline:
         than the example's identity, as `<engine's name>_<key>`)."""
         from forebay._decode import decode_lane
 
-        if any(m.buckets for m in ([self._image] if self._image is not None else []) + list(self._more_images)):
-            raise ValueError("several engines in one pipeline cannot use image buckets (each engine would batch "
-                             "its own shapes)")
+        if any(
+            m.buckets
+            for m in ([self._image] if self._image is not None else []) + list(self._more_images)
+        ):
+            raise ValueError(
+                "several engines in one pipeline cannot use image buckets (each engine would batch "
+                "its own shapes)"
+            )
         E = _routing.Engine
         route = self._route()
         th = self._lane_threads(len(self._more_images) + (self._image is not None))
@@ -4764,8 +5996,15 @@ class Pipeline:
             members.append(lane)
             names.append(name)
         join = _forebay.Join(members, names, failed_step=self._failed_step.value)
-        shared = {Meta.ROW.value, Meta.POSITION.value, Meta.EPOCH.value, Meta.DRAW.value, ImageKey.LABEL.value,
-                  "_valid", _ZEROED}
+        shared = {
+            Meta.ROW.value,
+            Meta.POSITION.value,
+            Meta.EPOCH.value,
+            Meta.DRAW.value,
+            ImageKey.LABEL.value,
+            "_valid",
+            _ZEROED,
+        }
         cameras = [b.engine is E.VIDEO for b in route.branches]
         per_unit = any(cameras) and self._unit_attributes() is not None
         lists = _list_gather(self, by_unit=per_unit)
@@ -4776,11 +6015,17 @@ class Pipeline:
             merged: Batch = {}
             for name, part, batch_of, camera in zip(names, parts, batch_ofs, cameras):
                 for k, v in batch_of(part).items():
-                    if camera and k in _CAMERA_OWN:  # (each camera's clip and its frames, crops and audio)
+                    if (
+                        camera and k in _CAMERA_OWN
+                    ):  # (each camera's clip and its frames, crops and audio)
                         merged[name if k == VideoKey.VIDEO.value else camera_key(name, k)] = v
                     elif k not in merged:
                         merged[k] = v
-                    elif not camera and k not in shared and k not in (Meta.FAILURES.value, Meta.SKIPPED.value):
+                    elif (
+                        not camera
+                        and k not in shared
+                        and k not in (Meta.FAILURES.value, Meta.SKIPPED.value)
+                    ):
                         merged[_copy_key(name, k)] = v
             merged[Meta.FAILURES.value] = failures
             merged.pop(_ZEROED, None)  # (the join's decision, not a member's)
@@ -4802,8 +6047,9 @@ class Pipeline:
             self._propose(step + 1)
             yield step, batch
 
-    def _audio_lane(self, lanes: list[_Lane], feed: _forebay.JoinFeed | None = None
-                    ) -> tuple[Any, Callable[[Any], tuple[int, Batch]]]:
+    def _audio_lane(
+        self, lanes: list[_Lane], feed: _forebay.JoinFeed | None = None
+    ) -> tuple[Any, Callable[[Any], tuple[int, Batch]]]:
         """The audio engine and its batches: `of(engine.next())` is `(step, batch)`.
 
         `feed`: the engine is one source of a join, which takes its rows from the shared feed and reports its failed
@@ -4812,22 +6058,47 @@ class Pipeline:
         au = self._audio
         assert au is not None
         args, kw = self._audio_args()
-        lane = _forebay.AudioLane(*args, **kw, fields=_lane_fields(self), failed_step=self._failed_step.value,
-                                  report_failures=feed is not None, feed=feed)
+        lane = _forebay.AudioLane(
+            *args,
+            **kw,
+            fields=_lane_fields(self),
+            failed_step=self._failed_step.value,
+            report_failures=feed is not None,
+            feed=feed,
+        )
         lanes.append(lane)
 
         def of(got: Any) -> tuple[int, Batch]:
-            step, audio, len_b, row_b, pos_b, bucket, failures, epoch_b, valid, field_ts, (replaced, zeroed) = got
+            (
+                step,
+                audio,
+                len_b,
+                row_b,
+                pos_b,
+                bucket,
+                failures,
+                epoch_b,
+                valid,
+                field_ts,
+                (replaced, zeroed),
+            ) = got
             a = lib.wrap(audio)
             if au.channels == 1:
                 # [B, 1, S] -> [B, S]; forebay's own tensors (to_dlpack / to_numpy) reshape, they don't index.
                 own = isinstance(a, (_forebay.GpuTensor, _forebay.HostTensor))
                 a = a.reinterpret(a.dtype, [a.shape[0], a.shape[-1]]) if own else a[:, 0]
-            batch = {AudioKey.AUDIO.value: a, AudioKey.LENGTH.value: lib.host(np.frombuffer(len_b, np.int64)),
-                     Meta.ROW.value: np.frombuffer(row_b, np.int64), Meta.POSITION.value: np.frombuffer(pos_b, np.int64),
-                     Meta.EPOCH.value: np.frombuffer(epoch_b, np.int64), AudioKey.BUCKET.value: bucket, Meta.FAILURES.value: failures,
-                     AudioKey.REPLACED.value: replaced, "_valid": valid,
-                     **{n: lib.wrap(t) for n, t in field_ts}}
+            batch = {
+                AudioKey.AUDIO.value: a,
+                AudioKey.LENGTH.value: lib.host(np.frombuffer(len_b, np.int64)),
+                Meta.ROW.value: np.frombuffer(row_b, np.int64),
+                Meta.POSITION.value: np.frombuffer(pos_b, np.int64),
+                Meta.EPOCH.value: np.frombuffer(epoch_b, np.int64),
+                AudioKey.BUCKET.value: bucket,
+                Meta.FAILURES.value: failures,
+                AudioKey.REPLACED.value: replaced,
+                "_valid": valid,
+                **{n: lib.wrap(t) for n, t in field_ts},
+            }
             if zeroed:
                 batch[_ZEROED] = zeroed
             return step, batch
@@ -4842,8 +6113,12 @@ class Pipeline:
             self._propose(step + 1)
             yield step, batch
 
-    def _tensor_lane(self, lanes: list[_Lane], feed: _forebay.JoinFeed | None = None,
-                     media: _forebay.MediaFeed | None = None) -> tuple[Any, Callable[[Any], _Step]]:
+    def _tensor_lane(
+        self,
+        lanes: list[_Lane],
+        feed: _forebay.JoinFeed | None = None,
+        media: _forebay.MediaFeed | None = None,
+    ) -> tuple[Any, Callable[[Any], _Step]]:
         """The tensor engine (appended to `engines`) and the function that turns its `next()` into a step's batch.
 
         `feed`: the engine takes its groups from a native join's shared feed and reports its failures to that join.
@@ -4855,17 +6130,32 @@ class Pipeline:
         lane_fields = _lane_fields(self)
         if media is not None and self._shapes:
             kw["shapes"] = [[list(sh) for sh in key] for key in self._shapes]
-        lane = _forebay.TensorLane(*args, **kw, fields=lane_fields, failed_step=self._failed_step.value,
-                                   report_failures=feed is not None, feed=feed, media=media)
+        lane = _forebay.TensorLane(
+            *args,
+            **kw,
+            fields=lane_fields,
+            failed_step=self._failed_step.value,
+            report_failures=feed is not None,
+            feed=feed,
+            media=media,
+        )
         lanes.append(lane)
 
         def batch_of(got: Any) -> _Step:
-            step, tensors, row_b, pos_b, failures, epoch_b, valid, field_ts, len_bs, (_, zeroed) = got
+            step, tensors, row_b, pos_b, failures, epoch_b, valid, field_ts, len_bs, (_, zeroed) = (
+                got
+            )
             rows = np.frombuffer(row_b, np.int64)
             batch = {name: lib.wrap(t) for name, t in tensors}
-            batch.update({Meta.ROW.value: rows, Meta.POSITION.value: np.frombuffer(pos_b, np.int64),
-                          Meta.EPOCH.value: np.frombuffer(epoch_b, np.int64), Meta.FAILURES.value: failures,
-                          "_valid": valid})
+            batch.update(
+                {
+                    Meta.ROW.value: rows,
+                    Meta.POSITION.value: np.frombuffer(pos_b, np.int64),
+                    Meta.EPOCH.value: np.frombuffer(epoch_b, np.int64),
+                    Meta.FAILURES.value: failures,
+                    "_valid": valid,
+                }
+            )
             if lane_fields:
                 batch.update({n: lib.wrap(t) for n, t in field_ts})
             for (name, _dt, _shape, ragged, _dec), len_b in zip(self._tensors, len_bs):
@@ -4889,17 +6179,31 @@ class Pipeline:
             ValueError: The plan has a window, a rule, `where`, an order, an epoch size, `Runs`, or draws
                 other than `Draws.PER_USE`."""
         p = self.plan
-        off = [n for n, on in (("window", p.window is not None),
-                               ("rule", p.rule is not None), ("where", p.where is not None),
-                               ("order", p.order is not None), ("epoch_size", p.epoch_size is not None),
-                               ("draws", p.draws is not Draws.PER_USE),
-                               ("shuffle=Runs", isinstance(p.shuffle, Runs))) if on]
+        off = [
+            n
+            for n, on in (
+                ("window", p.window is not None),
+                ("rule", p.rule is not None),
+                ("where", p.where is not None),
+                ("order", p.order is not None),
+                ("epoch_size", p.epoch_size is not None),
+                ("draws", p.draws is not Draws.PER_USE),
+                ("shuffle=Runs", isinstance(p.shuffle, Runs)),
+            )
+            if on
+        ]
         if off:
-            raise ValueError(f"forebay: TokenWindows plans windows of token streams: Plan({', '.join(off)}) does "
-                             "not apply (order them with shuffle=Shuffle.GLOBAL, Blocks or Shuffle.NONE)")
-        if p.weights is not None and not (isinstance(p.weights, Mixture) and p.weights.proportion is not None):
-            raise ValueError("forebay: Tokens blends sources with Plan(weights=forebay.Mixture(attr, "
-                             "proportion={...}))")
+            raise ValueError(
+                f"forebay: TokenWindows plans windows of token streams: Plan({', '.join(off)}) does "
+                "not apply (order them with shuffle=Shuffle.GLOBAL, Blocks or Shuffle.NONE)"
+            )
+        if p.weights is not None and not (
+            isinstance(p.weights, Mixture) and p.weights.proportion is not None
+        ):
+            raise ValueError(
+                "forebay: Tokens blends sources with Plan(weights=forebay.Mixture(attr, "
+                "proportion={...}))"
+            )
 
     def _token_sources(self) -> tuple[NDArray, list[float]]:
         """Each row's source code (0 .. k) and each source's weight, from `Plan(weights=Mixture(...))`.
@@ -4932,14 +6236,22 @@ class Pipeline:
             if selected is not None:
                 empty = [str(uniq[i]) for i in range(len(uniq)) if not selected[codes == i].any()]
                 if empty:
-                    raise ValueError(f"forebay: Tokens: Plan(rows=) selects no rows of {mix.attr} {empty}: "
-                                     "select rows of every source, or index without them")
-            named = {int(np.searchsorted(uniq, _code_of(attrs, mix.attr, k))): float(v)
-                     for k, v in mix.proportion.items()}
+                    raise ValueError(
+                        f"forebay: Tokens: Plan(rows=) selects no rows of {mix.attr} {empty}: "
+                        "select rows of every source, or index without them"
+                    )
+            named = {
+                int(np.searchsorted(uniq, _code_of(attrs, mix.attr, k))): float(v)
+                for k, v in mix.proportion.items()
+            }
             if any(not v >= 0 for v in named.values()):
                 raise ValueError("Mixture(proportion=): shares must be non-negative")
             # Natural shares: each source's windows (a planner with even weights reads only the manifest).
-            listed = codes if selected is None else np.where(selected, codes, _UNSELECTED).astype(np.uint32)
+            listed = (
+                codes
+                if selected is None
+                else np.where(selected, codes, _UNSELECTED).astype(np.uint32)
+            )
             args, kw = self._token_args((listed, [1.0] * len(uniq)))
             kw.pop("device", None)
             kw.pop("shuffle_documents", None)  # (the windows per source do not depend on the order)
@@ -4956,16 +6268,19 @@ class Pipeline:
                 weights[i] = left * float(windows[i]) / natural if natural else 0.0
             keep = [w > 0 for w in weights]
             if not all(keep):
-                raise ValueError(f"Mixture(proportion=): every source needs a positive share (zero for "
-                                 f"{[str(uniq[i]) for i, k in enumerate(keep) if not k]}); index without them instead")
+                raise ValueError(
+                    f"Mixture(proportion=): every source needs a positive share (zero for "
+                    f"{[str(uniq[i]) for i, k in enumerate(keep) if not k]}); index without them instead"
+                )
             out = (codes, weights)
         if selected is not None:
             out = (np.where(selected, out[0], _UNSELECTED).astype(np.uint32), out[1])
         self._state["_token_sources"] = out
         return out
 
-    def _token_args(self, sources: tuple[NDArray, list[float]] | None = None
-                    ) -> tuple[tuple[str, int, int, NDArray, list[float]], _LaneKw]:
+    def _token_args(
+        self, sources: tuple[NDArray, list[float]] | None = None
+    ) -> tuple[tuple[str, int, int, NDArray, list[float]], _LaneKw]:
         """TokenLane / TokenPlanner arguments of this pipeline."""
         from forebay.kinds import _kinds_of
 
@@ -4975,8 +6290,10 @@ class Pipeline:
         kinds = _kinds_of(p.dataset)
         kind = kinds.get(tk.column)
         if kind is None or kind.dtype not in (DType.UINT16, DType.UINT32, DType.INT32):
-            raise ValueError(f"forebay: Tokens: column {tk.column!r} is not token ids (index the corpus with "
-                             "forebay.index.tokens)")
+            raise ValueError(
+                f"forebay: Tokens: column {tk.column!r} is not token ids (index the corpus with "
+                "forebay.index.tokens)"
+            )
         sh = p.shuffle
         whole_epoch = (1 << 64) - 1  # (a pool of every chunk)
         if isinstance(sh, Blocks):
@@ -4987,19 +6304,40 @@ class Pipeline:
             chunk, pool, ordered = 0, 1, True
         else:
             chunk, pool, ordered = 1, 1, False
-        kw: _LaneKw = dict(token_bytes=2 if kind.dtype is DType.UINT16 else 4, chunk=chunk, pool=pool, seed=p.seed,
-                           ordered=ordered, start_step=self._start_step, dp_size=p.world_size, dp_rank=p.rank,
-                           device=self._device, max_batches_out=self._max_batches_out, lookahead=self._lookahead,
-                           io_limit=max(self._io_limit, 32), endpoint=p.dataset.endpoint, region=p.dataset.region,
-                           manifest=self._manifest, column=tk.column, last=p.last.value)
+        kw: _LaneKw = dict(
+            token_bytes=2 if kind.dtype is DType.UINT16 else 4,
+            chunk=chunk,
+            pool=pool,
+            seed=p.seed,
+            ordered=ordered,
+            start_step=self._start_step,
+            dp_size=p.world_size,
+            dp_rank=p.rank,
+            device=self._device,
+            max_batches_out=self._max_batches_out,
+            lookahead=self._lookahead,
+            io_limit=max(self._io_limit, 32),
+            endpoint=p.dataset.endpoint,
+            region=p.dataset.region,
+            manifest=self._manifest,
+            column=tk.column,
+            last=p.last.value,
+        )
         if self._tuning is not None:
             kw["tuning"] = self._tuning.as_kw()
         docs, fim = tk.documents, tk.fim
-        eos = next((e for e in (docs.eos if docs else None, fim.eos if fim else None) if e is not None), None)
+        eos = next(
+            (e for e in (docs.eos if docs else None, fim.eos if fim else None) if e is not None),
+            None,
+        )
         if eos is not None:
             kw["eos"] = int(eos)
         if docs is not None:
-            kw.update(cu_seqlens=docs.cu_seqlens, segment_ids=docs.segment_ids, position_ids=docs.position_ids)
+            kw.update(
+                cu_seqlens=docs.cu_seqlens,
+                segment_ids=docs.segment_ids,
+                position_ids=docs.position_ids,
+            )
         if tk.loss_mask:
             kw["loss_mask"] = True
         if tk.dtype is DType.INT32:
@@ -5008,12 +6346,19 @@ class Pipeline:
             kw["shuffle_documents"] = True
         if tk.packing is not None:
             if not any(c in kinds for c in ("doc_lengths", "doc_ends")):
-                raise ValueError("forebay: DocumentPacking needs a document index: index Megatron .bin/.idx or "
-                                 "datatrove .ds files, or tokenize with forebay.index.tokenize")
+                raise ValueError(
+                    "forebay: DocumentPacking needs a document index: index Megatron .bin/.idx or "
+                    "datatrove .ds files, or tokenize with forebay.index.tokenize"
+                )
             kw["packing"] = int(tk.packing.pad_id)
         if fim is not None:
-            kw["fim"] = (float(fim.rate), float(fim.spm_rate), int(fim.prefix_id), int(fim.middle_id),
-                         int(fim.suffix_id))
+            kw["fim"] = (
+                float(fim.rate),
+                float(fim.spm_rate),
+                int(fim.prefix_id),
+                int(fim.middle_id),
+                int(fim.suffix_id),
+            )
         return (p.dataset._root, p.local_batch_size, tk.seq_len, codes, weights), kw
 
     def _iter_tokens(self, lanes: list[_Lane]) -> _Gen:
@@ -5030,29 +6375,51 @@ class Pipeline:
         supervised = self._state.get("_supervised")
         n_sources = len(args[4])
         while True:
-            step, tokens, pos_b, src_b, win_b, ep_b, row_b, (cu_b, max_seqlen, seg_b, pid_b, loss_b) = lane.next()
+            (
+                step,
+                tokens,
+                pos_b,
+                src_b,
+                win_b,
+                ep_b,
+                row_b,
+                (cu_b, max_seqlen, seg_b, pid_b, loss_b),
+            ) = lane.next()
             t0 = _trace.start()
             positions = np.frombuffer(pos_b, np.int64)
             # A Last.PARTIAL epoch's last step: its real samples, a prefix of the batch (the rest is padding).
             n, seq = int(planner.valid(step)), tk.seq_len
             per_sample: dict[str, Any] = {
-                TokenKey.TOKENS.value: lib.wrap(tokens), Meta.POSITION.value: positions,
+                TokenKey.TOKENS.value: lib.wrap(tokens),
+                Meta.POSITION.value: positions,
                 Meta.EPOCH.value: np.asarray(planner.epochs_of(positions.tolist()), np.int64),
-                Meta.ROW.value: np.frombuffer(row_b, np.int64), TokenKey.SOURCE.value: np.frombuffer(src_b, np.int64),
+                Meta.ROW.value: np.frombuffer(row_b, np.int64),
+                TokenKey.SOURCE.value: np.frombuffer(src_b, np.int64),
                 TokenKey.WINDOW.value: np.frombuffer(win_b, np.int64),
-                TokenKey.SOURCE_EPOCH.value: np.frombuffer(ep_b, np.int64)}
+                TokenKey.SOURCE_EPOCH.value: np.frombuffer(ep_b, np.int64),
+            }
             if tk.loss_mask:
                 mask = np.frombuffer(loss_b, np.float32).reshape(local, seq)
                 per_sample[TokenKey.LOSS_MASK.value] = mask
-                if supervised is not None:  # (counted on the host, before the upload: no device sync)
+                if (
+                    supervised is not None
+                ):  # (counted on the host, before the upload: no device sync)
                     src = per_sample[TokenKey.SOURCE.value][:n]
-                    supervised.append((np.bincount(src, weights=mask[:n].sum(axis=1), minlength=n_sources),
-                                       np.bincount(src, minlength=n_sources) * seq))
+                    supervised.append(
+                        (
+                            np.bincount(src, weights=mask[:n].sum(axis=1), minlength=n_sources),
+                            np.bincount(src, minlength=n_sources) * seq,
+                        )
+                    )
             docs = tk.documents
             if docs is not None and docs.segment_ids:
-                per_sample[TokenKey.SEGMENT_IDS.value] = np.frombuffer(seg_b, np.int32).reshape(local, seq)
+                per_sample[TokenKey.SEGMENT_IDS.value] = np.frombuffer(seg_b, np.int32).reshape(
+                    local, seq
+                )
             if docs is not None and docs.position_ids:
-                per_sample[TokenKey.POSITION_IDS.value] = np.frombuffer(pid_b, np.int32).reshape(local, seq)
+                per_sample[TokenKey.POSITION_IDS.value] = np.frombuffer(pid_b, np.int32).reshape(
+                    local, seq
+                )
             batch = _narrow(per_sample, n, local) if n < local else per_sample
             for k in (TokenKey.LOSS_MASK, TokenKey.SEGMENT_IDS, TokenKey.POSITION_IDS):
                 if k.value in batch:
@@ -5060,7 +6427,9 @@ class Pipeline:
                     batch[k.value] = lib.device(np.ascontiguousarray(batch[k.value]), dt)
             if docs is not None and docs.cu_seqlens:
                 cu = np.frombuffer(cu_b, np.int32)
-                if n < local:  # (each padding sample is one segment: the real samples' end is a boundary)
+                if (
+                    n < local
+                ):  # (each padding sample is one segment: the real samples' end is a boundary)
                     cu = cu[cu <= n * seq]
                     max_seqlen = int(np.diff(cu).max()) if len(cu) > 1 else 0
                 batch[TokenKey.CU_SEQLENS.value] = lib.device(cu, "int32")
@@ -5079,8 +6448,12 @@ class Pipeline:
             self._propose(step + 1, end_position)
             yield step, batch
 
-    def _video_lane(self, lanes: list[_Lane], feed: _forebay.JoinFeed | None = None,
-                    media: _forebay.MediaFeed | None = None) -> tuple[Any, Callable[[Any], tuple[int, Batch, int]]]:
+    def _video_lane(
+        self,
+        lanes: list[_Lane],
+        feed: _forebay.JoinFeed | None = None,
+        media: _forebay.MediaFeed | None = None,
+    ) -> tuple[Any, Callable[[Any], tuple[int, Batch, int]]]:
         """The video engine and its batches: `of(engine.next())` is `(step, batch, end position)`.
 
         `feed`: the engine is one camera of a join, which takes its clips from the shared feed and reports its failed
@@ -5091,22 +6464,44 @@ class Pipeline:
         args, kw = self._video_args()
         per_unit = self._unit_attributes() is not None
         lane_fields = _lane_fields(self, by_unit=per_unit)
-        lane = _forebay.VideoLane(*args, **kw, fields=lane_fields, fields_by_unit=per_unit,
-                                  failed_step=self._failed_step.value, report_failures=feed is not None, feed=feed,
-                                  media=media)
+        lane = _forebay.VideoLane(
+            *args,
+            **kw,
+            fields=lane_fields,
+            fields_by_unit=per_unit,
+            failed_step=self._failed_step.value,
+            report_failures=feed is not None,
+            feed=feed,
+            media=media,
+        )
         lanes.append(lane)
 
         def of(got: Any) -> tuple[int, Batch, int]:
             step, frames, audio, label_b, row_b, pos_b, start_b, meta, label_t, field_ts = got
-            (failures, skipped, (replaced, zeroed), end_position, bucket, short, frame_b, crop_b, unit_b, feats,
-             epoch_b, valid) = meta
+            (
+                failures,
+                skipped,
+                (replaced, zeroed),
+                end_position,
+                bucket,
+                short,
+                frame_b,
+                crop_b,
+                unit_b,
+                feats,
+                epoch_b,
+                valid,
+            ) = meta
             rows = np.frombuffer(row_b, np.int64)
             units = np.frombuffer(unit_b, np.int64)
             batch = {
                 VideoKey.VIDEO.value: lib.wrap(frames),
                 **({VideoKey.AUDIO.value: lib.wrap(audio)} if audio is not None else {}),
-                VideoKey.LABEL.value: (lib.wrap(label_t) if label_t is not None
-                          else lib.device(np.frombuffer(label_b, np.int64), "int64")),
+                VideoKey.LABEL.value: (
+                    lib.wrap(label_t)
+                    if label_t is not None
+                    else lib.device(np.frombuffer(label_b, np.int64), "int64")
+                ),
                 Meta.ROW.value: rows,
                 Meta.POSITION.value: np.frombuffer(pos_b, np.int64),
                 Meta.EPOCH.value: np.frombuffer(epoch_b, np.int64),
@@ -5116,14 +6511,18 @@ class Pipeline:
                 VideoKey.REPLACED.value: replaced,
                 VideoKey.BUCKET.value: bucket,
                 VideoKey.SHORT.value: short,
-                VideoKey.FRAME.value: lib.host(np.frombuffer(frame_b, np.int64).reshape(len(rows), -1)),
+                VideoKey.FRAME.value: lib.host(
+                    np.frombuffer(frame_b, np.int64).reshape(len(rows), -1)
+                ),
                 VideoKey.CROP.value: lib.host(np.frombuffer(crop_b, np.float32).reshape(-1, 4)),
                 VideoKey.UNIT.value: units,
                 "_valid": valid,
             }
             for (name, rate, _s, _d, shape), (t, n) in zip(vd.feats, feats):
                 ft = lib.wrap(t)
-                if rate is None and len(shape) == 1:  # (a whole item of shape (n,): [B, n], not [B, n, 1])
+                if (
+                    rate is None and len(shape) == 1
+                ):  # (a whole item of shape (n,): [B, n], not [B, n, 1])
                     ft = ft.reshape(len(rows), shape[0])
                 batch[name] = ft
                 batch[length_of(name)] = lib.host(np.frombuffer(n, np.int64))
@@ -5140,21 +6539,45 @@ class Pipeline:
         from forebay.kinds import _kinds_of
 
         ks = _kinds_of(self.plan.dataset)
-        return {c: Codec.FBZC if c in ks and ks[c].codec is Codec.FBZC else Codec.RAW for c in columns}
+        return {
+            c: Codec.FBZC if c in ks and ks[c].codec is Codec.FBZC else Codec.RAW for c in columns
+        }
 
-    def _tensor_args(self) -> tuple[tuple[str, int, list[tuple[str, str, list[int], bool, str, bool]]], _LaneKw]:
+    def _tensor_args(
+        self,
+    ) -> tuple[tuple[str, int, list[tuple[str, str, list[int], bool, str, bool]]], _LaneKw]:
         """TensorLane / TensorPlanner arguments of this pipeline."""
         p = self.plan
-        kw: _LaneKw = dict(seed=p.seed, start_step=self._start_step, dp_size=p.world_size, dp_rank=p.rank,
-                           shuffle=p.shuffle.value, device=self._device, max_batches_out=self._max_batches_out, io_limit=max(self._io_limit, 32),
-                  endpoint=p.dataset.endpoint, region=p.dataset.region)
+        kw: _LaneKw = dict(
+            seed=p.seed,
+            start_step=self._start_step,
+            dp_size=p.world_size,
+            dp_rank=p.rank,
+            shuffle=p.shuffle.value,
+            device=self._device,
+            max_batches_out=self._max_batches_out,
+            io_limit=max(self._io_limit, 32),
+            endpoint=p.dataset.endpoint,
+            region=p.dataset.region,
+        )
         kw.update(self._spec_kw())
         codecs = self._tensor_codecs(t[0] for t in self._tensors)
-        gpu = {n: self._gpu_decompress(dec, "Tensor(decompress=)") for n, _, _, _, dec in self._tensors
-               if codecs[n] is Codec.FBZC}
-        kw.update(threads=self._worker_threads(), nvcomp_lib=_nvcomp_path() if any(gpu.values()) else None)
-        return (p.dataset._root, p.local_batch_size,
-                [(n, d.value, s, r, codecs[n].value, gpu.get(n, False)) for n, d, s, r, _ in self._tensors]), kw
+        gpu = {
+            n: self._gpu_decompress(dec, "Tensor(decompress=)")
+            for n, _, _, _, dec in self._tensors
+            if codecs[n] is Codec.FBZC
+        }
+        kw.update(
+            threads=self._worker_threads(), nvcomp_lib=_nvcomp_path() if any(gpu.values()) else None
+        )
+        return (
+            p.dataset._root,
+            p.local_batch_size,
+            [
+                (n, d.value, s, r, codecs[n].value, gpu.get(n, False))
+                for n, d, s, r, _ in self._tensors
+            ],
+        ), kw
 
     def _gpu_decompress(self, decompress: Decompress, what: str) -> bool:
         """Whether a compressed column decompresses on the GPU, from its `decompress` option."""
@@ -5162,14 +6585,18 @@ class Pipeline:
             return False
         if self._device is None:
             if decompress is Decompress.GPU:
-                raise RuntimeError(f"forebay: {what} GPU needs a CUDA device, and this pipeline runs on the CPU "
-                                   "(to_numpy(), to_torch('cpu'), or no to_*() call): use forebay.Decompress.CPU / "
-                                   "AUTO or pick a GPU with to_torch('cuda')")
+                raise RuntimeError(
+                    f"forebay: {what} GPU needs a CUDA device, and this pipeline runs on the CPU "
+                    "(to_numpy(), to_torch('cpu'), or no to_*() call): use forebay.Decompress.CPU / "
+                    "AUTO or pick a GPU with to_torch('cuda')"
+                )
             return False
         if _nvcomp_path() is None:
             if decompress is Decompress.GPU:
-                raise ImportError(f"{what} forebay.Decompress.GPU needs nvCOMP: pip install nvidia-libnvcomp-cu13 "
-                                  "(CUDA 13) or nvidia-libnvcomp-cu12")
+                raise ImportError(
+                    f"{what} forebay.Decompress.GPU needs nvCOMP: pip install nvidia-libnvcomp-cu13 "
+                    "(CUDA 13) or nvidia-libnvcomp-cu12"
+                )
             return False
         return True
 
@@ -5178,17 +6605,34 @@ class Pipeline:
         p, au = self.plan, self._audio
         assert au is not None
         kw: _LaneKw = dict(
-            rate=au.rate, channels=au.channels, max_seconds=au.max_seconds,
-            window=au.window, bucket_edges=None if au.buckets is None else list(au.buckets), blob=au.blob,
-            seed=p.seed, start_step=self._start_step, dp_size=p.world_size, dp_rank=p.rank, shuffle=p.shuffle.value,
-            threads=self._worker_threads(), lookahead=self._lookahead, device=self._device,
-            max_batches_out=self._max_batches_out, io_limit=self._io_limit, endpoint=p.dataset.endpoint,
-            region=p.dataset.region)
+            rate=au.rate,
+            channels=au.channels,
+            max_seconds=au.max_seconds,
+            window=au.window,
+            bucket_edges=None if au.buckets is None else list(au.buckets),
+            blob=au.blob,
+            seed=p.seed,
+            start_step=self._start_step,
+            dp_size=p.world_size,
+            dp_rank=p.rank,
+            shuffle=p.shuffle.value,
+            threads=self._worker_threads(),
+            lookahead=self._lookahead,
+            device=self._device,
+            max_batches_out=self._max_batches_out,
+            io_limit=self._io_limit,
+            endpoint=p.dataset.endpoint,
+            region=p.dataset.region,
+        )
         if au.budget is not None:
             b = au.budget
-            kw["budget"] = (float(b.seconds), [float(x) for x in (b.bucket_seconds or ())],
-                            None if b.quadratic is None else float(b.quadratic), p.last is Last.PARTIAL,
-                            bool(b.padded))
+            kw["budget"] = (
+                float(b.seconds),
+                [float(x) for x in (b.bucket_seconds or ())],
+                None if b.quadratic is None else float(b.quadratic),
+                p.last is Last.PARTIAL,
+                bool(b.padded),
+            )
         kw.update(self._spec_kw())
         if self._tuning is not None:
             kw.update(self._tuning._engine_kw("audio"))
@@ -5198,32 +6642,71 @@ class Pipeline:
         """VideoLane / VideoPlanner arguments of this pipeline."""
         vd, p = self._video, self.plan
         assert vd is not None
-        vd = self._resolved_video(vd)  # (a pipeline iterated without a to_*() call: its stored size, checked here)
+        vd = self._resolved_video(
+            vd
+        )  # (a pipeline iterated without a to_*() call: its stored size, checked here)
         decode, sessions, cpu_threads = self._video_decode(vd)
         kw: _LaneKw = dict(
-            stride=vd.stride, fps=vd.fps, size=vd.size, seed=p.seed,
-            offsets=None if vd.offsets is None else list(vd.offsets), spread=vd.spread, whole=vd.whole,
-            start_step=self._start_step, dp_size=p.world_size, dp_rank=p.rank, shuffle=p.shuffle.value, sessions=sessions,
+            stride=vd.stride,
+            fps=vd.fps,
+            size=vd.size,
+            seed=p.seed,
+            offsets=None if vd.offsets is None else list(vd.offsets),
+            spread=vd.spread,
+            whole=vd.whole,
+            start_step=self._start_step,
+            dp_size=p.world_size,
+            dp_rank=p.rank,
+            shuffle=p.shuffle.value,
+            sessions=sessions,
             device=self._device,
-            max_batches_out=self._max_batches_out, io_limit=self._io_limit, endpoint=p.dataset.endpoint,
+            max_batches_out=self._max_batches_out,
+            io_limit=self._io_limit,
+            endpoint=p.dataset.endpoint,
             # The video lane counts lookahead in items (clips in flight), the others in batches.
             # Hybrid: CPU workers only take clips whose batch is far enough ahead (their decode is
             # slower), so keep >= 16 batches in flight.
-            lookahead=max(32, (max(self._lookahead, 16) if decode is VideoDecode.HYBRID else self._lookahead) * p.local_batch_size),
-            region=p.dataset.region, manifest=vd.manifest, audio_rate=vd.audio_rate,
-            audio_channels=vd.audio_channels, audio_seconds=vd.audio_seconds, feats=self._feats_arg(vd),
-            start_position=self._start_position, source=p.dataset.kind.value, align=vd.align.value, short=vd.short.value,
+            lookahead=max(
+                32,
+                (max(self._lookahead, 16) if decode is VideoDecode.HYBRID else self._lookahead)
+                * p.local_batch_size,
+            ),
+            region=p.dataset.region,
+            manifest=vd.manifest,
+            audio_rate=vd.audio_rate,
+            audio_channels=vd.audio_channels,
+            audio_seconds=vd.audio_seconds,
+            feats=self._feats_arg(vd),
+            start_position=self._start_position,
+            source=p.dataset.kind.value,
+            align=vd.align.value,
+            short=vd.short.value,
             segments=self._units._args() if isinstance(self._units, _Segments) else None,
             table=self._unit_table(),
-            weights=None if p.weights is None or isinstance(p.weights, Term) else [float(w) for w in p.weights],
+            weights=None
+            if p.weights is None or isinstance(p.weights, Term)
+            else [float(w) for w in p.weights],
             buckets=None if vd.buckets is None else list(vd.buckets),
             sample_buckets=None if vd.sample_buckets is None else list(vd.sample_buckets),
             cpu_decoders=cpu_threads,
-            crops=(self._unit_boxes() if vd.crop is _VideoCrop.UNITS else
-                   None if vd.crop is None else [tuple(map(float, b)) for b in vd.crop]),
-            crops_per_unit=vd.crop is _VideoCrop.UNITS, crop_jitter=vd.crop_jitter, fit=vd.fit.value, pad=vd.pad, blob=vd.column,
-            unit_clamp=(list(map(tuple, self._units.clamp)) if isinstance(self._units, _UnitTable) and self._units.clamp is not None
-                        else None))
+            crops=(
+                self._unit_boxes()
+                if vd.crop is _VideoCrop.UNITS
+                else None
+                if vd.crop is None
+                else [tuple(map(float, b)) for b in vd.crop]
+            ),
+            crops_per_unit=vd.crop is _VideoCrop.UNITS,
+            crop_jitter=vd.crop_jitter,
+            fit=vd.fit.value,
+            pad=vd.pad,
+            blob=vd.column,
+            unit_clamp=(
+                list(map(tuple, self._units.clamp))
+                if isinstance(self._units, _UnitTable) and self._units.clamp is not None
+                else None
+            ),
+        )
         spec = self._spec_kw()
         if "weights" in spec:
             spec["weights"] = [float(x) for x in spec["weights"]]
@@ -5238,9 +6721,11 @@ class Pipeline:
         codecs = self._tensor_codecs(f[0] for f in vd.feats)
         for name, rate, seconds, dtype, shape in vd.feats:
             if codecs[name] is not Codec.RAW:
-                raise ValueError(f"Tensor after .video(): column {name!r} is stored compressed "
-                                 f"({codecs[name].value}); tensors attached to video clips must be stored raw "
-                                 "(forebay.writer.Tensor(codec=forebay.Codec.RAW))")
+                raise ValueError(
+                    f"Tensor after .video(): column {name!r} is stored compressed "
+                    f"({codecs[name].value}); tensors attached to video clips must be stored raw "
+                    "(forebay.writer.Tensor(codec=forebay.Codec.RAW))"
+                )
             if rate is None:  # (the whole item: its first dimension is its rows)
                 out.append((name, None, shape[0], dtype.value, list(shape[1:]) or [1]))
                 continue
@@ -5261,13 +6746,19 @@ class Pipeline:
         if decode is VideoDecode.AUTO:
             decode = VideoDecode.CPU if self._device is None else VideoDecode.HYBRID
         tv = self._tuning.video if self._tuning is not None else None
-        sessions = tv.sessions if tv is not None and tv.sessions is not None else self._default_sessions()
+        sessions = (
+            tv.sessions if tv is not None and tv.sessions is not None else self._default_sessions()
+        )
         if decode is VideoDecode.NVDEC:
             threads = 0
         elif tv is not None and tv.cpu_decoders is not None:
             threads = tv.cpu_decoders
         else:
-            threads = self._worker_threads() if self._device is None else max(1, self._process_cores() // 2)
+            threads = (
+                self._worker_threads()
+                if self._device is None
+                else max(1, self._process_cores() // 2)
+            )
         return decode, 0 if decode is VideoDecode.CPU else sessions, threads
 
     def _default_sessions(self) -> int:
@@ -5312,16 +6803,27 @@ class Pipeline:
                 try:
                     a = self._attributes()
                     names = _forebay.size_columns(self._image.column, list(a.keys()))
-                    self._state["_pool_sizes"] = None if names is None else [
-                        (int(x), int(y)) for x, y in zip(a[names[0]], a[names[1]])]
+                    self._state["_pool_sizes"] = (
+                        None
+                        if names is None
+                        else [(int(x), int(y)) for x, y in zip(a[names[0]], a[names[1]])]
+                    )
                 except ValueError:
                     self._state["_pool_sizes"] = None
             if self._state["_pool_sizes"] is not None:
                 kw["pool_sizes"] = self._state["_pool_sizes"]
         return kw
 
-    def _item_crops(self, lane: _forebay.ImageLane, img: Array, rows: I64, draws: I64,
-                    lib: Library, drawn: NDArray, flipped: bytes) -> tuple[Array, Array | None]:
+    def _item_crops(
+        self,
+        lane: _forebay.ImageLane,
+        img: Array,
+        rows: I64,
+        draws: I64,
+        lib: Library,
+        drawn: NDArray,
+        flipped: bytes,
+    ) -> tuple[Array, Array | None]:
         """The (crop, flip) of an image batch's items as their decodes drew them.
 
         crop [B, 4] source x, y, w, h; flip [B], for map stages moving annotations with the image
@@ -5336,13 +6838,20 @@ class Pipeline:
             from forebay.annotations import set_sizes
 
             assert self._image is not None  # (an image lane's crops)
-            self._state["_wh"] = None if self.plan.dataset.kind is SourceKind.PACK else set_sizes(self.plan.dataset,
-                                                                                               self._image.column)
+            self._state["_wh"] = (
+                None
+                if self.plan.dataset.kind is SourceKind.PACK
+                else set_sizes(self.plan.dataset, self._image.column)
+            )
         wh = self._state["_wh"]
         if wh is not None:
-            cb, fl = lane.item_crops((int(img.shape[-2]), int(img.shape[-1])), wh[0][rows], wh[1][rows], draws)
-            return (lib.host(np.frombuffer(cb, np.float32).reshape(-1, 4).copy()),
-                    lib.host(np.frombuffer(fl, np.uint8).astype(bool)))
+            cb, fl = lane.item_crops(
+                (int(img.shape[-2]), int(img.shape[-1])), wh[0][rows], wh[1][rows], draws
+            )
+            return (
+                lib.host(np.frombuffer(cb, np.float32).reshape(-1, 4).copy()),
+                lib.host(np.frombuffer(fl, np.uint8).astype(bool)),
+            )
         if flipped:
             return lib.host(drawn.copy()), lib.host(np.frombuffer(flipped, np.uint8).astype(bool))
         return lib.host(np.full((len(rows), 4), np.nan, np.float32)), None
@@ -5352,8 +6861,11 @@ class Pipeline:
 
         One per pipeline (made on first use), so the knob holds and pipelines in one process do not share
         workers."""
-        n = (self._process_cores() if self._tuning is None or self._tuning.stages.threads is None
-             else int(self._tuning.stages.threads))
+        n = (
+            self._process_cores()
+            if self._tuning is None or self._tuning.stages.threads is None
+            else int(self._tuning.stages.threads)
+        )
         pool = self._state.get("_stage_pool")
         if pool is None or pool.threads != max(1, n):
             pool = self._state["_stage_pool"] = _forebay.CpuPool(n)
@@ -5399,13 +6911,28 @@ class Pipeline:
         """ImageLane / ImagePlanner arguments of this pipeline."""
         im, p = self._image, self.plan
         assert im is not None
-        im = self._resolved(im)  # (a pipeline iterated without a to_*() call: its stored size, checked here)
+        im = self._resolved(
+            im
+        )  # (a pipeline iterated without a to_*() call: its stored size, checked here)
         kw: _LaneKw = dict(
-            size=im.size, seed=p.seed, start_step=self._start_step,
-            dp_size=p.world_size, dp_rank=p.rank, shuffle=p.shuffle.value,
-            scale=im.scale, ratio=im.ratio, flip=im.flip, dct_scaling=im.dct_scaling, threads=self._worker_threads(),
-            lookahead=self._lookahead, device=self._device, max_batches_out=self._max_batches_out,
-            io_limit=self._io_limit, endpoint=p.dataset.endpoint, region=p.dataset.region, kind=p.dataset.kind.value,
+            size=im.size,
+            seed=p.seed,
+            start_step=self._start_step,
+            dp_size=p.world_size,
+            dp_rank=p.rank,
+            shuffle=p.shuffle.value,
+            scale=im.scale,
+            ratio=im.ratio,
+            flip=im.flip,
+            dct_scaling=im.dct_scaling,
+            threads=self._worker_threads(),
+            lookahead=self._lookahead,
+            device=self._device,
+            max_batches_out=self._max_batches_out,
+            io_limit=self._io_limit,
+            endpoint=p.dataset.endpoint,
+            region=p.dataset.region,
+            kind=p.dataset.kind.value,
             resize=self._resize(im).value,
             start_position=self._start_position,
             clip_frames=im.clips.frames if im.clips else 0,
@@ -5413,14 +6940,33 @@ class Pipeline:
             clip_jitter=im.clips.jitter if im.clips else (0.0, 0.0),
             clip_extra=im.clips.extra._wire() if im.clips and im.clips.extra else None,
             staging_mb=(self._tuning.image.staging_mb or 0) if self._tuning is not None else 0,
-            clip_extra_rows=list(im.clips.units.extra_row) if im.clips and im.clips.units.extra_row else None,
-            format=im.format.value, blob=im.column, **(_decompress_args(im, self._device is not None) if gpu else {}),
+            clip_extra_rows=list(im.clips.units.extra_row)
+            if im.clips and im.clips.units.extra_row
+            else None,
+            format=im.format.value,
+            blob=im.column,
+            **(_decompress_args(im, self._device is not None) if gpu else {}),
             pixels=self._pixels_wire(im),
-            **({"jpeg_decode": im.jpeg.value, "jpeg_share": im.jpeg_share, "nvjpeg_lib": _nvjpeg_path()}
-               if gpu and im.jpeg is not Jpeg.CPU else {}),
-            **({"jpeg2000": im.jpeg2000.value, "nvjpeg2k_lib": _nvidia_lib("nvjpeg2k")}
-               if gpu and im.jpeg2000 is not Jpeg2000.CPU else {}),
-            **({"tiff": im.tiff.value, "nvtiff_lib": _nvidia_lib("nvtiff")} if gpu and im.tiff is not Tiff.CPU else {}))
+            **(
+                {
+                    "jpeg_decode": im.jpeg.value,
+                    "jpeg_share": im.jpeg_share,
+                    "nvjpeg_lib": _nvjpeg_path(),
+                }
+                if gpu and im.jpeg is not Jpeg.CPU
+                else {}
+            ),
+            **(
+                {"jpeg2000": im.jpeg2000.value, "nvjpeg2k_lib": _nvidia_lib("nvjpeg2k")}
+                if gpu and im.jpeg2000 is not Jpeg2000.CPU
+                else {}
+            ),
+            **(
+                {"tiff": im.tiff.value, "nvtiff_lib": _nvidia_lib("nvtiff")}
+                if gpu and im.tiff is not Tiff.CPU
+                else {}
+            ),
+        )
         spec = self._spec_kw()
         if spec.get("weights") is not None and im.clips:
             raise ValueError("where= / weights over rows do not apply to clip units yet")
@@ -5437,15 +6983,24 @@ class Pipeline:
         """A CPU image engine: the GPU-only options raise (named), never fall back."""
         x = im.clips.extra if im.clips else None
         fbzc = im.format is ImageFormat.FBZC or (x is not None and x.codec is Codec.FBZC)
-        mb = (self._tuning.image.gpu_pool_mb or 0) if self._tuning is not None and self.plan.window is not None else 0
-        gpu_only = [(im.resize is ResizeOn.GPU, "resize_on=forebay.ResizeOn.GPU"), (im.jpeg is not Jpeg.CPU, f"jpeg={im.jpeg!r}"),
-                    (fbzc and im.decompress is Decompress.GPU, "decompress=forebay.Decompress.GPU"),
-                    (mb > 0, f"a GPU decoded pool (gpu_pool_mb={mb})")]
+        mb = (
+            (self._tuning.image.gpu_pool_mb or 0)
+            if self._tuning is not None and self.plan.window is not None
+            else 0
+        )
+        gpu_only = [
+            (im.resize is ResizeOn.GPU, "resize_on=forebay.ResizeOn.GPU"),
+            (im.jpeg is not Jpeg.CPU, f"jpeg={im.jpeg!r}"),
+            (fbzc and im.decompress is Decompress.GPU, "decompress=forebay.Decompress.GPU"),
+            (mb > 0, f"a GPU decoded pool (gpu_pool_mb={mb})"),
+        ]
         for on, what in gpu_only:
             if on:
-                raise RuntimeError(f"forebay: Image({what}) needs a CUDA device, and this pipeline runs on the "
-                                   "CPU (to_numpy(), to_torch('cpu'), or no to_*() call): drop the option or pick a GPU "
-                                   "with to_torch('cuda')")
+                raise RuntimeError(
+                    f"forebay: Image({what}) needs a CUDA device, and this pipeline runs on the "
+                    "CPU (to_numpy(), to_torch('cpu'), or no to_*() call): drop the option or pick a GPU "
+                    "with to_torch('cuda')"
+                )
 
     def _image_buckets(self) -> I64:
         """Bucket index of every row (variable-size image batches).
@@ -5467,9 +7022,14 @@ class Pipeline:
             attrs = self._attributes()
             names = _forebay.size_columns(im.column, list(attrs.keys()))
             if names is None:
-                raise ValueError(f"image buckets: the dataset records no sizes of column {im.column!r} (width / "
-                                 "height attributes); pass bucket_of=")
-            ar = np.log(np.maximum(np.asarray(attrs[names[0]], float), 1) / np.maximum(np.asarray(attrs[names[1]], float), 1))
+                raise ValueError(
+                    f"image buckets: the dataset records no sizes of column {im.column!r} (width / "
+                    "height attributes); pass bucket_of="
+                )
+            ar = np.log(
+                np.maximum(np.asarray(attrs[names[0]], float), 1)
+                / np.maximum(np.asarray(attrs[names[1]], float), 1)
+            )
             target = np.log(np.asarray([w / h for h, w in im.buckets]))
             b = np.abs(ar[:, None] - target[None, :]).argmin(1)
         if (b < 0).any() or (b >= len(im.buckets)).any():
@@ -5482,17 +7042,23 @@ class Pipeline:
         p = self.plan
         weights, rule, policy, groups = self._spec()
         uses = self._box_uses
-        if uses > 1:  # (the other lanes of a box pipeline: its rows are used `samples` times per epoch, as the box
+        if (
+            uses > 1
+        ):  # (the other lanes of a box pipeline: its rows are used `samples` times per epoch, as the box
             # engine's own plan uses them (`samples=`))
             if not isinstance(p.dataset, Dataset):
                 raise ValueError("forebay: Boxes reads a forebay.Dataset of volumes")
-            weights = (np.ones(len(p.dataset)) if weights is None else np.asarray(weights, np.float64)) * float(uses)
+            weights = (
+                np.ones(len(p.dataset)) if weights is None else np.asarray(weights, np.float64)
+            ) * float(uses)
         kw: _LaneKw = {}
         if self._tuning is not None:
             kw["tuning"] = self._tuning.as_kw()
         if weights is not None:
             kw["weights"] = weights
-        if p.last is not Last.WRAP and not isinstance(p.batching, Budget):  # (a budget's PARTIAL end: its own)
+        if p.last is not Last.WRAP and not isinstance(
+            p.batching, Budget
+        ):  # (a budget's PARTIAL end: its own)
             self._check_last(weights)
             kw["last"] = p.last.value
         if p.draws is not Draws.PER_USE:
@@ -5507,9 +7073,19 @@ class Pipeline:
             # A pool larger than the data holds nothing more (the arena keeps four resident: a
             # 1 GiB pool over MSD spleen's 150 MB held 4.5 GiB): at most the data plus a block.
             total = self._data_bytes()
-            pool_mb = w.pool_mb if total is None else max(1, min(w.pool_mb, -(-total // (1 << 20)) + w.block_mb))
-            kw.update(window_reuse=w.reuse, window_pool_mb=pool_mb, window_block_mb=w.block_mb, rule=rule or "none",
-                      rule_policy=policy, groups=groups)
+            pool_mb = (
+                w.pool_mb
+                if total is None
+                else max(1, min(w.pool_mb, -(-total // (1 << 20)) + w.block_mb))
+            )
+            kw.update(
+                window_reuse=w.reuse,
+                window_pool_mb=pool_mb,
+                window_block_mb=w.block_mb,
+                rule=rule or "none",
+                rule_policy=policy,
+                groups=groups,
+            )
             sized = self._sized_columns()
             if sized is not None:
                 kw["window_columns"] = list(sized)
@@ -5524,15 +7100,26 @@ class Pipeline:
 
         p = self.plan
         vd, au, im = self._video, self._audio, self._image
-        if ((im is not None and (im.buckets or im.clips)) or (vd is not None and (vd.buckets or vd.sample_buckets))
-                or (au is not None and (au.buckets or au.budget is not None))):
-            raise ValueError("Plan(order=) does not apply to bucketed batches or image clips (they reorder units)")
+        if (
+            (im is not None and (im.buckets or im.clips))
+            or (vd is not None and (vd.buckets or vd.sample_buckets))
+            or (au is not None and (au.buckets or au.budget is not None))
+        ):
+            raise ValueError(
+                "Plan(order=) does not apply to bucketed batches or image clips (they reorder units)"
+            )
         attrs = self._attributes()
         if isinstance(self._units, _UnitTable):
             v = np.asarray(self._units.video, np.int64)
-            ua = UnitAttributes(values={k: np.asarray(attrs[k])[v] for k in attrs.keys()}, kinds=dict(attrs.kinds),
-                                names=dict(attrs.names), row=v, start=np.asarray(self._units.start, float),
-                                end=np.asarray(self._units.end, float), stored={k: c[v] for k, c in attrs.stored.items()})
+            ua = UnitAttributes(
+                values={k: np.asarray(attrs[k])[v] for k in attrs.keys()},
+                kinds=dict(attrs.kinds),
+                names=dict(attrs.names),
+                row=v,
+                start=np.asarray(self._units.start, float),
+                end=np.asarray(self._units.end, float),
+                stored={k: c[v] for k, c in attrs.stored.items()},
+            )
             return len(v), ua
         units = self._unit_attributes()
         if units is not None:
@@ -5565,16 +7152,22 @@ class Pipeline:
                 if kmap is not None:
                     missing = [k for k in v if k not in kmap]
                     if missing:
-                        raise KeyError(f"Order.from_keys: epoch {e}: {len(missing)} keys name no row "
-                                       f"(first: {missing[0]!r}); forebay.row_keys(dataset) lists them")
+                        raise KeyError(
+                            f"Order.from_keys: epoch {e}: {len(missing)} keys name no row "
+                            f"(first: {missing[0]!r}); forebay.row_keys(dataset) lists them"
+                        )
                     v = [kmap[k] for k in v]
                 a = np.asarray(v)
                 if a.ndim != 1 or not len(a) or not (np.issubdtype(a.dtype, np.integer)):
-                    raise ValueError(f"forebay.Order: epoch {e} must be a non-empty 1-D sequence of integers "
-                                     f"(got {a.dtype} {a.shape})")
+                    raise ValueError(
+                        f"forebay.Order: epoch {e} must be a non-empty 1-D sequence of integers "
+                        f"(got {a.dtype} {a.shape})"
+                    )
                 if a.min() < 0 or a.max() >= n:
-                    raise ValueError(f"forebay.Order: epoch {e} has unit {int(a.min() if a.min() < 0 else a.max())}; "
-                                     f"the plan has {n} (0 .. {n - 1})")
+                    raise ValueError(
+                        f"forebay.Order: epoch {e} has unit {int(a.min() if a.min() < 0 else a.max())}; "
+                        f"the plan has {n} (0 .. {n - 1})"
+                    )
                 return a.astype("<u8").tobytes()
             except BaseException as ex:  # noqa: BLE001 (re-raised on the consumer's thread; a Ctrl-C too: an
                 # exception reaching the lane would poison its locks)
@@ -5596,16 +7189,23 @@ class Pipeline:
         epoch smaller than one batch."""
         p = self.plan
         vd, au, im = self._video, self._audio, self._image
-        bucketed = ((im is not None and im.buckets) or (vd is not None and (vd.buckets or vd.sample_buckets))
-                    or (au is not None and (au.buckets or au.budget is not None)))
+        bucketed = (
+            (im is not None and im.buckets)
+            or (vd is not None and (vd.buckets or vd.sample_buckets))
+            or (au is not None and (au.buckets or au.budget is not None))
+        )
         if bucketed:
-            raise ValueError(f"Plan(last={p.last}) does not apply to bucketed batches (a bucket's items wait for "
-                             "the bucket to fill, across epochs)")
+            raise ValueError(
+                f"Plan(last={p.last}) does not apply to bucketed batches (a bucket's items wait for "
+                "the bucket to fill, across epochs)"
+            )
         if p.last is Last.DROP and p.window is None:
             uses = float(np.sum(weights)) if weights is not None else None
             if uses is not None and uses < p.global_batch_size:
-                raise ValueError(f"Plan(last=forebay.Last.DROP): an epoch of {uses:.0f} uses holds no whole batch of "
-                                 f"{p.global_batch_size}")
+                raise ValueError(
+                    f"Plan(last=forebay.Last.DROP): an epoch of {uses:.0f} uses holds no whole batch of "
+                    f"{p.global_batch_size}"
+                )
 
     def _data_bytes(self) -> int | None:
         """The dataset's stored bytes (its manifest's blob lengths; None when not local / unknown).
@@ -5624,7 +7224,9 @@ class Pipeline:
                 try:
                     from forebay.tools._manifest import blob_bytes
 
-                    total = blob_bytes(man, None)  # (the lengths alone, not the manifest's whole table)
+                    total = blob_bytes(
+                        man, None
+                    )  # (the lengths alone, not the manifest's whole table)
                 except Exception:  # noqa: BLE001 (a manifest without blob lengths: no clamp)
                     total = None
             _DATA_BYTES[k] = total
@@ -5635,8 +7237,12 @@ class Pipeline:
 
         A pipeline of several engines plans with its first engine's planner, as every engine plans the same rows. A
         window plan the planner builds becomes the one the pipeline shares (`_shared_window_plan`)."""
-        planner = self._lane_subs()[0][1]._planner() if self._several_lanes() else self._one_planner()
-        if (self.plan.window is not None or self.plan.rule is not None) and "_window_plan" not in self._state:
+        planner = (
+            self._lane_subs()[0][1]._planner() if self._several_lanes() else self._one_planner()
+        )
+        if (
+            self.plan.window is not None or self.plan.rule is not None
+        ) and "_window_plan" not in self._state:
             self._state["_window_plan"] = getattr(planner, "window_plan", None)
         return planner
 
@@ -5647,7 +7253,9 @@ class Pipeline:
         if engine in (E.ROWS, E.DECODE) or (engine is E.BOXES and self._patches is None):
             from forebay.python_stage import row_source
 
-            return row_source(self)  # (a grid's windows are the rows: the row source plans them as the engine does)
+            return row_source(
+                self
+            )  # (a grid's windows are the rows: the row source plans them as the engine does)
         if engine is E.BOXES:
             patch_args, patch_kw = self._patch_args()
             return _forebay.PatchPlanner(*patch_args, **patch_kw)
@@ -5693,10 +7301,18 @@ class Pipeline:
         The rows for a plain plan; steps x global batch once weights / window
         plans set the epoch's size (absolute repeats such as RepeatFactor make it larger)."""
         p = self.plan
-        if p.window is None and p.weights is None and p.where is None and p.epoch_size is None and p.order is None:
+        if (
+            p.window is None
+            and p.weights is None
+            and p.where is None
+            and p.epoch_size is None
+            and p.order is None
+        ):
             return int(planner.len)
         try:
-            return int((planner.epoch_first_step(1) - planner.epoch_first_step(0)) * p.global_batch_size)
+            return int(
+                (planner.epoch_first_step(1) - planner.epoch_first_step(0)) * p.global_batch_size
+            )
         except Exception:  # noqa: BLE001 (planners without epoch steps)
             return int(planner.len)
 
@@ -5739,7 +7355,9 @@ class Pipeline:
         for k in ("_planner", "_window_plan", "_token_plan", "_order", "_order_errors"):
             if k in self._state:
                 sub._state[k] = self._state[k]
-        resume = self._resume_step  # (load_state_dict's step: the epoch that holds it continues from it)
+        resume = (
+            self._resume_step
+        )  # (load_state_dict's step: the epoch that holds it continues from it)
         if resume is not None and a <= resume < b:
             start = resume
             object.__setattr__(self, "_resume_step", None)
@@ -5764,7 +7382,9 @@ class Pipeline:
                     self._state["_data"] = sub._state["_data"]
                     fps = sub._state.get("_plan_fingerprints", {})
                     if id(self.plan) in fps:
-                        self._state.setdefault("_plan_fingerprints", {})[id(self.plan)] = fps[id(self.plan)]
+                        self._state.setdefault("_plan_fingerprints", {})[id(self.plan)] = fps[
+                            id(self.plan)
+                        ]
                 if "position" in sub._state:
                     self._state["position"] = sub._state["position"]
                 else:
@@ -5832,8 +7452,15 @@ class Pipeline:
 
         return resources(self)
 
-    def view(self, steps: int = 200, start: int | None = None, shuffle: ShuffleSpec | None = None,
-             columns: Sequence[str] = (), resolve: bool = False, media_sample: int = 32) -> PlanView:
+    def view(
+        self,
+        steps: int = 200,
+        start: int | None = None,
+        shuffle: ShuffleSpec | None = None,
+        columns: Sequence[str] = (),
+        resolve: bool = False,
+        media_sample: int = 32,
+    ) -> PlanView:
         """Plan some steps and return what this pipeline reads in each, without reading data or using a GPU.
 
         [`Plan.view`][forebay.Plan.view] gives every sample's address from the plan alone. This view is the same
@@ -5859,8 +7486,15 @@ class Pipeline:
             ValueError: A name in `columns` does not exist."""
         return self._view(steps, start, shuffle, resolve, media_sample, columns)
 
-    def _view(self, steps: int = 200, start: int | None = None, shuffle: ShuffleSpec | None = None,
-                  resolve: bool = False, media_sample: int = 32, columns: Sequence[str] = ()) -> PlanView:
+    def _view(
+        self,
+        steps: int = 200,
+        start: int | None = None,
+        shuffle: ShuffleSpec | None = None,
+        resolve: bool = False,
+        media_sample: int = 32,
+        columns: Sequence[str] = (),
+    ) -> PlanView:
         """What this pipeline reads in `steps` steps from `start`, without reading data (`Plan.view`)."""
         if self._media is not None:
             return self._media_view(steps, 0 if start is None else start, columns)
@@ -5884,15 +7518,21 @@ class Pipeline:
             names: dict[str, Sequence[int | str]] = {}
             for c in columns:
                 if c not in attrs:
-                    raise ValueError(f"columns: unknown attribute {c!r} (have {sorted(attrs.keys())})")
+                    raise ValueError(
+                        f"columns: unknown attribute {c!r} (have {sorted(attrs.keys())})"
+                    )
                 if attrs.kinds[c] is _options.AttrKind.TAGS:
-                    view.samples[c] = np.asarray([",".join(map(str, attrs[c][r].tolist())) for r in rows])
+                    view.samples[c] = np.asarray(
+                        [",".join(map(str, attrs[c][r].tolist())) for r in rows]
+                    )
                 else:
                     view.samples[c] = attrs[c][rows]
                 if c in attrs.names:
                     names[c] = attrs.names[c]
             view.names = {**view.names, **names}
-        view.intended = self._label_distribution  # (asked for by summary(): the labels the plan uses)
+        view.intended = (
+            self._label_distribution
+        )  # (asked for by summary(): the labels the plan uses)
         return view
 
     def _media_view(self, steps: int, start: int, columns: Sequence[str]) -> PlanView:
@@ -5905,9 +7545,19 @@ class Pipeline:
         mine = v["rank"] == self.plan.rank
         samples = {k: a[mine] for k, a in v.items()}
         st = np.unique(samples["step"]) if len(samples["step"]) else np.zeros(0, np.int64)
-        per = {"step": st, "samples": np.asarray([int((samples["step"] == t).sum()) for t in st], np.int64)}
-        view = PlanView(samples, per, dataset_dir=self.plan.dataset._root, batch=self.plan.local_batch_size,
-                        shuffle=self.plan.shuffle, epoch_samples=mp.samples(0), kind=_options.ViewKind.MEDIA)
+        per = {
+            "step": st,
+            "samples": np.asarray([int((samples["step"] == t).sum()) for t in st], np.int64),
+        }
+        view = PlanView(
+            samples,
+            per,
+            dataset_dir=self.plan.dataset._root,
+            batch=self.plan.local_batch_size,
+            shuffle=self.plan.shuffle,
+            epoch_samples=mp.samples(0),
+            kind=_options.ViewKind.MEDIA,
+        )
         if columns:
             a = self._attributes()
             for c in columns:
@@ -5929,7 +7579,9 @@ class Pipeline:
         Raises:
             ValueError: The pipeline does not pack documents."""
         if self._tokens is None or self._tokens.packing is None:
-            raise ValueError("_packed_view: a pipeline of packed documents (TokenWindows(packing=))")
+            raise ValueError(
+                "_packed_view: a pipeline of packed documents (TokenWindows(packing=))"
+            )
         self._shared_token_plan()
         if "_planner" not in self._state:
             self._state["_planner"] = self._planner()
@@ -5937,8 +7589,14 @@ class Pipeline:
         cols = planner.bins(steps, self._start_step if start is None else start)
         return {k: np.asarray(v, bool if k == "real" else np.int64) for k, v in cols.items()}
 
-    def _plan_view(self, steps: int = 200, start: int | None = None, shuffle: ShuffleSpec | None = None,
-                   resolve: bool = False, media_sample: int = 32) -> PlanView:
+    def _plan_view(
+        self,
+        steps: int = 200,
+        start: int | None = None,
+        shuffle: ShuffleSpec | None = None,
+        resolve: bool = False,
+        media_sample: int = 32,
+    ) -> PlanView:
         """What this pipeline will read, step by step, without a GPU.
 
         A PlanView of per-sample and
@@ -5957,14 +7615,19 @@ class Pipeline:
         self._shared_window_plan()  # (the preview composes the batches the lanes will: one window plan)
         wire = None if shuffle is None else shuffle_of(shuffle, "plan_view(shuffle=)").value
         shuf = self.plan.shuffle if shuffle is None else shuffle_of(shuffle, "plan_view(shuffle=)")
-        common = _ViewCommon(dataset_dir=self.plan.dataset._root, batch=self.plan.local_batch_size,
-                             ceiling=self._state.get("ceiling"))
+        common = _ViewCommon(
+            dataset_dir=self.plan.dataset._root,
+            batch=self.plan.local_batch_size,
+            ceiling=self._state.get("ceiling"),
+        )
         E = _routing.Engine
         route = self._route()
         if route.joined:
             return self._plan_view_lanes(steps, start, shuffle)
         if route.stepped:
-            raise ValueError("plan_view: a media plan's steps are its own view (forebay._media.MediaPlan.view)")
+            raise ValueError(
+                "plan_view: a media plan's steps are its own view (forebay._media.MediaPlan.view)"
+            )
         engine = route.engine
         if engine in (E.ROWS, E.DECODE) or (engine is E.BOXES and self._patches is None):
             from forebay.python_stage import plan_view_python
@@ -5979,47 +7642,94 @@ class Pipeline:
                 a = np.asarray(columns.pop(k), np.int64).reshape(-1, 3)
                 for i, ax in enumerate("dhw"):
                     columns[f"{k}_{ax}"] = a[:, i]
-            return PlanView(columns, steps_t, kind=_options.ViewKind.PATCHES, shuffle=shuf,
-                            epoch_samples=patch_planner.epoch_patches, **common)
+            return PlanView(
+                columns,
+                steps_t,
+                kind=_options.ViewKind.PATCHES,
+                shuffle=shuf,
+                epoch_samples=patch_planner.epoch_patches,
+                **common,
+            )
         if engine is E.TENSOR:
             tensor_args, tensor_kw = self._tensor_args()
             tensor_planner = _forebay.TensorPlanner(*tensor_args, **tensor_kw)
             samples, steps_t = tensor_planner.tables(steps, start=start, shuffle=wire)
-            return PlanView(samples, steps_t, kind=_options.ViewKind.TENSOR, shuffle=shuf,
-                            epoch_samples=self._epoch_uses(tensor_planner), **common)
+            return PlanView(
+                samples,
+                steps_t,
+                kind=_options.ViewKind.TENSOR,
+                shuffle=shuf,
+                epoch_samples=self._epoch_uses(tensor_planner),
+                **common,
+            )
         if engine is E.TOKENS:
             if shuffle is not None:
-                raise ValueError("plan_view(shuffle=) on a token pipeline: set the plan's shuffle instead")
+                raise ValueError(
+                    "plan_view(shuffle=) on a token pipeline: set the plan's shuffle instead"
+                )
             token_args, token_kw = self._token_args()
             token_kw.pop("device", None)
-            token_planner = _forebay.TokenPlanner(*token_args, **token_kw, plan=self._shared_token_plan())
+            token_planner = _forebay.TokenPlanner(
+                *token_args, **token_kw, plan=self._shared_token_plan()
+            )
             samples, steps_t = token_planner.tables(steps, start=start)
-            return PlanView(samples, steps_t, kind=_options.ViewKind.TOKENS, shuffle=shuf,
-                            epoch_samples=int(token_planner.len), **common)
+            return PlanView(
+                samples,
+                steps_t,
+                kind=_options.ViewKind.TOKENS,
+                shuffle=shuf,
+                epoch_samples=int(token_planner.len),
+                **common,
+            )
         if engine is E.VIDEO:
             video_args, video_kw = self._video_args()
             video_planner = _forebay.VideoPlanner(*video_args, **video_kw)
-            samples, steps_t = video_planner.tables(steps, start=start, resolve=resolve, shuffle=wire,
-                                                    media_sample=media_sample)
-            return PlanView(samples, steps_t, kind=_options.ViewKind.VIDEO, shuffle=shuf,
-                            epoch_samples=self._epoch_uses(video_planner), resolved=resolve, **common)
+            samples, steps_t = video_planner.tables(
+                steps, start=start, resolve=resolve, shuffle=wire, media_sample=media_sample
+            )
+            return PlanView(
+                samples,
+                steps_t,
+                kind=_options.ViewKind.VIDEO,
+                shuffle=shuf,
+                epoch_samples=self._epoch_uses(video_planner),
+                resolved=resolve,
+                **common,
+            )
         if engine is E.AUDIO:
             audio_args, audio_kw = self._audio_args()
             audio_planner = _forebay.AudioPlanner(*audio_args, **audio_kw)
             samples, steps_t = audio_planner.tables(steps, start=start, shuffle=wire)
-            return PlanView(samples, steps_t, kind=_options.ViewKind.AUDIO, shuffle=shuf,
-                            epoch_samples=self._epoch_uses(audio_planner), **common)
+            return PlanView(
+                samples,
+                steps_t,
+                kind=_options.ViewKind.AUDIO,
+                shuffle=shuf,
+                epoch_samples=self._epoch_uses(audio_planner),
+                **common,
+            )
         if self._image is None:
             raise ValueError("Plan.view: the pipeline reads no source")
         image_args, image_kw = self._image_args(gpu=False)
         image_kw.update(self._image_pool_kw())
         image_planner = _forebay.ImagePlanner(*image_args, **image_kw)
         samples, steps_t = image_planner.tables(steps, start=start, shuffle=wire)
-        return PlanView(samples, steps_t, kind=_options.ViewKind.IMAGE, shuffle=shuf,
-                        epoch_samples=self._epoch_uses(image_planner), **common)
+        return PlanView(
+            samples,
+            steps_t,
+            kind=_options.ViewKind.IMAGE,
+            shuffle=shuf,
+            epoch_samples=self._epoch_uses(image_planner),
+            **common,
+        )
 
-    def ceiling(self, step: Callable[[Batch], object] | None = None, steps: int = 50, warmup: int = 5,
-                batches: int = 1) -> Ceiling:
+    def ceiling(
+        self,
+        step: Callable[[Batch], object] | None = None,
+        steps: int = 50,
+        warmup: int = 5,
+        batches: int = 1,
+    ) -> Ceiling:
         """Measure how fast training would run if data loading took no time.
 
         It reads a few batches, then runs your training step on them repeatedly. No change to the loader can make
@@ -6053,8 +7763,10 @@ class Pipeline:
         try:
             gen = iter(self)
             # Own copies: the lane's pooled buffers go when the reader stops.
-            raw = [{k: lib.copy(v) if lib.is_array(v) else v for k, v in next(gen)[1].items()}
-                   for _ in range(batches)]
+            raw = [
+                {k: lib.copy(v) if lib.is_array(v) else v for k, v in next(gen)[1].items()}
+                for _ in range(batches)
+            ]
             gen.close()
         finally:
             object.__setattr__(self, "_maps", maps)
@@ -6069,7 +7781,9 @@ class Pipeline:
 
         from forebay.host import using_stage_pool
 
-        pool = self._stage_pool() if self._device is None else None  # (the CPU: this pipeline's stage pool)
+        pool = (
+            self._stage_pool() if self._device is None else None
+        )  # (the CPU: this pipeline's stage pool)
 
         def one(i: int) -> None:
             b = dict(raw[i % batches])
@@ -6087,7 +7801,13 @@ class Pipeline:
             one(i)
         lib.synchronize()
         dt = (time.perf_counter() - t) / steps
-        res = Ceiling(step_ms=1e3 * dt, samples_per_s=n / dt, batch=n, with_step=step is not None, maps=len(maps))
+        res = Ceiling(
+            step_ms=1e3 * dt,
+            samples_per_s=n / dt,
+            batch=n,
+            with_step=step is not None,
+            maps=len(maps),
+        )
         self._state["ceiling"] = res
         return res
 
@@ -6105,7 +7825,9 @@ class Pipeline:
         used = {f for f, _, _ in native.used_keys()}
         lane_of: dict[int, tuple[Any, Callable[[Any], tuple[int, Batch, int]]]] = {}
         if self._tensors:
-            lane, tensors_of = self._tensor_lane(lanes, media=_forebay.MediaFeed(native, None, rank, s))
+            lane, tensors_of = self._tensor_lane(
+                lanes, media=_forebay.MediaFeed(native, None, rank, s)
+            )
 
             def of_tensors(got: Any) -> tuple[int, Batch, int]:
                 step, batch = tensors_of(got)
@@ -6116,10 +7838,12 @@ class Pipeline:
             assert self._image is not None or self._video is not None
             if 1 in used:
                 lane_of[Medium.IMAGE.value] = self._image_lane(
-                    lanes, media=_forebay.MediaFeed(native, Medium.IMAGE.value, rank, s))
+                    lanes, media=_forebay.MediaFeed(native, Medium.IMAGE.value, rank, s)
+                )
             if used - {1}:
                 lane_of[Medium.CLIP.value] = self._video_lane(
-                    lanes, media=_forebay.MediaFeed(native, Medium.CLIP.value, rank, s))
+                    lanes, media=_forebay.MediaFeed(native, Medium.CLIP.value, rank, s)
+                )
         key = VideoKey.VIDEO.value
         while True:
             medium, frames, real, weight = native.rank_step(s, rank)
@@ -6128,8 +7852,12 @@ class Pipeline:
             t0 = _trace.start()
             if medium == Medium.IMAGE.value and self._image is not None:
                 img = batch.pop(self._image.column)
-                batch[key] = self._lib.bytes_as(img, "uint8", (1, *img.shape[1:]))  # (a one-frame clip each)
-            batch[Meta.EPOCH.value] = np.asarray(native.epochs(batch[Meta.POSITION.value]), np.int64)
+                batch[key] = self._lib.bytes_as(
+                    img, "uint8", (1, *img.shape[1:])
+                )  # (a one-frame clip each)
+            batch[Meta.EPOCH.value] = np.asarray(
+                native.epochs(batch[Meta.POSITION.value]), np.int64
+            )
             batch[MediaKey.MEDIUM.value] = medium
             batch[MediaKey.FRAMES.value] = frames
             batch[MediaKey.REAL.value] = np.asarray(real, bool)
@@ -6147,8 +7875,12 @@ class Pipeline:
             self._propose(step + 1, end_position)
             yield step, batch
 
-    def _image_lane(self, lanes: list[_Lane], feed: _forebay.JoinFeed | None = None,
-                    media: _forebay.MediaFeed | None = None) -> tuple[Any, Callable[[Any], tuple[int, Batch, int]]]:
+    def _image_lane(
+        self,
+        lanes: list[_Lane],
+        feed: _forebay.JoinFeed | None = None,
+        media: _forebay.MediaFeed | None = None,
+    ) -> tuple[Any, Callable[[Any], tuple[int, Batch, int]]]:
         """The image engine (appended to `engines`) and the function that turns its `next()` into a step's batch.
 
         The function returns the step, its batch and the stream position after it. `feed`: the engine takes its groups
@@ -6167,27 +7899,62 @@ class Pipeline:
             a = self._attributes()
             names = _forebay.size_columns(im.column, list(a.keys()))
             if names is None:
-                raise ValueError(f"Image: forebay.ResizeShortestEdge needs each image's size, and the dataset "
-                                 f"records no sizes of column {im.column!r} (width, height)")
+                raise ValueError(
+                    f"Image: forebay.ResizeShortestEdge needs each image's size, and the dataset "
+                    f"records no sizes of column {im.column!r} (width, height)"
+                )
             se_w, se_h = np.asarray(a[names[0]]), np.asarray(a[names[1]])
-            kw.update(crop_mode="short_edge", short_edge=(list(im.crop_resize[:-2]), im.crop_resize[-2], im.crop_resize[-1]),
-                      item_sizes=[(int(x), int(y)) for x, y in zip(se_w, se_h)])
+            kw.update(
+                crop_mode="short_edge",
+                short_edge=(list(im.crop_resize[:-2]), im.crop_resize[-2], im.crop_resize[-1]),
+                item_sizes=[(int(x), int(y)) for x, y in zip(se_w, se_h)],
+            )
         elif im.crop is not Crop.RANDOM_RESIZED:
-            kw.update(crop_mode=im.crop.value, crop_resize=None if im.crop_resize is None else list(im.crop_resize),
-                      letterbox=im.letterbox)
+            kw.update(
+                crop_mode=im.crop.value,
+                crop_resize=None if im.crop_resize is None else list(im.crop_resize),
+                letterbox=im.letterbox,
+            )
         if im.interpolation is not Interpolation.BILINEAR:
             kw["interpolation"] = im.interpolation.value
         if im.buckets:
             kw.update(buckets=list(im.buckets), sample_buckets=self._image_buckets().tolist())
         lane_fields = _lane_fields(self)
-        lane = _forebay.ImageLane(*args, **kw, fields=lane_fields, failed_step=self._failed_step.value,
-                                  report_failures=feed is not None, feed=feed, media=media)
+        lane = _forebay.ImageLane(
+            *args,
+            **kw,
+            fields=lane_fields,
+            failed_step=self._failed_step.value,
+            report_failures=feed is not None,
+            feed=feed,
+            media=media,
+        )
         lanes.append(lane)
         x = im.clips.extra if im.clips is not None else None
 
         def batch_of(got: Any) -> tuple[int, Batch, int]:
-            step, images, label_b, pos_b, (row_b, failures, skipped, end_position, crop_b, flip_b, extra, unit_b,
-                                           epoch_b, valid, label_t), field_ts, size_b, (_, zeroed) = got
+            (
+                step,
+                images,
+                label_b,
+                pos_b,
+                (
+                    row_b,
+                    failures,
+                    skipped,
+                    end_position,
+                    crop_b,
+                    flip_b,
+                    extra,
+                    unit_b,
+                    epoch_b,
+                    valid,
+                    label_t,
+                ),
+                field_ts,
+                size_b,
+                (_, zeroed),
+            ) = got
             img = lib.wrap(images)
             labels = np.frombuffer(label_b, np.int64)
             rows: NDArray = np.frombuffer(row_b, np.int64)
@@ -6197,18 +7964,25 @@ class Pipeline:
             drawn = np.frombuffer(crop_b, np.float32).reshape(-1, 4)
             # (the draw keys, one per position: a clip's frames share their clip's)
             epochs = np.frombuffer(epoch_b, np.int64)
-            draws = _draws_of(self.plan.draws, self.plan.seed, units if im.clips else rows, epochs, positions)
+            draws = _draws_of(
+                self.plan.draws, self.plan.seed, units if im.clips else rows, epochs, positions
+            )
             if im.clips and im.one_frame:  # (regions of rows, `Rows(crop=)`: one image per sample)
                 crops = lib.host(drawn.copy())
             elif im.clips:
                 t = im.clips.frames
-                img = lib.bytes_as(img, "uint8", (t, *img.shape[1:]))  # (any library's arrays, forebay's tensors)
+                img = lib.bytes_as(
+                    img, "uint8", (t, *img.shape[1:])
+                )  # (any library's arrays, forebay's tensors)
                 rows = rows.reshape(-1, t)
-                crops = lib.host(drawn.copy()).reshape(-1, t, 4)  # (a copy: writable for the array library)
+                crops = lib.host(drawn.copy()).reshape(
+                    -1, t, 4
+                )  # (a copy: writable for the array library)
                 units = units.reshape(-1, t)[:, 0]  # (one unit per clip)
                 # (one position, epoch and draw key per clip, as its label: the lane reports them per frame)
-                positions, epochs, draws = (np.ascontiguousarray(a.reshape(-1, t)[:, 0])
-                                            for a in (positions, epochs, draws))
+                positions, epochs, draws = (
+                    np.ascontiguousarray(a.reshape(-1, t)[:, 0]) for a in (positions, epochs, draws)
+                )
             else:
                 crops, flips = self._item_crops(lane, img, rows, draws, lib, drawn, flip_b)
             xt: Array | None = None
@@ -6219,7 +7993,9 @@ class Pipeline:
                 **({x.blob: xt} if x is not None and extra is not None else {}),
                 ImageKey.CROP.value: crops,
                 im.column: img,
-                ImageKey.LABEL.value: lib.wrap(label_t) if label_t is not None else lib.device(labels, "int64"),
+                ImageKey.LABEL.value: lib.wrap(label_t)
+                if label_t is not None
+                else lib.device(labels, "int64"),
                 Meta.POSITION.value: positions,
                 Meta.ROW.value: rows,
                 **({ImageKey.UNIT.value: units} if im.clips else {}),
@@ -6231,11 +8007,15 @@ class Pipeline:
                 "_valid": valid,
             }
             if lane_fields:
-                batch.update({n: lib.wrap(t) for n, t in field_ts})  # (clips: [B, T], one value per frame)
+                batch.update(
+                    {n: lib.wrap(t) for n, t in field_ts}
+                )  # (clips: [B, T], one value per frame)
             if im.buckets and media is None:
                 batch[ImageKey.BUCKET.value] = int(self._image_buckets()[int(rows[0])])
             if im.crop is Crop.SHORT_EDGE:  # (the lane's draws: each item's resized (h, w))
-                batch[ImageKey.IMAGE_SIZE.value] = lib.host(np.frombuffer(size_b, np.int64).reshape(-1, 2))
+                batch[ImageKey.IMAGE_SIZE.value] = lib.host(
+                    np.frombuffer(size_b, np.int64).reshape(-1, 2)
+                )
             if zeroed:
                 batch[_ZEROED] = zeroed
             return step, batch, end_position
@@ -6243,11 +8023,17 @@ class Pipeline:
         return lane, batch_of
 
 
-
 #: The keys of a camera's batch that are its own in a join of several cameras: its clip (`batch[column]`), and its
 #: frames, crops, audio and short clips (`camera_key(column, key)`). The others are the clip's, delivered once.
-_CAMERA_OWN = frozenset({VideoKey.VIDEO.value, VideoKey.FRAME.value, VideoKey.CROP.value, VideoKey.AUDIO.value,
-                         VideoKey.SHORT.value})
+_CAMERA_OWN = frozenset(
+    {
+        VideoKey.VIDEO.value,
+        VideoKey.FRAME.value,
+        VideoKey.CROP.value,
+        VideoKey.AUDIO.value,
+        VideoKey.SHORT.value,
+    }
+)
 
 
 def _batch_part(of: Callable[[Any], tuple[Any, ...]], got: Any) -> Batch:
@@ -6282,8 +8068,13 @@ class Epochs:
             whole epoch, as Lightning expects. `LEFT` counts the steps that remain, as the Transformers `Trainer`
             expects."""
 
-    def __init__(self, pipe: Pipeline, epoch: int = 0, advance: bool = True,
-                 length: EpochLength = EpochLength.WHOLE) -> None:
+    def __init__(
+        self,
+        pipe: Pipeline,
+        epoch: int = 0,
+        advance: bool = True,
+        length: EpochLength = EpochLength.WHOLE,
+    ) -> None:
         check_option(length, (EpochLength,), "Epochs(length=)")
         self.pipe, self.epoch, self.advance, self.length = pipe, epoch, advance, length
         self._resume: int | None = None
@@ -6326,13 +8117,20 @@ class Epochs:
 
     def __repr__(self) -> str:
         p = self.pipe
-        return (f"forebay.Epochs(epoch={self.epoch}, steps={len(self)}, last={p.plan.last!r}, "
-                f"max_failures={p._max_failures}, advance={self.advance})")
+        return (
+            f"forebay.Epochs(epoch={self.epoch}, steps={len(self)}, last={p.plan.last!r}, "
+            f"max_failures={p._max_failures}, advance={self.advance})"
+        )
 
 
 # (the public constructor, for inspect.signature and help(): the dataclass's other fields are builder state)
-setattr(Pipeline, "__signature__", _inspect.Signature(
-    [_inspect.Parameter("plan", _inspect.Parameter.POSITIONAL_OR_KEYWORD, annotation="Plan")]))
+setattr(
+    Pipeline,
+    "__signature__",
+    _inspect.Signature(
+        [_inspect.Parameter("plan", _inspect.Parameter.POSITIONAL_OR_KEYWORD, annotation="Plan")]
+    ),
+)
 
 #: Stored bytes per source uri (None: not local / unknown).
 _DATA_BYTES: dict[str, int | None] = {}
@@ -6392,7 +8190,6 @@ def source_rows(x: Pipeline | Dataset | Pack) -> I64:
     return np.arange(a.rows, dtype=np.int64)
 
 
-
 def debug(log: bool | None = None, verify: bool | None = None, no_skip: bool | None = None) -> None:
     """Turn on debugging aids for all pipelines of this process.
 
@@ -6433,8 +8230,10 @@ def trace(trace_path: str | os.PathLike[str], max_events: int = 2_000_000) -> Ge
         if dropped:
             import warnings
 
-            warnings.warn(f"forebay.trace: {dropped} spans over max_events={max_events} were dropped",
-                          stacklevel=3)
+            warnings.warn(
+                f"forebay.trace: {dropped} spans over max_events={max_events} were dropped",
+                stacklevel=3,
+            )
 
 
 _NVTX: list[bool] = []

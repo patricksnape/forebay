@@ -11,7 +11,8 @@ rows = forebay.sql.query(
 ```
 
 A table is a dict of columns. The engine is DataFusion, whose SQL is close to PostgreSQL's. Use `?` for values and
-pass them as arguments. A NaN in a floating-point column counts as NULL, which matches no comparison. """
+pass them as arguments. A NaN in a floating-point column counts as NULL, which matches no comparison."""
+
 from __future__ import annotations
 
 import math
@@ -38,7 +39,9 @@ def literal(v: SqlValue) -> str:
     if isinstance(v, bool):
         return "TRUE" if v else "FALSE"
     if isinstance(v, (int, np.integer)):
-        return f"({int(v)})" if v < 0 else str(int(v))  # (parenthesised: `10-?` with -3 is not a `--` comment)
+        return (
+            f"({int(v)})" if v < 0 else str(int(v))
+        )  # (parenthesised: `10-?` with -3 is not a `--` comment)
     if isinstance(v, (float, np.floating)):
         f = float(v)
         if math.isnan(f):
@@ -48,7 +51,9 @@ def literal(v: SqlValue) -> str:
         return f"({f!r})" if f < 0 else repr(f)
     if isinstance(v, str):
         return "'" + v.replace("'", "''") + "'"
-    raise TypeError(f"sql: a placeholder takes a str, int, float, bool or None (got {type(v).__name__})")
+    raise TypeError(
+        f"sql: a placeholder takes a str, int, float, bool or None (got {type(v).__name__})"
+    )
 
 
 def bind(query: str, params: Sequence[SqlValue]) -> str:
@@ -77,8 +82,13 @@ def bind(query: str, params: Sequence[SqlValue]) -> str:
     return "".join(out)
 
 
-def query_table(query: str, tables: Mapping[str, Mapping[str, Any]], params: Sequence[SqlValue] = (),
-                parquet: Mapping[str, Sequence[str]] | None = None, endpoint: str | None = None) -> _table.Table:
+def query_table(
+    query: str,
+    tables: Mapping[str, Mapping[str, Any]],
+    params: Sequence[SqlValue] = (),
+    parquet: Mapping[str, Sequence[str]] | None = None,
+    endpoint: str | None = None,
+) -> _table.Table:
     """Run `query` and return the result as columns (`forebay._table.Table`).
 
     Args:
@@ -91,12 +101,19 @@ def query_table(query: str, tables: Mapping[str, Mapping[str, Any]], params: Seq
     Returns:
         The result's columns."""
     ipc = [(name, _table.encode(cols)) for name, cols in tables.items()]
-    raw = _forebay.sql_query(bind(query, params), ipc, [(k, list(v)) for k, v in (parquet or {}).items()], endpoint)
+    raw = _forebay.sql_query(
+        bind(query, params), ipc, [(k, list(v)) for k, v in (parquet or {}).items()], endpoint
+    )
     return _table.decode(raw)[0]
 
 
-def query(query: str, tables: Mapping[str, Mapping[str, Any]], params: Sequence[SqlValue] = (),
-          parquet: Mapping[str, Sequence[str]] | None = None, endpoint: str | None = None) -> list[dict[str, Any]]:
+def query(
+    query: str,
+    tables: Mapping[str, Mapping[str, Any]],
+    params: Sequence[SqlValue] = (),
+    parquet: Mapping[str, Sequence[str]] | None = None,
+    endpoint: str | None = None,
+) -> list[dict[str, Any]]:
     """Run `query` and return one dict per row (see `query_table`)."""
     t = query_table(query, tables, params, parquet, endpoint)
     cols = {k: _table.tolist(v) for k, v in t.items()}
@@ -133,8 +150,12 @@ def labels(ds: Any) -> dict[str, Any]:
                 out[c] = [names[i] if 0 <= i < len(names) else None for i in np.asarray(v).tolist()]
             else:  # (integer names; a code of -1, a null, is NULL)
                 codes = np.asarray(v)
-                out[c] = np.ma.MaskedArray(np.asarray([names[i] if 0 <= i < len(names) else 0
-                                                       for i in codes.tolist()], np.int64), mask=codes < 0)
+                out[c] = np.ma.MaskedArray(
+                    np.asarray(
+                        [names[i] if 0 <= i < len(names) else 0 for i in codes.tolist()], np.int64
+                    ),
+                    mask=codes < 0,
+                )
         elif names is not None and k is AttrKind.TAGS:
             out[c] = [[str(names[i]) for i in np.asarray(x).tolist()] for x in v]
         else:
@@ -174,7 +195,9 @@ def write_labels(ds: Any) -> list[str]:
 
     cols = labels(ds)
     root = ds._root.rstrip("/")
-    man = M.manifest_path(f"{root}/_forebay", ds.endpoint)  # (the version being committed: its label table)
+    man = M.manifest_path(
+        f"{root}/_forebay", ds.endpoint
+    )  # (the version being committed: its label table)
     name = re.split(r"[\\/]", man)[-1].removesuffix(".penstock")
     rel = f"labels/{name if name != '_forebay' else 'v00000000'}-part-00000.parquet"
     with tempfile.TemporaryDirectory(prefix="forebay-labels-") as tmp:
@@ -183,8 +206,19 @@ def write_labels(ds: Any) -> list[str]:
         with open(local, "rb") as f:
             _table.put(f"{root}/{rel}", f.read(), ds.endpoint)
     n = len(cols["_row"])
-    M.amend(man, {LABELS_FILE: _table.encode({"path": [rel], "first_row": np.asarray([0], np.int64),
-                                               "rows": np.asarray([n], np.int64)})}, ds.endpoint)
+    M.amend(
+        man,
+        {
+            LABELS_FILE: _table.encode(
+                {
+                    "path": [rel],
+                    "first_row": np.asarray([0], np.int64),
+                    "rows": np.asarray([n], np.int64),
+                }
+            )
+        },
+        ds.endpoint,
+    )
     return [rel]
 
 
@@ -200,9 +234,20 @@ def dataset_query(ds: Any, sql: str, params: Sequence[SqlValue] = ()) -> list[di
         One dict per row."""
     files = _label_files(ds)
     if files is not None:
-        return query(sql, {}, params, parquet={"labels": files}, endpoint=getattr(ds, "endpoint", None))
+        return query(
+            sql, {}, params, parquet={"labels": files}, endpoint=getattr(ds, "endpoint", None)
+        )
     return query(sql, {"labels": labels(ds)}, params)
 
 
-__all__ = ["LABELS_FILE", "SqlValue", "bind", "dataset_query", "labels", "literal", "query", "query_table",
-           "write_labels"]
+__all__ = [
+    "LABELS_FILE",
+    "SqlValue",
+    "bind",
+    "dataset_query",
+    "labels",
+    "literal",
+    "query",
+    "query_table",
+    "write_labels",
+]

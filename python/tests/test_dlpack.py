@@ -1,6 +1,7 @@
 """Pipeline.to_dlpack / to_numpy: batches without an array library. Batch arrays are forebay's own device
 tensors (DLPack producers, or raw pointers through GpuTensor.export) or host NumPy copies; they must equal
 to_torch's. GPU part: FOREBAY_GPU_TESTS=1 and an NVIDIA GPU."""
+
 import os
 import subprocess
 import sys
@@ -12,13 +13,14 @@ import pytest
 import forebay as fb
 from forebay import _forebay
 
-gpu = pytest.mark.skipif(os.environ.get("FOREBAY_GPU_TESTS") != "1" or not _forebay.HAS_CUDA,
-                         reason="needs FOREBAY_GPU_TESTS=1 and an NVIDIA platform (not macOS)")
+gpu = pytest.mark.skipif(
+    os.environ.get("FOREBAY_GPU_TESTS") != "1" or not _forebay.HAS_CUDA,
+    reason="needs FOREBAY_GPU_TESTS=1 and an NVIDIA platform (not macOS)",
+)
 
 
 def _folder(tmp_path, n=40):
     from PIL import Image
-
 
     rng = np.random.default_rng(0)
     img = tmp_path / "img" / "a"
@@ -26,7 +28,9 @@ def _folder(tmp_path, n=40):
     for i in range(n):
         h, w = int(rng.integers(80, 160)), int(rng.integers(80, 160))
         y, x = np.mgrid[0:h, 0:w]
-        a = np.stack([(x * 255 // w), (y * 255 // h), ((x + y + 37 * i) % 256)], -1).astype(np.uint8)
+        a = np.stack([(x * 255 // w), (y * 255 // h), ((x + y + 37 * i) % 256)], -1).astype(
+            np.uint8
+        )
         Image.fromarray(a).save(img / f"{i:03d}.jpg", quality=90)
     root = str(tmp_path / "ds")
     os.makedirs(root)
@@ -35,7 +39,10 @@ def _folder(tmp_path, n=40):
 
 
 def _pipe(root, **kw):
-    return (fb.Pipeline(fb.Plan(fb.Dataset(root), global_batch_size=8, seed=1, shuffle=fb.Shuffle.NONE), fb.Image(**kw)).transform(fb.Resize(56), fb.CenterCrop(48)))
+    return fb.Pipeline(
+        fb.Plan(fb.Dataset(root), global_batch_size=8, seed=1, shuffle=fb.Shuffle.NONE),
+        fb.Image(**kw),
+    ).transform(fb.Resize(56), fb.CenterCrop(48))
 
 
 def _first(p, n=2):
@@ -61,7 +68,12 @@ def test_libraries_registered():
 def test_dlpack_batches_equal_torch(tmp_path):
     torch = pytest.importorskip("torch")
     root = _folder(tmp_path)
-    ref = [b["image"].cpu().numpy() for b in _first(_pipe(root).to_torch("cuda:0", tuning=fb.Tuning(loader=fb.tuning.Loader(threads=2))))]
+    ref = [
+        b["image"].cpu().numpy()
+        for b in _first(
+            _pipe(root).to_torch("cuda:0", tuning=fb.Tuning(loader=fb.tuning.Loader(threads=2)))
+        )
+    ]
     got = _first(_pipe(root).to_dlpack(0, tuning=fb.Tuning(loader=fb.tuning.Loader(threads=2))))
     t = got[0]["image"]
     assert isinstance(t, _forebay.GpuTensor) and t.dtype == "uint8" and t.shape == [8, 3, 48, 48]
@@ -79,7 +91,11 @@ def test_dlpack_batches_equal_torch(tmp_path):
     with got[1]["image"].export(s.cuda_stream) as v:
         cai = v.__cuda_array_interface__
         assert cai["version"] == 3 and cai["typestr"] == "|u1" and cai["shape"] == (8, 3, 48, 48)
-        assert cai["data"] == (v.ptr, False) and cai["stream"] == s.cuda_stream and cai["strides"] is None
+        assert (
+            cai["data"] == (v.ptr, False)
+            and cai["stream"] == s.cuda_stream
+            and cai["strides"] is None
+        )
         assert v.nbytes == 8 * 3 * 48 * 48 and v.dtype == "uint8"
         with torch.cuda.stream(s):
             b = torch.as_tensor(v, device="cuda").clone()
@@ -98,12 +114,12 @@ def test_export_rejects_ambiguous_stream_and_reinterprets(tmp_path):
     t = b["image"]
     with pytest.raises(ValueError, match="ambiguous"):
         t.export(0)
-    for bad in (0, -5):                      # (__dlpack__ validates the stream like export, before handing over)
+    for bad in (0, -5):  # (__dlpack__ validates the stream like export, before handing over)
         with pytest.raises(ValueError):
             t.__dlpack__(stream=bad)
     with pytest.raises(ValueError, match="bytes"):
         t.reinterpret("float32", [7])
-    u = t.reinterpret("int32", [8, 3 * 48 * 48 // 4])   # (the failed call left `t` usable)
+    u = t.reinterpret("int32", [8, 3 * 48 * 48 // 4])  # (the failed call left `t` usable)
     assert u.dtype == "int32" and u.shape == [8, 3 * 48 * 48 // 4]
     with pytest.raises(RuntimeError, match="already exported"):
         t.nbytes  # noqa: B018
@@ -117,8 +133,16 @@ def test_numpy_batches_equal_torch(tmp_path):
     pytest.importorskip("torch")
     root = _folder(tmp_path)
     aug = (fb.Normalize((0.5, 0.5, 0.5), (0.25, 0.25, 0.25)),)
-    ref = _first(_pipe(root).transform(*aug).to_torch("cuda:0", tuning=fb.Tuning(loader=fb.tuning.Loader(threads=2))))
-    got = _first(_pipe(root).transform(*aug).to_numpy(0, tuning=fb.Tuning(loader=fb.tuning.Loader(threads=2))))
+    ref = _first(
+        _pipe(root)
+        .transform(*aug)
+        .to_torch("cuda:0", tuning=fb.Tuning(loader=fb.tuning.Loader(threads=2)))
+    )
+    got = _first(
+        _pipe(root)
+        .transform(*aug)
+        .to_numpy(0, tuning=fb.Tuning(loader=fb.tuning.Loader(threads=2)))
+    )
     for r, g in zip(ref, got):
         assert isinstance(g["image"], np.ndarray) and g["image"].dtype == np.float32
         assert np.array_equal(g["image"], r["image"].cpu().numpy())
@@ -142,7 +166,13 @@ it.close()
 assert b["image"].shape == (8, 3, 48, 48) and b["image"].dtype == "float32", b["image"]
 print("ok")
 """
-    r = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=300, cwd=tempfile.gettempdir())
+    r = subprocess.run(
+        [sys.executable, "-c", code],
+        capture_output=True,
+        text=True,
+        timeout=300,
+        cwd=tempfile.gettempdir(),
+    )
     assert r.returncode == 0 and "ok" in r.stdout, r.stderr[-3000:]
 
 
@@ -151,9 +181,14 @@ def test_a_stage_reads_labels_in_place():
     """A stage reading a lane GPU tensor it does not replace (mixup's labels) borrows it: the batch still has it."""
     with tempfile.TemporaryDirectory() as d:
         root = _folder(__import__("pathlib").Path(d), n=16)
-        p = (_pipe(root).transform(fb.Normalize((0.5, 0.5, 0.5), (0.25, 0.25, 0.25)))
-             .mixup(fb.Mixup(mixup_alpha=0.8, cutmix_alpha=1.0, num_classes=4)))
-        got = _first(p.to_numpy(0))  # (to_numpy copies every GPU tensor, the labels included, once mixed)
+        p = (
+            _pipe(root)
+            .transform(fb.Normalize((0.5, 0.5, 0.5), (0.25, 0.25, 0.25)))
+            .mixup(fb.Mixup(mixup_alpha=0.8, cutmix_alpha=1.0, num_classes=4))
+        )
+        got = _first(
+            p.to_numpy(0)
+        )  # (to_numpy copies every GPU tensor, the labels included, once mixed)
         assert all(isinstance(b["label"], np.ndarray) and b["target"].shape == (8, 4) for b in got)
         b = _first(p.to_dlpack(0), n=1)[0]
         t = b["label"]

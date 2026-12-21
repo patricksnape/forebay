@@ -5,6 +5,7 @@ embedded in the wheel) or for the actual GPU when a pipeline is built, and launc
 (forebay-gpu's Triton launcher), never from Python per batch. Neither path needs PyTorch or JAX:
 Triton compiles for the GPU the driver reports, and without Triton (or when it fails) the
 embedded baseline runs, with a warning."""
+
 import os
 from collections.abc import Iterable
 from typing import TYPE_CHECKING, TypedDict
@@ -24,8 +25,11 @@ class _Cache(TypedDict):
 _DONE: dict[int, dict[str, str]] = {}
 
 
-_CACHE: _Cache = {"dir": os.path.join(os.path.expanduser("~"), ".cache", "forebay", "kernels"), "compile": True,
-                  "fallback": True}
+_CACHE: _Cache = {
+    "dir": os.path.join(os.path.expanduser("~"), ".cache", "forebay", "kernels"),
+    "compile": True,
+    "fallback": True,
+}
 #: Kernels prebuilt into the wheel (forebay.kernels.bundle at build time): a read-only cache layer.
 PREBUILT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "prebuilt")
 
@@ -36,7 +40,9 @@ class KernelNotCached(RuntimeError):
     Set by forebay.kernels.cache(cache_dir, compile=False)."""
 
 
-def cache(cache_dir: str | os.PathLike[str] | None, *, compile: bool = True, fallback: bool = True) -> None:
+def cache(
+    cache_dir: str | os.PathLike[str] | None, *, compile: bool = True, fallback: bool = True
+) -> None:
     """Where compiled Triton kernels (built-in and yours) are cached and loaded from.
 
     Default ~/.cache/forebay/kernels; None: no disk cache.
@@ -64,8 +70,13 @@ def compiling() -> bool:
     return _CACHE["compile"]
 
 
-def bundle(bundle_dir: str | os.PathLike[str], kernels: "Kernel | Iterable[Kernel]" = (), archs: Iterable[int] | None = None,
-           builtins: bool = False, ptx: bool = False) -> list[tuple[str, int]]:
+def bundle(
+    bundle_dir: str | os.PathLike[str],
+    kernels: "Kernel | Iterable[Kernel]" = (),
+    archs: Iterable[int] | None = None,
+    builtins: bool = False,
+    ptx: bool = False,
+) -> list[tuple[str, int]]:
     """Build a kernel directory offline to ship to machines without a compiler.
 
     Cubins for `archs`,
@@ -119,8 +130,10 @@ def _compile_all(arch: int) -> dict[str, str]:
             k = compile_kernel(name, arch)
         except KernelNotCached as e:
             if not _CACHE["fallback"]:
-                raise KernelNotCached(f"{e} (forebay.kernels.cache(..., fallback=False): the wheel's embedded PTX is "
-                                      f"not used)") from None
+                raise KernelNotCached(
+                    f"{e} (forebay.kernels.cache(..., fallback=False): the wheel's embedded PTX is "
+                    f"not used)"
+                ) from None
             out[name] = f"KernelNotCached: {name}"
             failed.append(name)
             continue
@@ -129,11 +142,16 @@ def _compile_all(arch: int) -> dict[str, str]:
             failed.append(name)
             continue
         out[name] = k.pop("source")
-        _forebay.register_triton_kernel(name, k.pop("cubin"), json.dumps({x: v for x, v in k.items() if x != "ptx"}))
+        _forebay.register_triton_kernel(
+            name, k.pop("cubin"), json.dumps({x: v for x, v in k.items() if x != "ptx"})
+        )
     if failed:
         why = out[failed[0]]
-        warnings.warn(f"forebay: {len(failed)} GPU kernels could not be loaded or compiled for sm_{arch} ({why}); they "
-                      f"run from the prebuilt baseline PTX (compiled by the driver; may be slower). Install Triton, "
-                      f"or ship them with forebay.kernels.bundle and forebay.kernels.cache(path, compile=False).",
-                      RuntimeWarning, stacklevel=5)  # (the caller of ensure_compiled: via once and its lambda)
+        warnings.warn(
+            f"forebay: {len(failed)} GPU kernels could not be loaded or compiled for sm_{arch} ({why}); they "
+            f"run from the prebuilt baseline PTX (compiled by the driver; may be slower). Install Triton, "
+            f"or ship them with forebay.kernels.bundle and forebay.kernels.cache(path, compile=False).",
+            RuntimeWarning,
+            stacklevel=5,
+        )  # (the caller of ensure_compiled: via once and its lambda)
     return out

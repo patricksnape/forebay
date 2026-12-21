@@ -13,6 +13,7 @@ struct without bytes reads the file at `path`). Numbers, booleans, strings and l
 type; other column types (timestamps, structs, lists of strings) are stored as their text. All of them go into
 the manifest, where plans and `forebay.Text` read them. Needs pyarrow (to read the parquet).
 """
+
 from __future__ import annotations
 
 import argparse
@@ -36,8 +37,9 @@ def _column_type(t: pa.DataType, fl: Any) -> Any:
         return np.dtype(t.to_pandas_dtype())
     if pa.types.is_string(t) or pa.types.is_large_string(t):
         return str
-    if (pa.types.is_list(t) or pa.types.is_large_list(t)) and (pa.types.is_integer(t.value_type)
-                                                                or pa.types.is_floating(t.value_type)):
+    if (pa.types.is_list(t) or pa.types.is_large_list(t)) and (
+        pa.types.is_integer(t.value_type) or pa.types.is_floating(t.value_type)
+    ):
         return fl.List(np.dtype(t.value_type.to_pandas_dtype()))
     return None
 
@@ -54,7 +56,11 @@ def _bytes_column(col: pa.ChunkedArray | pa.Array, root: str | None) -> list[byt
             elif v.get("bytes") is not None:
                 out.append(v["bytes"])
             elif v.get("path"):
-                p = v["path"] if os.path.isabs(v["path"]) or root is None else os.path.join(root, v["path"])
+                p = (
+                    v["path"]
+                    if os.path.isabs(v["path"]) or root is None
+                    else os.path.join(root, v["path"])
+                )
                 with open(p, "rb") as f:
                     out.append(f.read())
             else:
@@ -65,8 +71,14 @@ def _bytes_column(col: pa.ChunkedArray | pa.Array, root: str | None) -> list[byt
     raise ValueError(f"blob column of type {t}: binary or struct {{bytes, path}} expected")
 
 
-def ingest(dataset_dir: str, parquet_paths: str | Sequence[str], blobs: Sequence[str], key: str | None = None,
-           rows_per_batch: int = 1024, endpoint: str | None = None) -> str:
+def ingest(
+    dataset_dir: str,
+    parquet_paths: str | Sequence[str],
+    blobs: Sequence[str],
+    key: str | None = None,
+    rows_per_batch: int = 1024,
+    endpoint: str | None = None,
+) -> str:
     """Write the dataset `dataset_dir` from the files `parquet_paths` (paths or a glob), replacing one already there.
 
     `blobs`: the media columns. The rows' key column is `key` (default: an `id` column if present, else a new
@@ -113,7 +125,14 @@ def ingest(dataset_dir: str, parquet_paths: str | Sequence[str], blobs: Sequence
                 n += rb.num_rows
                 yield cols
 
-    fl.write(out, sch, batches(), endpoint=endpoint, overwrite=True, builder="forebay.tools.ingest_parquet")
+    fl.write(
+        out,
+        sch,
+        batches(),
+        endpoint=endpoint,
+        overwrite=True,
+        builder="forebay.tools.ingest_parquet",
+    )
     return out
 
 
@@ -122,12 +141,16 @@ def main(argv: Sequence[str] | None = None) -> None:
 
     Args:
         argv: Arguments; `None`: the process's."""
-    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap = argparse.ArgumentParser(
+        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
+    )
     ap.add_argument("dataset_dir")
     ap.add_argument("parquet_paths", help="parquet path or glob")
     ap.add_argument("--blob", action="append", required=True, help="media column (repeatable)")
     ap.add_argument("--key", default=None)
-    ap.add_argument("--endpoint", default=None, help="object-store endpoint for an s3:// DATASET_DIR")
+    ap.add_argument(
+        "--endpoint", default=None, help="object-store endpoint for an s3:// DATASET_DIR"
+    )
     a = ap.parse_args(argv)
     print(ingest(a.dataset_dir, a.parquet_paths, a.blob, a.key, endpoint=a.endpoint))
 

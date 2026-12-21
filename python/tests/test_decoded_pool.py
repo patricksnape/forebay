@@ -1,6 +1,7 @@
 """The host decoded pool (audio rows, patch chunks) evicts by next use: the plan says when each value is
 needed again, so a full pool drops the value needed furthest ahead. The batches never depend on the pool.
 CPU only."""
+
 import os
 import subprocess
 from collections import OrderedDict
@@ -10,26 +11,47 @@ import pytest
 
 import forebay as fb
 
-pytestmark = pytest.mark.skipif(subprocess.run(["which", "ffmpeg"], capture_output=True).returncode != 0,
-                                reason="needs ffmpeg")
+pytestmark = pytest.mark.skipif(
+    subprocess.run(["which", "ffmpeg"], capture_output=True).returncode != 0, reason="needs ffmpeg"
+)
 
 
 def _dataset(tmp_path, n=24):
     paths = []
     for i in range(n):
         p = str(tmp_path / f"{i}.wav")
-        subprocess.run(["ffmpeg", "-loglevel", "error", "-f", "lavfi", "-i", f"sine=frequency={200 + 20 * i}:duration=1",
-                        "-ar", "16000", "-ac", "1", p], check=True)
+        subprocess.run(
+            [
+                "ffmpeg",
+                "-loglevel",
+                "error",
+                "-f",
+                "lavfi",
+                "-i",
+                f"sine=frequency={200 + 20 * i}:duration=1",
+                "-ar",
+                "16000",
+                "-ac",
+                "1",
+                p,
+            ],
+            check=True,
+        )
         paths.append(p)
-    fb.index.table(str(tmp_path / "ds"), {"audio": paths, "label": list(range(n)), "duration": [1.0] * n},
-                   file_columns={"audio": fb.index.File()})
+    fb.index.table(
+        str(tmp_path / "ds"),
+        {"audio": paths, "label": list(range(n)), "duration": [1.0] * n},
+        file_columns={"audio": fb.index.File()},
+    )
     return fb.Dataset(str(tmp_path / "ds"))
 
 
 def _pipe(ds, pool_mb):
     # Every row four times an epoch; a 1 MiB pool holds 16 of the 24 rows (16000 float32 samples each).
     plan = fb.Plan(ds, global_batch_size=8, seed=0, weights=[4.0] * 24, units=fb.Spans(seconds=1.0))
-    tuning = fb.Tuning(pools=fb.tuning.Pools(decoded_pool_mb=pool_mb), loader=fb.tuning.Loader(threads=2))
+    tuning = fb.Tuning(
+        pools=fb.tuning.Pools(decoded_pool_mb=pool_mb), loader=fb.tuning.Loader(threads=2)
+    )
     return fb.Pipeline(plan, fb.Audio(rate=16000, mono=True)).tuned(tuning)
 
 

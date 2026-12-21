@@ -5,6 +5,7 @@ names objects relative to the store root of the dataset URI (forebay_manifest::s
 paths without the leading '/', s3:// keys within the bucket, http(s):// URL paths. Every
 object of one dataset lives in the dataset's store (one transport per dataset).
 """
+
 from __future__ import annotations
 
 import fnmatch
@@ -41,7 +42,7 @@ def split(uri: str) -> tuple[str, str, str]:
     ("file", "", "/abs/path") | ("s3", bucket, key) |
     ("http"/"https", host[:port], path without leading '/')."""
     if "://" not in uri or uri.startswith("file://"):
-        p = uri[len("file://"):] if uri.startswith("file://") else uri
+        p = uri[len("file://") :] if uri.startswith("file://") else uri
         return "file", "", os.path.abspath(p)
     scheme, rest = uri.split("://", 1)
     store, _, key = rest.partition("/")
@@ -65,7 +66,11 @@ def list_files(pattern: str, endpoint: str | None = None) -> list[tuple[str, int
 
     scheme, store, key = split(pattern)
     if scheme == "file":
-        return [(p, os.path.getsize(p)) for p in sorted(glob.glob(key, recursive=True)) if os.path.isfile(p)]
+        return [
+            (p, os.path.getsize(p))
+            for p in sorted(glob.glob(key, recursive=True))
+            if os.path.isfile(p)
+        ]
     if scheme in ("http", "https"):
         raise ValueError("http(s) cannot be listed: pass a list of URLs (or a text file of them)")
     base = key.split("*")[0].split("?")[0].split("[")[0].rsplit("/", 1)[0]
@@ -101,7 +106,13 @@ class _Ranged(io.RawIOBase):
     A read that jumps well past the buffer (a scan skipping a member's data) fetches only
     `small` bytes ahead: headers between large members cost a small request each, not a block."""
 
-    def __init__(self, read_at: Callable[[int, int], bytes], size: int, block: int = 1 << 20, small: int = 16 << 10) -> None:
+    def __init__(
+        self,
+        read_at: Callable[[int, int], bytes],
+        size: int,
+        block: int = 1 << 20,
+        small: int = 16 << 10,
+    ) -> None:
         self.read_at, self.size, self.block, self.small = read_at, size, block, small
         self.pos, self.buf_at, self.buf = 0, 0, b""
 
@@ -130,8 +141,8 @@ class _Ranged(io.RawIOBase):
             RANGED_STATS["requests"] += 1
             RANGED_STATS["bytes"] += len(self.buf)
         k = self.pos - self.buf_at
-        data = self.buf[k:k + n]
-        b[:len(data)] = data
+        data = self.buf[k : k + n]
+        b[: len(data)] = data
         self.pos += len(data)
         return len(data)
 
@@ -157,12 +168,18 @@ def _narrow(col: Any) -> Any:
     if not (isinstance(col, np.ndarray) and col.dtype == np.int64):
         return col
     present = np.ma.compressed(col) if isinstance(col, np.ma.MaskedArray) else col
-    if len(present) and np.iinfo(np.int32).min <= int(present.min()) and int(present.max()) <= np.iinfo(np.int32).max:
+    if (
+        len(present)
+        and np.iinfo(np.int32).min <= int(present.min())
+        and int(present.max()) <= np.iinfo(np.int32).max
+    ):
         return col.astype(np.int32)
     return col
 
 
-def widen_rows(rows: dict[str, Any], blob_columns: Sequence[str], dtypes: Mapping[str, str]) -> dict[str, Any]:
+def widen_rows(
+    rows: dict[str, Any], blob_columns: Sequence[str], dtypes: Mapping[str, str]
+) -> dict[str, Any]:
     """`rows` (a manifest's rows.arrow columns) with the compact stored forms rebuilt, in place.
 
     Each blob column gets its full `_object` (uint32), `_offset` (uint64) and `_len` columns, and an int32 column
@@ -174,8 +191,11 @@ def widen_rows(rows: dict[str, Any], blob_columns: Sequence[str], dtypes: Mappin
             continue
         if f"{c}_object" not in rows:
             rows[f"{c}_object"] = np.arange(n, dtype=np.uint32)
-        rows[f"{c}_offset"] = (np.asarray(rows[f"{c}_offset"], np.uint64) if f"{c}_offset" in rows
-                               else np.zeros(n, np.uint64))
+        rows[f"{c}_offset"] = (
+            np.asarray(rows[f"{c}_offset"], np.uint64)
+            if f"{c}_offset" in rows
+            else np.zeros(n, np.uint64)
+        )
     for k, v in rows.items():
         if isinstance(v, np.ndarray) and v.dtype == np.int32 and dtypes.get(k) != "int32":
             rows[k] = v.astype(np.int64)
@@ -219,13 +239,19 @@ def blob_bytes(manifest_path: str, endpoint: str | None = None) -> int:
     except (KeyError, ValueError):  # (a column it does not hold)
         t = {}
     if not all(c in t for c in cols):  # (grouped: the lengths are in the index)
-        t = {c: v for c, v in grouped_locations(d, read_meta(d, endpoint)["blob_columns"], endpoint).items()
-             if c in cols}
+        t = {
+            c: v
+            for c, v in grouped_locations(
+                d, read_meta(d, endpoint)["blob_columns"], endpoint
+            ).items()
+            if c in cols
+        }
     return int(sum(np.asarray(t[c], np.int64).sum() for c in cols if c in t))
 
 
-def read_text_table(manifest_path: str, endpoint: str | None = None,
-                    columns: Sequence[str] | None = None) -> _table.Table | None:
+def read_text_table(
+    manifest_path: str, endpoint: str | None = None, columns: Sequence[str] | None = None
+) -> _table.Table | None:
     """The manifest's text.arrow as a table (the named columns), or None if the manifest has none."""
     try:
         return _table.read(current(manifest_path, endpoint) + "/" + TEXT_FILE, endpoint, columns)
@@ -271,8 +297,10 @@ def check_same_store(dataset_uri: str, uris: Iterable[str]) -> None:
     for u in uris:
         s, st, _ = split(u)
         if (s, st) != (ds, dstore) and not (s == "file" and ds == "file"):
-            raise ValueError(f"{u} is not in the dataset's store ({dataset_uri}): one dataset reads one "
-                             f"store (bucket / host / filesystem)")
+            raise ValueError(
+                f"{u} is not in the dataset's store ({dataset_uri}): one dataset reads one "
+                f"store (bucket / host / filesystem)"
+            )
 
 
 def object_name(uri: str) -> str:
@@ -295,7 +323,9 @@ def is_text_column(a: Any) -> bool:
         return False
     vals = list(a)
     if any(isinstance(x, list) for x in vals):
-        return all(x is None or (isinstance(x, list) and all(isinstance(y, str) for y in x)) for x in vals)
+        return all(
+            x is None or (isinstance(x, list) and all(isinstance(y, str) for y in x)) for x in vals
+        )
     if not all(x is None or isinstance(x, str) for x in vals) or all(x is None for x in vals):
         return False
     return len(set(vals)) > 0.5 * len(vals)
@@ -326,7 +356,10 @@ def _scalar(v: Any) -> Any:
         return [np.asarray([] if x is None else x, dtype=dt) for x in vals]
     missing = [x is None for x in vals]
     for kind, dtype in (((bool, np.bool_), bool), ((int, np.integer), np.int64)):
-        if all(isinstance(x, kind) and (dtype is bool or not isinstance(x, (bool, np.bool_))) for x in present):
+        if all(
+            isinstance(x, kind) and (dtype is bool or not isinstance(x, (bool, np.bool_)))
+            for x in present
+        ):
             a = np.asarray([0 if x is None else x for x in vals], dtype)
             return np.ma.MaskedArray(a, mask=missing) if any(missing) else a
     if all(isinstance(x, (int, float, np.integer, np.floating)) for x in present):
@@ -366,12 +399,19 @@ def encode_kinds(kinds: Mapping[str, JSON | None]) -> dict[str, Any]:
 
     def shape(s: list[int | None] | None) -> Any:
         s = s or []
-        return np.ma.MaskedArray([0 if d is None else d for d in s], mask=[d is None for d in s], dtype=np.int64)
+        return np.ma.MaskedArray(
+            [0 if d is None else d for d in s], mask=[d is None for d in s], dtype=np.int64
+        )
 
-    return {"name": names, "codec": [k.get("codec") for k in ks],
-            "dtype": [k.get("dtype") for k in ks],
-            "ndim": np.asarray([-1 if k.get("shape") is None else len(k["shape"]) for k in ks], np.int32),
-            "shape": [shape(k.get("shape")) for k in ks]}
+    return {
+        "name": names,
+        "codec": [k.get("codec") for k in ks],
+        "dtype": [k.get("dtype") for k in ks],
+        "ndim": np.asarray(
+            [-1 if k.get("shape") is None else len(k["shape"]) for k in ks], np.int32
+        ),
+        "shape": [shape(k.get("shape")) for k in ks],
+    }
 
 
 def decode_kinds(t: Mapping[str, Any]) -> dict[str, JSON]:
@@ -383,8 +423,11 @@ def decode_kinds(t: Mapping[str, Any]) -> dict[str, JSON]:
         if codec is None:
             continue
         nd = int(t["ndim"][i])
-        out[c] = {"codec": codec, "dtype": _table.tolist(t["dtype"])[i],
-                  "shape": None if nd < 0 else [None if x is None else int(x) for x in shapes[i]]}
+        out[c] = {
+            "codec": codec,
+            "dtype": _table.tolist(t["dtype"])[i],
+            "shape": None if nd < 0 else [None if x is None else int(x) for x in shapes[i]],
+        }
     return out
 
 
@@ -427,15 +470,22 @@ def files_stamp(dataset_uri: str, objects: Sequence[str]) -> str | None:
 
 def encode_meta(meta: Mapping[str, Any]) -> tuple[bytes, bytes]:
     """`(meta.arrow, columns.arrow)` of a manifest's metadata, the dict `read_meta` returns."""
-    m = {"format_version": np.asarray([FORMAT_VERSION], np.uint32), "dataset_uri": [str(meta["dataset_uri"])],
-         "dataset_version": np.asarray([int(meta.get("dataset_version", 0))], np.uint64),
-         "rows": np.asarray([int(meta["rows"])], np.uint64), "builder": [str(meta.get("builder", ""))],
-         **({"row_keys": [str(meta["row_keys"])]} if meta.get("row_keys") else {}),
-         **({"files": [str(meta["files"])]} if meta.get("files") else {})}
+    m = {
+        "format_version": np.asarray([FORMAT_VERSION], np.uint32),
+        "dataset_uri": [str(meta["dataset_uri"])],
+        "dataset_version": np.asarray([int(meta.get("dataset_version", 0))], np.uint64),
+        "rows": np.asarray([int(meta["rows"])], np.uint64),
+        "builder": [str(meta.get("builder", ""))],
+        **({"row_keys": [str(meta["row_keys"])]} if meta.get("row_keys") else {}),
+        **({"files": [str(meta["files"])]} if meta.get("files") else {}),
+    }
     blobs, text = list(meta.get("blob_columns", [])), set(meta.get("text_columns", []))
     cats = set(meta.get("category_columns", []))
     names = blobs + [c for c in meta.get("scalar_columns", []) if c not in blobs]
-    roles = ["blob" if c in blobs else "text" if c in text else "category" if c in cats else "scalar" for c in names]
+    roles = [
+        "blob" if c in blobs else "text" if c in text else "category" if c in cats else "scalar"
+        for c in names
+    ]
     kinds, dtypes = meta.get("kinds") or {}, meta.get("dtypes") or {}
     k = encode_kinds({c: kinds.get(c) for c in names})
     # (a scalar column's dtype is its number type as written; a blob's is its kind's)
@@ -490,7 +540,7 @@ _PINNED: ContextVar[Mapping[str, str]] = ContextVar("forebay_pinned_manifests", 
 def _pin_key(d: str) -> str:
     """One spelling of a `_forebay` directory: local paths absolute, '/'-separated, without `file://`."""
     if d.startswith("file://"):
-        d = d[len("file://"):]
+        d = d[len("file://") :]
     if "://" not in d:
         d = os.path.abspath(d).replace("\\", "/")
     return d.rstrip("/")
@@ -552,21 +602,29 @@ def read_meta(dest: str, endpoint: str | None = None) -> JSON:
     m = _table.read(f"{dest}/{META_FILE}", endpoint)
     version = int(m["format_version"][0])
     if version != FORMAT_VERSION:
-        raise ValueError(f"{dest}: manifest format version {version}: this forebay reads version {FORMAT_VERSION} "
-                         "(index the dataset again, or prime it again)")
+        raise ValueError(
+            f"{dest}: manifest format version {version}: this forebay reads version {FORMAT_VERSION} "
+            "(index the dataset again, or prime it again)"
+        )
     c = _table.read(f"{dest}/{COLUMNS_FILE}", endpoint)
     names, roles = _table.tolist(c["name"]), _table.tolist(c["role"])
-    return {"format_version": version, "dataset_uri": _table.tolist(m["dataset_uri"])[0],
-            "dataset_version": int(m["dataset_version"][0]), "rows": int(m["rows"][0]),
-            "builder": _table.tolist(m["builder"])[0],
-            "blob_columns": [n for n, r in zip(names, roles) if r == "blob"],
-            "scalar_columns": [n for n, r in zip(names, roles) if r != "blob"],
-            "text_columns": [n for n, r in zip(names, roles) if r == "text"],
-            "category_columns": [n for n, r in zip(names, roles) if r == "category"],
-            "kinds": decode_kinds(c),
-            "dtypes": {n: d for n, r, d in zip(names, roles, _table.tolist(c["dtype"])) if r != "blob" and d},
-            "row_keys": _table.tolist(m["row_keys"])[0] if "row_keys" in m else None,
-            "files": _table.tolist(m["files"])[0] if "files" in m else None}
+    return {
+        "format_version": version,
+        "dataset_uri": _table.tolist(m["dataset_uri"])[0],
+        "dataset_version": int(m["dataset_version"][0]),
+        "rows": int(m["rows"][0]),
+        "builder": _table.tolist(m["builder"])[0],
+        "blob_columns": [n for n, r in zip(names, roles) if r == "blob"],
+        "scalar_columns": [n for n, r in zip(names, roles) if r != "blob"],
+        "text_columns": [n for n, r in zip(names, roles) if r == "text"],
+        "category_columns": [n for n, r in zip(names, roles) if r == "category"],
+        "kinds": decode_kinds(c),
+        "dtypes": {
+            n: d for n, r, d in zip(names, roles, _table.tolist(c["dtype"])) if r != "blob" and d
+        },
+        "row_keys": _table.tolist(m["row_keys"])[0] if "row_keys" in m else None,
+        "files": _table.tolist(m["files"])[0] if "files" in m else None,
+    }
 
 
 #: Grouped location index (see `write_manifest(group_rows=)`): per group and blob column the chunk's object and base
@@ -585,8 +643,9 @@ class GroupedIndex:
     parts: list[tuple[int, dict[str, Any], "dict[str, Any] | None"]]
 
 
-def grouped_index(blobs: Mapping[str, tuple[Sequence[int], Sequence[int], Sequence[int]]], n: int,
-                  group_rows: int) -> GroupedIndex:
+def grouped_index(
+    blobs: Mapping[str, tuple[Sequence[int], Sequence[int], Sequence[int]]], n: int, group_rows: int
+) -> GroupedIndex:
     """Encode per-row locations as a per-group index and per-row parts.
 
     Per group and column: the object of the group's first row and the smallest offset of the group's rows in that
@@ -622,7 +681,9 @@ def grouped_index(blobs: Mapping[str, tuple[Sequence[int], Sequence[int], Sequen
         sh_o.append(o[bad])
         sh_off.append(off[bad])
         sh_len.append(ln[bad])
-    s_row, s_col, s_o, s_off, s_len = (np.concatenate(x) for x in (sh_row, sh_col, sh_o, sh_off, sh_len))
+    s_row, s_col, s_o, s_off, s_len = (
+        np.concatenate(x) for x in (sh_row, sh_col, sh_o, sh_off, sh_len)
+    )
     per = max(group_rows, PART_ROWS // group_rows * group_rows)
     parts: list[tuple[int, dict[str, Any], dict[str, Any] | None]] = []
     for first in range(0, n, per):
@@ -632,14 +693,20 @@ def grouped_index(blobs: Mapping[str, tuple[Sequence[int], Sequence[int], Sequen
         shared = None
         if m.any():
             order = np.lexsort((s_col[m], s_row[m]))
-            shared = {"row": s_row[m][order].astype(np.uint64), "column": s_col[m][order].astype(np.uint16),
-                      "object": s_o[m][order].astype(np.uint32), "offset": s_off[m][order].astype(np.uint64),
-                      "len": s_len[m][order].astype(np.uint32)}
+            shared = {
+                "row": s_row[m][order].astype(np.uint64),
+                "column": s_col[m][order].astype(np.uint16),
+                "object": s_o[m][order].astype(np.uint32),
+                "offset": s_off[m][order].astype(np.uint64),
+                "len": s_len[m][order].astype(np.uint32),
+            }
         parts.append((first, part, shared))
     return GroupedIndex(groups, parts)
 
 
-def grouped_locations(d: str, blob_columns: Sequence[str], endpoint: str | None = None) -> dict[str, np.ndarray]:
+def grouped_locations(
+    d: str, blob_columns: Sequence[str], endpoint: str | None = None
+) -> dict[str, np.ndarray]:
     """Return per-row `{c}_object / _offset / _len` of the grouped manifest version in `d`.
 
     This is `grouped_index`'s inverse, for Python readers; `{}` when the manifest is not grouped."""
@@ -649,9 +716,15 @@ def grouped_locations(d: str, blob_columns: Sequence[str], endpoint: str | None 
         return {}
     head = _table.read(f"{d}/{INDEX_FILE}", endpoint)
     firsts = np.asarray(g["first_row"], np.int64)
-    parts = [(_table.read(f"{d}/index/part-{i:05d}.arrow", endpoint),
-              _table.read(f"{d}/index/part-{i:05d}.shared.arrow", endpoint) if bool(head["shared"][i]) else None)
-             for i in range(len(head["rows"]))]
+    parts = [
+        (
+            _table.read(f"{d}/index/part-{i:05d}.arrow", endpoint),
+            _table.read(f"{d}/index/part-{i:05d}.shared.arrow", endpoint)
+            if bool(head["shared"][i])
+            else None,
+        )
+        for i in range(len(head["rows"]))
+    ]
     n = int(np.sum(np.asarray(head["rows"], np.int64)))
     gid = np.searchsorted(firsts, np.arange(n), "right") - 1
     out: dict[str, np.ndarray] = {}
@@ -674,14 +747,24 @@ def grouped_locations(d: str, blob_columns: Sequence[str], endpoint: str | None 
     return out
 
 
-def stage_manifest(dataset_uri: str, blobs: Mapping[str, tuple[Sequence[int], Sequence[int], Sequence[int]]],
-                   scalars: Mapping[str, Any], objects: Sequence[str], builder: str,
-                   out: str | None = None, endpoint: str | None = None,
-                   kinds: Mapping[str, "Kind | JSON"] | None = None, dataset_version: int = 0,
-                   group_rows: int | None = None, temp_dir: str | None = None,
-                   carry: "str | None | bool" = True, carry_endpoint: str | None = None,
-                   categories: Sequence[str] = (), texts: Sequence[str] = (),
-                   extra: Mapping[str, bytes] | None = None) -> "Staged":
+def stage_manifest(
+    dataset_uri: str,
+    blobs: Mapping[str, tuple[Sequence[int], Sequence[int], Sequence[int]]],
+    scalars: Mapping[str, Any],
+    objects: Sequence[str],
+    builder: str,
+    out: str | None = None,
+    endpoint: str | None = None,
+    kinds: Mapping[str, "Kind | JSON"] | None = None,
+    dataset_version: int = 0,
+    group_rows: int | None = None,
+    temp_dir: str | None = None,
+    carry: "str | None | bool" = True,
+    carry_endpoint: str | None = None,
+    categories: Sequence[str] = (),
+    texts: Sequence[str] = (),
+    extra: Mapping[str, bytes] | None = None,
+) -> "Staged":
     """Write a manifest version as a penstock, not yet published (`publish` makes it a version).
 
     blobs: {column: (object index list, offset list, length list)}; scalars:
@@ -711,8 +794,10 @@ def stage_manifest(dataset_uri: str, blobs: Mapping[str, tuple[Sequence[int], Se
     required: list[str] = []
     clash = sorted(set(scalars) & set(locator_columns(blobs)))
     if clash:
-        raise ValueError(f"the columns {clash} are named as the locations of a blob column "
-                         "(<column>_object, _offset, _len): rename them")
+        raise ValueError(
+            f"the columns {clash} are named as the locations of a blob column "
+            "(<column>_object, _offset, _len): rename them"
+        )
     for name, (o, off, ln) in blobs.items():
         lens = np.asarray(ln, np.uint64)
         if len(lens) and int(lens.max()) >= 1 << 32:
@@ -723,22 +808,49 @@ def stage_manifest(dataset_uri: str, blobs: Mapping[str, tuple[Sequence[int], Se
         required += [k for k in (f"{name}_object", f"{name}_offset", f"{name}_len") if k in rows]
     index = grouped_index(blobs, n, group_rows) if group_rows and blobs else None
     text: dict[str, Any] = {}
-    dtypes: dict[str, str] = {}  # (each number column's dtype as written: rows.arrow may hold it narrower)
+    dtypes: dict[
+        str, str
+    ] = {}  # (each number column's dtype as written: rows.arrow may hold it narrower)
     for name, v in scalars.items():
         col = _scalar(v)
         if isinstance(col, np.ndarray) and col.dtype.kind in "biuf":
             dtypes[name] = col.dtype.name
         col = _narrow(col)
-        (text if name in texts or (is_text_column(col) and name not in categories) else rows)[name] = col
+        (text if name in texts or (is_text_column(col) and name not in categories) else rows)[
+            name
+        ] = col
     scheme = split(dataset_uri)[0]
     if out is None and scheme in ("http", "https"):
-        raise ValueError("http(s) datasets are read-only: pass out= (then serve it as <dataset>/_forebay)")
-    base = _slashes_local(out or (os.path.join(split(dataset_uri)[2], "_forebay") if scheme == "file"
-                                  else f"{dataset_uri.rstrip('/')}/_forebay")).rstrip("/")
+        raise ValueError(
+            "http(s) datasets are read-only: pass out= (then serve it as <dataset>/_forebay)"
+        )
+    base = _slashes_local(
+        out
+        or (
+            os.path.join(split(dataset_uri)[2], "_forebay")
+            if scheme == "file"
+            else f"{dataset_uri.rstrip('/')}/_forebay"
+        )
+    ).rstrip("/")
     if not rows and text:  # nothing else to carry the row count: keep the text inline
         rows, text = text, {}
-    members = _version_members(rows, required, text, objects, n, _read_root(dataset_uri, out), scheme, dataset_version, blobs,
-                               scalars, builder, kinds, dtypes, [c for c in categories if c in scalars], index)
+    members = _version_members(
+        rows,
+        required,
+        text,
+        objects,
+        n,
+        _read_root(dataset_uri, out),
+        scheme,
+        dataset_version,
+        blobs,
+        scalars,
+        builder,
+        kinds,
+        dtypes,
+        [c for c in categories if c in scalars],
+        index,
+    )
     if carry is True:
         try:
             carry, carry_endpoint = manifest_path(base, endpoint), endpoint
@@ -835,7 +947,9 @@ def _place(staged: Staged, version: int) -> str:
     if split(base)[0] == "file":
         os.replace(staged.path, os.path.join(split(base)[2], f"v{version:08d}.penstock"))
         try:
-            os.rmdir(os.path.dirname(staged.path))  # (the staging directory, once no other writer is using it)
+            os.rmdir(
+                os.path.dirname(staged.path)
+            )  # (the staging directory, once no other writer is using it)
         except OSError:
             pass
     else:
@@ -851,8 +965,11 @@ def _place(staged: Staged, version: int) -> str:
 
 def version_members(version: str, endpoint: str | None = None) -> dict[str, bytes]:
     """A penstock version's members, `{name: bytes}` in file order (the marker left out)."""
-    return {name: _table.get(f"{version}/{name}", endpoint)
-            for name, _, _, _ in _forebay.penstock_index(version, endpoint) if name != "penstock"}
+    return {
+        name: _table.get(f"{version}/{name}", endpoint)
+        for name, _, _, _ in _forebay.penstock_index(version, endpoint)
+        if name != "penstock"
+    }
 
 
 def _write_penstock(path: str, members: Mapping[str, bytes]) -> None:
@@ -862,7 +979,9 @@ def _write_penstock(path: str, members: Mapping[str, bytes]) -> None:
     os.replace(tmp, path)
 
 
-def amend(dest: str, add: Mapping[str, bytes], endpoint: str | None = None, remove: Sequence[str] = ()) -> str:
+def amend(
+    dest: str, add: Mapping[str, bytes], endpoint: str | None = None, remove: Sequence[str] = ()
+) -> str:
     """Add or replace tables of a manifest version.
 
     `remove` drops tables first: a name, or a prefix ending in `/` (an annotation set's earlier version).
@@ -876,9 +995,11 @@ def amend(dest: str, add: Mapping[str, bytes], endpoint: str | None = None, remo
         The version that holds the tables."""
     version = current(dest, endpoint)
     base = version.rsplit("/", 1)[0]
+
     def merged(members: Mapping[str, bytes]) -> dict[str, bytes]:
         def dropped(name: str) -> bool:
             return any(name == r or (r.endswith("/") and name.startswith(r)) for r in remove)
+
         return {**{k: v for k, v in members.items() if not dropped(k)}, **add}
 
     if PENSTOCK.match(version.rsplit("/", 1)[1]) is None:  # (staged: a local file of its own)
@@ -914,8 +1035,13 @@ def _object_uri(dataset_uri: str, obj: str) -> str:
     return f"{scheme}://{store}/{obj}"
 
 
-def prune(dataset_uri: str, keep: int = 1, min_age_s: float = 86400.0, dry_run: bool = False,
-          endpoint: str | None = None) -> list[tuple[str, int]]:
+def prune(
+    dataset_uri: str,
+    keep: int = 1,
+    min_age_s: float = 86400.0,
+    dry_run: bool = False,
+    endpoint: str | None = None,
+) -> list[tuple[str, int]]:
     """Delete old manifest versions of a dataset and what only they used (see `forebay.Dataset.prune`).
 
     Returns:
@@ -938,14 +1064,20 @@ def prune(dataset_uri: str, keep: int = 1, min_age_s: float = 86400.0, dry_run: 
         if now - listed[f"v{successor:08d}.penstock"][1] < min_age_s * 1e9:
             kept.add(v)
     gone = [v for v in published if v not in kept]
-    out: list[tuple[str, int]] = [(version_path(base, v), listed[f"v{v:08d}.penstock"][0]) for v in gone]
+    out: list[tuple[str, int]] = [
+        (version_path(base, v), listed[f"v{v:08d}.penstock"][0]) for v in gone
+    ]
 
     def used(versions: Iterable[int], table: str, column: str) -> set[str]:
         names: set[str] = set()
         for v in versions:
             try:
-                names.update(str(x) for x in _table.tolist(_table.read(f"{version_path(base, v)}/{table}",
-                                                                     endpoint)[column]))
+                names.update(
+                    str(x)
+                    for x in _table.tolist(
+                        _table.read(f"{version_path(base, v)}/{table}", endpoint)[column]
+                    )
+                )
             except FileNotFoundError:
                 pass
         return names
@@ -963,8 +1095,11 @@ def prune(dataset_uri: str, keep: int = 1, min_age_s: float = 86400.0, dry_run: 
                 out.append((f"{root}/{rel}", _size_or_zero(f"{root}/{rel}", endpoint)))
     # Claims below the oldest kept version (their numbers can no longer be taken).
     oldest = min(kept)
-    out += [(f"{base}/{p}", n) for p, (n, _) in listed.items()
-            if (m := CLAIM.match(p)) is not None and int(m.group(1)) < oldest]
+    out += [
+        (f"{base}/{p}", n)
+        for p, (n, _) in listed.items()
+        if (m := CLAIM.match(p)) is not None and int(m.group(1)) < oldest
+    ]
     # A finished prime's working state: its media files are the newest version's.
     prime = [(p, n) for p, (n, _) in listed.items() if p.startswith("prime/")]
     if "prime/spec.arrow" in listed:
@@ -973,8 +1108,11 @@ def prune(dataset_uri: str, keep: int = 1, min_age_s: float = 86400.0, dry_run: 
         if any(f"/data/{fp[:16]}-" in "/" + o for o in newest):
             out += [(f"{base}/{p}", n) for p, n in prime]
     # Staged versions a writer left behind (a local dataset's staging directory), as old as min_age.
-    out += [(f"{base}/{p}", n) for p, (n, t) in listed.items()
-            if p.startswith("staging/") and now - t >= min_age_s * 1e9]
+    out += [
+        (f"{base}/{p}", n)
+        for p, (n, t) in listed.items()
+        if p.startswith("staging/") and now - t >= min_age_s * 1e9
+    ]
     if not dry_run:
         for uri, _ in out:
             _table.delete(uri, endpoint)
@@ -1001,39 +1139,92 @@ def withdraw(version: str, endpoint: str | None = None) -> None:
     _table.delete(version.rstrip("/"), endpoint)
 
 
-def write_manifest(dataset_uri: str, blobs: Mapping[str, tuple[Sequence[int], Sequence[int], Sequence[int]]],
-                   scalars: Mapping[str, Any], objects: Sequence[str], builder: str,
-                   out: str | None = None, endpoint: str | None = None,
-                   kinds: Mapping[str, "Kind | JSON"] | None = None, dataset_version: int = 0,
-                   group_rows: int | None = None, categories: Sequence[str] = (), texts: Sequence[str] = ()) -> str:
+def write_manifest(
+    dataset_uri: str,
+    blobs: Mapping[str, tuple[Sequence[int], Sequence[int], Sequence[int]]],
+    scalars: Mapping[str, Any],
+    objects: Sequence[str],
+    builder: str,
+    out: str | None = None,
+    endpoint: str | None = None,
+    kinds: Mapping[str, "Kind | JSON"] | None = None,
+    dataset_version: int = 0,
+    group_rows: int | None = None,
+    categories: Sequence[str] = (),
+    texts: Sequence[str] = (),
+) -> str:
     """Write a manifest and publish it (`stage_manifest`, then `publish`).
 
     Returns the published penstock's URI."""
-    return publish(stage_manifest(dataset_uri, blobs, scalars, objects, builder, out, endpoint, kinds,
-                                  dataset_version, group_rows, categories=categories, texts=texts))
+    return publish(
+        stage_manifest(
+            dataset_uri,
+            blobs,
+            scalars,
+            objects,
+            builder,
+            out,
+            endpoint,
+            kinds,
+            dataset_version,
+            group_rows,
+            categories=categories,
+            texts=texts,
+        )
+    )
 
 
-def write_indexed(dataset_uri: str, blobs: Mapping[str, tuple[Sequence[int], Sequence[int], Sequence[int]]],
-                  scalars: Mapping[str, Any], objects: Sequence[str], builder: str,
-                  out: str | None = None, endpoint: str | None = None,
-                  kinds: Mapping[str, "Kind | JSON"] | None = None, dataset_version: int = 0,
-                  rows: int | None = None, categories: Sequence[str] = ()) -> "Indexed":
+def write_indexed(
+    dataset_uri: str,
+    blobs: Mapping[str, tuple[Sequence[int], Sequence[int], Sequence[int]]],
+    scalars: Mapping[str, Any],
+    objects: Sequence[str],
+    builder: str,
+    out: str | None = None,
+    endpoint: str | None = None,
+    kinds: Mapping[str, "Kind | JSON"] | None = None,
+    dataset_version: int = 0,
+    rows: int | None = None,
+    categories: Sequence[str] = (),
+) -> "Indexed":
     """`write_manifest`, returning what an indexer gives its caller: the dataset and the published version."""
     from forebay.tools._indexed import indexed
 
-    path = write_manifest(dataset_uri, blobs, scalars, objects, builder, out, endpoint, kinds, dataset_version,
-                          categories=categories)
+    path = write_manifest(
+        dataset_uri,
+        blobs,
+        scalars,
+        objects,
+        builder,
+        out,
+        endpoint,
+        kinds,
+        dataset_version,
+        categories=categories,
+    )
     if rows is None:
         first = next(iter(blobs.values()), None)
         rows = len(first[0]) if first is not None else len(next(iter(scalars.values()), []))
     return indexed(dataset_uri, path, rows, tuple(blobs) + tuple(scalars), out, endpoint)
 
 
-def _version_members(rows: Mapping[str, Any], required: Sequence[str], text: Mapping[str, Any],
-                     objects: Sequence[str], n: int, dataset_uri: str, scheme: str, dataset_version: int,
-                     blobs: Mapping[str, Any], scalars: Mapping[str, Any], builder: str,
-                     kinds: Mapping[str, "Kind | JSON"] | None, dtypes: Mapping[str, str],
-                     categories: Sequence[str], index: "GroupedIndex | None" = None) -> dict[str, bytes]:
+def _version_members(
+    rows: Mapping[str, Any],
+    required: Sequence[str],
+    text: Mapping[str, Any],
+    objects: Sequence[str],
+    n: int,
+    dataset_uri: str,
+    scheme: str,
+    dataset_version: int,
+    blobs: Mapping[str, Any],
+    scalars: Mapping[str, Any],
+    builder: str,
+    kinds: Mapping[str, "Kind | JSON"] | None,
+    dtypes: Mapping[str, str],
+    categories: Sequence[str],
+    index: "GroupedIndex | None" = None,
+) -> dict[str, bytes]:
     """One manifest version's tables, `{member name: Arrow IPC bytes}`, in the order the penstock stores them."""
     members: dict[str, bytes] = {}
 
@@ -1050,23 +1241,47 @@ def _version_members(rows: Mapping[str, Any], required: Sequence[str], text: Map
             heads["first_row"].append(first)
             heads["rows"].append(len(next(iter(part.values()))))
             heads["shared"].append(shared is not None)
-        put(INDEX_FILE, _table.encode({"first_row": np.asarray(heads["first_row"], np.uint64),
-                                       "rows": np.asarray(heads["rows"], np.uint64),
-                                       "shared": np.asarray(heads["shared"], bool)}))
+        put(
+            INDEX_FILE,
+            _table.encode(
+                {
+                    "first_row": np.asarray(heads["first_row"], np.uint64),
+                    "rows": np.asarray(heads["rows"], np.uint64),
+                    "shared": np.asarray(heads["shared"], bool),
+                }
+            ),
+        )
         if not rows:  # (rows.arrow carries the row count: the row number)
             rows = {"_row": np.arange(n, dtype=np.uint64)}
     put("rows.arrow", _table.encode(rows, required=required))
     if text:
         put(TEXT_FILE, _table.encode(text, batch_rows=TEXT_BATCH))
     put("objects.arrow", _table.encode({"path": list(objects)}, required=["path"]))
-    put("fragments.arrow", _table.encode({"fragment_id": np.zeros(1, np.uint64), "first_row": np.zeros(1, np.uint64),
-                                          "rows": np.asarray([n], np.uint64)},
-                                         required=["fragment_id", "first_row", "rows"]))
-    meta: JSON = {"dataset_uri": dataset_uri if scheme != "file" else split(dataset_uri)[2],
-                  "dataset_version": int(dataset_version), "blob_columns": list(blobs), "scalar_columns": list(scalars), "rows": n,
-                  "text_columns": list(text), "category_columns": list(categories), "builder": builder, "row_keys": row_key_digest({**scalars, **rows}),
-                  "kinds": {c: _kind_json(k) for c, k in (kinds or {}).items()}, "dtypes": dict(dtypes),
-                  "files": files_stamp(dataset_uri, objects)}
+    put(
+        "fragments.arrow",
+        _table.encode(
+            {
+                "fragment_id": np.zeros(1, np.uint64),
+                "first_row": np.zeros(1, np.uint64),
+                "rows": np.asarray([n], np.uint64),
+            },
+            required=["fragment_id", "first_row", "rows"],
+        ),
+    )
+    meta: JSON = {
+        "dataset_uri": dataset_uri if scheme != "file" else split(dataset_uri)[2],
+        "dataset_version": int(dataset_version),
+        "blob_columns": list(blobs),
+        "scalar_columns": list(scalars),
+        "rows": n,
+        "text_columns": list(text),
+        "category_columns": list(categories),
+        "builder": builder,
+        "row_keys": row_key_digest({**scalars, **rows}),
+        "kinds": {c: _kind_json(k) for c, k in (kinds or {}).items()},
+        "dtypes": dict(dtypes),
+        "files": files_stamp(dataset_uri, objects),
+    }
     mb, cb = encode_meta(meta)
     put(COLUMNS_FILE, cb)
     put(META_FILE, mb)

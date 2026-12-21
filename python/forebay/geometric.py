@@ -20,6 +20,7 @@ sample's use (`forebay.random`): the same for any rank layout, thread count or r
 least crop + margin, random crop; flips after the resize, before the crop). Layouts: image engines
 give `[B, C, H, W]`; raw tensors `[B, H, W, C]` (C = 2 for flow); masks / depth may be `[B, H, W]`.
 """
+
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping, Sequence
@@ -47,7 +48,9 @@ if TYPE_CHECKING:
 Params = dict[str, Any]  # (values mix arrays, ints and bools: one table per batch)
 
 
-def to_device(a: npt.ArrayLike, dev: str | torch.device, dtype: torch.dtype | None = None) -> torch.Tensor:
+def to_device(
+    a: npt.ArrayLike, dev: str | torch.device, dtype: torch.dtype | None = None
+) -> torch.Tensor:
     """Convert numpy / Python values to a tensor on `dev` without blocking the host.
 
     Uses a pinned staging copy and a non-blocking copy (a plain `torch.as_tensor(..., device=cuda)`
@@ -73,11 +76,21 @@ def to_device(a: npt.ArrayLike, dev: str | torch.device, dtype: torch.dtype | No
     return pinned_copy(t).to(dev, non_blocking=True)
 
 
-_NP: dict[str, type[np.generic]] = {"float32": np.float32, "float64": np.float64, "int32": np.int32, "int64": np.int64, "uint8": np.uint8,
-       "bool": np.bool_, "int16": np.int16, "float16": np.float16}
+_NP: dict[str, type[np.generic]] = {
+    "float32": np.float32,
+    "float64": np.float64,
+    "int32": np.int32,
+    "int64": np.int64,
+    "uint8": np.uint8,
+    "bool": np.bool_,
+    "int16": np.int16,
+    "float16": np.float16,
+}
 
 
-def to_device_many(items: Sequence[tuple[npt.ArrayLike, torch.dtype]], dev: str | torch.device) -> list[torch.Tensor]:
+def to_device_many(
+    items: Sequence[tuple[npt.ArrayLike, torch.dtype]], dev: str | torch.device
+) -> list[torch.Tensor]:
     """Convert `[(array, torch dtype)]` to tensors on `dev` from ONE pinned upload.
 
     Each array is cast and placed at an 8-byte aligned offset of a byte buffer, uploaded
@@ -94,7 +107,9 @@ def to_device_many(items: Sequence[tuple[npt.ArrayLike, torch.dtype]], dev: str 
     import torch
 
     dev = torch.device(dev)
-    arrs: list[NDArray] = [np.ascontiguousarray(np.asarray(a), _NP[str(t).replace("torch.", "")]) for a, t in items]
+    arrs: list[NDArray] = [
+        np.ascontiguousarray(np.asarray(a), _NP[str(t).replace("torch.", "")]) for a, t in items
+    ]
     offs: list[int] = []
     n = 0
     for a in arrs:
@@ -102,10 +117,12 @@ def to_device_many(items: Sequence[tuple[npt.ArrayLike, torch.dtype]], dev: str 
         n += -(-a.nbytes // 8) * 8
     host = np.zeros(max(n, 8), np.uint8)
     for a, o in zip(arrs, offs):
-        host[o:o + a.nbytes] = a.reshape(-1).view(np.uint8)
+        host[o : o + a.nbytes] = a.reshape(-1).view(np.uint8)
     buf = torch.from_numpy(host)
     buf = buf.to(dev) if dev.type != "cuda" else pinned_copy(buf).to(dev, non_blocking=True)
-    return [buf[o:o + a.nbytes].view(t).reshape(a.shape) for a, o, (_, t) in zip(arrs, offs, items)]
+    return [
+        buf[o : o + a.nbytes].view(t).reshape(a.shape) for a, o, (_, t) in zip(arrs, offs, items)
+    ]
 
 
 @dataclass(frozen=True)
@@ -130,6 +147,7 @@ class RandomScaleCrop:
         p: The probability of rescaling at all. Otherwise the scale is 1, and the crop still happens.
         margin: The pixels by which the scaled size must exceed `size`, so that a crop always fits.
     """
+
     size: tuple[int, int]
     scale: tuple[float, float] = (-0.2, 0.6)
     stretch: float = 0.2
@@ -151,6 +169,7 @@ class HFlip:
             landmarks keep their meaning, as in 300W's 68-point mirror map or COCO's left and right joints. When
             empty, points are mirrored but keep their indices.
     """
+
     p: float = 0.5
     pairs: tuple[tuple[int, int], ...] = ()
 
@@ -164,6 +183,7 @@ class VFlip:
     Args:
         p: The probability of flipping a sample.
     """
+
     p: float = 0.1
 
 
@@ -201,6 +221,7 @@ class RandomAffine:
     Raises:
         TypeError: `dist` is a string, or `scale` is a number without `Dist.NORMAL`.
     """
+
     degrees: float | tuple[float, float] = 0.0
     translate: tuple[float, float] | None = None
     scale: float | tuple[float, float] | None = None
@@ -275,9 +296,16 @@ def _native_geo(ops: Sequence[GeometricOp]) -> list[_forebay.GeoOp]:
     spec: list[GeoOp] = []
     for o in ops:
         if isinstance(o, RandomScaleCrop):
-            spec.append(GeoOp.ScaleCrop(size=(int(o.size[0]), int(o.size[1])), scale=(float(o.scale[0]), float(o.scale[1])),
-                                        stretch=float(o.stretch), stretch_p=float(o.stretch_p), p=float(o.p),
-                                        margin=float(o.margin)))
+            spec.append(
+                GeoOp.ScaleCrop(
+                    size=(int(o.size[0]), int(o.size[1])),
+                    scale=(float(o.scale[0]), float(o.scale[1])),
+                    stretch=float(o.stretch),
+                    stretch_p=float(o.stretch_p),
+                    p=float(o.p),
+                    margin=float(o.margin),
+                )
+            )
         elif isinstance(o, HFlip):
             spec.append(GeoOp.HFlip(p=float(o.p), pairs=[(int(i), int(j)) for i, j in o.pairs]))
         elif isinstance(o, VFlip):
@@ -291,12 +319,27 @@ def _native_geo(ops: Sequence[GeometricOp]) -> list[_forebay.GeoOp]:
                 dg = _range(o.degrees, "degrees")
                 sc_ = o.scale or (1.0, 1.0)
                 if isinstance(sc_, (int, float)):
-                    raise TypeError(f"RandomAffine: scale is a (lo, hi) range unless dist=NORMAL, got {sc_!r}")
+                    raise TypeError(
+                        f"RandomAffine: scale is a (lo, hi) range unless dist=NORMAL, got {sc_!r}"
+                    )
                 sc = sc_
                 shx, shy = _shear(o.shear)
-            f2: Callable[[Sequence[float]], tuple[float, float]] = lambda v: (float(v[0]), float(v[1]))  # noqa: E731
-            spec.append(GeoOp.Affine(normal=o.dist is Dist.NORMAL, degrees=f2(dg), translate=f2(tr), scale=f2(sc),
-                                     shear_x=f2(shx), shear_y=f2(shy), fill=[float(v) for v in o.fill], p=float(o.p)))
+            f2: Callable[[Sequence[float]], tuple[float, float]] = lambda v: (
+                float(v[0]),
+                float(v[1]),
+            )  # noqa: E731
+            spec.append(
+                GeoOp.Affine(
+                    normal=o.dist is Dist.NORMAL,
+                    degrees=f2(dg),
+                    translate=f2(tr),
+                    scale=f2(sc),
+                    shear_x=f2(shx),
+                    shear_y=f2(shy),
+                    fill=[float(v) for v in o.fill],
+                    p=float(o.p),
+                )
+            )
         else:
             raise TypeError(f"unknown geometric op {o!r}")
     return spec
@@ -304,10 +347,19 @@ def _native_geo(ops: Sequence[GeometricOp]) -> list[_forebay.GeoOp]:
 
 def _from_native(d: Mapping[str, _DrawValue]) -> Params:
     """forebay_plan::augment's (bytes, dtype, shape) arrays as numpy arrays (other values as is)."""
-    return {k: (np.frombuffer(v[0], v[1]).reshape(v[2]).copy() if isinstance(v, tuple) and isinstance(v[0], bytes) else v) for k, v in d.items()}
+    return {
+        k: (
+            np.frombuffer(v[0], v[1]).reshape(v[2]).copy()
+            if isinstance(v, tuple) and isinstance(v[0], bytes)
+            else v
+        )
+        for k, v in d.items()
+    }
 
 
-def params(ops: Sequence[GeometricOp], draw_keys: Sequence[int] | NDArray, H: int, W: int) -> Params:
+def params(
+    ops: Sequence[GeometricOp], draw_keys: Sequence[int] | NDArray, H: int, W: int
+) -> Params:
     """Make the geometric draws in Rust (`forebay_plan::augment`).
 
     One call per batch with the GIL released; `params_reference` is the same draws in Python.
@@ -329,7 +381,9 @@ def params(ops: Sequence[GeometricOp], draw_keys: Sequence[int] | NDArray, H: in
     return d
 
 
-def params_reference(ops: Sequence[GeometricOp], draw_keys: Sequence[int] | NDArray, H: int, W: int) -> Params:
+def params_reference(
+    ops: Sequence[GeometricOp], draw_keys: Sequence[int] | NDArray, H: int, W: int
+) -> Params:
     """Make the geometric draws in Python, as a reference for `params` to be tested against.
 
     For each sample, the result holds the resize factors `sx` and `sy`, the flips `fx` and `fy` (each +1 or -1),
@@ -400,6 +454,7 @@ def params_reference(ops: Sequence[GeometricOp], draw_keys: Sequence[int] | NDAr
         on = u(_D.Affine, 0) < aff.p
         tr = aff.translate or (0.0, 0.0)
         if aff.dist is Dist.NORMAL:
+
             def z(k: int) -> F64:
                 return normal(draw_keys, int(_D.Affine), k)
 
@@ -410,7 +465,9 @@ def params_reference(ops: Sequence[GeometricOp], draw_keys: Sequence[int] | NDAr
         else:
             dg, sc, sh_ = _range(aff.degrees, "degrees"), aff.scale or (1.0, 1.0), aff.shear
             if isinstance(sc, (int, float)):
-                raise TypeError(f"RandomAffine: scale is a (lo, hi) range unless dist=NORMAL, got {sc!r}")
+                raise TypeError(
+                    f"RandomAffine: scale is a (lo, hi) range unless dist=NORMAL, got {sc!r}"
+                )
             angle = dg[0] + (dg[1] - dg[0]) * u(_D.Affine, 1)
             tx = np.round((2 * u(_D.Affine, 2) - 1) * tr[0] * cw)
             ty = np.round((2 * u(_D.Affine, 3) - 1) * tr[1] * ch)
@@ -418,25 +475,51 @@ def params_reference(ops: Sequence[GeometricOp], draw_keys: Sequence[int] | NDAr
         shx_r, shy_r = _shear(sh_)
         shx = shx_r[0] + (shx_r[1] - shx_r[0]) * u(_D.Affine, 5)
         shy = shy_r[0] + (shy_r[1] - shy_r[0]) * u(_D.Affine, 6)
-        m = _affine_inverse(np.where(on, angle, 0.0), np.where(on, tx, 0.0), np.where(on, ty, 0.0),
-                            np.where(on, scale, 1.0), np.where(on, shx, 0.0), np.where(on, shy, 0.0))
+        m = _affine_inverse(
+            np.where(on, angle, 0.0),
+            np.where(on, tx, 0.0),
+            np.where(on, ty, 0.0),
+            np.where(on, scale, 1.0),
+            np.where(on, shx, 0.0),
+            np.where(on, shy, 0.0),
+        )
         # About the output centre: q = C m C^-1 o.
         c = np.array([[1.0, 0, cw / 2], [0, 1.0, ch / 2], [0, 0, 1.0]])
         ci = np.array([[1.0, 0, -cw / 2], [0, 1.0, -ch / 2], [0, 0, 1.0]])
         ainv = c @ m @ ci
         fill = tuple(float(v) for v in aff.fill)
     inv = crop @ ainv
-    return dict(sx=sx, sy=sy, fx=fx, fy=fy, sh=sh, sw=sw, y0=y0, x0=x0, ch=ch, cw=cw, crop=crop,
-                affine_inv=ainv, inv=inv, fwd=np.linalg.inv(inv), fill=fill, affine=aff is not None)
+    return dict(
+        sx=sx,
+        sy=sy,
+        fx=fx,
+        fy=fy,
+        sh=sh,
+        sw=sw,
+        y0=y0,
+        x0=x0,
+        ch=ch,
+        cw=cw,
+        crop=crop,
+        affine_inv=ainv,
+        inv=inv,
+        fwd=np.linalg.inv(inv),
+        fill=fill,
+        affine=aff is not None,
+    )
 
 
 @overload
-def _grid(pr: Params, dev: torch.device, H: int, W: int, with_mask: Literal[False] = False) -> torch.Tensor: ...
+def _grid(
+    pr: Params, dev: torch.device, H: int, W: int, with_mask: Literal[False] = False
+) -> torch.Tensor: ...
 @overload
-def _grid(pr: Params, dev: torch.device, H: int, W: int, with_mask: Literal[True]
-          ) -> tuple[torch.Tensor, torch.Tensor]: ...
-def _grid(pr: Params, dev: torch.device, H: int, W: int, with_mask: bool = False
-          ) -> torch.Tensor | tuple[torch.Tensor, torch.Tensor]:
+def _grid(
+    pr: Params, dev: torch.device, H: int, W: int, with_mask: Literal[True]
+) -> tuple[torch.Tensor, torch.Tensor]: ...
+def _grid(
+    pr: Params, dev: torch.device, H: int, W: int, with_mask: bool = False
+) -> torch.Tensor | tuple[torch.Tensor, torch.Tensor]:
     """Return the grid_sample grid [B, ch, cw, 2] (align_corners False) of the maps in `pr`.
 
     With `with_mask` also [B, ch, cw] bool: the output pixel comes from inside the pre-affine image.
@@ -445,8 +528,11 @@ def _grid(pr: Params, dev: torch.device, H: int, W: int, with_mask: bool = False
 
     T: Callable[[npt.ArrayLike], torch.Tensor] = lambda z: to_device(np.asarray(z, np.float64), dev)  # noqa: E731
     ch, cw = pr["ch"], pr["cw"]
-    oy, ox = torch.meshgrid(torch.arange(ch, device=dev, dtype=torch.float64) + 0.5,
-                            torch.arange(cw, device=dev, dtype=torch.float64) + 0.5, indexing="ij")
+    oy, ox = torch.meshgrid(
+        torch.arange(ch, device=dev, dtype=torch.float64) + 0.5,
+        torch.arange(cw, device=dev, dtype=torch.float64) + 0.5,
+        indexing="ij",
+    )
     sx, sy = _source(pr, dev)
     grid = torch.stack([sx / W * 2 - 1, sy / H * 2 - 1], -1).float()
     if not with_mask:
@@ -462,8 +548,11 @@ def _source(pr: Params, dev: torch.device) -> tuple[torch.Tensor, torch.Tensor]:
     import torch
 
     ch, cw = pr["ch"], pr["cw"]
-    oy, ox = torch.meshgrid(torch.arange(ch, device=dev, dtype=torch.float64) + 0.5,
-                            torch.arange(cw, device=dev, dtype=torch.float64) + 0.5, indexing="ij")
+    oy, ox = torch.meshgrid(
+        torch.arange(ch, device=dev, dtype=torch.float64) + 0.5,
+        torch.arange(cw, device=dev, dtype=torch.float64) + 0.5,
+        indexing="ij",
+    )
     inv = to_device(np.asarray(pr["inv"], np.float64), dev)
     sx = inv[:, 0, 0, None, None] * ox + inv[:, 0, 1, None, None] * oy + inv[:, 0, 2, None, None]
     sy = inv[:, 1, 0, None, None] * ox + inv[:, 1, 1, None, None] * oy + inv[:, 1, 2, None, None]
@@ -483,7 +572,9 @@ def _nearest(t: torch.Tensor, pr: Params) -> torch.Tensor:
     return y * ok[:, None]
 
 
-def _nchw(x: torch.Tensor, role: Role) -> tuple[torch.Tensor, Callable[[torch.Tensor], torch.Tensor]]:
+def _nchw(
+    x: torch.Tensor, role: Role
+) -> tuple[torch.Tensor, Callable[[torch.Tensor], torch.Tensor]]:
     """(tensor as [B, C, H, W], restore function)."""
     if x.ndim == 3:  # [B, H, W]
         return x[:, None], lambda y: y[:, 0]
@@ -522,15 +613,21 @@ def _targets_of(targets: Mapping[str, Role | str]) -> dict[str, Role]:
     return {c: Role.of(r, f"geometric targets[{c!r}]") for c, r in targets.items()}
 
 
-def _input_size(batch: Batch, targets: Mapping[str, Role], size: tuple[int, int] | None) -> tuple[int, int]:
+def _input_size(
+    batch: Batch, targets: Mapping[str, Role], size: tuple[int, int] | None
+) -> tuple[int, int]:
     """The input (H, W) every dense target shares (or `size`)."""
     spatial = [c for c, r in targets.items() if r in _DENSE and c in batch]
     if not spatial and size is None:
-        raise ValueError(f"geometric: no image / mask / depth / vector_field target among {sorted(targets)}")
+        raise ValueError(
+            f"geometric: no image / mask / depth / vector_field target among {sorted(targets)}"
+        )
     H, W = size if size is not None else _spatial(batch[spatial[0]], targets[spatial[0]])
     for c in spatial[1:]:
         if _spatial(batch[c], targets[c]) != (H, W):
-            raise ValueError(f"geometric: {c} is {_spatial(batch[c], targets[c])}, {spatial[0]} is {(H, W)}")
+            raise ValueError(
+                f"geometric: {c} is {_spatial(batch[c], targets[c])}, {spatial[0]} is {(H, W)}"
+            )
     return H, W
 
 
@@ -570,12 +667,19 @@ def _role(role: Role) -> _forebay.Role:
     """An forebay.Role as the Rust Role (VECTOR_FIELD -> Role.VectorField)."""
     from forebay import _forebay
 
-    native: _forebay.Role = getattr(_forebay.Role, "".join(w.capitalize() for w in role.value.split("_")))
+    native: _forebay.Role = getattr(
+        _forebay.Role, "".join(w.capitalize() for w in role.value.split("_"))
+    )
     return native
 
 
-def apply(batch: Batch, ops: Sequence[GeometricOp], targets: Mapping[str, Role | str],
-          draw_keys: Sequence[int] | NDArray | None = None, size: tuple[int, int] | None = None) -> Batch:
+def apply(
+    batch: Batch,
+    ops: Sequence[GeometricOp],
+    targets: Mapping[str, Role | str],
+    draw_keys: Sequence[int] | NDArray | None = None,
+    size: tuple[int, int] | None = None,
+) -> Batch:
     """Apply geometric ops to a batch, transforming every target column by its role with one draw per sample.
 
     The draws are the same ones the augment stage makes for the same ops and draw_keys. On CUDA, the work runs
@@ -609,22 +713,34 @@ def apply(batch: Batch, ops: Sequence[GeometricOp], targets: Mapping[str, Role |
     if ex is None and live and all(is_host(batch[c]) for c in live):
         cx = _cpu_exec(ops)
         if cx is not None:
-            houts = cx.run([(_role(targets[c]), host_input(batch[c])) for c in live], pos,
-                           None if size is None else (int(size[0]), int(size[1])), pool=stage_pool())
+            houts = cx.run(
+                [(_role(targets[c]), host_input(batch[c])) for c in live],
+                pos,
+                None if size is None else (int(size[0]), int(size[1])),
+                pool=stage_pool(),
+            )
             out = dict(batch)
             out.update({c: wrap_like(t, batch[c]) for c, t in zip(live, houts)})
             return out
     if ex is None:
         return apply_reference(batch, ops, targets, pos, size)
-    outs = ex.run([(_role(targets[c]), batch[c]) for c in live], pos,
-                  None if size is None else (int(size[0]), int(size[1])))
+    outs = ex.run(
+        [(_role(targets[c]), batch[c]) for c in live],
+        pos,
+        None if size is None else (int(size[0]), int(size[1])),
+    )
     out = dict(batch)
     out.update({c: wrap_like(t, batch[c]) for c, t in zip(live, outs)})
     return out
 
 
-def apply_reference(batch: Batch, ops: Sequence[GeometricOp], targets: Mapping[str, Role | str],
-                    draw_keys: Sequence[int] | NDArray | None = None, size: tuple[int, int] | None = None) -> Batch:
+def apply_reference(
+    batch: Batch,
+    ops: Sequence[GeometricOp],
+    targets: Mapping[str, Role | str],
+    draw_keys: Sequence[int] | NDArray | None = None,
+    size: tuple[int, int] | None = None,
+) -> Batch:
     """Apply geometric ops with PyTorch, on the CPU, as a reference for the native path to be tested against.
 
     Dense targets are resampled with `grid_sample`, and points, boxes and intrinsics are mapped with the forward
@@ -644,7 +760,9 @@ def apply_reference(batch: Batch, ops: Sequence[GeometricOp], targets: Mapping[s
         ValueError: There is no dense target and no `size`, the dense targets have different sizes, or a role is
             not supported.
     """
-    targets = _targets_of(targets)  # (the arguments first: a bad role is reported whether or not torch is installed)
+    targets = _targets_of(
+        targets
+    )  # (the arguments first: a bad role is reported whether or not torch is installed)
     import torch
     import torch.nn.functional as F
 
@@ -652,7 +770,11 @@ def apply_reference(batch: Batch, ops: Sequence[GeometricOp], targets: Mapping[s
     H, W = _input_size(batch, targets, size)
     spatial = [c for c, r in targets.items() if r in _DENSE and c in batch]
     pr = params(ops, pos, H, W)
-    dev = batch[spatial[0]].device if spatial else next(batch[c] for c in targets if c in batch).device
+    dev = (
+        batch[spatial[0]].device
+        if spatial
+        else next(batch[c] for c in targets if c in batch).device
+    )
     grid, inside = _grid(pr, dev, H, W, with_mask=True) if spatial else (None, None)
     out = dict(batch)
     for c, role in targets.items():
@@ -662,8 +784,9 @@ def apply_reference(batch: Batch, ops: Sequence[GeometricOp], targets: Mapping[s
         if role in _DENSE and x.ndim == 5:
             # Video clips: one draw per clip, every frame through the same grid.
             B, T = x.shape[:2]
-            g = apply_reference({"draw": pos, c: x.reshape(B * T, *x.shape[2:])}, ops, {c: role},
-                                np.repeat(pos, T))
+            g = apply_reference(
+                {"draw": pos, c: x.reshape(B * T, *x.shape[2:])}, ops, {c: role}, np.repeat(pos, T)
+            )
             out[c] = g[c].reshape(B, T, *g[c].shape[1:])
             continue
         if role in _DENSE:
@@ -704,7 +827,9 @@ def apply_reference(batch: Batch, ops: Sequence[GeometricOp], targets: Mapping[s
 
             p = x.float().clone()
             if role in (Role.POINTS, Role.POINTS_INDEX):
-                h = 0.5 if role is Role.POINTS_INDEX else 0.0  # (pixel-index coordinates: centres at integers)
+                h = (
+                    0.5 if role is Role.POINTS_INDEX else 0.0
+                )  # (pixel-index coordinates: centres at integers)
                 p[..., 0], p[..., 1] = m(p[..., 0] + h, p[..., 1] + h)
                 p[..., 0] -= h
                 p[..., 1] -= h
@@ -718,8 +843,12 @@ def apply_reference(batch: Batch, ops: Sequence[GeometricOp], targets: Mapping[s
                     fl = flipped.view((-1,) + (1,) * (p.ndim - 1))
                     p = torch.where(fl, p[..., perm, :], p)
             else:  # the box's four corners, then their enclosing box
-                xs = [m(p[..., 0], p[..., 1]), m(p[..., 2], p[..., 1]), m(p[..., 0], p[..., 3]),
-                      m(p[..., 2], p[..., 3])]
+                xs = [
+                    m(p[..., 0], p[..., 1]),
+                    m(p[..., 2], p[..., 1]),
+                    m(p[..., 0], p[..., 3]),
+                    m(p[..., 2], p[..., 3]),
+                ]
                 X = torch.stack([q[0] for q in xs], -1)
                 Y = torch.stack([q[1] for q in xs], -1)
                 p[..., 0], p[..., 2] = X.min(-1).values, X.max(-1).values
@@ -739,8 +868,13 @@ def apply_reference(batch: Batch, ops: Sequence[GeometricOp], targets: Mapping[s
     return out
 
 
-def crop_points(points: npt.ArrayLike, crop: npt.ArrayLike, size: int | Sequence[int], coords: Coords = Coords.INDEX,
-                flip: npt.ArrayLike | None = None) -> F64:
+def crop_points(
+    points: npt.ArrayLike,
+    crop: npt.ArrayLike,
+    size: int | Sequence[int],
+    coords: Coords = Coords.INDEX,
+    flip: npt.ArrayLike | None = None,
+) -> F64:
     """Map points from a source image into the coordinates of an engine's output.
 
     Use it to move landmarks or keypoints given in source pixels into the cropped and resized image that a
@@ -780,8 +914,12 @@ def crop_points(points: npt.ArrayLike, crop: npt.ArrayLike, size: int | Sequence
     return np.stack([x, y], -1) - h
 
 
-def crop_boxes(boxes: npt.ArrayLike, crop: npt.ArrayLike, size: int | Sequence[int],
-               flip: npt.ArrayLike | None = None) -> F64:
+def crop_boxes(
+    boxes: npt.ArrayLike,
+    crop: npt.ArrayLike,
+    size: int | Sequence[int],
+    flip: npt.ArrayLike | None = None,
+) -> F64:
     """Map `(x0, y0, x1, y1)` boxes from a source image into the coordinates of an engine's output.
 
     The boxes use continuous coordinates, as described in [`crop_points`][forebay.geometric.crop_points]. For a
@@ -799,14 +937,21 @@ def crop_boxes(boxes: npt.ArrayLike, crop: npt.ArrayLike, size: int | Sequence[i
     import numpy as np
 
     b = np.asarray(boxes, np.float64)
-    p = crop_points(b.reshape(*b.shape[:-1], 2, 2).reshape(*b.shape[:-2], -1, 2), crop, size, Coords.CONTINUOUS, flip)
+    p = crop_points(
+        b.reshape(*b.shape[:-1], 2, 2).reshape(*b.shape[:-2], -1, 2),
+        crop,
+        size,
+        Coords.CONTINUOUS,
+        flip,
+    )
     p = p.reshape(*b.shape[:-1], 2, 2)
     lo, hi = np.minimum(p[..., 0, :], p[..., 1, :]), np.maximum(p[..., 0, :], p[..., 1, :])
     return np.concatenate([lo, hi], -1)
 
 
-def crop_intrinsics(K: npt.ArrayLike | torch.Tensor, crop: npt.ArrayLike | torch.Tensor, size: Sequence[int]
-                    ) -> torch.Tensor:
+def crop_intrinsics(
+    K: npt.ArrayLike | torch.Tensor, crop: npt.ArrayLike | torch.Tensor, size: Sequence[int]
+) -> torch.Tensor:
     """Return camera matrices after an engine's crop + resize.
 
     Flips are not in an engine's crop box (use `.transform` flips, which map intrinsics
@@ -842,8 +987,12 @@ class Geometric:
         images: The transformed image columns (`image` too when the batch has it and nothing else is named).
     """
 
-    def __init__(self, ops: Sequence[GeometricOp], targets: Mapping[str, Role | str] | None,
-                 images: Sequence[str] = ()) -> None:
+    def __init__(
+        self,
+        ops: Sequence[GeometricOp],
+        targets: Mapping[str, Role | str] | None,
+        images: Sequence[str] = (),
+    ) -> None:
         self.ops, self.targets = tuple(ops), targets
         self.images = tuple(images)
 
@@ -892,8 +1041,15 @@ class FollowCrops:
         masks: Image columns that are masks, sized by the decoder with the same crops.
     """
 
-    def __init__(self, targets: Mapping[str, Role], image: str, crop_key: str, masks: Sequence[str] = ()) -> None:
-        self.targets, self.image, self.crop_key, self.masks = dict(targets), image, crop_key, tuple(masks)
+    def __init__(
+        self, targets: Mapping[str, Role], image: str, crop_key: str, masks: Sequence[str] = ()
+    ) -> None:
+        self.targets, self.image, self.crop_key, self.masks = (
+            dict(targets),
+            image,
+            crop_key,
+            tuple(masks),
+        )
 
     def with_targets(self, targets: Mapping[str, Role]) -> FollowCrops:
         """This stage with `targets` moved as well."""
@@ -916,21 +1072,34 @@ class FollowCrops:
         from forebay.host import stage_pool
 
         prefix = self.crop_key[: -len("crop")]
-        crop = np.asarray(batch[self.crop_key], np.float32).reshape(-1, 4)  # (the lane's own array: read in place)
+        crop = np.asarray(batch[self.crop_key], np.float32).reshape(
+            -1, 4
+        )  # (the lane's own array: read in place)
         if np.isnan(crop).any():
-            raise ValueError(f"transform: moving {', '.join(sorted(self.targets))} with the decoder's crops needs each "
-                             f"image's width and height in the dataset: index the files with forebay.index.files, "
-                             f"which records them")
+            raise ValueError(
+                f"transform: moving {', '.join(sorted(self.targets))} with the decoder's crops needs each "
+                f"image's width and height in the dataset: index the files with forebay.index.files, "
+                f"which records them"
+            )
         flip_v = batch.get(prefix + "flip")
-        flip = (np.zeros(len(crop), np.uint8) if flip_v is None
-                else np.asarray(flip_v).reshape(-1).view(np.uint8))  # (bool as bytes: no copy)
+        flip = (
+            np.zeros(len(crop), np.uint8)
+            if flip_v is None
+            else np.asarray(flip_v).reshape(-1).view(np.uint8)
+        )  # (bool as bytes: no copy)
         for m in self.masks:
             k = meta_of(m, ImageKey.CROP)
-            if k in batch and not np.array_equal(np.asarray(batch[k], np.float32).reshape(-1, 4), crop):
-                raise ValueError(f"transform: mask column {m!r} drew other crops than {self.image!r}: a mask is sized "
-                                 f"with its image only when both are stored at the same size")
+            if k in batch and not np.array_equal(
+                np.asarray(batch[k], np.float32).reshape(-1, 4), crop
+            ):
+                raise ValueError(
+                    f"transform: mask column {m!r} drew other crops than {self.image!r}: a mask is sized "
+                    f"with its image only when both are stored at the same size"
+                )
         h, w = (int(s) for s in batch[self.image].shape[-2:])
-        live = [c for c in self.targets if c in batch and self.targets[c] not in (Role.IMAGE, Role.NONE)]
+        live = [
+            c for c in self.targets if c in batch and self.targets[c] not in (Role.IMAGE, Role.NONE)
+        ]
         if not live:
             return batch
         pos = np.asarray(batch_draws(batch), np.int64)
@@ -944,12 +1113,16 @@ class FollowCrops:
             if dev is not None:
                 ex = _exec((), dev)
                 if ex is None:
-                    raise RuntimeError("transform: this forebay build has no CUDA geometric executor")
+                    raise RuntimeError(
+                        "transform: this forebay build has no CUDA geometric executor"
+                    )
                 outs: Sequence[DLPack] = ex.run(roles, pos, **kw)
             else:
                 cx = _cpu_exec(())
                 if cx is None:
-                    raise RuntimeError("transform: this forebay build has no CPU geometric executor")
+                    raise RuntimeError(
+                        "transform: this forebay build has no CPU geometric executor"
+                    )
                 outs = cx.run([(r, host_input(a)) for r, a in roles], pos, pool=stage_pool(), **kw)
             moved.update(zip(cols, outs))
         out = dict(batch)

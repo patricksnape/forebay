@@ -8,6 +8,7 @@ and as exact across a row's uses as `Plan(draws=)` asks.
     from forebay.kernels.rand import uniform
     u = uniform(tl.load(draws + sample), 300, 0)   # float64 in [0, 1)
 """
+
 import triton
 import triton.language as tl
 

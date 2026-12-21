@@ -89,6 +89,10 @@ error-on-warning = true
 # Docstrings: Google style (rendered by mkdocstrings in the docs site, mkdocs.yml at the repo root). Checked in CI with
 # `ruff check --select D forebay`. Internals (the Triton kernel modules, the CLI tools other than the indexing entry
 # points) need no docstrings; __init__ parameters are documented in the class docstring (Args:), magic methods need none.
+[tool.ruff]
+# `ruff format` keeps code within it; comments, docstrings and strings are wrapped by hand (E501 in CI).
+line-length = 100
+
 [tool.ruff.lint.pydocstyle]
 convention = "google"
 

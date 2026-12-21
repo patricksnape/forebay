@@ -3,6 +3,7 @@
 `forebay.capabilities()` reports it (and `python -m forebay` prints it, for bug reports); `forebay.gpu_available()`
 is the yes / no. Nothing here starts a pipeline: it loads the driver and the libraries, and opens each GPU's context.
 """
+
 from __future__ import annotations
 
 import functools
@@ -76,23 +77,37 @@ class Capabilities:
         return any(g.supported for g in self.gpus)
 
     def __str__(self) -> str:
-        lines = [f"forebay {self.version}, {self.cores} CPU cores",
-                 f"NVIDIA driver: {'yes' if self.driver else 'no'}"]
+        lines = [
+            f"forebay {self.version}, {self.cores} CPU cores",
+            f"NVIDIA driver: {'yes' if self.driver else 'no'}",
+        ]
         for g in self.gpus:
             cc = ".".join(map(str, g.compute_capability))
-            lines.append(f"GPU {g.index}: {g.name}, compute {cc}, {g.memory_gb:.1f} GB"
-                         + ("" if g.supported else " (unsupported: needs compute 7.5 or newer)"))
-            lines.append("  jpeg: " + ", ".join(m.name for m in g.jpeg)
-                         + " | decompress: " + ", ".join(m.name for m in g.decompress)
-                         + " | video: " + ", ".join(m.name for m in g.video))
+            lines.append(
+                f"GPU {g.index}: {g.name}, compute {cc}, {g.memory_gb:.1f} GB"
+                + ("" if g.supported else " (unsupported: needs compute 7.5 or newer)")
+            )
+            lines.append(
+                "  jpeg: "
+                + ", ".join(m.name for m in g.jpeg)
+                + " | decompress: "
+                + ", ".join(m.name for m in g.decompress)
+                + " | video: "
+                + ", ".join(m.name for m in g.video)
+            )
             lines += [f"  - {p}" for p in g.problems]
         lines += [f"- {p}" for p in self.problems]
-        lines.append("optional: " + ", ".join(f"{k} {'yes' if v else 'no'}" for k, v in self.optional.items()))
+        lines.append(
+            "optional: "
+            + ", ".join(f"{k} {'yes' if v else 'no'}" for k, v in self.optional.items())
+        )
         return "\n".join(lines)
 
 
 def _optional() -> dict[str, bool]:
-    mods = {k: importlib.util.find_spec(k) is not None for k in ("torch", "jax", "pyarrow", "triton")}
+    mods = {
+        k: importlib.util.find_spec(k) is not None for k in ("torch", "jax", "pyarrow", "triton")
+    }
     return {**mods, "ffmpeg": shutil.which("ffmpeg") is not None}
 
 
@@ -143,18 +158,41 @@ def capabilities() -> Capabilities:
                 video += [VideoDecode.NVDEC, VideoDecode.HYBRID]
             else:
                 gp.append(f"NVDEC: {d['nvdec']}")
-            gpus.append(Gpu(index=i, name=d["name"], compute_capability=(cc[0], cc[1]),
-                            memory_gb=d["memory_bytes"] / 1e9, supported=cc >= MIN_COMPUTE_CAPABILITY,
-                            jpeg=tuple(jpeg), decompress=tuple(dec), video=tuple(video), problems=tuple(gp),
-                            nvdec_engines=nvdec_engines(d["name"])))
-    return Capabilities(version=_forebay.__version__, nvidia=cuda, driver=driver, gpus=tuple(gpus),
-                        cores=cores(), optional=_optional(), problems=tuple(problems))
+            gpus.append(
+                Gpu(
+                    index=i,
+                    name=d["name"],
+                    compute_capability=(cc[0], cc[1]),
+                    memory_gb=d["memory_bytes"] / 1e9,
+                    supported=cc >= MIN_COMPUTE_CAPABILITY,
+                    jpeg=tuple(jpeg),
+                    decompress=tuple(dec),
+                    video=tuple(video),
+                    problems=tuple(gp),
+                    nvdec_engines=nvdec_engines(d["name"]),
+                )
+            )
+    return Capabilities(
+        version=_forebay.__version__,
+        nvidia=cuda,
+        driver=driver,
+        gpus=tuple(gpus),
+        cores=cores(),
+        optional=_optional(),
+        problems=tuple(problems),
+    )
 
 
 #: NVDEC engines per GPU model (NVIDIA's Video Codec SDK support matrix), matched as substrings of the device name,
 #: most specific first. The driver does not report the count; models not listed count as one engine.
-NVDEC_ENGINES: tuple[tuple[str, int], ...] = (("H200", 7), ("H100", 7), ("A100", 5), ("L40S", 3), ("L4", 4),
-                                               ("T4", 2))
+NVDEC_ENGINES: tuple[tuple[str, int], ...] = (
+    ("H200", 7),
+    ("H100", 7),
+    ("A100", 5),
+    ("L40S", 3),
+    ("L4", 4),
+    ("T4", 2),
+)
 
 
 def nvdec_engines(name: str) -> int:
@@ -187,6 +225,7 @@ def gpu_available() -> bool:
 
     if not getattr(_forebay, "HAS_CUDA", False) or not _forebay.cuda_driver_present():
         return False
-    return any(tuple(_forebay.cuda_compute_capability(i)) >= MIN_COMPUTE_CAPABILITY
-               for i in range(_forebay.cuda_device_count()))
-
+    return any(
+        tuple(_forebay.cuda_compute_capability(i)) >= MIN_COMPUTE_CAPABILITY
+        for i in range(_forebay.cuda_device_count())
+    )

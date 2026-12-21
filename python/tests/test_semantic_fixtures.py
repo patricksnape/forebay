@@ -7,6 +7,7 @@ The same cases check that previews (`item_at`, `batch_at`, `Plan.view`) agree wi
 checkpoint resumes the same batches, and that the digests do not depend on runtime tuning (threads, look-ahead).
 
 `python test_semantic_fixtures.py` prints the digests of the installed build, to record them."""
+
 from __future__ import annotations
 
 import hashlib
@@ -25,7 +26,9 @@ import forebay
 from forebay import writer
 from forebay.options import Codec, DType
 
-gpu = pytest.mark.skipif(os.environ.get("FOREBAY_GPU_TESTS") != "1", reason="needs FOREBAY_GPU_TESTS=1")
+gpu = pytest.mark.skipif(
+    os.environ.get("FOREBAY_GPU_TESTS") != "1", reason="needs FOREBAY_GPU_TESTS=1"
+)
 
 # ----------------------------------------------------------------------------------------------- datasets
 
@@ -34,8 +37,15 @@ def _megatron(path: Path, ids: np.ndarray, docs: list[int]) -> None:
     """A Megatron .bin / .idx pair (index version 1) of `ids` split into documents of `docs` tokens."""
     path.with_suffix(".bin").write_bytes(ids.tobytes())
     lens = np.asarray(docs, np.int32)
-    ptrs = np.concatenate([[0], np.cumsum(lens[:-1].astype(np.int64) * ids.itemsize)]).astype(np.int64)
-    head = b"MMIDIDX\x00\x00" + struct.pack("<Q", 1) + bytes([8]) + struct.pack("<QQ", len(docs), len(docs) + 1)
+    ptrs = np.concatenate([[0], np.cumsum(lens[:-1].astype(np.int64) * ids.itemsize)]).astype(
+        np.int64
+    )
+    head = (
+        b"MMIDIDX\x00\x00"
+        + struct.pack("<Q", 1)
+        + bytes([8])
+        + struct.pack("<QQ", len(docs), len(docs) + 1)
+    )
     doc_idx = np.arange(len(docs) + 1, dtype=np.int64)
     path.with_suffix(".idx").write_bytes(head + lens.tobytes() + ptrs.tobytes() + doc_idx.tobytes())
 
@@ -64,21 +74,40 @@ TENSOR_ROWS = 20
 
 def _tensor_ds(root: Path, codec: Codec) -> forebay.Dataset:
     """A fixed float32 (4, 12) column and a ragged int16 (1..5, 3) column."""
-    schema = {"fixed": writer.Tensor(DType.FLOAT32, (4, 12), codec),
-              "rag": writer.Tensor(DType.INT16, (None, 3), codec)}
-    batch = {"fixed": [_ramp(i) for i in range(TENSOR_ROWS)], "rag": [_ragged(i) for i in range(TENSOR_ROWS)]}
+    schema = {
+        "fixed": writer.Tensor(DType.FLOAT32, (4, 12), codec),
+        "rag": writer.Tensor(DType.INT16, (None, 3), codec),
+    }
+    batch = {
+        "fixed": [_ramp(i) for i in range(TENSOR_ROWS)],
+        "rag": [_ragged(i) for i in range(TENSOR_ROWS)],
+    }
     writer.write(str(root), schema, [batch])
     return forebay.Dataset(str(root))
 
 
 FIELD_ROWS = 10
-_FIELDS = {"t": writer.Blob(), "id_": np.int64, "small": np.int32, "f32": np.float32, "flag": np.bool_}
+_FIELDS = {
+    "t": writer.Blob(),
+    "id_": np.int64,
+    "small": np.int32,
+    "f32": np.float32,
+    "flag": np.bool_,
+}
 
 
 def _fields_ds(root: Path) -> forebay.Dataset:
     """Integer ids past 2**53 with nulls, a small int, a float and a nullable bool."""
-    rows = [{"t": b"x", "id_": None if i % 4 == 3 else 2**53 + i, "small": -3 + i, "f32": 0.5 + i,
-             "flag": None if i % 3 == 2 else i % 2 == 0} for i in range(FIELD_ROWS)]
+    rows = [
+        {
+            "t": b"x",
+            "id_": None if i % 4 == 3 else 2**53 + i,
+            "small": -3 + i,
+            "f32": 0.5 + i,
+            "flag": None if i % 3 == 2 else i % 2 == 0,
+        }
+        for i in range(FIELD_ROWS)
+    ]
     return forebay.index.from_loader(str(root), rows, _FIELDS).dataset
 
 
@@ -95,8 +124,9 @@ def _image_ds(root: Path) -> forebay.Dataset:
         d.mkdir(parents=True, exist_ok=True)
         h, w = 24 + 2 * (i % 4), 32 + 4 * (i % 3)
         Image.fromarray(rng.integers(0, 256, (h, w, 3), dtype=np.uint8)).save(d / f"{i:02d}.png")
-    return forebay.index.files(str(root / "ds"), str(root / "img/**/*.png"),
-                               fields_from_path=forebay.index.IMAGE_FOLDER).dataset
+    return forebay.index.files(
+        str(root / "ds"), str(root / "img/**/*.png"), fields_from_path=forebay.index.IMAGE_FOLDER
+    ).dataset
 
 
 # ----------------------------------------------------------------------------------------------- digests
@@ -156,7 +186,9 @@ def _state(pipe: forebay.Pipeline) -> dict[str, Any]:
     return {k: s[k] for k in ("step", "position", "ranks", "rank") if k in s}  # type: ignore[literal-required]
 
 
-def _record(pipe: forebay.Pipeline, epochs: int = 2, k: int = 3) -> tuple[str, list[tuple[int, dict[str, Any]]]]:
+def _record(
+    pipe: forebay.Pipeline, epochs: int = 2, k: int = 3
+) -> tuple[str, list[tuple[int, dict[str, Any]]]]:
     """`(digest, delivered)`: the digest of every batch of `epochs` epochs and of the checkpoint after `k` steps."""
     got = _run(pipe, epochs)
     gen = pipe.steps()
@@ -168,27 +200,61 @@ def _record(pipe: forebay.Pipeline, epochs: int = 2, k: int = 3) -> tuple[str, l
 # ----------------------------------------------------------------------------------------------- cases
 
 TOKEN_SHUFFLES: dict[str, Callable[[], Any]] = {
-    "none": lambda: forebay.Shuffle.NONE, "global": lambda: forebay.Shuffle.GLOBAL, "blocks": lambda: forebay.Blocks(8, 2)}
+    "none": lambda: forebay.Shuffle.NONE,
+    "global": lambda: forebay.Shuffle.GLOBAL,
+    "blocks": lambda: forebay.Blocks(8, 2),
+}
 LASTS = {"wrap": forebay.Last.WRAP, "drop": forebay.Last.DROP, "partial": forebay.Last.PARTIAL}
 _DOCS = forebay.Documents(cu_seqlens=True, segment_ids=True, position_ids=True)
 
 
-def token_pipe(ds: forebay.Dataset, shuffle: str, mode: str, last: str, world: int = 1, rank: int = 0,
-               tuning: forebay.Tuning | None = None) -> forebay.Pipeline:
-    units = (forebay.TokenWindows(16) if mode == "padded" else
-             forebay.TokenWindows(15, packing=forebay.DocumentPacking(pad_id=7)))
-    plan = forebay.Plan(ds, global_batch_size=4 * world, seed=11, shuffle=TOKEN_SHUFFLES[shuffle](),
-                        last=LASTS[last], world_size=world, rank=rank, units=units)
-    tokens = (forebay.Tokens(documents=_DOCS) if mode == "padded" else
-              forebay.Tokens(documents=forebay.Documents(cu_seqlens=True), loss_mask=True))
+def token_pipe(
+    ds: forebay.Dataset,
+    shuffle: str,
+    mode: str,
+    last: str,
+    world: int = 1,
+    rank: int = 0,
+    tuning: forebay.Tuning | None = None,
+) -> forebay.Pipeline:
+    units = (
+        forebay.TokenWindows(16)
+        if mode == "padded"
+        else forebay.TokenWindows(15, packing=forebay.DocumentPacking(pad_id=7))
+    )
+    plan = forebay.Plan(
+        ds,
+        global_batch_size=4 * world,
+        seed=11,
+        shuffle=TOKEN_SHUFFLES[shuffle](),
+        last=LASTS[last],
+        world_size=world,
+        rank=rank,
+        units=units,
+    )
+    tokens = (
+        forebay.Tokens(documents=_DOCS)
+        if mode == "padded"
+        else forebay.Tokens(documents=forebay.Documents(cu_seqlens=True), loss_mask=True)
+    )
     return forebay.Pipeline(plan, tokens).to_numpy(tuning=tuning)
 
 
-def tensor_pipe(ds: forebay.Dataset, shuffle: str, last: str, rag_rows: int = 5,
-                tuning: forebay.Tuning | None = None) -> forebay.Pipeline:
-    plan = forebay.Plan(ds, global_batch_size=6, seed=5, shuffle=TOKEN_SHUFFLES[shuffle](), last=LASTS[last])
-    return forebay.Pipeline(plan, forebay.Tensor("fixed", dtype=DType.FLOAT32, shape=(4, 12)),
-                            forebay.Tensor("rag", dtype=DType.INT16, shape=(None, 3), pad=rag_rows)).to_numpy(tuning=tuning)
+def tensor_pipe(
+    ds: forebay.Dataset,
+    shuffle: str,
+    last: str,
+    rag_rows: int = 5,
+    tuning: forebay.Tuning | None = None,
+) -> forebay.Pipeline:
+    plan = forebay.Plan(
+        ds, global_batch_size=6, seed=5, shuffle=TOKEN_SHUFFLES[shuffle](), last=LASTS[last]
+    )
+    return forebay.Pipeline(
+        plan,
+        forebay.Tensor("fixed", dtype=DType.FLOAT32, shape=(4, 12)),
+        forebay.Tensor("rag", dtype=DType.INT16, shape=(None, 3), pad=rag_rows),
+    ).to_numpy(tuning=tuning)
 
 
 def fields_pipe(ds: forebay.Dataset, last: str) -> forebay.Pipeline:
@@ -196,19 +262,29 @@ def fields_pipe(ds: forebay.Dataset, last: str) -> forebay.Pipeline:
     return forebay.Pipeline(plan, forebay.Fields("id_", "small", "f32", "flag")).to_numpy()
 
 
-def image_pipe(ds: forebay.Dataset, last: str, tuning: forebay.Tuning | None = None,
-               device: str | None = None) -> forebay.Pipeline:
+def image_pipe(
+    ds: forebay.Dataset, last: str, tuning: forebay.Tuning | None = None, device: str | None = None
+) -> forebay.Pipeline:
     plan = forebay.Plan(ds, global_batch_size=5, seed=9, last=LASTS[last])
-    p = forebay.Pipeline(plan, forebay.Image()).transform(forebay.RandomResizedCrop(16), forebay.HFlip())
+    p = forebay.Pipeline(plan, forebay.Image()).transform(
+        forebay.RandomResizedCrop(16), forebay.HFlip()
+    )
     return p.to_torch(device, tuning=tuning) if device else p.to_numpy(tuning=tuning)
 
 
-TOKEN_CASES = [f"tokens-{s}-{m}-{t}" for s in TOKEN_SHUFFLES for m in ("padded", "packed") for t in LASTS]
-TENSOR_CASES = [f"tensor-{c}-{s}-{t}" for c in ("raw", "fbzc") for s in ("none", "global") for t in LASTS]
+TOKEN_CASES = [
+    f"tokens-{s}-{m}-{t}" for s in TOKEN_SHUFFLES for m in ("padded", "packed") for t in LASTS
+]
+TENSOR_CASES = [
+    f"tensor-{c}-{s}-{t}" for c in ("raw", "fbzc") for s in ("none", "global") for t in LASTS
+]
 FIELD_CASES = [f"fields-{t}" for t in LASTS]
 IMAGE_CASES = [f"image-{t}" for t in LASTS]
-EXTRA_CASES = ["tokens-global-packed-partial-rank1", "tensor-raw-global-wrap-failures",
-               "tensor-fbzc-global-wrap-failures"]
+EXTRA_CASES = [
+    "tokens-global-packed-partial-rank1",
+    "tensor-raw-global-wrap-failures",
+    "tensor-fbzc-global-wrap-failures",
+]
 
 
 class Data:
@@ -221,9 +297,13 @@ class Data:
     def get(self, name: str) -> forebay.Dataset:
         if name not in self._made:
             d = self.root / name
-            self._made[name] = {"tokens": lambda: _tokens_ds(d), "raw": lambda: _tensor_ds(d, Codec.RAW),
-                                "fbzc": lambda: _tensor_ds(d, Codec.FBZC), "fields": lambda: _fields_ds(d),
-                                "image": lambda: _image_ds(d)}[name]()
+            self._made[name] = {
+                "tokens": lambda: _tokens_ds(d),
+                "raw": lambda: _tensor_ds(d, Codec.RAW),
+                "fbzc": lambda: _tensor_ds(d, Codec.FBZC),
+                "fields": lambda: _fields_ds(d),
+                "image": lambda: _image_ds(d),
+            }[name]()
         return self._made[name]
 
 
@@ -234,7 +314,9 @@ def make(data: Data, case: str, tuning: forebay.Tuning | None = None) -> forebay
         world, rank = (2, 1) if case.endswith("rank1") else (1, 0)
         return token_pipe(data.get("tokens"), parts[1], parts[2], parts[3], world, rank, tuning)
     if kind == "tensor":
-        return tensor_pipe(data.get(parts[1]), parts[2], parts[3], 3 if case.endswith("failures") else 5, tuning)
+        return tensor_pipe(
+            data.get(parts[1]), parts[2], parts[3], 3 if case.endswith("failures") else 5, tuning
+        )
     if kind == "fields":
         return fields_pipe(data.get("fields"), parts[1])
     return image_pipe(data.get("image"), parts[1], tuning)
@@ -289,7 +371,9 @@ def data(tmp_path_factory: pytest.TempPathFactory) -> Data:
 
 
 @pytest.mark.filterwarnings("ignore::RuntimeWarning")
-@pytest.mark.parametrize("case", TOKEN_CASES + TENSOR_CASES + FIELD_CASES + IMAGE_CASES + EXTRA_CASES)
+@pytest.mark.parametrize(
+    "case", TOKEN_CASES + TENSOR_CASES + FIELD_CASES + IMAGE_CASES + EXTRA_CASES
+)
 def test_delivery_matches_the_golden_digest(data: Data, case: str) -> None:
     digest, got = _record(make(data, case))
     assert got, case
@@ -305,10 +389,20 @@ def _same(a: dict[str, Any], b: dict[str, Any], keys: Any = None) -> None:
             assert va == vb, k
 
 
-@pytest.mark.parametrize("case", ["tokens-global-padded-partial", "tokens-blocks-packed-partial",
-                                  "tokens-none-padded-wrap", "tokens-global-packed-drop",
-                                  "tensor-raw-global-partial", "tensor-fbzc-none-wrap", "fields-partial",
-                                  "image-partial", "image-drop"])
+@pytest.mark.parametrize(
+    "case",
+    [
+        "tokens-global-padded-partial",
+        "tokens-blocks-packed-partial",
+        "tokens-none-padded-wrap",
+        "tokens-global-packed-drop",
+        "tensor-raw-global-partial",
+        "tensor-fbzc-none-wrap",
+        "fields-partial",
+        "image-partial",
+        "image-drop",
+    ],
+)
 def test_previews_agree_with_delivery_tails_included(data: Data, case: str) -> None:
     pipe = make(data, case)
     got = _run(pipe)
@@ -332,8 +426,8 @@ def test_previews_agree_with_delivery_tails_included(data: Data, case: str) -> N
         if "valid" not in got[0][1] and case.endswith("partial"):
             n = sum(len(b["position"]) for _, b in got)
             assert len(view["position"]) <= n
-        np.testing.assert_array_equal(np.asarray(view["position"]), pos[:len(view["position"])])
-        np.testing.assert_array_equal(np.asarray(view["row"]), rows[:len(view["row"])])
+        np.testing.assert_array_equal(np.asarray(view["position"]), pos[: len(view["position"])])
+        np.testing.assert_array_equal(np.asarray(view["row"]), rows[: len(view["row"])])
 
 
 def test_a_packed_samples_offsets_and_mask_are_its_slice(data: Data) -> None:
@@ -344,15 +438,25 @@ def test_a_packed_samples_offsets_and_mask_are_its_slice(data: Data) -> None:
         item = pipe.item_at(int(b["position"][slot]))
         own = np.asarray(item["cu_seqlens"])
         assert own[0] == 0 and own[-1] == seq
-        np.testing.assert_array_equal(own + slot * seq, cu[(cu >= slot * seq) & (cu <= (slot + 1) * seq)])
+        np.testing.assert_array_equal(
+            own + slot * seq, cu[(cu >= slot * seq) & (cu <= (slot + 1) * seq)]
+        )
         np.testing.assert_array_equal(np.asarray(item["loss_mask"]), b["loss_mask"][slot])
         assert item["max_seqlen"] == int(np.diff(own).max())
 
 
 @pytest.mark.filterwarnings("ignore::RuntimeWarning")
-@pytest.mark.parametrize("case", ["tokens-blocks-padded-partial", "tokens-global-packed-wrap",
-                                  "tensor-fbzc-global-drop", "fields-wrap", "image-wrap",
-                                  "tensor-raw-global-wrap-failures"])
+@pytest.mark.parametrize(
+    "case",
+    [
+        "tokens-blocks-padded-partial",
+        "tokens-global-packed-wrap",
+        "tensor-fbzc-global-drop",
+        "fields-wrap",
+        "image-wrap",
+        "tensor-raw-global-wrap-failures",
+    ],
+)
 def test_a_checkpoint_resumes_the_same_batches(data: Data, case: str) -> None:
     pipe = make(data, case)
     straight = _take(pipe.steps(), 7)
@@ -367,11 +471,20 @@ def test_a_checkpoint_resumes_the_same_batches(data: Data, case: str) -> None:
         assert _batch_digest(a) == _batch_digest(b)
 
 
-@pytest.mark.parametrize("case", ["tokens-global-packed-partial", "tokens-blocks-padded-wrap",
-                                  "tensor-fbzc-global-partial", "image-partial"])
+@pytest.mark.parametrize(
+    "case",
+    [
+        "tokens-global-packed-partial",
+        "tokens-blocks-padded-wrap",
+        "tensor-fbzc-global-partial",
+        "image-partial",
+    ],
+)
 def test_the_digest_does_not_depend_on_threads_or_lookahead(data: Data, case: str) -> None:
-    slow = forebay.Tuning(loader=forebay.tuning.Loader(threads=1, lookahead=1),
-                          stages=forebay.tuning.Stages(threads=1))
+    slow = forebay.Tuning(
+        loader=forebay.tuning.Loader(threads=1, lookahead=1),
+        stages=forebay.tuning.Stages(threads=1),
+    )
     assert _record(make(data, case, slow))[0] == GOLDEN[case]
 
 
@@ -385,18 +498,28 @@ def test_a_failed_example_is_replaced_whole_and_counted(data: Data) -> None:
         assert not (1 + rows % 5 > 3).any(), rows
         for i, row in enumerate(rows):
             np.testing.assert_array_equal(np.asarray(b["fixed"])[i], _ramp(int(row)))
-            np.testing.assert_array_equal(np.asarray(b["rag"])[i][:1 + row % 5], _ragged(int(row)))
+            np.testing.assert_array_equal(np.asarray(b["rag"])[i][: 1 + row % 5], _ragged(int(row)))
             assert int(np.asarray(b["rag_len"])[i]) == 1 + row % 5
         # (a replaced slot repeats its substitute's position)
         assert len(np.unique(b["position"])) == len(rows) - int(b["failures"])
         failures += int(b["failures"])
-    assert failures >= sum(1 + i % 5 > 3 for i in range(TENSOR_ROWS))  # (the wrapped tail uses some rows twice)
+    assert failures >= sum(
+        1 + i % 5 > 3 for i in range(TENSOR_ROWS)
+    )  # (the wrapped tail uses some rows twice)
 
 
 @pytest.mark.filterwarnings("ignore::RuntimeWarning")
-@pytest.mark.parametrize("case", ["tokens-global-padded-partial", "tokens-blocks-packed-wrap",
-                                  "tokens-global-packed-partial-rank1", "tensor-fbzc-global-partial",
-                                  "tensor-raw-global-wrap-failures", "fields-partial"])
+@pytest.mark.parametrize(
+    "case",
+    [
+        "tokens-global-padded-partial",
+        "tokens-blocks-packed-wrap",
+        "tokens-global-packed-partial-rank1",
+        "tensor-fbzc-global-partial",
+        "tensor-raw-global-wrap-failures",
+        "fields-partial",
+    ],
+)
 def test_batches_match_their_declared_outputs(data: Data, case: str) -> None:
     from forebay._outputs import validate
 

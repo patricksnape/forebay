@@ -1,4 +1,5 @@
 """forebay.lance.index: a Lance dataset's media located by byte range (pylance), legacy binary and blob v2."""
+
 import os
 
 import numpy as np
@@ -36,16 +37,25 @@ def _payloads(n):
 
 def test_legacy_plain_binary_columns_in_place(tmp_path):
     vals = [bytes([i % 256]) * (i * 37 + 1) for i in range(300)]
-    t = pa.table({"image": pa.array(vals, pa.binary()), "label": pa.array([f"c{i % 4}" for i in range(300)]),
-                  "score": pa.array(np.linspace(0, 1, 300))})
+    t = pa.table(
+        {
+            "image": pa.array(vals, pa.binary()),
+            "label": pa.array([f"c{i % 4}" for i in range(300)]),
+            "score": pa.array(np.linspace(0, 1, 300)),
+        }
+    )
     uri = str(tmp_path / "legacy.lance")
-    lance.write_dataset(t, uri, data_storage_version="legacy", max_rows_per_group=64, max_rows_per_file=200)
+    lance.write_dataset(
+        t, uri, data_storage_version="legacy", max_rows_per_group=64, max_rows_per_file=200
+    )
     r = forebay.lance.index(uri)
     assert r.columns == ("image", "label", "score") and r.rows == 300 and len(r.dataset) == 300
     assert _values(uri) == vals
     ds = forebay.Dataset(uri)
-    assert ds.sql("SELECT label, COUNT(*) AS n FROM labels GROUP BY label ORDER BY label")[0] == {"label": "c0",
-                                                                                                    "n": 75}
+    assert ds.sql("SELECT label, COUNT(*) AS n FROM labels GROUP BY label ORDER BY label")[0] == {
+        "label": "c0",
+        "n": 75,
+    }
 
 
 def test_blob_v2_columns_inline_packed_and_dedicated(tmp_path):
@@ -77,7 +87,9 @@ def test_a_nullable_integer_column_stays_exact(tmp_path):
     sch = pa.schema([lance.blob_field("image"), pa.field("id_", pa.int64())])
     t = pa.table([lance.blob_array([b"x"] * 9), pa.array(ids, pa.int64())], schema=sch)
     uri = str(tmp_path / "ids.lance")
-    lance.write_dataset(t, uri, data_storage_version="2.2", max_rows_per_file=4)  # (nulls in every fragment)
+    lance.write_dataset(
+        t, uri, data_storage_version="2.2", max_rows_per_file=4
+    )  # (nulls in every fragment)
     forebay.lance.index(uri)
     stored = forebay.attributes(forebay.Dataset(uri)).stored["id_"]
     assert stored.dtype == np.int64 and stored.tolist() == ids
@@ -98,11 +110,19 @@ def test_a_manifest_written_elsewhere_reads_the_dataset_in_place(tmp_path):
     vals = _payloads(4)
     sch = pa.schema([lance.blob_field("image"), pa.field("label", pa.int64())])
     uri = str(tmp_path / "data.lance")
-    lance.write_dataset(pa.table([lance.blob_array(vals), pa.array(range(4))], schema=sch), uri,
-                        data_storage_version="2.2")
+    lance.write_dataset(
+        pa.table([lance.blob_array(vals), pa.array(range(4))], schema=sch),
+        uri,
+        data_storage_version="2.2",
+    )
     r = forebay.lance.index(uri, manifest_dir=str(tmp_path / "manifests"))
-    assert r.dataset.dataset_dir == str(tmp_path / "manifests") and not os.path.exists(f"{uri}/_forebay")
-    pipe = forebay.Pipeline(forebay.Plan(r.dataset, global_batch_size=4, shuffle=forebay.Shuffle.NONE),
-                            forebay.Bytes("image"), forebay.Fields("label"))
+    assert r.dataset.dataset_dir == str(tmp_path / "manifests") and not os.path.exists(
+        f"{uri}/_forebay"
+    )
+    pipe = forebay.Pipeline(
+        forebay.Plan(r.dataset, global_batch_size=4, shuffle=forebay.Shuffle.NONE),
+        forebay.Bytes("image"),
+        forebay.Fields("label"),
+    )
     _, batch = next(iter(pipe.epoch(0)))
     assert list(batch["image"]) == vals and batch["label"].tolist() == [0, 1, 2, 3]

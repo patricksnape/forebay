@@ -12,6 +12,7 @@ a conversation's image tiles beside its token fields), Zarr windows with their o
   and every rank delivers the same number of steps;
 - preview equals delivery: `batch_at` makes the batches the loop delivers, the epoch's tail included;
 - resume: a checkpoint taken after a few steps continues with the batches of a straight run."""
+
 from __future__ import annotations
 
 import os
@@ -30,7 +31,9 @@ from forebay import writer
 from forebay.options import Codec, DType
 
 VLM = "HuggingFaceTB/SmolVLM-256M-Instruct"
-gpu = pytest.mark.skipif(os.environ.get("FOREBAY_GPU_TESTS") != "1", reason="needs FOREBAY_GPU_TESTS=1")
+gpu = pytest.mark.skipif(
+    os.environ.get("FOREBAY_GPU_TESTS") != "1", reason="needs FOREBAY_GPU_TESTS=1"
+)
 media = pytest.mark.skipif(not shutil.which("ffmpeg"), reason="needs ffmpeg")
 ROWS = 10
 
@@ -66,11 +69,24 @@ class Data:
             p = d / f"{i}.png"
             Image.fromarray(np.full((10 + i % 3, 12, 3), 10 * i, np.uint8)).save(p)
             paths.append(p)
-        schema = {"image": writer.Blob(), "label": np.int64, "uid": np.int64,
-                  "t": writer.Tensor(DType.FLOAT32, (2, 3))}
-        writer.write(str(d / "ds"), schema, [{"image": [p.read_bytes() for p in paths], "label": list(range(ROWS)),
-                                              "uid": [2**53 + i for i in range(ROWS)],
-                                              "t": [np.full((2, 3), i, np.float32) for i in range(ROWS)]}])
+        schema = {
+            "image": writer.Blob(),
+            "label": np.int64,
+            "uid": np.int64,
+            "t": writer.Tensor(DType.FLOAT32, (2, 3)),
+        }
+        writer.write(
+            str(d / "ds"),
+            schema,
+            [
+                {
+                    "image": [p.read_bytes() for p in paths],
+                    "label": list(range(ROWS)),
+                    "uid": [2**53 + i for i in range(ROWS)],
+                    "t": [np.full((2, 3), i, np.float32) for i in range(ROWS)],
+                }
+            ],
+        )
         return str(d / "ds")
 
     @staticmethod
@@ -84,16 +100,37 @@ class Data:
     @staticmethod
     def _codec(d: Path, codec: Codec) -> str:
         schema = {"t": writer.Tensor(DType.FLOAT32, (2, 3), codec), "uid": np.int64}
-        writer.write(str(d), schema, [{"t": [np.full((2, 3), i, np.float32) for i in range(ROWS)],
-                                       "uid": [2**53 + i for i in range(ROWS)]}])
+        writer.write(
+            str(d),
+            schema,
+            [
+                {
+                    "t": [np.full((2, 3), i, np.float32) for i in range(ROWS)],
+                    "uid": [2**53 + i for i in range(ROWS)],
+                }
+            ],
+        )
         return str(d)
 
     @staticmethod
     def _lists(d: Path) -> str:
         """Row i: a (2, 3) float32 tensor of i, a uid of 2**53 + i and a list of i % 3 values 2**60 + i."""
-        schema = {"t": writer.Tensor(DType.FLOAT32, (2, 3)), "uid": np.int64, "hist": writer.List(np.int64)}
-        writer.write(str(d), schema, [{"t": [np.full((2, 3), i, np.float32) for i in range(ROWS)],
-                                       "uid": [2**53 + i for i in range(ROWS)], "hist": [_hist_of(i) for i in range(ROWS)]}])
+        schema = {
+            "t": writer.Tensor(DType.FLOAT32, (2, 3)),
+            "uid": np.int64,
+            "hist": writer.List(np.int64),
+        }
+        writer.write(
+            str(d),
+            schema,
+            [
+                {
+                    "t": [np.full((2, 3), i, np.float32) for i in range(ROWS)],
+                    "uid": [2**53 + i for i in range(ROWS)],
+                    "hist": [_hist_of(i) for i in range(ROWS)],
+                }
+            ],
+        )
         return str(d)
 
     @staticmethod
@@ -101,15 +138,26 @@ class Data:
         """Row i: a PLY point cloud of i % 4 points (i, k, -i) and a uid of 2**53 + i."""
         from test_decoders import cloud, ply
 
-        writer.write(str(d), {"cloud": writer.Blob(), "uid": np.int64},
-                     [{"cloud": [ply(cloud(i)) for i in range(ROWS)], "uid": [2**53 + i for i in range(ROWS)]}])
+        writer.write(
+            str(d),
+            {"cloud": writer.Blob(), "uid": np.int64},
+            [
+                {
+                    "cloud": [ply(cloud(i)) for i in range(ROWS)],
+                    "uid": [2**53 + i for i in range(ROWS)],
+                }
+            ],
+        )
         return str(d)
 
     @staticmethod
     def _arrays(d: Path) -> str:
         """Row i: `_array_of(i)` as raw rows (a ragged float32 tensor of rows of 4) and a uid of 2**53 + i."""
-        writer.write(str(d), {"emb": writer.Tensor(forebay.DType.FLOAT32, (None, 4)), "uid": np.int64},
-                     [{"emb": [_array_of(i) for i in range(ROWS)], "uid": [2**53 + i for i in range(ROWS)]}])
+        writer.write(
+            str(d),
+            {"emb": writer.Tensor(forebay.DType.FLOAT32, (None, 4)), "uid": np.int64},
+            [{"emb": [_array_of(i) for i in range(ROWS)], "uid": [2**53 + i for i in range(ROWS)]}],
+        )
         return str(d)
 
     @staticmethod
@@ -131,11 +179,24 @@ class Data:
                     Image.fromarray(np.full((20 + 7 * j, 24 + 5 * i, 3), 10 * i, np.uint8)).save(p)
                     paths.append(str(p))
                 content = [{"type": "image"}] * len(paths) + [{"type": "text", "text": f"Row {i}."}]
-                f.write(json.dumps({"messages": [{"role": "user", "content": content},
-                                                 {"role": "assistant", "content": [{"type": "text", "text": "Ok."}]}],
-                                    "images": paths}) + "\n")
-        forebay.index.tokenize(str(d / "ds"), str(d / "chat.jsonl"), processor,
-                               column=forebay.index.Chat(images="images"))
+                f.write(
+                    json.dumps(
+                        {
+                            "messages": [
+                                {"role": "user", "content": content},
+                                {"role": "assistant", "content": [{"type": "text", "text": "Ok."}]},
+                            ],
+                            "images": paths,
+                        }
+                    )
+                    + "\n"
+                )
+        forebay.index.tokenize(
+            str(d / "ds"),
+            str(d / "chat.jsonl"),
+            processor,
+            column=forebay.index.Chat(images="images"),
+        )
         return str(d / "ds")
 
     @staticmethod
@@ -146,8 +207,13 @@ class Data:
 
         store = str(d / "store.zarr")
         root = zarr.open_group(store, mode="w", zarr_format=3)
-        a = root.create_array("v", shape=(8, 6, 4), chunks=(4, 4, 4), dtype="float32",
-                              dimension_names=("time", "lat", "lon"))
+        a = root.create_array(
+            "v",
+            shape=(8, 6, 4),
+            chunks=(4, 4, 4),
+            dtype="float32",
+            dimension_names=("time", "lat", "lon"),
+        )
         a[:] = _at(*np.meshgrid(np.arange(8), np.arange(6), np.arange(4), indexing="ij"))
         forebay.index.zarr(str(d / "w"), store, "v")
         return str(d / "w")
@@ -163,11 +229,26 @@ class Data:
         paths = []
         for i in range(4):
             p = str(d / f"{i}.wav")
-            subprocess.run(["ffmpeg", "-loglevel", "error", "-y", "-f", "lavfi", "-i",
-                            f"sine=frequency={200 * (i + 1)}:sample_rate=16000:duration=0.5", p], check=True)
+            subprocess.run(
+                [
+                    "ffmpeg",
+                    "-loglevel",
+                    "error",
+                    "-y",
+                    "-f",
+                    "lavfi",
+                    "-i",
+                    f"sine=frequency={200 * (i + 1)}:sample_rate=16000:duration=0.5",
+                    p,
+                ],
+                check=True,
+            )
             paths.append(p)
-        forebay.index.table(str(d / "ds"), {"audio": paths, "label": list(range(4))},
-                            file_columns={"audio": forebay.index.File()})
+        forebay.index.table(
+            str(d / "ds"),
+            {"audio": paths, "label": list(range(4))},
+            file_columns={"audio": forebay.index.File()},
+        )
         return str(d / "ds")
 
     @staticmethod
@@ -175,12 +256,39 @@ class Data:
         paths = []
         for i in range(3):
             p = str(d / f"{i}.mp4")
-            subprocess.run(["ffmpeg", "-loglevel", "error", "-y", "-f", "lavfi", "-i",
-                            "testsrc2=duration=1:size=64x48:rate=16", "-f", "lavfi", "-i",
-                            f"sine=frequency={300 * (i + 1)}:sample_rate=16000:duration=1", "-c:v", "libx264", "-g",
-                            "8", "-pix_fmt", "yuv420p", "-c:a", "aac", "-shortest", p], check=True)
+            subprocess.run(
+                [
+                    "ffmpeg",
+                    "-loglevel",
+                    "error",
+                    "-y",
+                    "-f",
+                    "lavfi",
+                    "-i",
+                    "testsrc2=duration=1:size=64x48:rate=16",
+                    "-f",
+                    "lavfi",
+                    "-i",
+                    f"sine=frequency={300 * (i + 1)}:sample_rate=16000:duration=1",
+                    "-c:v",
+                    "libx264",
+                    "-g",
+                    "8",
+                    "-pix_fmt",
+                    "yuv420p",
+                    "-c:a",
+                    "aac",
+                    "-shortest",
+                    p,
+                ],
+                check=True,
+            )
             paths.append(p)
-        forebay.index.table(str(d / "ds"), {"media": paths, "label": [0, 1, 2]}, file_columns={"media": forebay.index.File()})
+        forebay.index.table(
+            str(d / "ds"),
+            {"media": paths, "label": [0, 1, 2]},
+            file_columns={"media": forebay.index.File()},
+        )
         return str(d / "ds")
 
     @staticmethod
@@ -229,7 +337,7 @@ def _hist_of(i: int) -> list[int]:
 def _hist(b: dict[str, Any]) -> None:
     off = np.asarray(b[forebay.keys.offsets_of("hist")])
     for i, r in enumerate(np.asarray(b["row"]).tolist()):
-        assert np.asarray(b["hist"])[off[i]:off[i + 1]].tolist() == _hist_of(r), (i, r)
+        assert np.asarray(b["hist"])[off[i] : off[i + 1]].tolist() == _hist_of(r), (i, r)
 
 
 def _clouds(b: dict[str, Any]) -> None:
@@ -237,7 +345,7 @@ def _clouds(b: dict[str, Any]) -> None:
 
     off = np.asarray(b[forebay.keys.offsets_of("cloud")])
     for i, r in enumerate(np.asarray(b["row"]).tolist()):
-        np.testing.assert_array_equal(np.asarray(b["cloud"])[off[i]:off[i + 1]], cloud(r))
+        np.testing.assert_array_equal(np.asarray(b["cloud"])[off[i] : off[i + 1]], cloud(r))
 
 
 def _array_of(i: int) -> np.ndarray:
@@ -248,7 +356,7 @@ def _array_of(i: int) -> np.ndarray:
 def _arrays(b: dict[str, Any]) -> None:
     off = np.asarray(b[forebay.keys.offsets_of("emb")])
     for i, r in enumerate(np.asarray(b["row"]).tolist()):
-        np.testing.assert_array_equal(np.asarray(b["emb"])[off[i]:off[i + 1]], _array_of(r))
+        np.testing.assert_array_equal(np.asarray(b["emb"])[off[i] : off[i + 1]], _array_of(r))
 
 
 def _tiles(b: dict[str, Any]) -> None:
@@ -257,8 +365,11 @@ def _tiles(b: dict[str, Any]) -> None:
     tiles = np.asarray(b[forebay.keys.offsets_of("image_tiles")])
     for i, r in enumerate(np.asarray(b["row"]).tolist()):
         assert tiles[i + 1] - tiles[i] == r % 3, (i, r)
-        assert int(np.asarray(b["image_tiles"])[tiles[i]:tiles[i + 1]].sum()) == frames[i + 1] - frames[i], (i, r)
-        assert (np.asarray(b["images"])[frames[i]:frames[i + 1]] == 10 * r).all(), (i, r)
+        assert (
+            int(np.asarray(b["image_tiles"])[tiles[i] : tiles[i + 1]].sum())
+            == frames[i + 1] - frames[i]
+        ), (i, r)
+        assert (np.asarray(b["images"])[frames[i] : frames[i + 1]] == 10 * r).all(), (i, r)
 
 
 def _at(t: Any, la: Any, lo: Any) -> Any:
@@ -270,13 +381,25 @@ def _window(b: dict[str, Any]) -> None:
     v = np.asarray(b["v"])
     for i, r in enumerate(np.asarray(b["row"]).tolist()):
         t, la = r // 2, 3 * (r % 2)
-        assert (int(b["origin_time"][i]), int(b["origin_lat"][i]), int(b["origin_lon"][i])) == (t, la, 0), (i, r)
-        np.testing.assert_array_equal(v[i], _at(*np.meshgrid(np.arange(t, t + 4), np.arange(la, la + 3),
-                                                              np.arange(4), indexing="ij")))
+        assert (int(b["origin_time"][i]), int(b["origin_lat"][i]), int(b["origin_lon"][i])) == (
+            t,
+            la,
+            0,
+        ), (i, r)
+        np.testing.assert_array_equal(
+            v[i],
+            _at(
+                *np.meshgrid(
+                    np.arange(t, t + 4), np.arange(la, la + 3), np.arange(4), indexing="ij"
+                )
+            ),
+        )
 
 
 def _image(p: forebay.Plan, *more: Any) -> forebay.Pipeline:
-    return forebay.Pipeline(p, forebay.Image(), *more).transform(forebay.RandomResizedCrop(8), forebay.HFlip())
+    return forebay.Pipeline(p, forebay.Image(), *more).transform(
+        forebay.RandomResizedCrop(8), forebay.HFlip()
+    )
 
 
 T = forebay.Tensor("t", dtype=DType.FLOAT32, shape=(2, 3))
@@ -286,46 +409,125 @@ EXECUTORS: dict[str, tuple[str, Make, list[Callable[[dict[str, Any]], None]], in
     "image": ("images", _image, [_solid], 4),
     "image+fields": ("images", lambda p: _image(p, forebay.Fields("uid")), [_solid, _uid], 4),
     "image+tensor": ("images", lambda p: _image(p, T), [_solid, _tensor], 4),
-    "tensor-raw": ("tensors", lambda p: forebay.Pipeline(p, T, forebay.Fields("uid")), [_tensor, _uid], 4),
+    "tensor-raw": (
+        "tensors",
+        lambda p: forebay.Pipeline(p, T, forebay.Fields("uid")),
+        [_tensor, _uid],
+        4,
+    ),
     "tensor-fbzc": ("fbzc", lambda p: forebay.Pipeline(p, T), [_tensor], 4),
     "fields": ("tensors", lambda p: forebay.Pipeline(p, forebay.Fields("uid")), [_uid], 4),
-    "fields-lists": ("lists", lambda p: forebay.Pipeline(p, forebay.Fields("uid", "hist")), [_uid, _hist], 4),
-    "tensor+lists": ("lists", lambda p: forebay.Pipeline(p, T, forebay.Fields("hist")), [_tensor, _hist], 4),
-    "pointcloud": ("clouds", lambda p: forebay.Pipeline(
-        p, forebay.Tensor("cloud", decoder=forebay.Decoder("pointcloud")), forebay.Fields("uid")), [_clouds, _uid], 4),
-    "npy": ("arrays", lambda p: forebay.Pipeline(p, forebay.Tensor("emb"), forebay.Fields("uid")), [_arrays, _uid], 4),
-    "image_tiles": ("chats", lambda p: forebay.Pipeline(
-        p, forebay.Image(CHAT.IMAGES, select=forebay.Tiles()), forebay.Fields(*CHAT.COLUMNS)), [_tiles], 4),
-    "zarr": ("windows", lambda p: forebay.Pipeline(p, forebay.Tensor("v"),
-                                                   forebay.Fields("origin_time", "origin_lat", "origin_lon")),
-             [_window], 4),
-    "python": ("images", lambda p: forebay.Pipeline(p, forebay.Python(lambda s: {"r": np.int64(s["row"])}, columns=())),
-               [lambda b: np.testing.assert_array_equal(np.asarray(b["r"]), np.asarray(b["row"]))], 4),
+    "fields-lists": (
+        "lists",
+        lambda p: forebay.Pipeline(p, forebay.Fields("uid", "hist")),
+        [_uid, _hist],
+        4,
+    ),
+    "tensor+lists": (
+        "lists",
+        lambda p: forebay.Pipeline(p, T, forebay.Fields("hist")),
+        [_tensor, _hist],
+        4,
+    ),
+    "pointcloud": (
+        "clouds",
+        lambda p: forebay.Pipeline(
+            p, forebay.Tensor("cloud", decoder=forebay.Decoder("pointcloud")), forebay.Fields("uid")
+        ),
+        [_clouds, _uid],
+        4,
+    ),
+    "npy": (
+        "arrays",
+        lambda p: forebay.Pipeline(p, forebay.Tensor("emb"), forebay.Fields("uid")),
+        [_arrays, _uid],
+        4,
+    ),
+    "image_tiles": (
+        "chats",
+        lambda p: forebay.Pipeline(
+            p, forebay.Image(CHAT.IMAGES, select=forebay.Tiles()), forebay.Fields(*CHAT.COLUMNS)
+        ),
+        [_tiles],
+        4,
+    ),
+    "zarr": (
+        "windows",
+        lambda p: forebay.Pipeline(
+            p, forebay.Tensor("v"), forebay.Fields("origin_time", "origin_lat", "origin_lon")
+        ),
+        [_window],
+        4,
+    ),
+    "python": (
+        "images",
+        lambda p: forebay.Pipeline(
+            p, forebay.Python(lambda s: {"r": np.int64(s["row"])}, columns=())
+        ),
+        [lambda b: np.testing.assert_array_equal(np.asarray(b["r"]), np.asarray(b["row"]))],
+        4,
+    ),
     "tokens": ("tokens", lambda p: forebay.Pipeline(p, forebay.Tokens()), [], 4),
     "audio": ("sounds", lambda p: forebay.Pipeline(p, forebay.Audio(rate=8000)), [], 2),
-    "video": ("videos", lambda p: forebay.Pipeline(
-        p, forebay.Video(audio=forebay.ClipAudio(rate=8000, seconds=0.25))), [], 2),
-    "patches": ("volumes", lambda p: forebay.Pipeline(p, forebay.Tensor("image", role=forebay.Role.IMAGE), forebay.Tensor(
-        "label", role=forebay.Role.MASK, belongs_to="image")), [], 2),
+    "video": (
+        "videos",
+        lambda p: forebay.Pipeline(
+            p, forebay.Video(audio=forebay.ClipAudio(rate=8000, seconds=0.25))
+        ),
+        [],
+        2,
+    ),
+    "patches": (
+        "volumes",
+        lambda p: forebay.Pipeline(
+            p,
+            forebay.Tensor("image", role=forebay.Role.IMAGE),
+            forebay.Tensor("label", role=forebay.Role.MASK, belongs_to="image"),
+        ),
+        [],
+        2,
+    ),
 }
 #: The plan's units of each case (rows otherwise).
 UNITS: dict[str, Any] = {
     "zarr": forebay.Grid("v", size=(4, 3, 4), stride=(1, 3, 4)),
-    "tokens": forebay.TokenWindows(16), "audio": forebay.Spans(seconds=0.25), "video": forebay.Clips(frames=2),
+    "tokens": forebay.TokenWindows(16),
+    "audio": forebay.Spans(seconds=0.25),
+    "video": forebay.Clips(frames=2),
     "patches": forebay.Boxes(size=(8, 8, 8), per_row=1, centre=forebay.Foreground("label")),
 }
 MEDIA = {"audio", "video"}
-CASES = [pytest.param(name, dev, marks=([media] if name in MEDIA else []) + ([gpu] if dev == "cuda" else []),
-                      id=f"{name}-{dev}")
-         for name in EXECUTORS for dev in ("cpu", "cuda")
-         if not (dev == "cuda" and name in ("fields", "fields-lists", "python"))]
+CASES = [
+    pytest.param(
+        name,
+        dev,
+        marks=([media] if name in MEDIA else []) + ([gpu] if dev == "cuda" else []),
+        id=f"{name}-{dev}",
+    )
+    for name in EXECUTORS
+    for dev in ("cpu", "cuda")
+    if not (dev == "cuda" and name in ("fields", "fields-lists", "python"))
+]
 
 
-def _pipe(data: Data, name: str, device: str, world: int = 1, rank: int = 0,
-          last: forebay.Last = forebay.Last.PARTIAL) -> forebay.Pipeline:
+def _pipe(
+    data: Data,
+    name: str,
+    device: str,
+    world: int = 1,
+    rank: int = 0,
+    last: forebay.Last = forebay.Last.PARTIAL,
+) -> forebay.Pipeline:
     ds, make, _, batch = EXECUTORS[name]
-    plan = forebay.Plan(forebay.Dataset(data.get(ds)), global_batch_size=batch * world, seed=3, last=last,
-                        world_size=world, rank=rank, units=UNITS.get(name, forebay.Rows()))
+    plan = forebay.Plan(
+        forebay.Dataset(data.get(ds)),
+        global_batch_size=batch * world,
+        seed=3,
+        last=last,
+        world_size=world,
+        rank=rank,
+        units=UNITS.get(name, forebay.Rows()),
+    )
     pipe = make(plan)
     return pipe.to_numpy() if device == "cpu" else pipe.to_torch("cuda:0")
 
@@ -353,7 +555,9 @@ def _same(a: dict[str, Any], b: dict[str, Any], what: str) -> None:
 
 
 @pytest.mark.parametrize(("name", "device"), CASES)
-def test_slots_are_aligned_and_the_valid_prefix_is_delivered(data: Data, name: str, device: str) -> None:
+def test_slots_are_aligned_and_the_valid_prefix_is_delivered(
+    data: Data, name: str, device: str
+) -> None:
     from forebay._outputs import validate
 
     counts = []
@@ -381,7 +585,9 @@ def test_preview_equals_delivery(data: Data, name: str, device: str) -> None:
     pipe = _pipe(data, name, device)
     got = _batches(pipe.epoch(0))
     for step in sorted({0, len(got) - 1}):
-        _same(got[step][1], {k: _host(v) for k, v in pipe.batch_at(step).items()}, f"batch_at({step})")
+        _same(
+            got[step][1], {k: _host(v) for k, v in pipe.batch_at(step).items()}, f"batch_at({step})"
+        )
 
 
 @pytest.mark.parametrize(("name", "device"), CASES)

@@ -1,4 +1,5 @@
 """Location handling shared by the datasets, the indexing tools and prime."""
+
 from __future__ import annotations
 
 import os
@@ -6,11 +7,11 @@ import os
 _SCHEMES = ("file", "s3", "http", "https")
 _SCHEME_HINTS = {
     "gs": "Google Cloud Storage serves the S3 API: use s3://bucket/prefix with "
-          "endpoint=\"https://storage.googleapis.com\" and HMAC keys in AWS_ACCESS_KEY_ID / AWS_SECRET_ACCESS_KEY.",
+    'endpoint="https://storage.googleapis.com" and HMAC keys in AWS_ACCESS_KEY_ID / AWS_SECRET_ACCESS_KEY.',
     "gcs": "Google Cloud Storage serves the S3 API: use s3://bucket/prefix with "
-           "endpoint=\"https://storage.googleapis.com\" and HMAC keys in AWS_ACCESS_KEY_ID / AWS_SECRET_ACCESS_KEY.",
+    'endpoint="https://storage.googleapis.com" and HMAC keys in AWS_ACCESS_KEY_ID / AWS_SECRET_ACCESS_KEY.',
     "hf": "Download the Hugging Face dataset (huggingface_hub.snapshot_download) and index the local copy with "
-          "forebay.index, or read its files over https://huggingface.co/datasets/<repo>/resolve/<revision>/.",
+    "forebay.index, or read its files over https://huggingface.co/datasets/<repo>/resolve/<revision>/.",
 }
 
 
@@ -33,8 +34,10 @@ def location(uri: str) -> str:
         scheme, rest = uri.split("://", 1)
         scheme = scheme.lower()
         if scheme not in _SCHEMES:
-            raise ValueError(f"{uri!r}: forebay reads local paths, s3:// and http(s):// URLs, not {scheme}://. "
-                             + _SCHEME_HINTS.get(scheme, ""))
+            raise ValueError(
+                f"{uri!r}: forebay reads local paths, s3:// and http(s):// URLs, not {scheme}://. "
+                + _SCHEME_HINTS.get(scheme, "")
+            )
         if scheme == "file":  # (a local path: file:///C:/data on Windows is C:\data)
             from urllib.parse import urlparse
             from urllib.request import url2pathname

@@ -1,12 +1,14 @@
 """Mixup / CutMix (declared in forebay.mixup as forebay.Kernel declarations, launched from Rust)."""
+
 import triton
 import triton.language as tl
 from triton.language.extra import libdevice
 
 
 @triton.jit
-def mixup_mix(x, out, lam, cut, box, B, CT, H, W, s_b, s_c, s_h, s_w, o_b, o_c, o_h, o_w,
-               BLOCK: tl.constexpr):
+def mixup_mix(
+    x, out, lam, cut, box, B, CT, H, W, s_b, s_c, s_h, s_w, o_b, o_c, o_h, o_w, BLOCK: tl.constexpr
+):
     """Timm Mixup / CutMix with partner B - 1 - i.
 
     Mixed samples x lam + partner (1 - lam);
@@ -25,10 +27,16 @@ def mixup_mix(x, out, lam, cut, box, B, CT, H, W, s_b, s_c, s_h, s_w, o_b, o_c, 
     inbox = cb & (yy >= yl) & (yy < yh) & (xx >= xl) & (xx < xh)
     pb = B - 1 - b
     for c in range(0, CT):
-        v = tl.load(x + b * s_b + c * s_c + yy * s_h + xx * s_w, mask=live, other=0.0).to(tl.float32)
-        sv = tl.load(x + pb * s_b + c * s_c + yy * s_h + xx * s_w, mask=live, other=0.0).to(tl.float32)
+        v = tl.load(x + b * s_b + c * s_c + yy * s_h + xx * s_w, mask=live, other=0.0).to(
+            tl.float32
+        )
+        sv = tl.load(x + pb * s_b + c * s_c + yy * s_h + xx * s_w, mask=live, other=0.0).to(
+            tl.float32
+        )
         r = tl.where(inbox, sv, tl.where(cb, v, v * lb + sv * (1.0 - lb)))
-        tl.store(out + b * o_b + c * o_c + yy * o_h + xx * o_w, r.to(out.dtype.element_ty), mask=live)
+        tl.store(
+            out + b * o_b + c * o_c + yy * o_h + xx * o_w, r.to(out.dtype.element_ty), mask=live
+        )
 
 
 @triton.jit

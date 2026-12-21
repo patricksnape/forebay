@@ -19,6 +19,7 @@ ds = forebay.Dataset("data/ds")
 Rows are stored in the order you write them. Columns of encoded or large data go into media files, and the others into
 the manifest, where plans can filter and weight by them.
 """
+
 from __future__ import annotations
 
 import os
@@ -102,7 +103,9 @@ class Tensor:
 
     def __post_init__(self) -> None:
         """Check the codec."""
-        object.__setattr__(self, "codec", Codec.of_any(self.codec, "Tensor(codec=)", (Codec.RAW, Codec.FBZC)))
+        object.__setattr__(
+            self, "codec", Codec.of_any(self.codec, "Tensor(codec=)", (Codec.RAW, Codec.FBZC))
+        )
 
 
 @dataclass(frozen=True)
@@ -153,14 +156,25 @@ class Image:
     def __post_init__(self) -> None:
         from forebay.priming import GEOMETRIES
 
-        object.__setattr__(self, "codec", Codec.of_any(self.codec, "forebay.writer.Image(codec=)",
-                                                       (Codec.JPEG, Codec.PNG, Codec.FBZC, Codec.RAW)))
+        object.__setattr__(
+            self,
+            "codec",
+            Codec.of_any(
+                self.codec,
+                "forebay.writer.Image(codec=)",
+                (Codec.JPEG, Codec.PNG, Codec.FBZC, Codec.RAW),
+            ),
+        )
         if self.geometry is not None and not isinstance(self.geometry, GEOMETRIES):
-            raise TypeError("forebay.writer.Image(geometry=): forebay.priming Letterbox, ShortSide, Squash or Whole "
-                            f"(got {self.geometry!r})")
+            raise TypeError(
+                "forebay.writer.Image(geometry=): forebay.priming Letterbox, ShortSide, Squash or Whole "
+                f"(got {self.geometry!r})"
+            )
         if self.codec is Codec.RAW and not self.geometry:
-            raise ValueError("forebay.writer.Image(forebay.Codec.RAW) stores a deterministic engine's output: needs "
-                             "geometry (forebay.priming.prime_for sets it)")
+            raise ValueError(
+                "forebay.writer.Image(forebay.Codec.RAW) stores a deterministic engine's output: needs "
+                "geometry (forebay.priming.prime_for sets it)"
+            )
 
     @property
     def lossless(self) -> bool:
@@ -169,11 +183,21 @@ class Image:
 
     def label(self) -> str:
         """Return a one-line description of the transcode (codec, quality, geometry, size limits)."""
-        s = self.codec.value + (f" q{self.quality}" if self.codec is Codec.JPEG else "") + (
-            f" as the engine resizes ({type(self.geometry).__name__})" if self.geometry else "") + (
-            f" {self.chunk_kb} KiB frames" if self.codec is Codec.FBZC and self.chunk_kb != 8 else "")
-        return s + (f" short side <= {self.short_side}" if self.short_side else "") + (
-            f" long side <= {self.max_side}" if self.max_side else "")
+        s = (
+            self.codec.value
+            + (f" q{self.quality}" if self.codec is Codec.JPEG else "")
+            + (f" as the engine resizes ({type(self.geometry).__name__})" if self.geometry else "")
+            + (
+                f" {self.chunk_kb} KiB frames"
+                if self.codec is Codec.FBZC and self.chunk_kb != 8
+                else ""
+            )
+        )
+        return (
+            s
+            + (f" short side <= {self.short_side}" if self.short_side else "")
+            + (f" long side <= {self.max_side}" if self.max_side else "")
+        )
 
 
 @dataclass(frozen=True)
@@ -251,11 +275,15 @@ class Video:
     workers: int = 4
 
     def __post_init__(self) -> None:
-        object.__setattr__(self, "encoder", Encoder.of(self.encoder, "forebay.writer.Video(encoder=)"))
+        object.__setattr__(
+            self, "encoder", Encoder.of(self.encoder, "forebay.writer.Video(encoder=)")
+        )
         X264Preset.of(self.preset, "forebay.writer.Video(preset=)")
         check_option(self.gop, (Gop, int, float, dict, type(None)), "forebay.writer.Video(gop=)")
         if self.fps is not None and not (self.fps > 0 and self.fps < float("inf")):
-            raise ValueError(f"forebay.writer.Video(fps=): frames per second > 0 (got {self.fps!r})")
+            raise ValueError(
+                f"forebay.writer.Video(fps=): frames per second > 0 (got {self.fps!r})"
+            )
 
 
 @dataclass(frozen=True)
@@ -287,10 +315,15 @@ class Audio:
     ffmpeg: str = "ffmpeg"
 
     def __post_init__(self) -> None:
-        object.__setattr__(self, "codec", Codec.of_any(self.codec, "forebay.writer.Audio(codec=)",
-                                                       (Codec.FLAC, Codec.AAC)))
+        object.__setattr__(
+            self,
+            "codec",
+            Codec.of_any(self.codec, "forebay.writer.Audio(codec=)", (Codec.FLAC, Codec.AAC)),
+        )
         if int(self.rate) != self.rate or self.rate <= 0:
-            raise ValueError(f"forebay.writer.Audio(rate=): samples per second, a positive integer (got {self.rate!r})")
+            raise ValueError(
+                f"forebay.writer.Audio(rate=): samples per second, a positive integer (got {self.rate!r})"
+            )
 
 
 @dataclass(frozen=True)
@@ -370,10 +403,15 @@ def _tensor_bytes(name: str, t: Tensor, v: Any) -> bytes:
     dt = np.dtype(t.dtype.value if isinstance(t.dtype, DType) else t.dtype)
     if not np.can_cast(a.dtype, dt, casting="same_kind"):
         raise ValueError(f"writer: column {name!r} takes {dt} (Tensor), not {a.dtype}")
-    if a.ndim != len(t.shape) or any(s is not None and s != d for s, d in zip(t.shape, a.shape)) or (
-            0 in a.shape and None in t.shape[1:]):
-        raise ValueError(f"writer: column {name!r} takes arrays of shape {t.shape} (Tensor; None varies), not "
-                         f"{a.shape}")
+    if (
+        a.ndim != len(t.shape)
+        or any(s is not None and s != d for s, d in zip(t.shape, a.shape))
+        or (0 in a.shape and None in t.shape[1:])
+    ):
+        raise ValueError(
+            f"writer: column {name!r} takes arrays of shape {t.shape} (Tensor; None varies), not "
+            f"{a.shape}"
+        )
     a = np.ascontiguousarray(a, dt)
     if t.codec is Codec.FBZC:
         return encode_blob(a, BlobFilter.SHUFFLE if dt.itemsize > 1 else BlobFilter.NONE)
@@ -387,17 +425,32 @@ def _image_bytes(name: str, t: Image, v: Any) -> bytes:
     if a.ndim == 2:
         a = a[:, :, None]
     if a.ndim != 3 or a.shape[2] not in (1, 2, 3, 4) or a.dtype not in (np.uint8, np.uint16):
-        raise ValueError(f"writer: column {name!r} takes images (height, width[, channels <= 4]) of uint8 or uint16 "
-                         f"(Image), not {a.dtype} {a.shape}: a CHW tensor needs .permute(1, 2, 0)")
+        raise ValueError(
+            f"writer: column {name!r} takes images (height, width[, channels <= 4]) of uint8 or uint16 "
+            f"(Image), not {a.dtype} {a.shape}: a CHW tensor needs .permute(1, 2, 0)"
+        )
     h, w, c = a.shape
     plain = t.short_side is None and t.max_side is None and t.geometry is None
     if t.codec is Codec.JPEG and (a.dtype != np.uint8 or c != 3):
-        raise ValueError(f"writer: column {name!r} takes 8-bit RGB for JPEG (Image), not {a.dtype} {a.shape}")
+        raise ValueError(
+            f"writer: column {name!r} takes 8-bit RGB for JPEG (Image), not {a.dtype} {a.shape}"
+        )
     if t.codec is Codec.FBZC and (a.dtype != np.uint8 or c != 3):
-        raise ValueError(f"writer: column {name!r} takes 8-bit RGB for FBZC (Image), not {a.dtype} {a.shape}")
+        raise ValueError(
+            f"writer: column {name!r} takes 8-bit RGB for FBZC (Image), not {a.dtype} {a.shape}"
+        )
     direct = t.codec in (Codec.PNG, Codec.JPEG) and plain
-    png = bytes(_forebay.encode_image(np.ascontiguousarray(a).tobytes(), h, w, c, a.dtype.itemsize * 8,
-                                      jpeg=direct and t.codec is Codec.JPEG, quality=int(t.quality)))
+    png = bytes(
+        _forebay.encode_image(
+            np.ascontiguousarray(a).tobytes(),
+            h,
+            w,
+            c,
+            a.dtype.itemsize * 8,
+            jpeg=direct and t.codec is Codec.JPEG,
+            quality=int(t.quality),
+        )
+    )
     if direct:
         return png
     # (FBZC, RAW and resizes go through the transcoder `forebay.prime` uses, from a lossless PNG)
@@ -428,21 +481,41 @@ def _encoded_file(name: str, suffix: str, encode: Callable[[str], None]) -> byte
 def _video_bytes(name: str, t: Video, v: Any) -> bytes:
     a = _array(name, v)
     if a.ndim != 4 or a.shape[3] != 3 or a.dtype != np.uint8 or a.shape[0] == 0:
-        raise ValueError(f"writer: column {name!r} takes videos (frames, height, width, 3) of uint8 RGB (Video), "
-                         f"not {a.dtype} {a.shape}")
+        raise ValueError(
+            f"writer: column {name!r} takes videos (frames, height, width, 3) of uint8 RGB (Video), "
+            f"not {a.dtype} {a.shape}"
+        )
     n, h, w, _ = a.shape
     if t.fps is None:
         raise ValueError(f"writer: column {name!r}: Video needs fps= to encode frames")
     if h % 2 or w % 2:
-        raise ValueError(f"writer: column {name!r} takes frames with even sides (Video, yuv420p), not {h}x{w}")
+        raise ValueError(
+            f"writer: column {name!r} takes frames with even sides (Video, yuv420p), not {h}x{w}"
+        )
     # (Gop.AUTO measures a pipeline's clips over encoded videos: frames being written have none, so one second)
     gop = _WRITER_GOP_S if t.gop is Gop.AUTO else t.gop
     if gop is not None and not isinstance(gop, (int, float)):
-        raise ValueError(f"writer: column {name!r}: Video(gop=) is seconds, None or Gop.AUTO for frames, not {gop!r}")
+        raise ValueError(
+            f"writer: column {name!r}: Video(gop=) is seconds, None or Gop.AUTO for frames, not {gop!r}"
+        )
     frames = np.ascontiguousarray(a).tobytes()
-    return _encoded_file(name, ".mp4", lambda dst: _forebay.encode_frames(
-        frames, w, h, float(t.fps or 0), dst, None if gop is None else float(gop), t.short_side, int(t.crf),
-        t.encoder.value, t.preset.value, t.ffmpeg))
+    return _encoded_file(
+        name,
+        ".mp4",
+        lambda dst: _forebay.encode_frames(
+            frames,
+            w,
+            h,
+            float(t.fps or 0),
+            dst,
+            None if gop is None else float(gop),
+            t.short_side,
+            int(t.crf),
+            t.encoder.value,
+            t.preset.value,
+            t.ffmpeg,
+        ),
+    )
 
 
 def _audio_bytes(name: str, t: Audio, v: Any) -> bytes:
@@ -450,14 +523,19 @@ def _audio_bytes(name: str, t: Audio, v: Any) -> bytes:
     if a.ndim == 1:
         a = a[None, :]
     if a.ndim != 2 or a.dtype not in (np.int16, np.float32) or a.shape[0] == 0 or a.shape[1] == 0:
-        raise ValueError(f"writer: column {name!r} takes audio (samples,) or (channels, samples) of int16 or "
-                         f"float32 (Audio), not {a.dtype} {a.shape}")
+        raise ValueError(
+            f"writer: column {name!r} takes audio (samples,) or (channels, samples) of int16 or "
+            f"float32 (Audio), not {a.dtype} {a.shape}"
+        )
     if a.dtype == np.float32:
         a = np.clip(np.rint(a * 32768.0), -32768, 32767).astype(np.int16)
     pcm = np.ascontiguousarray(a.T).astype("<i2", copy=False).tobytes()  # (interleaved)
     suffix = ".flac" if t.codec is Codec.FLAC else ".m4a"
-    return _encoded_file(name, suffix, lambda dst: _forebay.encode_pcm(pcm, int(t.rate), a.shape[0], t.codec.value,
-                                                                        dst, t.ffmpeg))
+    return _encoded_file(
+        name,
+        suffix,
+        lambda dst: _forebay.encode_pcm(pcm, int(t.rate), a.shape[0], t.codec.value, dst, t.ffmpeg),
+    )
 
 
 def _media_facts(data: bytes) -> tuple[bytes, dict[str, Any]]:
@@ -535,55 +613,100 @@ class Writer:
     Raises:
         FileExistsError: `dataset_dir` already holds a dataset, and `overwrite` is false."""
 
-    def __init__(self, dataset_dir: str, schema: Mapping[str, ColumnType], endpoint: str | None = None,
-                 group_rows: int = 64, file_mb: int = 1024, overwrite: bool = False,
-                 builder: str = "forebay.writer", kinds: Mapping[str, Kind] | None = None) -> None:
+    def __init__(
+        self,
+        dataset_dir: str,
+        schema: Mapping[str, ColumnType],
+        endpoint: str | None = None,
+        group_rows: int = 64,
+        file_mb: int = 1024,
+        overwrite: bool = False,
+        builder: str = "forebay.writer",
+        kinds: Mapping[str, Kind] | None = None,
+    ) -> None:
         own = [c for c, t in schema.items() if isinstance(t, _LAYOUT_TYPES)]
         if own:
-            raise ValueError(f"Writer: {own} are volume or token columns, written in layouts of their own: use "
-                             "forebay.index.from_loader")
+            raise ValueError(
+                f"Writer: {own} are volume or token columns, written in layouts of their own: use "
+                "forebay.index.from_loader"
+            )
         out = location(dataset_dir)
         self.dataset_dir = out if "://" in out else os.path.abspath(out)
-        self.endpoint, self.group_rows, self.file_bytes, self.builder = endpoint, group_rows, file_mb << 20, builder
+        self.endpoint, self.group_rows, self.file_bytes, self.builder = (
+            endpoint,
+            group_rows,
+            file_mb << 20,
+            builder,
+        )
         self._schema_blobs = [c for c, t in schema.items() if isinstance(t, _BLOB_TYPES)]
         derived = {c: k for c, t in schema.items() if (k := _kind_of(c, t)) is not None}
         self.kinds = {**derived, **dict(kinds or {})}
         self.schema = dict(schema)
         if not overwrite and _exists(self.dataset_dir, endpoint):
-            raise FileExistsError(f"{self.dataset_dir} already holds a dataset (overwrite=True replaces it)")
+            raise FileExistsError(
+                f"{self.dataset_dir} already holds a dataset (overwrite=True replaces it)"
+            )
         if "://" not in self.dataset_dir:
             os.makedirs(os.path.join(self.dataset_dir, "data"), exist_ok=True)
         self._pending: list[list[bytes]] = []  # per row: its blob values
-        self._groups: list[list[tuple[list[bytes], bytes, bytes]]] = []  # (per column: the rows' values, offsets, valid)
+        self._groups: list[
+            list[tuple[list[bytes], bytes, bytes]]
+        ] = []  # (per column: the rows' values, offsets, valid)
         self._group_rows: list[int] = []
         self._size = 0
         self._objects: list[str] = []
-        self._scalars: dict[str, list[Any]] = {c: [] for c, t in schema.items() if not isinstance(t, _BLOB_TYPES)}
+        self._scalars: dict[str, list[Any]] = {
+            c: [] for c, t in schema.items() if not isinstance(t, _BLOB_TYPES)
+        }
         # A video column gets a media index (its `<column>_index` blob), the first one the planner's columns; an
         # audio column's first gets its duration: unless the schema has those columns itself.
-        self._videos = [c for c in self._schema_blobs if (k := self.kinds.get(c)) is not None
-                        and k.codec is Codec.H264 and f"{c}_index" not in schema]
-        self._audios = [c for c in self._schema_blobs if (k := self.kinds.get(c)) is not None
-                        and k.codec in (Codec.FLAC, Codec.AAC, Codec.WAV)]
+        self._videos = [
+            c
+            for c in self._schema_blobs
+            if (k := self.kinds.get(c)) is not None
+            and k.codec is Codec.H264
+            and f"{c}_index" not in schema
+        ]
+        self._audios = [
+            c
+            for c in self._schema_blobs
+            if (k := self.kinds.get(c)) is not None
+            and k.codec in (Codec.FLAC, Codec.AAC, Codec.WAV)
+        ]
         # Each image and video column's sizes (as forebay.index.files records them), so that its lane knows them
         # without reading the media: `width` / `height` for the one sized column, else `<column>_width` /
         # `<column>_height` for each (forebay_runtime::size_columns finds either).
         # (an image column is an `Image`, or encoded bytes whose kind is an image's: an image codec, no tensor dtype)
-        sized = [c for c in self._schema_blobs if c in self._videos or (
-            (k := self.kinds.get(c)) is not None and k.codec in (Codec.PNG, Codec.JPEG, Codec.FBZC)
-            and (isinstance(schema[c], Image) or k.dtype is None))]
-        names = {c: ("width", "height") if len(sized) == 1 else (f"{c}_width", f"{c}_height") for c in sized}
+        sized = [
+            c
+            for c in self._schema_blobs
+            if c in self._videos
+            or (
+                (k := self.kinds.get(c)) is not None
+                and k.codec in (Codec.PNG, Codec.JPEG, Codec.FBZC)
+                and (isinstance(schema[c], Image) or k.dtype is None)
+            )
+        ]
+        names = {
+            c: ("width", "height") if len(sized) == 1 else (f"{c}_width", f"{c}_height")
+            for c in sized
+        }
         self._sizes = {c: wh for c, wh in names.items() if not set(wh) & set(schema)}
         self._derived: dict[str, Any] = {}  # the columns the writer adds, with their types
         # Tensors that vary past their first axis: each row's length per varying axis
         from forebay.keys import dim_of
 
-        self._dims = {c: [(a, dim_of(c, a)) for a, n in enumerate(t.shape) if n is None]
-                      for c, t in schema.items() if isinstance(t, Tensor) and None in t.shape[1:]}
+        self._dims = {
+            c: [(a, dim_of(c, a)) for a, n in enumerate(t.shape) if n is None]
+            for c, t in schema.items()
+            if isinstance(t, Tensor) and None in t.shape[1:]
+        }
         for c, dims in self._dims.items():
             taken = [k for _, k in dims if k in schema]
             if taken:
-                raise ValueError(f"Writer: {taken[0]!r} is the column of {c!r}'s lengths: name the column otherwise")
+                raise ValueError(
+                    f"Writer: {taken[0]!r} is the column of {c!r}'s lengths: name the column otherwise"
+                )
             self._derived.update({k: np.int64 for _, k in dims})
         for w, h in self._sizes.values():
             self._derived.update({w: np.int32, h: np.int32})
@@ -624,17 +747,32 @@ class Writer:
             shapes = [(_array(c, v).shape if v is not None else None) for v in batch[c]]
             for a, key in dims:
                 self._scalars[key].extend(0 if s is None else int(s[a]) for s in shapes)
-        vals = {c: [_blob_value(c, self.schema[c], v) for v in batch[c]] for c in self._schema_blobs}
+        vals = {
+            c: [_blob_value(c, self.schema[c], v) for v in batch[c]] for c in self._schema_blobs
+        }
         facts = {c: [_media_facts(v) if v else (b"", {}) for v in vals[c]] for c in self._indexed}
-        for c, (wn, hn) in self._sizes.items():  # (a video's from its index, an image's from its header)
-            sizes = [(s.get("width", 0), s.get("height", 0)) for _, s in facts[c]] if c in facts else [
-                _forebay.image_size(v) if v else (0, 0) for v in vals[c]]
+        for c, (
+            wn,
+            hn,
+        ) in self._sizes.items():  # (a video's from its index, an image's from its header)
+            sizes = (
+                [(s.get("width", 0), s.get("height", 0)) for _, s in facts[c]]
+                if c in facts
+                else [_forebay.image_size(v) if v else (0, 0) for v in vals[c]]
+            )
             self._scalars[wn].extend(w for w, _ in sizes)
             self._scalars[hn].extend(h for _, h in sizes)
-        cols = [vals[c] for c in self._schema_blobs] + [[ix for ix, _ in facts[c]] for c in self._videos]
+        cols = [vals[c] for c in self._schema_blobs] + [
+            [ix for ix, _ in facts[c]] for c in self._videos
+        ]
         if self._planner:
             for _, s in facts[self._videos[0]]:
-                for key, default in (("duration_s", 0.0), ("fps", 0.0), ("frames", 0), ("video_codec", "")):
+                for key, default in (
+                    ("duration_s", 0.0),
+                    ("fps", 0.0),
+                    ("frames", 0),
+                    ("video_codec", ""),
+                ):
                     self._scalars[key].append(s.get(key, default))
         if self._timed:
             for _, s in facts[self._audios[0]]:
@@ -668,7 +806,9 @@ class Writer:
             return
         if self.blobs:
             path = f"{self.dataset_dir.rstrip('/')}/data/part-{len(self._objects):05d}.arrow"
-            _, ranges = _forebay.media_write(self.blobs, self._groups, path, self.endpoint)  # (written in Rust)
+            _, ranges = _forebay.media_write(
+                self.blobs, self._groups, path, self.endpoint
+            )  # (written in Rust)
             for ci, c in enumerate(self.blobs):
                 offs = np.frombuffer(ranges[ci][0], np.uint64).astype(np.int64).tolist()
                 lens = np.frombuffer(ranges[ci][1], np.uint64).astype(np.int64).tolist()
@@ -692,12 +832,27 @@ class Writer:
         self._flush()
         blobs = {c: (v[0], v[1], v[2]) for c, v in self._loc.items()}
         types = {**self.schema, **self._derived}
-        scalars = {c: (v if isinstance(types[c], (List, *_STRING_TYPES)) or types[c] is str else _numbers(v, types[c]))
-                   for c, v in self._scalars.items()}
-        M.write_manifest(self.dataset_dir, blobs, scalars, self._objects, self.builder, None, self.endpoint,
-                         self.kinds or None, group_rows=self.group_rows if self.blobs else None,
-                         categories=[c for c, t in types.items() if isinstance(t, Category)],
-                         texts=[c for c, t in types.items() if isinstance(t, Text)])
+        scalars = {
+            c: (
+                v
+                if isinstance(types[c], (List, *_STRING_TYPES)) or types[c] is str
+                else _numbers(v, types[c])
+            )
+            for c, v in self._scalars.items()
+        }
+        M.write_manifest(
+            self.dataset_dir,
+            blobs,
+            scalars,
+            self._objects,
+            self.builder,
+            None,
+            self.endpoint,
+            self.kinds or None,
+            group_rows=self.group_rows if self.blobs else None,
+            categories=[c for c, t in types.items() if isinstance(t, Category)],
+            texts=[c for c, t in types.items() if isinstance(t, Text)],
+        )
         return self.rows
 
     def __enter__(self) -> Writer:
@@ -708,9 +863,17 @@ class Writer:
             self.finish()
 
 
-def write(dataset_dir: str, schema: Mapping[str, ColumnType], batches: Iterable[Mapping[str, Any]],
-          endpoint: str | None = None, group_rows: int = 64, file_mb: int = 1024, overwrite: bool = False,
-          builder: str = "forebay.writer", kinds: Mapping[str, Kind] | None = None) -> int:
+def write(
+    dataset_dir: str,
+    schema: Mapping[str, ColumnType],
+    batches: Iterable[Mapping[str, Any]],
+    endpoint: str | None = None,
+    group_rows: int = 64,
+    file_mb: int = 1024,
+    overwrite: bool = False,
+    builder: str = "forebay.writer",
+    kinds: Mapping[str, Kind] | None = None,
+) -> int:
     """Write a new dataset from an iterable of batches.
 
     This is a short form of [`Writer`][forebay.writer.Writer], which describes the arguments:
@@ -762,8 +925,25 @@ def _values(name: str, t: ColumnType, values: Any) -> list[Any]:
     return vals
 
 
-__all__ = ["Audio", "Blob", "Category", "ColumnType", "Image", "List", "LossMask", "Tensor", "Text", "Tokens", "Video",
-           "Volume", "Writer", "build_pack", "decode_blob", "encode_blob", "write"]
+__all__ = [
+    "Audio",
+    "Blob",
+    "Category",
+    "ColumnType",
+    "Image",
+    "List",
+    "LossMask",
+    "Tensor",
+    "Text",
+    "Tokens",
+    "Video",
+    "Volume",
+    "Writer",
+    "build_pack",
+    "decode_blob",
+    "encode_blob",
+    "write",
+]
 
 
 def build_pack(pack_dir: str, images_dir: str, shuffle_seed: int | None = 0) -> int:
@@ -781,7 +961,9 @@ def build_pack(pack_dir: str, images_dir: str, shuffle_seed: int | None = 0) -> 
     return _forebay.build_pack(images_dir, pack_dir, shuffle_seed)
 
 
-def encode_blob(data: ArrayLike, filter: BlobFilter | None = None, chunk: int = 32 << 10, level: int = 3) -> bytes:
+def encode_blob(
+    data: ArrayLike, filter: BlobFilter | None = None, chunk: int = 32 << 10, level: int = 3
+) -> bytes:
     """Compress an array in forebay's lossless format, FBZC, which a GPU can decompress.
 
     Args:
@@ -807,8 +989,15 @@ def encode_blob(data: ArrayLike, filter: BlobFilter | None = None, chunk: int = 
             filter = BlobFilter.NONE
     filter = BlobFilter.of(filter, "encode_blob(filter=)")
     h, w = (a.shape[0], a.shape[1]) if filter is BlobFilter.RGB8 else (0, 0)
-    return _forebay.encode_blob(a.tobytes(), filter.value, a.dtype.itemsize if filter is BlobFilter.SHUFFLE else 0,
-                                w, h, chunk, level)
+    return _forebay.encode_blob(
+        a.tobytes(),
+        filter.value,
+        a.dtype.itemsize if filter is BlobFilter.SHUFFLE else 0,
+        w,
+        h,
+        chunk,
+        level,
+    )
 
 
 def decode_blob(blob: bytes) -> bytes:

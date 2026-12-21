@@ -3,6 +3,7 @@ batches, whichever sources the pipeline binds, and one window plan, built once, 
 bounds, every lane of a join and a resume.
 
 `StorageWindow(columns=)` names the columns; without it every stored column sizes the windows."""
+
 from __future__ import annotations
 
 import os
@@ -32,7 +33,11 @@ def ds(tmp_path_factory: pytest.TempPathFactory) -> str:
         mask.write_bytes(bytes([r]) * MASK)
         table["image"].append(str(image))
         table["mask"].append(str(mask))
-    forebay.index.table(str(root / "ds"), table, file_columns={"image": forebay.index.File(), "mask": forebay.index.File()})
+    forebay.index.table(
+        str(root / "ds"),
+        table,
+        file_columns={"image": forebay.index.File(), "mask": forebay.index.File()},
+    )
     return str(root / "ds")
 
 
@@ -44,9 +49,13 @@ def _window(**kw: Any) -> forebay.StorageWindow:
     return forebay.StorageWindow(**({"reuse": 1, "pool_mb": 2, "block_mb": 1} | kw))
 
 
-def _pipe(ds: str, mask: bool, window: forebay.StorageWindow, device: str = "cpu", **kw: Any) -> forebay.Pipeline:
+def _pipe(
+    ds: str, mask: bool, window: forebay.StorageWindow, device: str = "cpu", **kw: Any
+) -> forebay.Pipeline:
     mask_src = (forebay.Tensor("mask", dtype=forebay.DType.UINT8, shape=(MASK,)),) if mask else ()
-    pipe = forebay.Pipeline(_plan(ds, window, **kw), forebay.Image(), *mask_src).transform(forebay.Resize((16, 16)))
+    pipe = forebay.Pipeline(_plan(ds, window, **kw), forebay.Image(), *mask_src).transform(
+        forebay.Resize((16, 16))
+    )
     return pipe.to_torch("cuda:0") if device == "gpu" else pipe.to_numpy()
 
 
@@ -74,7 +83,10 @@ def _previewed(pipe: forebay.Pipeline, epoch: int = 0) -> list[list[int]]:
 def _stored(ds: str, columns: tuple[str, ...]) -> list[int]:
     """Each row's stored bytes over `columns`, from the files the rows were indexed from (not the manifest)."""
     ext = {"image": "png", "mask": "bin"}
-    return [sum(os.path.getsize(Path(ds).parent / f"{r}.{ext[c]}") for c in columns) for r in range(ROWS)]
+    return [
+        sum(os.path.getsize(Path(ds).parent / f"{r}.{ext[c]}") for c in columns)
+        for r in range(ROWS)
+    ]
 
 
 def _blocks(lens: list[int], block: int) -> list[int]:
@@ -88,7 +100,9 @@ def _blocks(lens: list[int], block: int) -> list[int]:
 
 
 @pytest.mark.parametrize("device", ["cpu", "gpu"])
-def test_named_columns_decide_the_grouping_whatever_the_pipeline_binds(ds: str, device: str) -> None:
+def test_named_columns_decide_the_grouping_whatever_the_pipeline_binds(
+    ds: str, device: str
+) -> None:
     """The image alone and the image joined with its mask plan, preview and deliver the same batches, whether the
     plan names both columns or none (every stored column); naming the image alone groups by its bytes and differs."""
     if device == "gpu":
@@ -103,7 +117,9 @@ def test_named_columns_decide_the_grouping_whatever_the_pipeline_binds(ds: str, 
     assert sorted(r for b in want for r in b) == list(range(ROWS))  # (reuse=1: every row once)
     assert _previewed(_pipe(ds, True, _window(), device)) == want  # (every stored column: the same)
     assert _previewed(_pipe(ds, False, _window(), device)) == want
-    assert _previewed(_pipe(ds, False, _window(columns=("image",)), device)) != want  # (the image's bytes alone)
+    assert (
+        _previewed(_pipe(ds, False, _window(columns=("image",)), device)) != want
+    )  # (the image's bytes alone)
 
 
 def test_the_blocks_are_cut_by_the_named_columns(ds: str) -> None:
@@ -157,11 +173,18 @@ def test_the_sizing_columns_default_to_every_stored_column(ds: str, tmp_path: Pa
     with pytest.raises(ValueError, match="no stored column"):
         _pipe(ds, False, _window(columns=("depth",))).plan.epoch_bounds(0)
     Image.new("RGB", (16, 16)).save(tmp_path / "0.png")
-    forebay.index.table(str(tmp_path / "one"), {"image": [str(tmp_path / "0.png")] * 8},
-                        file_columns={"image": forebay.index.File()})
+    forebay.index.table(
+        str(tmp_path / "one"),
+        {"image": [str(tmp_path / "0.png")] * 8},
+        file_columns={"image": forebay.index.File()},
+    )
     one = _pipe(str(tmp_path / "one"), False, _window())
-    assert one.plan.window is not None and one.plan.window._columns_of(one.plan.dataset) == ("image",)
+    assert one.plan.window is not None and one.plan.window._columns_of(one.plan.dataset) == (
+        "image",
+    )
     assert sorted(r for _, b in one.epoch(0) for r in _host(b["row"]).tolist()) == list(range(8))
     audio = forebay.Pipeline(_plan(ds, _window(columns=("image",))), forebay.Audio("image"))
-    with pytest.raises(ValueError, match="rows of images, tensors, decoded and raw byte columns only"):
+    with pytest.raises(
+        ValueError, match="rows of images, tensors, decoded and raw byte columns only"
+    ):
         audio._spec_kw()

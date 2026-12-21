@@ -1,5 +1,6 @@
 """The docs' code examples (docs/snippets/*.py) run as written in one scratch directory, where the `make_*.py`
 ones have made the toy data the others read. GPU: FOREBAY_GPU_TESTS=1 and an NVIDIA GPU."""
+
 import importlib.util
 import os
 import pathlib
@@ -13,19 +14,24 @@ from forebay import _forebay
 
 SNIPPETS = pathlib.Path(__file__).resolve().parents[2] / "docs" / "snippets"
 
-pytestmark = pytest.mark.skipif(os.environ.get("FOREBAY_GPU_TESTS") != "1" or not _forebay.HAS_CUDA,
-                                reason="needs FOREBAY_GPU_TESTS=1 and an NVIDIA platform (not macOS)")
+pytestmark = pytest.mark.skipif(
+    os.environ.get("FOREBAY_GPU_TESTS") != "1" or not _forebay.HAS_CUDA,
+    reason="needs FOREBAY_GPU_TESTS=1 and an NVIDIA platform (not macOS)",
+)
 
 
 def _snippets():
     # Run order: the data makers (make_*.py) first, then the rest, each alphabetically.
     names = sorted(p.name for p in SNIPPETS.glob("*.py"))
-    return [n for n in names if n.startswith("make_")] + [n for n in names if not n.startswith("make_")]
+    return [n for n in names if n.startswith("make_")] + [
+        n for n in names if not n.startswith("make_")
+    ]
 
 
 def _run(name, cwd):
-    return subprocess.run([sys.executable, str(SNIPPETS / name)], cwd=cwd, capture_output=True, text=True,
-                          timeout=600)
+    return subprocess.run(
+        [sys.executable, str(SNIPPETS / name)], cwd=cwd, capture_output=True, text=True, timeout=600
+    )
 
 
 @pytest.fixture(scope="module")
@@ -47,10 +53,24 @@ NEEDS = {"manifest_read.py": "ingest_shards.py"}
 def test_snippet(name, workdir):
     src = (SNIPPETS / name).read_text()
     # (optional libraries: the outputs pages' and the training frameworks' examples)
-    for dep in ("cupy", "jax", "flax", "lightning", "accelerate", "transformers", "trl", "keras", "albumentations",
-                "zarr", "xarray"):
+    for dep in (
+        "cupy",
+        "jax",
+        "flax",
+        "lightning",
+        "accelerate",
+        "transformers",
+        "trl",
+        "keras",
+        "albumentations",
+        "zarr",
+        "xarray",
+    ):
         # (found, not imported: Keras imported here, without the snippet's backend, would import TensorFlow)
-        if re.search(rf"^(import|from) {dep}\b", src, re.M) and importlib.util.find_spec(dep) is None:
+        if (
+            re.search(rf"^(import|from) {dep}\b", src, re.M)
+            and importlib.util.find_spec(dep) is None
+        ):
             pytest.skip(f"{dep} is not installed")
     if name in NEEDS:
         dep = _run(NEEDS[name], workdir)

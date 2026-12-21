@@ -1,4 +1,5 @@
 """forebay.random: the keyed generator every stage draws from, bit-exact with Rust and Triton (CPU only)."""
+
 import numpy as np
 import pytest
 
@@ -54,7 +55,9 @@ def test_draw_keys_are_the_keys_a_pipeline_gives(tmp_path):
         w.write({"x": [np.float32(i).tobytes() for i in range(12)]})
     for draws in fb.Draws:
         plan = fb.Plan(fb.Dataset(str(tmp_path / "ds")), global_batch_size=4, seed=9, draws=draws)
-        for step, b in fb.Pipeline(plan, fb.Tensor("x", dtype=fb.DType.FLOAT32, shape=())).to_numpy().steps():
+        for step, b in (
+            fb.Pipeline(plan, fb.Tensor("x", dtype=fb.DType.FLOAT32, shape=())).to_numpy().steps()
+        ):
             want = R.draw_keys(9, b["position"], draws, units=b["row"], epochs=b["epoch"])
             np.testing.assert_array_equal(b["draw"], want)
             if step == 5:
@@ -74,12 +77,16 @@ def test_random_draws_are_its_keys_and_count_only():
     a, b = R.Random(keys), R.Random(keys)
     x, y = a.uniform(size=5), a.uniform(size=5)
     assert x.shape == (64, 5) and not np.array_equal(x, y)  # (each call takes the next draws)
-    np.testing.assert_array_equal(b.uniform(size=5), x)  # (the same keys and count: the same values)
+    np.testing.assert_array_equal(
+        b.uniform(size=5), x
+    )  # (the same keys and count: the same values)
     # A batch row is the sample's own Random, and draw n is uniform(draw, RANDOM_OP + n // 256, n % 256).
     one = R.Random(int(keys[7]))
     first = one.uniform(size=5)
     np.testing.assert_array_equal(first, x[7])
-    np.testing.assert_array_equal(first, [R.uniform(int(keys[7]), R.RANDOM_OP, k) for k in range(5)])
+    np.testing.assert_array_equal(
+        first, [R.uniform(int(keys[7]), R.RANDOM_OP, k) for k in range(5)]
+    )
 
 
 def test_random_distributions_and_shapes():
@@ -94,7 +101,11 @@ def test_random_distributions_and_shapes():
     p = r.permutation(6)
     assert p.shape == (4096, 6) and (np.sort(p, axis=1) == np.arange(6)).all()
     s = R.Random(5)
-    assert isinstance(s.uniform(), float) and isinstance(s.integers(10), int) and isinstance(s.seed(), int)
+    assert (
+        isinstance(s.uniform(), float)
+        and isinstance(s.integers(10), int)
+        and isinstance(s.seed(), int)
+    )
 
 
 def test_random_seeds_widths():
@@ -122,7 +133,10 @@ def test_random_jax_keys():
     k1, k2 = R.Random(99).jax(), R.Random(99).jax()
     assert jax.random.uniform(k1) == jax.random.uniform(k2)
     keys = R.Random(R.draw_keys(0, np.arange(8))).jax()
-    assert keys.shape == (8,) and len(set(np.asarray(jax.vmap(jax.random.uniform)(keys)).tolist())) == 8
+    assert (
+        keys.shape == (8,)
+        and len(set(np.asarray(jax.vmap(jax.random.uniform)(keys)).tolist())) == 8
+    )
 
 
 def test_seeded_reproduces_global_draws_and_restores_them():

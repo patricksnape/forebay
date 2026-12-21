@@ -20,6 +20,7 @@ one is stretched along the curve's local tangent (through its neighbours) to `ma
 the mean spacing to its neighbours)`, so adjacent points merge into a ridge that traces the
 contour; `along` 0 keeps them isotropic.
 """
+
 from __future__ import annotations
 
 from collections.abc import Callable
@@ -63,6 +64,7 @@ class Heatmaps:
         image: The image whose points are drawn, and whose last two dimensions give the image's `(H, W)`.
         key: The batch key the heatmaps are written to.
     """
+
     sigma: float = 1.5
     stride: int = 4
     radius: float = 3.0
@@ -73,7 +75,9 @@ class Heatmaps:
     key: str = "heatmap"
 
     def __post_init__(self) -> None:
-        object.__setattr__(self, "contours", tuple((bool(c), tuple(int(i) for i in ix)) for c, ix in self.contours))
+        object.__setattr__(
+            self, "contours", tuple((bool(c), tuple(int(i) for i in ix)) for c, ix in self.contours)
+        )
 
 
 def _neighbours(hm: Heatmaps, k: int) -> I32:
@@ -97,8 +101,15 @@ def _neighbours(hm: Heatmaps, k: int) -> I32:
 BLOCK = 256
 
 
-def kernel(hm: Heatmaps, k: int, h: int, w: int, column: str = "pts", key: str = "heatmap",
-           coords: Coords = Coords.INDEX) -> K.Kernel:
+def kernel(
+    hm: Heatmaps,
+    k: int,
+    h: int,
+    w: int,
+    column: str = "pts",
+    key: str = "heatmap",
+    coords: Coords = Coords.INDEX,
+) -> K.Kernel:
     """Build the heatmaps of `column` as a `forebay.Kernel` declaration.
 
     Same interface as user kernels; prebuilt into the wheel.
@@ -125,12 +136,27 @@ def kernel(hm: Heatmaps, k: int, h: int, w: int, column: str = "pts", key: str =
     oh, ow = h // s, w // s
     return K.Kernel(
         "forebay.kernels.heatmap:heatmap_gaussian",
-        args={"pts": K.In(column), "nbr": _neighbours(hm, k),
-              "out": K.Out(key, DType.FLOAT32, (K.dims(column, 0, -1), oh, ow)),
-              "K": k, "H": h, "W": w, "OH": oh, "OW": ow, "sigma": float(hm.sigma), "radius": float(hm.radius),
-              "along": float(hm.along), "snap": int(bool(hm.snap)), "shift": 0.0 if coords is Coords.INDEX else 0.5},
-        grid=(K.numel(column) // 2, -(-(oh * ow) // BLOCK)), constexprs={"BLOCK": BLOCK}, num_warps=4,
-        name="heatmap_gaussian", variants=({column: DType.FLOAT32},))
+        args={
+            "pts": K.In(column),
+            "nbr": _neighbours(hm, k),
+            "out": K.Out(key, DType.FLOAT32, (K.dims(column, 0, -1), oh, ow)),
+            "K": k,
+            "H": h,
+            "W": w,
+            "OH": oh,
+            "OW": ow,
+            "sigma": float(hm.sigma),
+            "radius": float(hm.radius),
+            "along": float(hm.along),
+            "snap": int(bool(hm.snap)),
+            "shift": 0.0 if coords is Coords.INDEX else 0.5,
+        },
+        grid=(K.numel(column) // 2, -(-(oh * ow) // BLOCK)),
+        constexprs={"BLOCK": BLOCK},
+        num_warps=4,
+        name="heatmap_gaussian",
+        variants=({column: DType.FLOAT32},),
+    )
 
 
 def declarations() -> list[K.Kernel]:
@@ -173,25 +199,41 @@ def apply(points: Array, hm: Heatmaps, h: int, w: int, coords: Coords = Coords.I
         return apply_reference(points, hm, h, w, coords)
     shape = tuple(points.shape)
     if len(shape) < 2 or shape[-1] != 2 or dtype_name(points.dtype) != "float32":
-        raise ValueError(f"Heatmaps: points float32 [..., K, 2], got {dtype_name(points.dtype)} {list(shape)}")
+        raise ValueError(
+            f"Heatmaps: points float32 [..., K, 2], got {dtype_name(points.dtype)} {list(shape)}"
+        )
     s = int(hm.stride)
     if h <= 0 or w <= 0 or h % s or w % s:
         raise ValueError(f"Heatmaps: image {h} x {w} is not a multiple of stride {s}")
     coords = Coords.of(coords, "heatmap.apply(coords=)")
     key = (hm, shape[-2], int(h), int(w), coords)
     if host:
-        cx = once(_CPU_EXECS, key, lambda: _forebay.CpuHeatmapExec(
-            [(int(a), int(b)) for a, b in _neighbours(hm, shape[-2])], (int(h), int(w)), (int(h) // s, int(w) // s),
-            float(hm.sigma), float(hm.radius), float(hm.along), bool(hm.snap),
-            0.0 if coords is Coords.INDEX else 0.5))
+        cx = once(
+            _CPU_EXECS,
+            key,
+            lambda: _forebay.CpuHeatmapExec(
+                [(int(a), int(b)) for a, b in _neighbours(hm, shape[-2])],
+                (int(h), int(w)),
+                (int(h) // s, int(w) // s),
+                float(hm.sigma),
+                float(hm.radius),
+                float(hm.along),
+                bool(hm.snap),
+                0.0 if coords is Coords.INDEX else 0.5,
+            ),
+        )
         return wrap_like(cx.run(host_input(points), pool=stage_pool()), points)
     from forebay.kernel import KernelStage
 
-    st = once(_STAGES, key, lambda: KernelStage([kernel(hm, shape[-2], int(h), int(w), coords=coords)]))
+    st = once(
+        _STAGES, key, lambda: KernelStage([kernel(hm, shape[-2], int(h), int(w), coords=coords)])
+    )
     return st({"pts": points})["heatmap"]
 
 
-def apply_reference(points: Array, hm: Heatmaps, h: int, w: int, coords: Coords = Coords.INDEX) -> torch.Tensor:
+def apply_reference(
+    points: Array, hm: Heatmaps, h: int, w: int, coords: Coords = Coords.INDEX
+) -> torch.Tensor:
     """Make the heatmaps in torch: the full-resolution maps, then `F.interpolate`.
 
     Memory is `K x h x w` per sample: for tests and small batches.
@@ -228,7 +270,9 @@ def apply_reference(points: Array, hm: Heatmaps, h: int, w: int, coords: Coords 
     Ls = torch.where(aniso, L, torch.ones_like(L))
     ux, uy = torch.where(aniso, t[..., 0] / Ls, 1.0), torch.where(aniso, t[..., 1] / Ls, 0.0)
     s = hm.sigma
-    st = torch.where(aniso, torch.clamp(hm.along * L / seg.clamp(min=1), min=s), torch.full_like(L, s))
+    st = torch.where(
+        aniso, torch.clamp(hm.along * L / seg.clamp(min=1), min=s), torch.full_like(L, s)
+    )
     it, inn = 1 / st**2, 1 / s**2
     a, b, cc = ux * ux * it + uy * uy * inn, ux * uy * (it - inn), uy * uy * it + ux * ux * inn
     ex = hm.radius * torch.sqrt(st**2 * ux**2 + s**2 * uy**2)
@@ -247,7 +291,9 @@ def apply_reference(points: Array, hm: Heatmaps, h: int, w: int, coords: Coords 
     full = torch.exp(-0.5 * (e(a) * dx * dx + 2 * e(b) * dx * dy + e(cc) * dy * dy)) * 255.0 / 255.0
     ok = (X >= e(lo[..., 0])) & (X < e(hi[..., 0])) & (Y >= e(lo[..., 1])) & (Y < e(hi[..., 1]))
     full = torch.where(ok, full, torch.zeros_like(full))
-    out = F.interpolate(full, size=(h // hm.stride, w // hm.stride), mode="bilinear", align_corners=False)
+    out = F.interpolate(
+        full, size=(h // hm.stride, w // hm.stride), mode="bilinear", align_corners=False
+    )
     return out.reshape(*lead, K, h // hm.stride, w // hm.stride)
 
 
@@ -278,5 +324,7 @@ class HeatmapStage:
         """
         out = dict(batch)
         img = batch[self.hm.image]
-        out[self.hm.key] = apply(batch[self.column], self.hm, img.shape[-2], img.shape[-1], self.coords)
+        out[self.hm.key] = apply(
+            batch[self.column], self.hm, img.shape[-2], img.shape[-1], self.coords
+        )
         return out

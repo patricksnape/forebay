@@ -1,4 +1,5 @@
 """What an indexer published (`forebay.index.files`, `table`, `shards`, `tfrecord`, `lines`, `forebay.lance.index`)."""
+
 from __future__ import annotations
 
 import os
@@ -36,14 +37,22 @@ def written_to(manifest_dir: str, files_dir: str | None) -> tuple[str, str | Non
     to, `None` when that is the dataset's own (`files_dir` `None` or `manifest_dir`)."""
     from forebay._paths import location
 
-    if files_dir is None or location(files_dir).rstrip("/\\") == location(manifest_dir).rstrip("/\\"):
+    if files_dir is None or location(files_dir).rstrip("/\\") == location(manifest_dir).rstrip(
+        "/\\"
+    ):
         return manifest_dir, None
     sep = "/" if "://" in manifest_dir else os.sep
     return files_dir, manifest_dir.rstrip("/\\") + sep + "_forebay"
 
 
-def indexed(dataset_uri: str, manifest_path: str, rows: int, columns: tuple[str, ...], out: str | None,
-            endpoint: str | None) -> Indexed:
+def indexed(
+    dataset_uri: str,
+    manifest_path: str,
+    rows: int,
+    columns: tuple[str, ...],
+    out: str | None,
+    endpoint: str | None,
+) -> Indexed:
     """The `Indexed` of a manifest published for `dataset_uri` (to `out`, a `_forebay` directory, when given)."""
     from forebay import Dataset
 
@@ -51,5 +60,9 @@ def indexed(dataset_uri: str, manifest_path: str, rows: int, columns: tuple[str,
     if out is not None:
         o = out.rstrip("/\\") if "://" not in out else out.rstrip("/")
         # (a local path may use either separator on Windows; the root keeps the caller's spelling)
-        root = o[: -len("_forebay")].rstrip("/\\") if os.path.basename(o) == "_forebay" or o.endswith("/_forebay") else o
+        root = (
+            o[: -len("_forebay")].rstrip("/\\")
+            if os.path.basename(o) == "_forebay" or o.endswith("/_forebay")
+            else o
+        )
     return Indexed(Dataset(root, endpoint=endpoint), manifest_path, int(rows), tuple(columns))

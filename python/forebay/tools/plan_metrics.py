@@ -1,4 +1,5 @@
 """Sampling-quality and efficiency metrics of a PlanView (pure numpy; no data read)."""
+
 from __future__ import annotations
 
 from typing import TYPE_CHECKING, TypedDict
@@ -40,7 +41,9 @@ class Diversity(TypedDict):
     step: NDArray
 
 
-def diversity(view: "PlanView", intended: NDArray | None = None, groups: NDArray | None = None) -> Diversity:
+def diversity(
+    view: "PlanView", intended: NDArray | None = None, groups: NDArray | None = None
+) -> Diversity:
     """Per-batch diversity of the samples' groups against i.i.d. sampling, temporal and cross-epoch structure.
 
     `groups`: each viewed sample's group (a category attribute's code per sample); None means its label.
@@ -72,13 +75,15 @@ def diversity(view: "PlanView", intended: NDArray | None = None, groups: NDArray
     top_share = np.empty(len(uniq_steps))
     sets: list[set[int]] = []
     for i in range(len(uniq_steps)):
-        l = labels[bounds[i]:bounds[i + 1]]
+        l = labels[bounds[i] : bounds[i + 1]]
         u, c = np.unique(l, return_counts=True)
         distinct[i] = len(u)
         top_share[i] = c.max() / len(l)
         sets.append(set(u.tolist()))
     # Neighbouring batches sharing labels (fraction of a batch's labels also in the next), vs i.i.d.
-    overlap = np.array([len(sets[i] & sets[i + 1]) / max(len(sets[i]), 1) for i in range(len(sets) - 1)])
+    overlap = np.array(
+        [len(sets[i] & sets[i + 1]) / max(len(sets[i]), 1) for i in range(len(sets) - 1)]
+    )
     # Cross-epoch pair recurrence: of row pairs that share a batch in epoch e, the share that share one
     # again in epoch e + 1 (i.i.d. ~ batch / rows). Sampled over 4,000 rows.
     rng = np.random.default_rng(0)
@@ -162,8 +167,9 @@ class Across(TypedDict):
     repeat_steps_median: float | None
 
 
-def diversity_across(pipe: "Pipeline", windows: int = 8, steps: int = 50, epochs: int = 2,
-                     by: str | None = None) -> Across:
+def diversity_across(
+    pipe: "Pipeline", windows: int = 8, steps: int = 50, epochs: int = 2, by: str | None = None
+) -> Across:
     """Diversity of a plan's batches in windows spread through its first `epochs` epochs and across its ranks.
 
     One window of `steps` steps measures only where it is: a plan can mix well at its start and cluster later,
@@ -191,14 +197,25 @@ def diversity_across(pipe: "Pipeline", windows: int = 8, steps: int = 50, epochs
     gaps: list[int] = []
     for i, (e, s0) in enumerate(starts):
         rank = i % world
-        p = pipe if world == 1 else replace(pipe, plan=replace(pipe.plan, world_size=world, rank=rank))
+        p = (
+            pipe
+            if world == 1
+            else replace(pipe, plan=replace(pipe.plan, world_size=world, rank=rank))
+        )
         v = p._view(steps=steps, start=s0)
         rows = np.asarray(v.samples["row"], np.int64)
         if not len(rows):
             continue
         d = diversity(v, intended, None if codes is None else codes[rows])
-        out.append({"epoch": e, "rank": rank, "start": int(s0), "diversity": d["diversity"],
-                    "missing": d["missing_labels"]})
+        out.append(
+            {
+                "epoch": e,
+                "rank": rank,
+                "start": int(s0),
+                "diversity": d["diversity"],
+                "missing": d["missing_labels"],
+            }
+        )
         st = np.asarray(v.samples["step"], np.int64)
         order = np.lexsort((st, rows))
         r, t = rows[order], st[order]
@@ -206,11 +223,22 @@ def diversity_across(pipe: "Pipeline", windows: int = 8, steps: int = 50, epochs
         gaps += (t[1:] - t[:-1])[same].tolist()
     divs = [w["diversity"] for w in out]
     missing = [w["missing"] for w in out if w["missing"] is not None]
-    attr = by if by is not None else (pipe.plan.rule.attr if pipe.plan.rule is not None and
-                                      pipe.plan.rule.attr is not None else "label")
-    return {"by": attr, "baseline": "plan" if intended is not None else "window", "windows": out,
-            "diversity_min": float(min(divs)) if divs else float("nan"),
-            "diversity_median": float(np.median(divs)) if divs else float("nan"),
-            "missing_max": max(missing) if missing else None,
-            "repeat_steps_min": min(gaps) if gaps else None,
-            "repeat_steps_median": float(np.median(gaps)) if gaps else None}
+    attr = (
+        by
+        if by is not None
+        else (
+            pipe.plan.rule.attr
+            if pipe.plan.rule is not None and pipe.plan.rule.attr is not None
+            else "label"
+        )
+    )
+    return {
+        "by": attr,
+        "baseline": "plan" if intended is not None else "window",
+        "windows": out,
+        "diversity_min": float(min(divs)) if divs else float("nan"),
+        "diversity_median": float(np.median(divs)) if divs else float("nan"),
+        "missing_max": max(missing) if missing else None,
+        "repeat_steps_min": min(gaps) if gaps else None,
+        "repeat_steps_median": float(np.median(gaps)) if gaps else None,
+    }

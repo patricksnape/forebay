@@ -41,6 +41,7 @@ row, e.g. the classes in an image), `Intervals` (time ranges in seconds with the
 stored separately, used by `Clips(within=)`; regions of images, used by `Rows(within=)`). Sets are Arrow tables, read and written without extra
 dependencies; `from_table` reads `.csv` and `.arrow` files too, and `.parquet` with pyarrow.
 """
+
 from __future__ import annotations
 
 import hashlib
@@ -85,6 +86,7 @@ class Tags:
 
     Args:
         sep: The separator between tags, when a row's tags are given as one string."""
+
     sep: str = ","
 
 
@@ -98,7 +100,9 @@ def _kind_of(k: ColumnKind) -> AttrKind:
     """The AttrKind of a column declaration (forebay.annotations.Category() / Numeric() / Tags())."""
     m = {Category: AttrKind.CATEGORY, Numeric: AttrKind.NUMERIC, Tags: AttrKind.TAGS}.get(type(k))
     if m is None:
-        raise TypeError(f"annotation column kind: expected forebay.annotations.Category(), forebay.annotations.Numeric() or forebay.annotations.Tags() (got {k!r})")
+        raise TypeError(
+            f"annotation column kind: expected forebay.annotations.Category(), forebay.annotations.Numeric() or forebay.annotations.Tags() (got {k!r})"
+        )
     return m
 
 
@@ -114,7 +118,9 @@ def _manifest_scalars(ds: _Ds, text: bool = True) -> _table.Table:
     """
     from forebay.tools import _manifest as M
 
-    return _version_scalars(M.manifest_path(ds._root.rstrip("/") + "/_forebay", _endpoint(ds)), _endpoint(ds), text)
+    return _version_scalars(
+        M.manifest_path(ds._root.rstrip("/") + "/_forebay", _endpoint(ds)), _endpoint(ds), text
+    )
 
 
 def _version_scalars(version: str, endpoint: str | None, text: bool = True) -> _table.Table:
@@ -137,7 +143,9 @@ def _manifest_version(ds: _Ds) -> int:
     from forebay.tools import _manifest as M
 
     try:
-        return int(M.read_meta(ds._root.rstrip("/") + "/_forebay", _endpoint(ds))["dataset_version"])
+        return int(
+            M.read_meta(ds._root.rstrip("/") + "/_forebay", _endpoint(ds))["dataset_version"]
+        )
     except (FileNotFoundError, ValueError):
         return 0
 
@@ -221,11 +229,15 @@ class Annotator:
 
     def __post_init__(self) -> None:
         if self.ds._root.startswith(("http://", "https://")):
-            raise ValueError(f"{self.ds._root}: read-only (http): annotate a local or s3:// copy of the manifest")
+            raise ValueError(
+                f"{self.ds._root}: read-only (http): annotate a local or s3:// copy of the manifest"
+            )
         self.key, self.keys = row_keys(self.ds, self.key)
         self.index = {k: i for i, k in enumerate(self.keys)}
         if len(self.index) != len(self.keys):
-            raise ValueError(f"row key column {self.key!r} has duplicate values: pass a unique key=")
+            raise ValueError(
+                f"row key column {self.key!r} has duplicate values: pass a unique key="
+            )
         # The manifest's dataset version (a Lance dataset's version when indexed from one). Sets are matched by
         # row-key fingerprint either way.
         self.version = _manifest_version(self.ds)
@@ -292,9 +304,16 @@ class Annotator:
             self._set(g, kind, v)
         return self
 
-    def from_table(self, table: TableLike, on: str, columns: Mapping[str, ColumnKind] | None = None,
-                   start: str | None = None, end: str | None = None, match: Match = Match.EXACT,
-                   box: str | None = None) -> Self:
+    def from_table(
+        self,
+        table: TableLike,
+        on: str,
+        columns: Mapping[str, ColumnKind] | None = None,
+        start: str | None = None,
+        end: str | None = None,
+        match: Match = Match.EXACT,
+        box: str | None = None,
+    ) -> Self:
         """Add columns from a table, such as a CSV file, matched to the dataset's rows by a key.
 
         ```python
@@ -330,9 +349,13 @@ class Annotator:
             raise ValueError(f"table has no column {on!r}")
         rows, miss = self._rows_of(t[on], Match.of(match, "from_table(match=)"))
         if miss:
-            print(f"forebay.annotations.annotate: {miss} of {len(rows)} table rows match no dataset row (ignored)")
+            print(
+                f"forebay.annotations.annotate: {miss} of {len(rows)} table rows match no dataset row (ignored)"
+            )
         skip = {on, start, end}
-        cols: Mapping[str, ColumnKind] = columns or {c: (Numeric() if _numeric(t[c]) else Category()) for c in t if c not in skip}
+        cols: Mapping[str, ColumnKind] = columns or {
+            c: (Numeric() if _numeric(t[c]) else Category()) for c in t if c not in skip
+        }
         if box is not None:
             from forebay.units import box_columns
 
@@ -397,7 +420,9 @@ class Annotator:
         cats = {c["id"]: c["name"] for c in coco.get("categories", [])}
         per: dict[int, list[str]] = {}
         for a in coco.get("annotations", []):
-            per.setdefault(a["image_id"], []).append(cats.get(a["category_id"], str(a["category_id"])))
+            per.setdefault(a["image_id"], []).append(
+                cats.get(a["category_id"], str(a["category_id"]))
+            )
         files: list[str] = []
         objs: list[list[str]] = []
         counts: list[float] = []
@@ -406,8 +431,12 @@ class Annotator:
             o = per.get(im["id"], [])
             objs.append(sorted(set(o)))
             counts.append(float(len(o)))
-        return self.from_table({"file": files, "objects": objs, "n_objects": counts}, on="file",
-                               columns={"objects": Tags(), "n_objects": Numeric()}, match=Match.BASENAME)
+        return self.from_table(
+            {"file": files, "objects": objs, "n_objects": counts},
+            on="file",
+            columns={"objects": Tags(), "n_objects": Numeric()},
+            match=Match.BASENAME,
+        )
 
     def from_label_studio(self, json_path: str, data_key: str | None = None) -> Self:
         """Add columns from a Label Studio JSON export.
@@ -433,11 +462,16 @@ class Annotator:
             files.append(name)
             row: dict[str, list[str]] = {}
             anns = t.get("annotations") or t.get("completions") or []
-            for r in (anns[0].get("result", []) if anns else []):
+            for r in anns[0].get("result", []) if anns else []:
                 v, ctl = r.get("value", {}), r.get("from_name", "label")
                 if r.get("type") == "choices":
                     row.setdefault(ctl, []).extend(v.get("choices", []))
-                elif r.get("type") in ("rectanglelabels", "polygonlabels", "keypointlabels", "brushlabels"):
+                elif r.get("type") in (
+                    "rectanglelabels",
+                    "polygonlabels",
+                    "keypointlabels",
+                    "brushlabels",
+                ):
                     key = next((k for k in v if k.endswith("labels")), None)
                     row.setdefault(ctl, []).extend(v.get(key, []) if key else [])
                 elif r.get("type") == "labels" and "start" in v and "end" in v:
@@ -452,14 +486,22 @@ class Annotator:
         kinds: dict[str, ColumnKind] = {}
         for ctl, m in cols.items():
             multi = any(len(set(v)) > 1 for v in m.values())
-            table[ctl] = [sorted(set(m[i])) if multi else (m[i][0] if m.get(i) else None) if i in m else None
-                          for i in range(len(files))]
+            table[ctl] = [
+                sorted(set(m[i])) if multi else (m[i][0] if m.get(i) else None) if i in m else None
+                for i in range(len(files))
+            ]
             kinds[ctl] = Tags() if multi else Category()
         if kinds:
             self.from_table(table, on="file", columns=kinds, match=Match.BASENAME)
         if ints["file"]:
-            self.from_table(ints, on="file", start="start", end="end", columns={"label": Category()},
-                            match=Match.BASENAME)
+            self.from_table(
+                ints,
+                on="file",
+                start="start",
+                end="end",
+                columns={"label": Category()},
+                match=Match.BASENAME,
+            )
         return self
 
     def from_cvat_video(self, xml_path: str, file: str, fps: float) -> Self:
@@ -511,12 +553,22 @@ class Annotator:
                 prev = f
             add(label, a, prev)
         if ints["file"]:
-            self.from_table(ints, on="file", start="start", end="end", columns={"label": Category()},
-                            match=Match.BASENAME)
+            self.from_table(
+                ints,
+                on="file",
+                start="start",
+                end="end",
+                columns={"label": Category()},
+                match=Match.BASENAME,
+            )
         return self
 
-    def derive(self, name: str, fn: Callable[[dict[str, NDArray]], NDArray | Sequence[Any]],
-               kind: ColumnKind | None = None) -> Self:
+    def derive(
+        self,
+        name: str,
+        fn: Callable[[dict[str, NDArray]], NDArray | Sequence[Any]],
+        kind: ColumnKind | None = None,
+    ) -> Self:
         """Compute a column from the others.
 
         ```python
@@ -564,11 +616,18 @@ class Annotator:
             if nm is not None:
                 names[c] = nm
         prefix = f"{SETS}{self.name}/v{version}/"
-        members = {prefix + "rows.arrow": _table.encode(dict(arrays) or {"_row": np.arange(len(self.keys))})}
+        members = {
+            prefix + "rows.arrow": _table.encode(
+                dict(arrays) or {"_row": np.arange(len(self.keys))}
+            )
+        }
         inames: dict[str, list[Any]] = {}
         if self.intervals:
-            it: dict[str, Any] = {"row": [r for r, _, _, _ in self.intervals], "start": [a for _, a, _, _ in self.intervals],
-                  "end": [b for _, _, b, _ in self.intervals]}
+            it: dict[str, Any] = {
+                "row": [r for r, _, _, _ in self.intervals],
+                "start": [a for _, a, _, _ in self.intervals],
+                "end": [b for _, _, b, _ in self.intervals],
+            }
             for c, k in self.interval_kinds.items():
                 vals = [x[c] for _, _, _, x in self.intervals]
                 if k is AttrKind.NUMERIC:
@@ -581,21 +640,43 @@ class Annotator:
             it["start"], it["end"] = np.asarray(it["start"], float), np.asarray(it["end"], float)
             members[prefix + "intervals.arrow"] = _table.encode(it)
         meta: JSON = {
-            "format": 1, "name": self.name, "version": version, "created": time.strftime("%Y-%m-%dT%H:%M:%S"),
-            "dataset": self.ds._root, "dataset_version": self.version, "key": self.key, "rows": len(self.keys),
-            "fingerprint": _fingerprint(self.keys), "columns": {c: k.value for c, k in kinds.items()},
-            "names": names, "interval_columns": {c: k.value for c, k in self.interval_kinds.items()}, "interval_names": inames, "intervals": len(self.intervals),
+            "format": 1,
+            "name": self.name,
+            "version": version,
+            "created": time.strftime("%Y-%m-%dT%H:%M:%S"),
+            "dataset": self.ds._root,
+            "dataset_version": self.version,
+            "key": self.key,
+            "rows": len(self.keys),
+            "fingerprint": _fingerprint(self.keys),
+            "columns": {c: k.value for c, k in kinds.items()},
+            "names": names,
+            "interval_columns": {c: k.value for c, k in self.interval_kinds.items()},
+            "interval_names": inames,
+            "intervals": len(self.intervals),
         }
         members.update({prefix + n: b for n, b in _set_meta_tables(meta).items()})
-        out = M.amend(self.ds._root.rstrip("/") + "/_forebay", members, ep, remove=[f"{SETS}{self.name}/"])
+        out = M.amend(
+            self.ds._root.rstrip("/") + "/_forebay", members, ep, remove=[f"{SETS}{self.name}/"]
+        )
         return f"{out}/{prefix.rstrip('/')}"
 
 
 #: Where a manifest version keeps its annotation sets: `annotations/<name>/v<N>/` (rows.arrow, columns.arrow,
 #: meta.arrow, and intervals.arrow when the set has intervals).
 SETS = "annotations/"
-_SET_SCALARS = ("format", "name", "version", "created", "dataset", "dataset_version", "key", "rows", "fingerprint",
-                "intervals")
+_SET_SCALARS = (
+    "format",
+    "name",
+    "version",
+    "created",
+    "dataset",
+    "dataset_version",
+    "key",
+    "rows",
+    "fingerprint",
+    "intervals",
+)
 
 
 def _set_meta_tables(meta: Mapping[str, Any]) -> dict[str, bytes]:
@@ -608,17 +689,32 @@ def _set_meta_tables(meta: Mapping[str, Any]) -> dict[str, bytes]:
         cols.append((c, k, False, list(meta["names"].get(c, []))))
     for c, k in meta["interval_columns"].items():
         cols.append((c, k, True, list(meta["interval_names"].get(c, []))))
-    numeric = [bool(n) and all(isinstance(x, (int, np.integer)) and not isinstance(x, bool) for x in n)
-               for _, _, _, n in cols]
+    numeric = [
+        bool(n) and all(isinstance(x, (int, np.integer)) and not isinstance(x, bool) for x in n)
+        for _, _, _, n in cols
+    ]
     one = {k: meta[k] for k in _SET_SCALARS}
     return {
-        "columns.arrow": _table.encode({
-            "name": [c for c, _, _, _ in cols], "kind": [k for _, k, _, _ in cols],
-            "interval": np.asarray([i for _, _, i, _ in cols], bool), "names_are_ints": np.asarray(numeric, bool),
-            "names": [[str(x) for x in n] for _, _, _, n in cols]}),
-        "meta.arrow": _table.encode({
-            k: (np.asarray([v], np.int64) if isinstance(v, (int, np.integer)) and not isinstance(v, bool)
-                else [None if v is None else str(v)]) for k, v in one.items()})}
+        "columns.arrow": _table.encode(
+            {
+                "name": [c for c, _, _, _ in cols],
+                "kind": [k for _, k, _, _ in cols],
+                "interval": np.asarray([i for _, _, i, _ in cols], bool),
+                "names_are_ints": np.asarray(numeric, bool),
+                "names": [[str(x) for x in n] for _, _, _, n in cols],
+            }
+        ),
+        "meta.arrow": _table.encode(
+            {
+                k: (
+                    np.asarray([v], np.int64)
+                    if isinstance(v, (int, np.integer)) and not isinstance(v, bool)
+                    else [None if v is None else str(v)]
+                )
+                for k, v in one.items()
+            }
+        ),
+    }
 
 
 def _read_set_meta(d: str, ep: str | None) -> JSON:
@@ -642,8 +738,9 @@ def _read_set_meta(d: str, ep: str | None) -> JSON:
 
 
 def _numeric(col: Sequence[Any]) -> bool:
-    return all(isinstance(x, (int, float)) or x is None for x in col[:1000]) and \
-        any(isinstance(x, (int, float)) for x in col[:1000])
+    return all(isinstance(x, (int, float)) or x is None for x in col[:1000]) and any(
+        isinstance(x, (int, float)) for x in col[:1000]
+    )
 
 
 def _as_array(kind: AttrKind, values: Sequence[Any]) -> tuple[NDArray, list[Any] | None]:
@@ -651,11 +748,16 @@ def _as_array(kind: AttrKind, values: Sequence[Any]) -> tuple[NDArray, list[Any]
     if kind is AttrKind.NUMERIC:
         return np.asarray(values, float), None
     if kind is AttrKind.TAGS:
-        flat = sorted({t for v in values if v for t in (v if isinstance(v, (list, tuple)) else [v])}, key=str)
+        flat = sorted(
+            {t for v in values if v for t in (v if isinstance(v, (list, tuple)) else [v])}, key=str
+        )
         idx = {t: i for i, t in enumerate(flat)}
         arr = np.empty(len(values), object)
         for i, v in enumerate(values):
-            arr[i] = np.asarray([idx[t] for t in (v if isinstance(v, (list, tuple)) else [v])] if v else [], np.int32)
+            arr[i] = np.asarray(
+                [idx[t] for t in (v if isinstance(v, (list, tuple)) else [v])] if v else [],
+                np.int32,
+            )
         return arr, [str(t) for t in flat]
     codes, names = _codes(values)
     return codes, [n if isinstance(n, (int, float, str)) else str(n) for n in names]
@@ -667,7 +769,9 @@ def _read_table(t: TableLike) -> dict[str, list[Any]]:
     From a path (.csv, .arrow / .feather; .parquet with pyarrow), a pyarrow Table, a pandas DataFrame or a
     dict."""
     if isinstance(t, dict):  # (a masked array's masked values: None)
-        return {k: v.tolist() if isinstance(v, np.ma.MaskedArray) else list(v) for k, v in t.items()}
+        return {
+            k: v.tolist() if isinstance(v, np.ma.MaskedArray) else list(v) for k, v in t.items()
+        }
     if isinstance(t, str):
         if t.endswith(".csv"):
             return _read_csv(t)
@@ -675,7 +779,9 @@ def _read_table(t: TableLike) -> dict[str, list[Any]]:
             try:
                 import pyarrow.parquet as pq
             except ImportError as e:
-                raise ImportError("reading .parquet needs pyarrow (pip install pyarrow); .csv and .arrow do not") from e
+                raise ImportError(
+                    "reading .parquet needs pyarrow (pip install pyarrow); .csv and .arrow do not"
+                ) from e
             t = pq.read_table(t)
         else:
             return {k: _table.tolist(v) for k, v in _table.read(t).items()}
@@ -685,8 +791,10 @@ def _read_table(t: TableLike) -> dict[str, list[Any]]:
         return pydict
     to_dict = getattr(t, "to_dict", None)  # (a pandas DataFrame)
     if callable(to_dict):  # (a nullable column's pandas.NA: None)
-        return {k: [None if type(x).__name__ == "NAType" else x for x in v]
-                for k, v in to_dict(orient="list").items()}
+        return {
+            k: [None if type(x).__name__ == "NAType" else x for x in v]
+            for k, v in to_dict(orient="list").items()
+        }
     raise TypeError("table: a path, a pyarrow Table, a pandas DataFrame or a dict of lists")
 
 
@@ -731,8 +839,15 @@ def _set_versions(ds: _Ds) -> dict[str, dict[int, str]]:
         pen = M.version_path(base, v)
         for name, _, _, _ in _forebay.penstock_index(pen, ep):
             parts = name.split("/")
-            if len(parts) == 4 and parts[0] + "/" == SETS and parts[3] == "meta.arrow" and parts[2][1:].isdigit():
-                out.setdefault(parts[1], {})[int(parts[2][1:])] = pen  # (later versions overwrite earlier)
+            if (
+                len(parts) == 4
+                and parts[0] + "/" == SETS
+                and parts[3] == "meta.arrow"
+                and parts[2][1:].isdigit()
+            ):
+                out.setdefault(parts[1], {})[int(parts[2][1:])] = (
+                    pen  # (later versions overwrite earlier)
+                )
     return out
 
 
@@ -748,10 +863,16 @@ def set_sizes(ds: _Ds, column: str) -> tuple[NDArray, NDArray] | None:
     held = {} if ds._root.startswith(("http://", "https://")) else _set_versions(ds)
     for name, versions in held.items():
         v = max(versions)
-        if _forebay.size_columns(column, list(_read_set_meta(f"{versions[v]}/{SETS}{name}/v{v}", ep)["columns"])):
+        if _forebay.size_columns(
+            column, list(_read_set_meta(f"{versions[v]}/{SETS}{name}/v{v}", ep)["columns"])
+        ):
             a = attributes(ds)
             names = _forebay.size_columns(column, list(a.keys()))
-            return None if names is None else (np.asarray(a[names[0]], np.int64), np.asarray(a[names[1]], np.int64))
+            return (
+                None
+                if names is None
+                else (np.asarray(a[names[0]], np.int64), np.asarray(a[names[1]], np.int64))
+            )
     return None
 
 
@@ -771,7 +892,9 @@ def carried(version: str, endpoint: str | None, columns: Mapping[str, Any]) -> d
     out: dict[str, bytes] = {}
     if M.KINDS_FILE in names:
         out[M.KINDS_FILE] = _table.get(f"{version}/{M.KINDS_FILE}", endpoint)
-    sets = sorted({n.rsplit("/", 1)[0] for n in names if n.startswith(SETS) and n.endswith("/meta.arrow")})
+    sets = sorted(
+        {n.rsplit("/", 1)[0] for n in names if n.startswith(SETS) and n.endswith("/meta.arrow")}
+    )
     scalars: _table.Table | None = None
     for d in sets:
         members = [n for n in names if n.startswith(d + "/")]
@@ -779,14 +902,20 @@ def carried(version: str, endpoint: str | None, columns: Mapping[str, Any]) -> d
         key = meta["key"]
         rows = _table.read(f"{version}/{d}/rows.arrow", endpoint)
         new = columns.get(key)
-        keep_order = key in rows or (new is not None and _fingerprint(_table.tolist(new)) == meta["fingerprint"])
+        keep_order = key in rows or (
+            new is not None and _fingerprint(_table.tolist(new)) == meta["fingerprint"]
+        )
         for n in members:
             if n == f"{d}/rows.arrow" and not keep_order:
                 if scalars is None:
                     scalars = _version_scalars(version, endpoint)
                 keys = _table.tolist(scalars[key])
-                out[n] = _table.encode({key: keys if all(isinstance(k, str) for k in keys) else np.asarray(keys),
-                                        **{c: v for c, v in rows.items() if c != "_row"}})
+                out[n] = _table.encode(
+                    {
+                        key: keys if all(isinstance(k, str) for k in keys) else np.asarray(keys),
+                        **{c: v for c, v in rows.items() if c != "_row"},
+                    }
+                )
             else:
                 out[n] = _table.get(f"{version}/{n}", endpoint)
     return out
@@ -882,7 +1011,9 @@ class Attributes:
         return self.names[attr][code]
 
 
-_CACHE: dict[tuple[object, ...], Any] = {}  # (uri, "__builtin__") -> builtin attributes; (uri, set, version) -> a loaded set
+_CACHE: dict[
+    tuple[object, ...], Any
+] = {}  # (uri, "__builtin__") -> builtin attributes; (uri, set, version) -> a loaded set
 
 
 def _manifest_stamp(ds: _Ds) -> tuple[object, ...] | None:
@@ -897,7 +1028,9 @@ def _manifest_stamp(ds: _Ds) -> tuple[object, ...] | None:
         root, ep = ds._root.rstrip("/") + "/_forebay", _endpoint(ds)
         try:
             current = os.path.basename(M.manifest_path(root, ep))
-            return next((p, size, tag) for p, size, tag in _table.listing_stat(root, ep) if p == current)
+            return next(
+                (p, size, tag) for p, size, tag in _table.listing_stat(root, ep) if p == current
+            )
         except (FileNotFoundError, OSError, StopIteration):
             return None
     try:
@@ -908,7 +1041,9 @@ def _manifest_stamp(ds: _Ds) -> tuple[object, ...] | None:
     return st.st_size, st.st_mtime_ns
 
 
-_Builtin: TypeAlias = tuple[dict[str, NDArray], dict[str, AttrKind], dict[str, list[Any]], dict[str, NDArray]]
+_Builtin: TypeAlias = tuple[
+    dict[str, NDArray], dict[str, AttrKind], dict[str, list[Any]], dict[str, NDArray]
+]
 
 
 def builtin_attributes(ds: _Ds) -> _Builtin:
@@ -937,12 +1072,26 @@ def builtin_attributes(ds: _Ds) -> _Builtin:
     from forebay.tools import _manifest as M
 
     mt = _manifest_scalars(ds, text=False)  # (text columns are never attributes)
-    declared = set(M.read_meta(ds._root.rstrip("/") + "/_forebay", _endpoint(ds))["category_columns"])
+    declared = set(
+        M.read_meta(ds._root.rstrip("/") + "/_forebay", _endpoint(ds))["category_columns"]
+    )
     cols = {c: v for c, v in mt.items() if c != "source"}
     for c, col in cols.items():
         if isinstance(col, np.ndarray) and col.dtype.kind in "biuf" and c != "id":
-            idlike = c in ("label", "class", "category", "speaker", "subject", "video", "episode", "task",
-                           "chapter", "source", "split", "fold") or c.endswith("_id")
+            idlike = c in (
+                "label",
+                "class",
+                "category",
+                "speaker",
+                "subject",
+                "video",
+                "episode",
+                "task",
+                "chapter",
+                "source",
+                "split",
+                "fold",
+            ) or c.endswith("_id")
             null = np.ma.getmaskarray(col)  # (an integer or bool column's nulls)
             data = np.ma.getdata(col)
             if idlike and col.dtype.kind in "iu":
@@ -964,18 +1113,26 @@ def builtin_attributes(ds: _Ds) -> _Builtin:
 
 
 @overload
-def attributes(ds: _Ds, sets: Mapping[str, int] | None = None, include: Literal[True] = True) -> Attributes: ...
+def attributes(
+    ds: _Ds, sets: Mapping[str, int] | None = None, include: Literal[True] = True
+) -> Attributes: ...
 
 
 @overload
-def attributes(ds: _Ds, sets: Mapping[str, int] | None, include: Literal[False]) -> dict[str, NDArray]: ...
+def attributes(
+    ds: _Ds, sets: Mapping[str, int] | None, include: Literal[False]
+) -> dict[str, NDArray]: ...
 
 
 @overload
-def attributes(ds: _Ds, sets: Mapping[str, int] | None = None, *, include: Literal[False]) -> dict[str, NDArray]: ...
+def attributes(
+    ds: _Ds, sets: Mapping[str, int] | None = None, *, include: Literal[False]
+) -> dict[str, NDArray]: ...
 
 
-def attributes(ds: _Ds, sets: Mapping[str, int] | None = None, include: bool = True) -> Attributes | dict[str, NDArray]:
+def attributes(
+    ds: _Ds, sets: Mapping[str, int] | None = None, include: bool = True
+) -> Attributes | dict[str, NDArray]:
     """Every committed annotation set of a dataset, as numpy arrays aligned to its rows.
 
     Checks each set against the dataset (version, row-key fingerprint); re-joins by key if the dataset
@@ -1026,27 +1183,32 @@ def attributes(ds: _Ds, sets: Mapping[str, int] | None = None, include: bool = T
                 stored = _table.tolist(_version_scalars(held[v], ep)[key])
             if stored is None:
                 order = np.arange(int(meta["rows"]))
-            elif _fingerprint(stored) == _fingerprint(keys_cache if keys_cache is not None else
-                                                      (keys_cache := row_keys(ds, key)[1])):
+            elif _fingerprint(stored) == _fingerprint(
+                keys_cache if keys_cache is not None else (keys_cache := row_keys(ds, key)[1])
+            ):
                 order = np.arange(len(stored))
             else:
                 assert keys_cache is not None
                 pos = {k: i for i, k in enumerate(stored)}
                 missing = [k for k in keys_cache if k not in pos]
                 if missing:
-                    raise ValueError(f"annotation set {name!r} v{v} was built for another version of {ds._root}: "
-                                     f"{len(missing)} rows (e.g. {missing[0]!r}) have no annotation; re-annotate")
+                    raise ValueError(
+                        f"annotation set {name!r} v{v} was built for another version of {ds._root}: "
+                        f"{len(missing)} rows (e.g. {missing[0]!r}) have no annotation; re-annotate"
+                    )
                 order = np.array([pos[k] for k in keys_cache])
             part = {"meta": meta, "cols": cols, "order": order}
             try:
-                part["intervals"] = {k: _table.tolist(v) for k, v in _table.read(f"{d}/intervals.arrow", ep).items()}
+                part["intervals"] = {
+                    k: _table.tolist(v) for k, v in _table.read(f"{d}/intervals.arrow", ep).items()
+                }
             except FileNotFoundError:
                 pass
             _CACHE[ck] = part
         meta, order = part["meta"], part["order"]
         n_rows = len(order)
         for c, k in meta["columns"].items():
-            k = AttrKind(k)   # (columns.arrow: wire names)
+            k = AttrKind(k)  # (columns.arrow: wire names)
             if c in vals and c not in builtin:
                 raise ValueError(f"attribute {c!r} is defined by two annotation sets")
             builtin.discard(c)  # an annotation overrides the dataset's own column
@@ -1069,7 +1231,9 @@ def attributes(ds: _Ds, sets: Mapping[str, int] | None = None, include: bool = T
                 inv[order] = np.arange(len(order))
                 it["row"] = inv[np.asarray(it["row"])].tolist()
             ivals[name] = {k: np.asarray(v) for k, v in it.items()} | {
-                "kinds": {c: AttrKind(k) for c, k in meta.get("interval_columns", {}).items()}, "names": meta.get("interval_names", {})}
+                "kinds": {c: AttrKind(k) for c, k in meta.get("interval_columns", {}).items()},
+                "names": meta.get("interval_names", {}),
+            }
     if not include:
         return dict(vals)
     n = n_rows or (len(next(iter(vals.values()))) if vals else dataset_rows(ds))

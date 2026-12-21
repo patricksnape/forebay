@@ -1,5 +1,6 @@
 """prime_for over a video column with any name, written to a path relative to the current directory, reads back
 through the same pipeline. GPU: FOREBAY_GPU_TESTS=1, an NVIDIA GPU and ffmpeg."""
+
 import os
 import shutil
 import subprocess
@@ -10,8 +11,11 @@ import forebay as fb
 from forebay import _forebay
 
 pytestmark = pytest.mark.skipif(
-    os.environ.get("FOREBAY_GPU_TESTS") != "1" or not _forebay.HAS_CUDA or not shutil.which("ffmpeg"),
-    reason="needs FOREBAY_GPU_TESTS=1, an NVIDIA GPU and ffmpeg")
+    os.environ.get("FOREBAY_GPU_TESTS") != "1"
+    or not _forebay.HAS_CUDA
+    or not shutil.which("ffmpeg"),
+    reason="needs FOREBAY_GPU_TESTS=1, an NVIDIA GPU and ffmpeg",
+)
 
 
 def test_prime_for_named_video_column_relative_out(tmp_path, monkeypatch):
@@ -19,13 +23,36 @@ def test_prime_for_named_video_column_relative_out(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     os.makedirs("videos")
     for i in range(3):
-        subprocess.run(["ffmpeg", "-loglevel", "error", "-f", "lavfi", "-i",
-                        f"testsrc=duration=2:size=96x96:rate=16,hue=h={40 * i}", "-c:v", "libx264", "-g", "16",
-                        "-pix_fmt", "yuv420p", f"videos/{i}.mp4"], check=True)
-    fb.index.table("ds", {"front": [os.path.abspath(f"videos/{i}.mp4") for i in range(3)], "label": [0, 1, 2]},
-                file_columns={"front": fb.index.File()})
-    p = fb.Pipeline(fb.Plan(fb.Dataset("ds"), global_batch_size=2, seed=0, units=fb.Clips(frames=4, column="front")),
-                    fb.Video("front")).transform(fb.Resize((64, 64)))
+        subprocess.run(
+            [
+                "ffmpeg",
+                "-loglevel",
+                "error",
+                "-f",
+                "lavfi",
+                "-i",
+                f"testsrc=duration=2:size=96x96:rate=16,hue=h={40 * i}",
+                "-c:v",
+                "libx264",
+                "-g",
+                "16",
+                "-pix_fmt",
+                "yuv420p",
+                f"videos/{i}.mp4",
+            ],
+            check=True,
+        )
+    fb.index.table(
+        "ds",
+        {"front": [os.path.abspath(f"videos/{i}.mp4") for i in range(3)], "label": [0, 1, 2]},
+        file_columns={"front": fb.index.File()},
+    )
+    p = fb.Pipeline(
+        fb.Plan(
+            fb.Dataset("ds"), global_batch_size=2, seed=0, units=fb.Clips(frames=4, column="front")
+        ),
+        fb.Video("front"),
+    ).transform(fb.Resize((64, 64)))
     specs, _, _ = fb.priming.plan_prime(p)
     assert list(specs) == ["front"]
     r = fb.priming.prime_for(p, "primed", verify=0)  # (testsrc patterns fall under the PSNR floor)
@@ -42,23 +69,63 @@ def test_per_video_gops_go_through_the_shard_plan(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     os.makedirs("videos")
     for i in range(3):
-        subprocess.run(["ffmpeg", "-loglevel", "error", "-f", "lavfi", "-i",
-                        f"testsrc=duration=2:size=96x96:rate=16,hue=h={40 * i}", "-c:v", "libx264", "-g", "32",
-                        "-pix_fmt", "yuv420p", f"videos/{i}.mp4"], check=True)
-    fb.index.table("ds", {"video": [os.path.abspath(f"videos/{i}.mp4") for i in range(3)], "label": [0, 1, 2]},
-                   file_columns={"video": fb.index.File()})
+        subprocess.run(
+            [
+                "ffmpeg",
+                "-loglevel",
+                "error",
+                "-f",
+                "lavfi",
+                "-i",
+                f"testsrc=duration=2:size=96x96:rate=16,hue=h={40 * i}",
+                "-c:v",
+                "libx264",
+                "-g",
+                "32",
+                "-pix_fmt",
+                "yuv420p",
+                f"videos/{i}.mp4",
+            ],
+            check=True,
+        )
+    fb.index.table(
+        "ds",
+        {"video": [os.path.abspath(f"videos/{i}.mp4") for i in range(3)], "label": [0, 1, 2]},
+        file_columns={"video": fb.index.File()},
+    )
     gops = {0: 0.25, 1: 0.5, 2: 1.0}
-    r = fb.prime(fb.Dataset("ds"), "primed", transcode={"video": fb.writer.Video(gop=gops)}, verify=3, file_mb=0,
-                 group_rows=1)
+    r = fb.prime(
+        fb.Dataset("ds"),
+        "primed",
+        transcode={"video": fb.writer.Video(gop=gops)},
+        verify=3,
+        file_mb=0,
+        group_rows=1,
+    )
     assert all(v["ok"] for v in (r.verify or {}).values())
     spec = _shards.load(os.path.abspath("primed"))
     assert spec.shards == 3 and spec.transcode["video"].gop == gops
     # Two passes: the rebuilt media indexes travel through the staging files with their videos.
-    r2 = fb.prime(fb.Dataset("ds"), "primed2", transcode={"video": fb.writer.Video(gop=gops)}, verify=3, file_mb=0,
-                  group_rows=1, passes=2)
+    r2 = fb.prime(
+        fb.Dataset("ds"),
+        "primed2",
+        transcode={"video": fb.writer.Video(gop=gops)},
+        verify=3,
+        file_mb=0,
+        group_rows=1,
+        passes=2,
+    )
     assert all(v["ok"] for v in (r2.verify or {}).values())
-    p = fb.Pipeline(fb.Plan(fb.Dataset("primed"), global_batch_size=3, seed=0, shuffle=fb.Shuffle.NONE,
-                            units=fb.Clips(frames=4, column="video")), fb.Video("video")).transform(fb.Resize((64, 64)))
+    p = fb.Pipeline(
+        fb.Plan(
+            fb.Dataset("primed"),
+            global_batch_size=3,
+            seed=0,
+            shuffle=fb.Shuffle.NONE,
+            units=fb.Clips(frames=4, column="video"),
+        ),
+        fb.Video("video"),
+    ).transform(fb.Resize((64, 64)))
     it = iter(p.to_numpy(0, tuning=fb.Tuning(loader=fb.tuning.Loader(threads=2))))
     _, b = next(it)
     it.close()
@@ -77,41 +144,85 @@ def test_primed_pipeline_keeps_units_crop_boxes_and_buckets(tmp_path, monkeypatc
     for i, (w, h) in enumerate(sizes):
         # (smooth and position-coded: red = x, green = y; a crop off by a few pixels shows)
         src = f"nullsrc=s={w}x{h}:d=3:r=16,geq=r='X*255/W':g='Y*255/H':b='128+100*sin(T*2+{i})',format=yuv420p"
-        subprocess.run(["ffmpeg", "-loglevel", "error", "-f", "lavfi", "-i", src, "-c:v", "libx264", "-g", "16",
-                        f"videos/{i}.mp4"], check=True)
-    fb.index.table("ds", {"media": [os.path.abspath(f"videos/{i}.mp4") for i in range(3)], "label": [0, 1, 2]},
-                   file_columns={"media": fb.index.File()})
+        subprocess.run(
+            [
+                "ffmpeg",
+                "-loglevel",
+                "error",
+                "-f",
+                "lavfi",
+                "-i",
+                src,
+                "-c:v",
+                "libx264",
+                "-g",
+                "16",
+                f"videos/{i}.mp4",
+            ],
+            check=True,
+        )
+    fb.index.table(
+        "ds",
+        {"media": [os.path.abspath(f"videos/{i}.mp4") for i in range(3)], "label": [0, 1, 2]},
+        file_columns={"media": fb.index.File()},
+    )
     shapes, buckets = [(4, 48, 64), (4, 64, 48)], [0, 1, 0]
     boxes = [(16.0, 12.0, 144.0, 108.0), (0.0, 0.0, 96.0, 128.0), (8.0, 6.0, 120.0, 90.0)]
     vid = (2, 0, 0, 1)
     ds = fb.Dataset("ds")
     _, keys = fb.annotations.row_keys(ds)
     ann = fb.annotations.annotate(ds, "spans")
-    ann.from_table({"key": [keys[v] for v in vid], "t0": [0.0, 0.5, 1.5, 0.25], "t1": [1.0, 1.5, 2.5, 1.25],
-                    **{c: [boxes[v][i] for v in vid] for i, c in enumerate(fb.units.box_columns("box"))}},
-                   on="key", start="t0", end="t1")
+    ann.from_table(
+        {
+            "key": [keys[v] for v in vid],
+            "t0": [0.0, 0.5, 1.5, 0.25],
+            "t1": [1.0, 1.5, 2.5, 1.25],
+            **{c: [boxes[v][i] for v in vid] for i, c in enumerate(fb.units.box_columns("box"))},
+        },
+        on="key",
+        start="t0",
+        end="t1",
+    )
     ann.commit()
-    plan = fb.Plan(fb.Dataset("ds"), global_batch_size=1, seed=3,
-                   units=fb.Clips(frames=4, fps=8, within="spans", crop="box"),
-                   batching=fb.Buckets(sizes=shapes, of=buckets))
+    plan = fb.Plan(
+        fb.Dataset("ds"),
+        global_batch_size=1,
+        seed=3,
+        units=fb.Clips(frames=4, fps=8, within="spans", crop="box"),
+        batching=fb.Buckets(sizes=shapes, of=buckets),
+    )
     p = fb.Pipeline(plan, fb.Video())
     specs, _, notes = fb.priming.plan_prime(p)
-    assert specs["media"].short_side is not None and specs["media"].short_side < 96, notes  # (a downscale)
+    assert specs["media"].short_side is not None and specs["media"].short_side < 96, (
+        notes
+    )  # (a downscale)
     r = fb.priming.prime_for(p, "primed")
     to_source = fb.source_rows(r.pipeline)
     tuning = fb.Tuning(loader=fb.tuning.Loader(threads=2))
 
     def clips(pipe, rows_of):
         it = iter(pipe.to_numpy(0, tuning=tuning))
-        out = [(int(rows_of[int(b["row"][0])]), float(b["start"][0]), np.asarray(b["video"])[0], np.asarray(b["crop"])[0])
-               for _, (_, b) in zip(range(8), it)]
+        out = [
+            (
+                int(rows_of[int(b["row"][0])]),
+                float(b["start"][0]),
+                np.asarray(b["video"])[0],
+                np.asarray(b["crop"])[0],
+            )
+            for _, (_, b) in zip(range(8), it)
+        ]
         it.close()
         return out
 
     a, b = clips(p, np.arange(3)), clips(r.pipeline, to_source)
-    primed_w = {int(to_source[x["_row"]]): x["width"] for x in fb.Dataset("primed").sql("SELECT _row, width FROM labels")}
+    primed_w = {
+        int(to_source[x["_row"]]): x["width"]
+        for x in fb.Dataset("primed").sql("SELECT _row, width FROM labels")
+    }
     for (ra, sa, va, ca), (rb, sb, vb, cb) in zip(a, b):
         assert ra == rb and abs(sa - sb) < 1e-6  # (the same unit, the same start)
         assert va.shape == vb.shape and np.abs(va.astype(int) - vb.astype(int)).mean() < 3
         s = primed_w[ra] / sizes[ra][0]
-        assert np.allclose(cb, ca * s, atol=1.0)  # (x, y, w, h of the crop, in the primed video's pixels)
+        assert np.allclose(
+            cb, ca * s, atol=1.0
+        )  # (x, y, w, h of the crop, in the primed video's pixels)

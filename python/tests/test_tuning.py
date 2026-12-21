@@ -1,4 +1,5 @@
 """fb.Tuning: units, save / load, unknown keys; the pipeline forwards it to every lane's arguments."""
+
 import types
 import pytest
 
@@ -7,14 +8,25 @@ from forebay.tuning import default_grid
 
 
 def test_as_kw_units_and_none():
-    t = fb.Tuning(io=fb.tuning.IO(io_threads=4, part_mb=2, inline_first=True), tensor=fb.tuning.Tensor(local_staged_mb=8))
-    assert t.as_kw() == {"io_threads": 4, "part_size": 2 << 20, "local_staged": 8 << 20, "inline_first": True}
+    t = fb.Tuning(
+        io=fb.tuning.IO(io_threads=4, part_mb=2, inline_first=True),
+        tensor=fb.tuning.Tensor(local_staged_mb=8),
+    )
+    assert t.as_kw() == {
+        "io_threads": 4,
+        "part_size": 2 << 20,
+        "local_staged": 8 << 20,
+        "inline_first": True,
+    }
     assert fb.Tuning().as_kw() == {} and str(fb.Tuning()) == "Tuning(defaults)"
     assert fb.Tuning(io=fb.tuning.IO(coalesce_kb=0.5)).as_kw() == {"coalesce_gap": 512}
 
 
 def test_save_load(tmp_path):
-    t = fb.Tuning(io=fb.tuning.IO(io_threads=6, coalesce_kb=64), tensor=fb.tuning.Tensor(remote_staged_mb=128, remote_window=16))
+    t = fb.Tuning(
+        io=fb.tuning.IO(io_threads=6, coalesce_kb=64),
+        tensor=fb.tuning.Tensor(remote_staged_mb=128, remote_window=16),
+    )
     p = t.save(str(tmp_path / "sub" / "t.json"), note="test")
     assert fb.Tuning.load(p) == t
     (tmp_path / "bad.json").write_text('{"tuning": {"io_thread": 3}}')
@@ -23,25 +35,43 @@ def test_save_load(tmp_path):
     (tmp_path / "bad2.json").write_text('{"tuning": {"io": {"io_thread": 3}}}')
     with pytest.raises(ValueError, match="unknown keys .'io_thread'. in section 'io'"):
         fb.Tuning.load(str(tmp_path / "bad2.json"))
-    nested = fb.Tuning(loader=fb.tuning.Loader(threads=4), text={"caption_tokens": fb.tuning.Text(workers=2)})
+    nested = fb.Tuning(
+        loader=fb.tuning.Loader(threads=4), text={"caption_tokens": fb.tuning.Text(workers=2)}
+    )
     assert fb.Tuning.load(nested.save(str(tmp_path / "n.json"))) == nested
     assert nested.set() == {"loader.threads": 4, "text.caption_tokens.workers": 2}
-    assert nested.with_knob("text.caption_tokens.workers", 3).get("text.caption_tokens.workers") == 3
+    assert (
+        nested.with_knob("text.caption_tokens.workers", 3).get("text.caption_tokens.workers") == 3
+    )
     assert str(nested) == "Tuning(loader.threads=4, text.caption_tokens.workers=2)"
 
 
 def test_forwarded_to_lane_args(tmp_path):
-    pipe = fb.Pipeline(fb.Plan(fb.Dataset(str(tmp_path)), global_batch_size=2), fb.Tensor("x", dtype=fb.DType.FLOAT32, shape=(4,)))
+    pipe = fb.Pipeline(
+        fb.Plan(fb.Dataset(str(tmp_path)), global_batch_size=2),
+        fb.Tensor("x", dtype=fb.DType.FLOAT32, shape=(4,)),
+    )
     assert "tuning" not in pipe._spec_kw()
     t = fb.Tuning(tensor=fb.tuning.Tensor(local_window=1))
     assert pipe.tuned(t)._spec_kw()["tuning"] == {"local_window": 1}
     assert pipe.to_torch("cpu", tuning=t)._tensor_args()[1]["tuning"] == {"local_window": 1}
     assert "tensor.local_staged_mb" in default_grid(pipe)
-    remote = fb.Pipeline(fb.Plan(fb.Dataset("s3://b/x"), global_batch_size=2), fb.Tensor("x", dtype=fb.DType.FLOAT32, shape=(4,)))
+    remote = fb.Pipeline(
+        fb.Plan(fb.Dataset("s3://b/x"), global_batch_size=2),
+        fb.Tensor("x", dtype=fb.DType.FLOAT32, shape=(4,)),
+    )
     assert "tensor.remote_staged_mb" in default_grid(remote)
-    assert default_grid(remote)["io.io_limit"] == [16, 32, 64, 128] and "io.io_limit" not in default_grid(pipe)
+    assert default_grid(remote)["io.io_limit"] == [
+        16,
+        32,
+        64,
+        128,
+    ] and "io.io_limit" not in default_grid(pipe)
     # (inline_first: bools, which the lanes take as is; local sources only)
-    assert default_grid(pipe)["io.inline_first"] == [False, True] and "io.inline_first" not in default_grid(remote)
+    assert default_grid(pipe)["io.inline_first"] == [
+        False,
+        True,
+    ] and "io.inline_first" not in default_grid(remote)
     assert all(type(v) is bool for v in default_grid(pipe)["io.inline_first"])
     assert fb.Tuning().with_knob("io.inline_first", True).as_kw()["inline_first"] is True
 
@@ -49,7 +79,10 @@ def test_forwarded_to_lane_args(tmp_path):
 def test_loader_knobs_override(tmp_path):
     import forebay as fb
 
-    pipe = fb.Pipeline(fb.Plan(fb.Dataset(str(tmp_path)), global_batch_size=2), fb.Tensor("x", dtype=fb.DType.FLOAT32, shape=(4,)))
+    pipe = fb.Pipeline(
+        fb.Plan(fb.Dataset(str(tmp_path)), global_batch_size=2),
+        fb.Tensor("x", dtype=fb.DType.FLOAT32, shape=(4,)),
+    )
     t = fb.Tuning(loader=fb.tuning.Loader(threads=11, lookahead=3))
     assert t.as_kw() == {}
     p = pipe.to_torch("cpu", tuning=t)
@@ -81,13 +114,22 @@ def test_to_torch_prefetch_knob(tmp_path):
     p = fb.Pipeline(fb.Plan(fb.Dataset(str(tmp_path)), global_batch_size=4))
     # (auto: no map stages -> 2 ahead on helper threads, so the lanes' uploads leave the training loop's thread)
     assert p.to_torch("cpu")._prefetch is None and p.to_torch("cpu")._prefetch_depth() == 2
-    txt = fb.Pipeline(p.plan, fb.Text("txt", tokenizer=lambda texts: texts))  # (a Python tokenizer holds the GIL: inline)
+    txt = fb.Pipeline(
+        p.plan, fb.Text("txt", tokenizer=lambda texts: texts)
+    )  # (a Python tokenizer holds the GIL: inline)
     assert txt._prefetch_depth() == 0
     assert p.to_torch("cpu", tuning=fb.Tuning(loader=fb.tuning.Loader(prefetch=2)))._prefetch == 2
-    assert p.to_torch("cpu", tuning=fb.Tuning(loader=fb.tuning.Loader(prefetch=2))).to_torch("cpu")._prefetch == 2  # kept
+    assert (
+        p.to_torch("cpu", tuning=fb.Tuning(loader=fb.tuning.Loader(prefetch=2)))
+        .to_torch("cpu")
+        ._prefetch
+        == 2
+    )  # kept
     # forebay's own stages: 2 ahead, on a device pipeline (their kernel launches leave the training loop's thread)
     # and on the CPU (native work with the GIL released); a user .map keeps the stages inline
-    aug = fb.Pipeline(p.plan, fb.Image()).transform(fb.RandomResizedCrop(8), fb.HFlip(), fb.Normalize((0.5,) * 3, (0.2,) * 3))
+    aug = fb.Pipeline(p.plan, fb.Image()).transform(
+        fb.RandomResizedCrop(8), fb.HFlip(), fb.Normalize((0.5,) * 3, (0.2,) * 3)
+    )
     assert aug.to_torch("cuda:0")._prefetch_depth() == 2
     assert aug.map(lambda b: b).to_torch("cuda:0")._prefetch_depth() == 0
     assert aug.to_torch("cpu")._prefetch_depth() == 2
@@ -117,7 +159,9 @@ def test_tune_ram_budget_stops_trials():
     @dataclass
     class Plan:
         local_batch_size: int = 1
-        dataset: object = field(default_factory=lambda: types.SimpleNamespace(_root="/data"))  # (local)
+        dataset: object = field(
+            default_factory=lambda: types.SimpleNamespace(_root="/data")
+        )  # (local)
 
     @dataclass
     class FakePipe:
@@ -142,8 +186,15 @@ def test_tune_ram_budget_stops_trials():
                     hold[-1][::4096] = b"\1" * len(range(0, mb << 20, 4096))
                 yield i, {}
 
-    rep = tune(FakePipe(), grid={"loader.lookahead": [8, 64, 128]}, batches=5, warmup=1, repeats=1,
-               min_seconds=0.05, ram_budget_gb=0.2)
+    rep = tune(
+        FakePipe(),
+        grid={"loader.lookahead": [8, 64, 128]},
+        batches=5,
+        warmup=1,
+        repeats=1,
+        min_seconds=0.05,
+        ram_budget_gb=0.2,
+    )
     assert [t.value for t in rep.trials] == [8, 64]  # (128 skipped after 64 went over)
     assert all(isinstance(t, Trial) for t in rep.trials)
     assert rep.trials[0].rejected is None and rep.trials[0].ram_gb < 0.2
@@ -159,11 +210,15 @@ def test_stage_knobs_come_from_tuning(tmp_path):
     p = fb.Pipeline(fb.Plan(fb.Dataset(str(tmp_path)), global_batch_size=2))
     py = fb.Pipeline(p.plan, fb.Python(lambda s: s))
     assert knobs(py) == (8, 4, 2)
-    assert knobs(py.tuned(fb.Tuning(python=fb.tuning.Python(threads=3, lookahead=6, steps_in_flight=1)))) == (3, 6, 1)
+    assert knobs(
+        py.tuned(fb.Tuning(python=fb.tuning.Python(threads=3, lookahead=6, steps_in_flight=1)))
+    ) == (3, 6, 1)
 
     txt = fb.Pipeline(p.plan, fb.Text("caption", tokenizer=lambda texts: texts))
     assert txt._text_outputs() == [fb.keys.tokens_of("caption")] == ["caption_tokens"]
-    (stage,) = txt.tuned(fb.Tuning(text={fb.keys.tokens_of("caption"): fb.tuning.Text(workers=2)}))._maps_tuned()
+    (stage,) = txt.tuned(
+        fb.Tuning(text={fb.keys.tokens_of("caption"): fb.tuning.Text(workers=2)})
+    )._maps_tuned()
     assert isinstance(stage, Text) and stage.workers == 2
     assert txt._maps[0].workers == 0  # (the pipeline's own stage is untouched: the tuned copy runs)
     with pytest.raises(ValueError, match=r"no forebay\.Text source tokenizes into \['caption'\]"):
@@ -171,7 +226,11 @@ def test_stage_knobs_come_from_tuning(tmp_path):
     assert "text.caption_tokens.workers" in default_grid(txt)
 
     clips = fb.Plan(fb.Dataset(str(tmp_path)), global_batch_size=2, units=fb.Clips(frames=4))
-    vid = fb.Pipeline(clips, fb.Video(decode=fb.VideoDecode.HYBRID)).transform(fb.Resize((224, 224))).to_torch("cuda:0")
+    vid = (
+        fb.Pipeline(clips, fb.Video(decode=fb.VideoDecode.HYBRID))
+        .transform(fb.Resize((224, 224)))
+        .to_torch("cuda:0")
+    )
     assert vid._video_decode(vid._video)[1] == 3
     tv = vid.tuned(fb.Tuning(video=fb.tuning.Video(sessions=5, cpu_decoders=2)))
     assert tv._video_decode(tv._video)[1:] == (5, 2)
@@ -206,7 +265,9 @@ def test_tune_warns_on_a_device_less_pipeline_where_a_gpu_is(monkeypatch):
     @dataclass
     class Plan:
         local_batch_size: int = 1
-        dataset: object = field(default_factory=lambda: types.SimpleNamespace(_root="/data"))  # (local)
+        dataset: object = field(
+            default_factory=lambda: types.SimpleNamespace(_root="/data")
+        )  # (local)
 
     @dataclass
     class FakePipe:

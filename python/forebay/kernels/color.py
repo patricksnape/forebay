@@ -8,6 +8,7 @@ resize; may extend past the frame: edge pixels repeat, or `pad` (0xRRGGBB, >= 0)
 bilinear at pixel centres (align_corners false), chroma at its own resolution; BT.601 / 709 /
 2020 matrix from the colour parameters, `gbr` (4:4:4 only) for identity-matrix G, B, R planes;
 planar [3, dh, dw] or packed [dh, dw, 3] output."""
+
 import triton
 import triton.language as tl
 from triton.language.extra import libdevice
@@ -36,9 +37,33 @@ def _u8(v):
 
 
 @triton.jit
-def color_convert(luma, chroma, pv, pitch, sw, sh, out, dw, dh, planar,
-                  y_off, y_scale, c_scale, r_cr, g_cb, g_cr, b_cb, gbr, pad,
-                  rx, ry, rw, rh, MODE, BLOCK: tl.constexpr):
+def color_convert(
+    luma,
+    chroma,
+    pv,
+    pitch,
+    sw,
+    sh,
+    out,
+    dw,
+    dh,
+    planar,
+    y_off,
+    y_scale,
+    c_scale,
+    r_cr,
+    g_cb,
+    g_cr,
+    b_cb,
+    gbr,
+    pad,
+    rx,
+    ry,
+    rw,
+    rh,
+    MODE,
+    BLOCK: tl.constexpr,
+):
     offs = tl.program_id(0) * BLOCK + tl.arange(0, BLOCK)
     live = offs < dw * dh
     dy = offs // dw
@@ -69,7 +94,12 @@ def color_convert(luma, chroma, pv, pitch, sw, sh, out, dw, dh, planar,
             g = _u8(Y)
             b = _u8(U)
     if pad >= 0:
-        outside = (sx < -0.5) | (sy < -0.5) | (sx > sw.to(tl.float32) - 0.5) | (sy > sh.to(tl.float32) - 0.5)
+        outside = (
+            (sx < -0.5)
+            | (sy < -0.5)
+            | (sx > sw.to(tl.float32) - 0.5)
+            | (sy > sh.to(tl.float32) - 0.5)
+        )
         r = tl.where(outside, ((pad >> 16) & 255).to(tl.uint8), r)
         g = tl.where(outside, ((pad >> 8) & 255).to(tl.uint8), g)
         b = tl.where(outside, (pad & 255).to(tl.uint8), b)

@@ -2,6 +2,7 @@
 
 forebay is framework-agnostic: a batch's arrays are the caller's library's (PyTorch, JAX, CuPy) or forebay
 tensors handed over by DLPack, so those are `Array` (Any, named). Host-side arrays are numpy's NDArray."""
+
 from __future__ import annotations
 
 from typing import Any, Protocol, TypeAlias

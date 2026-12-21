@@ -20,7 +20,9 @@ _Path: TypeAlias = str | os.PathLike[str]
 _Arr: TypeAlias = tuple[bytes, str, list[int]]
 #: Per-batch values the executors read through the buffer protocol (a NumPy array), or a sequence.
 _Ints: TypeAlias = NDArray | Sequence[int]
-_PackedBoxes: TypeAlias = tuple[bytearray, bytearray, list[int]]  # (float32 [m, 4], int64 [m], boxes per image)
+_PackedBoxes: TypeAlias = tuple[
+    bytearray, bytearray, list[int]
+]  # (float32 [m, 4], int64 [m], boxes per image)
 _Floats: TypeAlias = NDArray | Sequence[float]
 #: A lane's `fields=` column: (name, values as uint8, dtype name, and for a list column (int64 offsets, offsets
 #: key, lengths key)).
@@ -55,19 +57,148 @@ __version__: str
 HAS_CUDA: bool
 #: Registration order (python/src/lib.rs); a build without CUDA lacks the cuda.rs / engine.rs names.
 __all__ = [
-    "__version__", "HAS_CUDA", "ingest", "ingest_bytes", "prime_blob_table", "mosaic_draws", "mosaic_tables", "DrawOp",
-    "MixupMode", "MixupSpec",
-    "ExprKind", "ExprOp", "ShapeItem", "BindKind", "Binding", "OutputSpec", "Launch", "KernelSpec", "BoxBlur",
-    "Noise", "NoiseDist", "MosaicSpec", "mixup_draws", "GeoOp", "WarpFlag", "Role", "Jitter", "Gamma", "Blur",
-    "Erase", "Occlude", "Normalize", "AugSpec", "RaSpec", "EraseMode", "AugFlag", "RaKind", "LutOp", "RaOp",
-    "randaugment_draws", "augment_draws", "Tokenizer", "TextOp", "TextOps", "OffsetsExec", "VideoDecoder", "Frame", "cuda_compute_capability", "cuda_synchronize", "cuda_driver_present", "cuda_device_count", "cuda_probe", "store_get", "store_put", "store_list", "store_list_stat", "store_size", "store_stat", "store_delete", "store_get_range", "penstock_encode", "penstock_index", "store_list_modified", "arrow_decode", "arrow_encode", "media_write", "sql_query", "arrow_text_files", "encode_video", "encode_frames", "encode_pcm", "transcode_audio", "host_memory", "decode_video_frames", "draw_keys", "substitutes", "image_size", "npy_header_len", "npy_header", "size_columns", "image_info", "CpuPixelNormalize", "transcode_image", "encode_image", "decode_image",
-    "register_triton_kernel", "triton_kernel_source", "nvtx_enabled", "nvtx_push", "nvtx_pop", "trace_dump",
-    "trace_start", "trace_record", "encode_blob", "manifest_open", "manifest_blob_bytes", "manifest_kinds", "decode_blob", "png_to_fbzc", "decode_lossless",
-    "GpuTensor", "HostTensor", "EpochOrders", "DeviceView", "ImageLane", "ImagePlanner", "AudioPlanner", "VideoPlanner", "TensorPlanner", "TokenLane", "TokenPlanner", "TokenShardWriter",
+    "__version__",
+    "HAS_CUDA",
+    "ingest",
+    "ingest_bytes",
+    "prime_blob_table",
+    "mosaic_draws",
+    "mosaic_tables",
+    "DrawOp",
+    "MixupMode",
+    "MixupSpec",
+    "ExprKind",
+    "ExprOp",
+    "ShapeItem",
+    "BindKind",
+    "Binding",
+    "OutputSpec",
+    "Launch",
+    "KernelSpec",
+    "BoxBlur",
+    "Noise",
+    "NoiseDist",
+    "MosaicSpec",
+    "mixup_draws",
+    "GeoOp",
+    "WarpFlag",
+    "Role",
+    "Jitter",
+    "Gamma",
+    "Blur",
+    "Erase",
+    "Occlude",
+    "Normalize",
+    "AugSpec",
+    "RaSpec",
+    "EraseMode",
+    "AugFlag",
+    "RaKind",
+    "LutOp",
+    "RaOp",
+    "randaugment_draws",
+    "augment_draws",
+    "Tokenizer",
+    "TextOp",
+    "TextOps",
+    "OffsetsExec",
+    "VideoDecoder",
+    "Frame",
+    "cuda_compute_capability",
+    "cuda_synchronize",
+    "cuda_driver_present",
+    "cuda_device_count",
+    "cuda_probe",
+    "store_get",
+    "store_put",
+    "store_list",
+    "store_list_stat",
+    "store_size",
+    "store_stat",
+    "store_delete",
+    "store_get_range",
+    "penstock_encode",
+    "penstock_index",
+    "store_list_modified",
+    "arrow_decode",
+    "arrow_encode",
+    "media_write",
+    "sql_query",
+    "arrow_text_files",
+    "encode_video",
+    "encode_frames",
+    "encode_pcm",
+    "transcode_audio",
+    "host_memory",
+    "decode_video_frames",
+    "draw_keys",
+    "substitutes",
+    "image_size",
+    "npy_header_len",
+    "npy_header",
+    "size_columns",
+    "image_info",
+    "CpuPixelNormalize",
+    "transcode_image",
+    "encode_image",
+    "decode_image",
+    "register_triton_kernel",
+    "triton_kernel_source",
+    "nvtx_enabled",
+    "nvtx_push",
+    "nvtx_pop",
+    "trace_dump",
+    "trace_start",
+    "trace_record",
+    "encode_blob",
+    "manifest_open",
+    "manifest_blob_bytes",
+    "manifest_kinds",
+    "decode_blob",
+    "png_to_fbzc",
+    "decode_lossless",
+    "GpuTensor",
+    "HostTensor",
+    "EpochOrders",
+    "DeviceView",
+    "ImageLane",
+    "ImagePlanner",
+    "AudioPlanner",
+    "VideoPlanner",
+    "TensorPlanner",
+    "TokenLane",
+    "TokenPlanner",
+    "TokenShardWriter",
     "VideoLane",
-    "TensorLane", "AudioLane", "BoxLane", "AugmentExec", "GeometricExec", "KernelExec", "CpuAugmentExec", "CpuGeometricExec",
-    "CpuPool", "CpuMixupExec", "CpuMosaicExec", "CpuHeatmapExec", "quiesce", "set_debug",
-    "inject_failures", "PatchPlanner", "RowSource", "Blob", "FieldGather", "JoinFeed", "Join", "WindowPlan", "TokenPlan", "MediaPlanner", "MediaFeed", "build_pack", "decoders", "decoder_outputs", "Column",
+    "TensorLane",
+    "AudioLane",
+    "BoxLane",
+    "AugmentExec",
+    "GeometricExec",
+    "KernelExec",
+    "CpuAugmentExec",
+    "CpuGeometricExec",
+    "CpuPool",
+    "CpuMixupExec",
+    "CpuMosaicExec",
+    "CpuHeatmapExec",
+    "quiesce",
+    "set_debug",
+    "inject_failures",
+    "PatchPlanner",
+    "RowSource",
+    "Blob",
+    "FieldGather",
+    "JoinFeed",
+    "Join",
+    "WindowPlan",
+    "TokenPlan",
+    "MediaPlanner",
+    "MediaFeed",
+    "build_pack",
+    "decoders",
+    "decoder_outputs",
+    "Column",
     "DecodeLane",
 ]
 
@@ -84,15 +215,25 @@ def ingest_bytes(data: bytes) -> tuple[bytes, dict[str, _IngestValue]]: ...
 class Tokenizer:
     """A tokenizer.json tokenizer with fixed-length output: `int64 [texts, max_length]` (truncated keeping the post-processor's special tokens; padded with `pad_id`)."""
 
-    def __new__(cls, json: str, *, max_length: int, pad_id: int = ..., threads: int = ...) -> Self: ...
+    def __new__(
+        cls, json: str, *, max_length: int, pad_id: int = ..., threads: int = ...
+    ) -> Self: ...
     def encode(self, texts: Sequence[str]) -> _Arr: ...
 
 @final
 class OffsetsExec:
     """Fields(rows=)' gather (in place over the values) and, for GPU batches, its upload."""
 
-    def __new__(cls, values: NDArray, row: Sequence[int], row_bytes: int, dtype: str | None, deltas: Sequence[int],
-                start: NDArray, end: NDArray) -> Self: ...
+    def __new__(
+        cls,
+        values: NDArray,
+        row: Sequence[int],
+        row_bytes: int,
+        dtype: str | None,
+        deltas: Sequence[int],
+        start: NDArray,
+        end: NDArray,
+    ) -> Self: ...
     def host(self, anchors: NDArray) -> tuple[bytearray, bytearray]: ...
     def device(self, anchors: NDArray, device: int) -> tuple[GpuTensor, GpuTensor]: ...
 
@@ -149,8 +290,9 @@ class TextOps:
 
     def __new__(cls, ops: Sequence[TextOp]) -> Self: ...
     def apply(self, text: str, draw: int) -> str: ...
-    def take(self, offsets: NDArray, data: NDArray, valid: NDArray | None, rows: NDArray, draws: NDArray
-             ) -> list[str]: ...
+    def take(
+        self, offsets: NDArray, data: NDArray, valid: NDArray | None, rows: NDArray, draws: NDArray
+    ) -> list[str]: ...
 
 # ---------------------------------------------------------------------------------------------
 # Simple enums (forebay-plan): class attributes per variant; int(v) is the discriminant and v == int works.
@@ -342,8 +484,15 @@ class GeoOp:
     @final
     class ScaleCrop(GeoOp):
         __match_args__ = ("size", "scale", "stretch", "stretch_p", "p", "margin")
-        def __new__(cls, size: tuple[int, int], scale: tuple[float, float], stretch: float, stretch_p: float,
-                    p: float, margin: float) -> Self: ...
+        def __new__(
+            cls,
+            size: tuple[int, int],
+            scale: tuple[float, float],
+            stretch: float,
+            stretch_p: float,
+            p: float,
+            margin: float,
+        ) -> Self: ...
         @property
         def size(self) -> tuple[int, int]: ...
         @property
@@ -375,10 +524,27 @@ class GeoOp:
 
     @final
     class Affine(GeoOp):
-        __match_args__ = ("normal", "degrees", "translate", "scale", "shear_x", "shear_y", "fill", "p")
-        def __new__(cls, normal: bool, degrees: tuple[float, float], translate: tuple[float, float],
-                    scale: tuple[float, float], shear_x: tuple[float, float], shear_y: tuple[float, float],
-                    fill: Sequence[float], p: float) -> Self: ...
+        __match_args__ = (
+            "normal",
+            "degrees",
+            "translate",
+            "scale",
+            "shear_x",
+            "shear_y",
+            "fill",
+            "p",
+        )
+        def __new__(
+            cls,
+            normal: bool,
+            degrees: tuple[float, float],
+            translate: tuple[float, float],
+            scale: tuple[float, float],
+            shear_x: tuple[float, float],
+            shear_y: tuple[float, float],
+            fill: Sequence[float],
+            p: float,
+        ) -> Self: ...
         @property
         def normal(self) -> bool: ...
         @property
@@ -401,8 +567,17 @@ class GeoOp:
 
 @final
 class Jitter:
-    def __new__(cls, *, brightness: float, contrast: float, saturation: float, hue: float, p: float,
-                random_order: bool, asymmetric: float) -> Self: ...
+    def __new__(
+        cls,
+        *,
+        brightness: float,
+        contrast: float,
+        saturation: float,
+        hue: float,
+        p: float,
+        random_order: bool,
+        asymmetric: float,
+    ) -> Self: ...
     @property
     def brightness(self) -> float: ...
     @property
@@ -456,8 +631,15 @@ class Blur:
 
 @final
 class Erase:
-    def __new__(cls, *, p: float, scale: tuple[float, float], ratio: tuple[float, float], mode: EraseMode,
-                value: Sequence[float]) -> Self: ...
+    def __new__(
+        cls,
+        *,
+        p: float,
+        scale: tuple[float, float],
+        ratio: tuple[float, float],
+        mode: EraseMode,
+        value: Sequence[float],
+    ) -> Self: ...
     @property
     def p(self) -> float: ...
     @property
@@ -471,8 +653,17 @@ class Erase:
 
 @final
 class Occlude:
-    def __new__(cls, *, p: float, count: tuple[int, int], size: tuple[float, float], relative: bool,
-                aspect_jitter: float | None, centred: bool, fill: Sequence[float] | None) -> Self: ...
+    def __new__(
+        cls,
+        *,
+        p: float,
+        count: tuple[int, int],
+        size: tuple[float, float],
+        relative: bool,
+        aspect_jitter: float | None,
+        centred: bool,
+        fill: Sequence[float] | None,
+    ) -> Self: ...
     @property
     def p(self) -> float: ...
     @property
@@ -500,9 +691,19 @@ class Normalize:
 
 @final
 class AugSpec:
-    def __new__(cls, *, jitter: Jitter | None = ..., gray_p: float | None = ..., gamma: Gamma | None = ...,
-                blur: Blur | None = ..., box_blur: BoxBlur | None = ..., noise: Noise | None = ...,
-                erase: Erase | None = ..., occlude: Occlude | None = ..., normalize: Normalize | None = ...) -> Self: ...
+    def __new__(
+        cls,
+        *,
+        jitter: Jitter | None = ...,
+        gray_p: float | None = ...,
+        gamma: Gamma | None = ...,
+        blur: Blur | None = ...,
+        box_blur: BoxBlur | None = ...,
+        noise: Noise | None = ...,
+        erase: Erase | None = ...,
+        occlude: Occlude | None = ...,
+        normalize: Normalize | None = ...,
+    ) -> Self: ...
     @property
     def jitter(self) -> Jitter | None: ...
     @property
@@ -524,8 +725,18 @@ class AugSpec:
 
 @final
 class RaSpec:
-    def __new__(cls, *, ops: Sequence[RaOp], n: int, m: float, mstd: float, p: float, mmax: float,
-                fill: Sequence[int], translate_pct: float) -> Self: ...
+    def __new__(
+        cls,
+        *,
+        ops: Sequence[RaOp],
+        n: int,
+        m: float,
+        mstd: float,
+        p: float,
+        mmax: float,
+        fill: Sequence[int],
+        translate_pct: float,
+    ) -> Self: ...
     @property
     def ops(self) -> list[RaOp]: ...
     @property
@@ -545,9 +756,19 @@ class RaSpec:
 
 @final
 class MixupSpec:
-    def __new__(cls, *, mixup_alpha: float, cutmix_alpha: float, cutmix_minmax: tuple[float, float] | None,
-                prob: float, switch_prob: float, mode: MixupMode, correct_lam: bool, label_smoothing: float,
-                num_classes: int) -> Self: ...
+    def __new__(
+        cls,
+        *,
+        mixup_alpha: float,
+        cutmix_alpha: float,
+        cutmix_minmax: tuple[float, float] | None,
+        prob: float,
+        switch_prob: float,
+        mode: MixupMode,
+        correct_lam: bool,
+        label_smoothing: float,
+        num_classes: int,
+    ) -> Self: ...
     @property
     def mixup_alpha(self) -> float: ...
     @property
@@ -569,8 +790,19 @@ class MixupSpec:
 
 @final
 class MosaicSpec:
-    def __new__(cls, *, imgsz: int, p: float, degrees: float, translate: float, scale: float, shear: float,
-                fill: int, hsv: tuple[float, float, float] | None, fliplr: float) -> Self: ...
+    def __new__(
+        cls,
+        *,
+        imgsz: int,
+        p: float,
+        degrees: float,
+        translate: float,
+        scale: float,
+        shear: float,
+        fill: int,
+        hsv: tuple[float, float, float] | None,
+        fliplr: float,
+    ) -> Self: ...
     @property
     def imgsz(self) -> int: ...
     @property
@@ -614,7 +846,9 @@ class ShapeItem:
 
 @final
 class Binding:
-    def __new__(cls, *, kind: BindKind, index: int, expr: Sequence[ExprOp], value: float) -> Self: ...
+    def __new__(
+        cls, *, kind: BindKind, index: int, expr: Sequence[ExprOp], value: float
+    ) -> Self: ...
     @property
     def kind(self) -> BindKind: ...
     @property
@@ -626,7 +860,9 @@ class Binding:
 
 @final
 class OutputSpec:
-    def __new__(cls, *, dtype: str, shape: Sequence[ShapeItem], zero: bool, returned: bool) -> Self: ...
+    def __new__(
+        cls, *, dtype: str, shape: Sequence[ShapeItem], zero: bool, returned: bool
+    ) -> Self: ...
     @property
     def dtype(self) -> str: ...
     @property
@@ -638,7 +874,9 @@ class OutputSpec:
 
 @final
 class Launch:
-    def __new__(cls, *, kernel: str, args: Sequence[Binding], grid: Sequence[Sequence[ExprOp]]) -> Self: ...
+    def __new__(
+        cls, *, kernel: str, args: Sequence[Binding], grid: Sequence[Sequence[ExprOp]]
+    ) -> Self: ...
     @property
     def kernel(self) -> str: ...
     @property
@@ -657,15 +895,17 @@ class KernelSpec:
 # ---------------------------------------------------------------------------------------------
 # Augmentation draws (augment.rs): one call per batch, arrays as _Arr.
 
-def augment_draws(geo: Sequence[GeoOp], aug: AugSpec | None, draws: _Ints, h: int, w: int,
-                  column: int = ...) -> dict[str, _DrawValue]: ...
+def augment_draws(
+    geo: Sequence[GeoOp], aug: AugSpec | None, draws: _Ints, h: int, w: int, column: int = ...
+) -> dict[str, _DrawValue]: ...
 def randaugment_draws(spec: RaSpec, draws: _Ints) -> tuple[_Arr, _Arr]: ...
 def mixup_draws(spec: MixupSpec, draws: _Ints, h: int, w: int) -> dict[str, _Arr]: ...
-def mosaic_tables(spec: MosaicSpec, draws: _Ints, sizes: _Ints,
-                  boxes: Sequence[_Floats], cls: Sequence[_Ints]
-                  ) -> tuple[dict[str, _Arr], _PackedBoxes]: ...
-def prime_blob_table(perm: NDArray, cols: Sequence[tuple[NDArray, NDArray, NDArray, int, int, bool]]
-                     ) -> dict[str, Any]: ...
+def mosaic_tables(
+    spec: MosaicSpec, draws: _Ints, sizes: _Ints, boxes: Sequence[_Floats], cls: Sequence[_Ints]
+) -> tuple[dict[str, _Arr], _PackedBoxes]: ...
+def prime_blob_table(
+    perm: NDArray, cols: Sequence[tuple[NDArray, NDArray, NDArray, int, int, bool]]
+) -> dict[str, Any]: ...
 def mosaic_draws(spec: MosaicSpec, draws: _Ints) -> dict[str, _Arr]: ...
 
 # ---------------------------------------------------------------------------------------------
@@ -675,8 +915,13 @@ def mosaic_draws(spec: MosaicSpec, draws: _Ints) -> dict[str, _Arr]: ...
 class VideoDecoder:
     """Decodes an H.264/HEVC Annex-B bitstream on the GPU (NVDEC)."""
 
-    def __new__(cls, codec: str = ..., output: str = ..., size: tuple[int, int] | None = ...,
-                device: int = ...) -> Self: ...
+    def __new__(
+        cls,
+        codec: str = ...,
+        output: str = ...,
+        size: tuple[int, int] | None = ...,
+        device: int = ...,
+    ) -> Self: ...
     def feed(self, data: bytes) -> list[Frame]: ...
     def finish(self) -> list[Frame]: ...
 
@@ -689,15 +934,19 @@ class Frame:
     @property
     def pts(self) -> int | None: ...
     def __dlpack_device__(self) -> tuple[int, int]: ...
-    def __dlpack__(self, stream: int | None = ..., max_version: tuple[int, int] | None = ...,
-                   dl_device: tuple[int, int] | None = ..., copy: bool | None = ...) -> CapsuleType: ...
+    def __dlpack__(
+        self,
+        stream: int | None = ...,
+        max_version: tuple[int, int] | None = ...,
+        dl_device: tuple[int, int] | None = ...,
+        copy: bool | None = ...,
+    ) -> CapsuleType: ...
 
 def cuda_compute_capability(device: int) -> tuple[int, int]: ...
 def cuda_driver_present() -> bool:
     """Return whether an NVIDIA driver (`libcuda.so.1`) can be loaded; no GPU work is done.
 
     forebay imports without a driver; GPU engines and stages raise `RuntimeError` then."""
-
 
 class _CudaProbe(TypedDict):
     name: str
@@ -707,13 +956,13 @@ class _CudaProbe(TypedDict):
     nvjpeg: str
     nvcomp: bool | str
 
-def cuda_probe(device: int, nvjpeg_lib: str | None = ..., nvcomp_lib: str | None = ...) -> _CudaProbe:
+def cuda_probe(
+    device: int, nvjpeg_lib: str | None = ..., nvcomp_lib: str | None = ...
+) -> _CudaProbe:
     """Return GPU `device`'s name, compute capability, memory and whether NVDEC, nvJPEG and nvCOMP load."""
-
 
 def cuda_device_count() -> int:
     """Return the GPUs visible to this process (after `CUDA_VISIBLE_DEVICES`); 0 without a driver."""
-
 
 def cuda_synchronize(device: int) -> None:
     """Wait until all work queued on CUDA device `device` is done.
@@ -728,6 +977,7 @@ def cuda_synchronize(device: int) -> None:
         RuntimeError: The device cannot be used or a CUDA error occurred.
     """
     ...
+
 def register_triton_kernel(name: str, cubin: bytes, meta: str) -> None: ...
 def triton_kernel_source(name: str) -> Literal["runtime", "baseline"]: ...
 
@@ -778,8 +1028,13 @@ class GpuTensor:
     def __dlpack_device__(self) -> tuple[int, int]:
         """The DLPack device: `(kDLCUDA, device ordinal)`."""
         ...
-    def __dlpack__(self, stream: int | None = ..., max_version: tuple[int, int] | None = ...,
-                   dl_device: tuple[int, int] | None = ..., copy: bool | None = ...) -> CapsuleType:
+    def __dlpack__(
+        self,
+        stream: int | None = ...,
+        max_version: tuple[int, int] | None = ...,
+        dl_device: tuple[int, int] | None = ...,
+        copy: bool | None = ...,
+    ) -> CapsuleType:
         """Export the tensor through DLPack, once.
 
         Args:
@@ -924,8 +1179,13 @@ class HostTensor:
     def __dlpack_device__(self) -> tuple[int, int]:
         """The DLPack device: `(kDLCPU, 0)`."""
         ...
-    def __dlpack__(self, stream: int | None = ..., max_version: tuple[int, int] | None = ...,
-                   dl_device: tuple[int, int] | None = ..., copy: bool | None = ...) -> CapsuleType:
+    def __dlpack__(
+        self,
+        stream: int | None = ...,
+        max_version: tuple[int, int] | None = ...,
+        dl_device: tuple[int, int] | None = ...,
+        copy: bool | None = ...,
+    ) -> CapsuleType:
         """Export the tensor through DLPack, once.
 
         Args:
@@ -1085,35 +1345,98 @@ _Settled: TypeAlias = tuple[list[tuple[int, int]], list[int]]
 #: (empty otherwise), failed examples (`_Settled`)); labels, positions, rows, units, epochs and sizes as int64
 #: buffers.
 _NextBatch: TypeAlias = tuple[
-    int, GpuTensor | HostTensor, bytearray, bytearray,
-    tuple[bytearray, int, int, int, bytes, bytes, GpuTensor | HostTensor | None, bytearray, bytearray, int,
-          GpuTensor | None],
-    list[tuple[str, GpuTensor | HostTensor]], bytearray, _Settled,
+    int,
+    GpuTensor | HostTensor,
+    bytearray,
+    bytearray,
+    tuple[
+        bytearray,
+        int,
+        int,
+        int,
+        bytes,
+        bytes,
+        GpuTensor | HostTensor | None,
+        bytearray,
+        bytearray,
+        int,
+        GpuTensor | None,
+    ],
+    list[tuple[str, GpuTensor | HostTensor]],
+    bytearray,
+    _Settled,
 ]
 #: VideoLane.next: (step, frames, audio, labels, rows, positions, starts, (decode failures, items skipped,
 #: failed examples (`_Settled`), end position, bucket, short, frame index, crop rects, units, feature windows and
 #: their rows, epochs, real clips), labels on the GPU (None on the CPU), [(field, tensor)]); per-clip values as little-endian buffers (int64; starts float64, crops float32).
 _NextClips: TypeAlias = tuple[
-    int, GpuTensor | HostTensor, GpuTensor | HostTensor | None, bytearray, bytearray, bytearray, bytearray,
-    tuple[int, int, _Settled, int, int, int, bytearray, bytearray, bytearray,
-          list[tuple[GpuTensor | HostTensor, bytearray]], bytearray, int], GpuTensor | None,
+    int,
+    GpuTensor | HostTensor,
+    GpuTensor | HostTensor | None,
+    bytearray,
+    bytearray,
+    bytearray,
+    bytearray,
+    tuple[
+        int,
+        int,
+        _Settled,
+        int,
+        int,
+        int,
+        bytearray,
+        bytearray,
+        bytearray,
+        list[tuple[GpuTensor | HostTensor, bytearray]],
+        bytearray,
+        int,
+    ],
+    GpuTensor | None,
     list[tuple[str, GpuTensor | HostTensor]],
 ]
 #: TensorLane.next: (step, [(name, tensor)], rows, positions, failures, epochs, real items, [(field, tensor)], per
 #: tensor column its items' rows (ragged columns; empty otherwise), failed examples (`_Settled`)); rows, positions,
 #: epochs and lengths as int64 buffers.
-_NextTensors: TypeAlias = tuple[int, list[tuple[str, GpuTensor | HostTensor]], bytearray, bytearray, int, bytearray,
-                                int, list[tuple[str, GpuTensor | HostTensor]], list[bytearray], _Settled]
+_NextTensors: TypeAlias = tuple[
+    int,
+    list[tuple[str, GpuTensor | HostTensor]],
+    bytearray,
+    bytearray,
+    int,
+    bytearray,
+    int,
+    list[tuple[str, GpuTensor | HostTensor]],
+    list[bytearray],
+    _Settled,
+]
 #: AudioLane.next: (step, audio [B, C, T], lengths, rows, positions, bucket, failures, epochs, real items,
 #: [(field, tensor)], failed examples (`_Settled`)); lengths, rows, positions and epochs as int64 buffers.
-_NextAudio: TypeAlias = tuple[int, GpuTensor | HostTensor, bytearray, bytearray, bytearray, int, int, bytearray, int,
-                              list[tuple[str, GpuTensor | HostTensor]], _Settled]
+_NextAudio: TypeAlias = tuple[
+    int,
+    GpuTensor | HostTensor,
+    bytearray,
+    bytearray,
+    bytearray,
+    int,
+    int,
+    bytearray,
+    int,
+    list[tuple[str, GpuTensor | HostTensor]],
+    _Settled,
+]
 #: BoxLane.next: (step, [each array's tensor], (rows, positions, epochs, draws), (origins (B x axes), classes,
 #: centres (B x 3)), failures, real items, (replaced (slot, source slot) pairs, slots delivered padded),
 #: [(field, tensor)]); the per-item values as int64 buffers.
-_NextBoxes: TypeAlias = tuple[int, list[GpuTensor | HostTensor], tuple[bytearray, bytearray, bytearray, bytearray],
-                              tuple[bytearray, bytearray, bytearray], int, int, tuple[list[tuple[int, int]], list[int]],
-                              list[tuple[str, GpuTensor | HostTensor]]]
+_NextBoxes: TypeAlias = tuple[
+    int,
+    list[GpuTensor | HostTensor],
+    tuple[bytearray, bytearray, bytearray, bytearray],
+    tuple[bytearray, bytearray, bytearray],
+    int,
+    int,
+    tuple[list[tuple[int, int]], list[int]],
+    list[tuple[str, GpuTensor | HostTensor]],
+]
 #: PatchPlanner.volume: (dtype, channels, (D, H, W), chunk, voxels per label value 1..K).
 _VolumeInfo: TypeAlias = tuple[str, int, tuple[int, int, int], tuple[int, int, int], list[int]]
 
@@ -1158,7 +1481,10 @@ class ImageLane:
         window_block_mb: int = ...,
         rule: str = ...,
         rule_policy: str = ...,
-        weights: Sequence[float] | None = ..., last: str = ..., draws: str = ..., order: EpochOrders | None = ...,
+        weights: Sequence[float] | None = ...,
+        last: str = ...,
+        draws: str = ...,
+        order: EpochOrders | None = ...,
         groups: Sequence[int] | None = ...,
         gpu_pool_mb: int = ...,
         crop_mode: str = ...,
@@ -1191,13 +1517,15 @@ class ImageLane:
     @property
     def len(self) -> int: ...
     def io_stats(self) -> str: ...
-    def read_plan(self, steps: int, shuffle: str | None = ..., gap: int | None = ...,
-                  window: int = ...) -> dict[str, int]: ...
+    def read_plan(
+        self, steps: int, shuffle: str | None = ..., gap: int | None = ..., window: int = ...
+    ) -> dict[str, int]: ...
     def step(self) -> int: ...
     def counters(self) -> dict[str, int]: ...
     #: (float32 [n x 4] crop bytes, uint8 [n] flip bytes).
-    def item_crops(self, out: tuple[int, int], widths: _Ints, heights: _Ints,
-                   draws: _Ints) -> tuple[bytes, bytes]: ...
+    def item_crops(
+        self, out: tuple[int, int], widths: _Ints, heights: _Ints, draws: _Ints
+    ) -> tuple[bytes, bytes]: ...
     def next(self) -> _NextBatch: ...
     def stop(self) -> None: ...
     def close(self) -> None: ...
@@ -1218,7 +1546,6 @@ class ImagePlanner:
 
     @property
     def window_plan(self) -> WindowPlan | None: ...
-
     def __new__(
         cls,
         source: str,
@@ -1258,7 +1585,10 @@ class ImagePlanner:
         window_block_mb: int = ...,
         rule: str = ...,
         rule_policy: str = ...,
-        weights: Sequence[float] | None = ..., last: str = ..., draws: str = ..., order: EpochOrders | None = ...,
+        weights: Sequence[float] | None = ...,
+        last: str = ...,
+        draws: str = ...,
+        order: EpochOrders | None = ...,
         groups: Sequence[int] | None = ...,
         blob: str = ...,
         tuning: _TuningKw | None = ...,
@@ -1276,10 +1606,12 @@ class ImagePlanner:
     def epochs_of(self, positions: Sequence[int]) -> list[int]: ...
     #: (samples, steps) column tables.
     def first_use_order(self, n: int, start: int, end: int, chunk: int) -> bytearray: ...
-    def tables(self, steps: int, start: int | None = ..., shuffle: str | None = ...) -> tuple[_Columns, _Columns]: ...
-    def read_plan(self, steps: int, shuffle: str | None = ..., gap: int | None = ...,
-                  window: int = ...) -> dict[str, int]: ...
-
+    def tables(
+        self, steps: int, start: int | None = ..., shuffle: str | None = ...
+    ) -> tuple[_Columns, _Columns]: ...
+    def read_plan(
+        self, steps: int, shuffle: str | None = ..., gap: int | None = ..., window: int = ...
+    ) -> dict[str, int]: ...
     def footprint(self) -> list[dict[str, Any]]:
         """What the engine holds while it runs: one dict per allocation (`what`, `place`, `bytes`, `up_front`, `knob`)."""
         ...
@@ -1287,7 +1619,6 @@ class ImagePlanner:
     def row_positions(self, row: int, epochs: list[int]) -> list[tuple[int, int]] | None:
         """The plan positions of dataset row `row` in `epochs`, as (epoch, position); None when the engine makes its batches its own way."""
         ...
-
 
 @final
 class VideoPlanner:
@@ -1325,7 +1656,10 @@ class VideoPlanner:
         short: str = ...,
         segments: tuple[float, float, float] | None = ...,
         table: tuple[Sequence[int], Sequence[float], Sequence[float]] | None = ...,
-        weights: Sequence[float] | None = ..., last: str = ..., draws: str = ..., order: EpochOrders | None = ...,
+        weights: Sequence[float] | None = ...,
+        last: str = ...,
+        draws: str = ...,
+        order: EpochOrders | None = ...,
         buckets: Sequence[tuple[int, int, int]] | None = ...,
         sample_buckets: Sequence[int] | None = ...,
         index_cache: bool = ...,
@@ -1357,9 +1691,14 @@ class VideoPlanner:
     def valid(self, step: int) -> int: ...
     def epochs_of(self, positions: Sequence[int]) -> list[int]: ...
     def first_use_order(self, n: int, start: int, end: int, chunk: int) -> bytearray: ...
-    def tables(self, steps: int, start: int | None = ..., resolve: bool = ..., shuffle: str | None = ...,
-               media_sample: int = ...) -> tuple[_Columns, _Columns]: ...
-
+    def tables(
+        self,
+        steps: int,
+        start: int | None = ...,
+        resolve: bool = ...,
+        shuffle: str | None = ...,
+        media_sample: int = ...,
+    ) -> tuple[_Columns, _Columns]: ...
     def footprint(self) -> list[dict[str, Any]]:
         """What the engine holds while it runs: one dict per allocation (`what`, `place`, `bytes`, `up_front`, `knob`)."""
         ...
@@ -1367,7 +1706,6 @@ class VideoPlanner:
     def row_positions(self, row: int, epochs: list[int]) -> list[tuple[int, int]] | None:
         """The plan positions of dataset row `row` in `epochs`, as (epoch, position); None when the engine makes its batches its own way."""
         ...
-
 
 @final
 class VideoLane:
@@ -1403,7 +1741,10 @@ class VideoLane:
         short: str = ...,
         segments: tuple[float, float, float] | None = ...,
         table: tuple[Sequence[int], Sequence[float], Sequence[float]] | None = ...,
-        weights: Sequence[float] | None = ..., last: str = ..., draws: str = ..., order: EpochOrders | None = ...,
+        weights: Sequence[float] | None = ...,
+        last: str = ...,
+        draws: str = ...,
+        order: EpochOrders | None = ...,
         buckets: Sequence[tuple[int, int, int]] | None = ...,
         sample_buckets: Sequence[int] | None = ...,
         index_cache: bool = ...,
@@ -1450,7 +1791,6 @@ class TensorPlanner:
 
     @property
     def window_plan(self) -> WindowPlan | None: ...
-
     def __new__(
         cls,
         uri: str,
@@ -1476,7 +1816,10 @@ class TensorPlanner:
         window_block_mb: int = ...,
         rule: str = ...,
         rule_policy: str = ...,
-        weights: Sequence[float] | None = ..., last: str = ..., draws: str = ..., order: EpochOrders | None = ...,
+        weights: Sequence[float] | None = ...,
+        last: str = ...,
+        draws: str = ...,
+        order: EpochOrders | None = ...,
         groups: Sequence[int] | None = ...,
         tuning: _TuningKw | None = ...,
         window_columns: Sequence[str] | None = ...,
@@ -1491,8 +1834,9 @@ class TensorPlanner:
     def valid(self, step: int) -> int: ...
     def epochs_of(self, positions: Sequence[int]) -> list[int]: ...
     def first_use_order(self, n: int, start: int, end: int, chunk: int) -> bytearray: ...
-    def tables(self, steps: int, start: int | None = ..., shuffle: str | None = ...) -> tuple[_Columns, _Columns]: ...
-
+    def tables(
+        self, steps: int, start: int | None = ..., shuffle: str | None = ...
+    ) -> tuple[_Columns, _Columns]: ...
     def footprint(self) -> list[dict[str, Any]]:
         """What the engine holds while it runs: one dict per allocation (`what`, `place`, `bytes`, `up_front`, `knob`)."""
         ...
@@ -1501,9 +1845,16 @@ class TensorPlanner:
         """The plan positions of dataset row `row` in `epochs`, as (epoch, position); None when the engine makes its batches its own way."""
         ...
 
-
-_NextTokens: TypeAlias = tuple[int, GpuTensor | HostTensor, bytearray, bytearray, bytearray, bytearray, bytearray,
-                               tuple[bytearray, int, bytearray, bytearray, bytearray]]
+_NextTokens: TypeAlias = tuple[
+    int,
+    GpuTensor | HostTensor,
+    bytearray,
+    bytearray,
+    bytearray,
+    bytearray,
+    bytearray,
+    tuple[bytearray, int, bytearray, bytearray, bytearray],
+]
 
 @final
 class TokenLane:
@@ -1511,7 +1862,6 @@ class TokenLane:
 
     @property
     def token_plan(self) -> TokenPlan: ...
-
     def __new__(
         cls,
         uri: str,
@@ -1593,7 +1943,6 @@ class TokenPlanner:
     @property
     def token_plan(self) -> TokenPlan: ...
     def bins(self, steps: int, start: int = ...) -> dict[str, list[Any]]: ...
-
     def __new__(
         cls,
         uri: str,
@@ -1646,17 +1995,32 @@ class TokenPlanner:
     def supervision(self) -> list[tuple[int, int]]: ...
     def source_samples(self, steps: int) -> list[int]: ...
     def windows(self, positions: Sequence[int]) -> dict[str, list[int]]: ...
-    def tables(self, steps: int, start: int | None = ..., shuffle: str | None = ...) -> tuple[_Columns, _Columns]: ...
+    def tables(
+        self, steps: int, start: int | None = ..., shuffle: str | None = ...
+    ) -> tuple[_Columns, _Columns]: ...
     def cuts(self) -> tuple[int, int, int]: ...
 
 @final
 class MediaPlanner:
     """Joint image and clip batches planned from each row's size, frame count and weight (`forebay._media`)."""
 
-    def __new__(cls, heights: _Ints, widths: _Ints, frames: _Ints, weights: Any, tiers: Sequence[int],
-                buckets: Sequence[tuple[int, int]], batch: Sequence[tuple[int, int, int]], global_batch: int,
-                world: int = ..., seed: int = ..., shuffle: str = ..., draws: str = ..., last: str = ...,
-                assigned: Sequence[int] | None = ...) -> Self: ...
+    def __new__(
+        cls,
+        heights: _Ints,
+        widths: _Ints,
+        frames: _Ints,
+        weights: Any,
+        tiers: Sequence[int],
+        buckets: Sequence[tuple[int, int]],
+        batch: Sequence[tuple[int, int, int]],
+        global_batch: int,
+        world: int = ...,
+        seed: int = ...,
+        shuffle: str = ...,
+        draws: str = ...,
+        last: str = ...,
+        assigned: Sequence[int] | None = ...,
+    ) -> Self: ...
     def epoch_first_step(self, e: int) -> int: ...
     def epoch_steps(self, e: int) -> int: ...
     def epoch_samples(self, e: int) -> int: ...
@@ -1683,9 +2047,12 @@ class JoinFeed:
 
 @final
 class Join:
-    def __new__(cls, lanes: Sequence[ImageLane | TensorLane | DecodeLane | BoxLane | VideoLane | AudioLane],
-                names: Sequence[str],
-                failed_step: str = ...) -> Self: ...
+    def __new__(
+        cls,
+        lanes: Sequence[ImageLane | TensorLane | DecodeLane | BoxLane | VideoLane | AudioLane],
+        names: Sequence[str],
+        failed_step: str = ...,
+    ) -> Self: ...
     #: (step, each member's part, failures, real examples, slots delivered zeroed).
     def next(self) -> tuple[int, list[Any], int, int, list[int]]: ...
 
@@ -1716,7 +2083,10 @@ class TensorLane:
         window_block_mb: int = ...,
         rule: str = ...,
         rule_policy: str = ...,
-        weights: Sequence[float] | None = ..., last: str = ..., draws: str = ..., order: EpochOrders | None = ...,
+        weights: Sequence[float] | None = ...,
+        last: str = ...,
+        draws: str = ...,
+        order: EpochOrders | None = ...,
         groups: Sequence[int] | None = ...,
         tuning: _TuningKw | None = ...,
         window_columns: Sequence[str] | None = ...,
@@ -1772,7 +2142,10 @@ class AudioPlanner:
         window_block_mb: int = ...,
         rule: str = ...,
         rule_policy: str = ...,
-        weights: Sequence[float] | None = ..., last: str = ..., draws: str = ..., order: EpochOrders | None = ...,
+        weights: Sequence[float] | None = ...,
+        last: str = ...,
+        draws: str = ...,
+        order: EpochOrders | None = ...,
         groups: Sequence[int] | None = ...,
         tuning: _TuningKw | None = ...,
         decoded_pool_mb: int = ...,
@@ -1785,8 +2158,9 @@ class AudioPlanner:
     def valid(self, step: int) -> int: ...
     def epochs_of(self, positions: Sequence[int]) -> list[int]: ...
     def first_use_order(self, n: int, start: int, end: int, chunk: int) -> bytearray: ...
-    def tables(self, steps: int, start: int | None = ..., shuffle: str | None = ...) -> tuple[_Columns, _Columns]: ...
-
+    def tables(
+        self, steps: int, start: int | None = ..., shuffle: str | None = ...
+    ) -> tuple[_Columns, _Columns]: ...
     def footprint(self) -> list[dict[str, Any]]:
         """What the engine holds while it runs: one dict per allocation (`what`, `place`, `bytes`, `up_front`, `knob`)."""
         ...
@@ -1794,7 +2168,6 @@ class AudioPlanner:
     def row_positions(self, row: int, epochs: list[int]) -> list[tuple[int, int]] | None:
         """The plan positions of dataset row `row` in `epochs`, as (epoch, position); None when the engine makes its batches its own way."""
         ...
-
 
 @final
 class AudioLane:
@@ -1825,7 +2198,10 @@ class AudioLane:
         window_block_mb: int = ...,
         rule: str = ...,
         rule_policy: str = ...,
-        weights: Sequence[float] | None = ..., last: str = ..., draws: str = ..., order: EpochOrders | None = ...,
+        weights: Sequence[float] | None = ...,
+        last: str = ...,
+        draws: str = ...,
+        order: EpochOrders | None = ...,
         groups: Sequence[int] | None = ...,
         tuning: _TuningKw | None = ...,
         decoded_pool_mb: int = ...,
@@ -1833,7 +2209,7 @@ class AudioLane:
         fields: Sequence[_FieldArg] | None = ...,
         failed_step: str = ...,
         report_failures: bool = ...,
-        feed: JoinFeed | None = ...
+        feed: JoinFeed | None = ...,
     ) -> Self: ...
     @property
     def len(self) -> int: ...
@@ -1878,7 +2254,10 @@ class PatchPlanner:
         endpoint: str | None = ...,
         region: str | None = ...,
         manifest: str | None = ...,
-        weights: Sequence[float] | None = ..., last: str = ..., draws: str = ..., order: EpochOrders | None = ...,
+        weights: Sequence[float] | None = ...,
+        last: str = ...,
+        draws: str = ...,
+        order: EpochOrders | None = ...,
         gpu_decompress: bool | None = ...,
         nvcomp_lib: str | None = ...,
         decoded_pool_mb: int | None = ...,
@@ -1902,7 +2281,6 @@ class PatchPlanner:
     def epochs_of(self, positions: Sequence[int]) -> list[int]: ...
     def volume(self, row: int) -> _VolumeInfo: ...
     def tables(self, steps: int, start: int = ...) -> tuple[_PatchColumns, _Columns]: ...
-
     def footprint(self) -> list[dict[str, Any]]:
         """What the engine holds while it runs: one dict per allocation (`what`, `place`, `bytes`, `up_front`, `knob`)."""
         ...
@@ -1910,7 +2288,6 @@ class PatchPlanner:
     def row_positions(self, row: int, epochs: list[int]) -> list[tuple[int, int]] | None:
         """The plan positions of dataset row `row` in `epochs`, as (epoch, position); None when the engine makes its batches its own way."""
         ...
-
 
 @final
 class BoxLane:
@@ -1947,7 +2324,10 @@ class BoxLane:
         endpoint: str | None = ...,
         region: str | None = ...,
         manifest: str | None = ...,
-        weights: Sequence[float] | None = ..., last: str = ..., draws: str = ..., order: EpochOrders | None = ...,
+        weights: Sequence[float] | None = ...,
+        last: str = ...,
+        draws: str = ...,
+        order: EpochOrders | None = ...,
         gpu_decompress: bool | None = ...,
         nvcomp_lib: str | None = ...,
         decoded_pool_mb: int | None = ...,
@@ -2020,7 +2400,10 @@ class RowSource:
         endpoint: str | None = ...,
         region: str | None = ...,
         manifest: str | None = ...,
-        weights: Sequence[float] | None = ..., last: str = ..., draws: str = ..., order: EpochOrders | None = ...,
+        weights: Sequence[float] | None = ...,
+        last: str = ...,
+        draws: str = ...,
+        order: EpochOrders | None = ...,
         window_reuse: int | None = ...,
         window_pool_mb: int | None = ...,
         window_block_mb: int | None = ...,
@@ -2042,15 +2425,21 @@ class RowSource:
     #: A step's uses as int64 [5, n] (rows, positions, epochs, copies, draw keys), packed: no tuple per use.
     def step_columns(self, step: int) -> bytes: ...
     #: The same uses as `steps`, without advancing the disk cache (previews).
-    def preview_steps(self, start: int, count: int) -> list[list[tuple[int, int, int, int, int]]]: ...
+    def preview_steps(
+        self, start: int, count: int
+    ) -> list[list[tuple[int, int, int, int, int]]]: ...
     #: Per row, per column: a Blob (bytes with copy=True), None when unreadable.
-    def read(self, rows: Sequence[int], columns: Sequence[str] | None = ..., step: int | None = ...,
-             copy: bool = ...) -> list[list[Blob | bytes | None]]: ...
+    def read(
+        self,
+        rows: Sequence[int],
+        columns: Sequence[str] | None = ...,
+        step: int | None = ...,
+        copy: bool = ...,
+    ) -> list[list[Blob | bytes | None]]: ...
     def row_bytes(self, rows: Sequence[int]) -> list[int]: ...
     def io_stats(self) -> str: ...
     def stop(self) -> None: ...
     def close(self) -> None: ...
-
     def footprint(self) -> list[dict[str, Any]]:
         """What the engine holds while it runs: one dict per allocation (`what`, `place`, `bytes`, `up_front`, `knob`)."""
         ...
@@ -2059,24 +2448,39 @@ class RowSource:
         """The plan positions of dataset row `row` in `epochs`, as (epoch, position); None when the engine makes its batches its own way."""
         ...
 
-
 @final
 class AugmentExec:
     """`forebay.augment.fused`'s work in one call per batch: draws, one parameter upload and the Triton kernels on the caller's stream, the GIL released."""
 
-    def __new__(cls, geo: Sequence[GeoOp], aug: AugSpec, *, device: int = ...,
-                out_dtype: str = ..., ra: RaSpec | None = ...) -> Self: ...
+    def __new__(
+        cls,
+        geo: Sequence[GeoOp],
+        aug: AugSpec,
+        *,
+        device: int = ...,
+        out_dtype: str = ...,
+        ra: RaSpec | None = ...,
+    ) -> Self: ...
     def out_size(self, h: int, w: int) -> tuple[int, int]: ...
-    def run(self, x: DLPack, frames: int, draws: _Ints, column: int, occlude: bool) -> GpuTensor: ...
+    def run(
+        self, x: DLPack, frames: int, draws: _Ints, column: int, occlude: bool
+    ) -> GpuTensor: ...
 
 @final
 class GeometricExec:
     """`forebay.geometric.apply`'s work in one call per batch: the draws, one parameter upload and one Triton kernel per target on the executor's stream, the GIL released."""
 
     def __new__(cls, geo: Sequence[GeoOp], *, device: int = ...) -> Self: ...
-    def run(self, targets: Sequence[tuple[Role, DLPack]], draws: _Ints,
-            size: tuple[int, int] | None = ..., *, crops: _Floats | None = ..., flips: _Ints | None = ...,
-            out: tuple[int, int] | None = ...) -> list[GpuTensor]: ...
+    def run(
+        self,
+        targets: Sequence[tuple[Role, DLPack]],
+        draws: _Ints,
+        size: tuple[int, int] | None = ...,
+        *,
+        crops: _Floats | None = ...,
+        flips: _Ints | None = ...,
+        out: tuple[int, int] | None = ...,
+    ) -> list[GpuTensor]: ...
 
 @final
 class KernelExec:
@@ -2098,11 +2502,13 @@ class CpuPool:
 class CpuAugmentExec:
     """`forebay.augment.fused`'s work on the CPU (host arrays): one call per batch and column, the GIL released."""
 
-    def __new__(cls, geo: Sequence[GeoOp], aug: AugSpec, *, out_dtype: str = ...,
-                ra: RaSpec | None = ...) -> Self: ...
+    def __new__(
+        cls, geo: Sequence[GeoOp], aug: AugSpec, *, out_dtype: str = ..., ra: RaSpec | None = ...
+    ) -> Self: ...
     def out_size(self, h: int, w: int) -> tuple[int, int]: ...
-    def run(self, x: DLPack, frames: int, draws: _Ints, column: int, occlude: bool, *,
-            pool: CpuPool) -> HostTensor: ...
+    def run(
+        self, x: DLPack, frames: int, draws: _Ints, column: int, occlude: bool, *, pool: CpuPool
+    ) -> HostTensor: ...
 
 @final
 class CpuGeometricExec:
@@ -2110,17 +2516,26 @@ class CpuGeometricExec:
 
     def __new__(cls, geo: Sequence[GeoOp]) -> Self: ...
     def out_size(self, h: int, w: int) -> tuple[int, int]: ...
-    def run(self, targets: Sequence[tuple[Role, DLPack]], draws: _Ints,
-            size: tuple[int, int] | None = ..., *, pool: CpuPool, crops: _Floats | None = ...,
-            flips: _Ints | None = ..., out: tuple[int, int] | None = ...) -> list[HostTensor]: ...
+    def run(
+        self,
+        targets: Sequence[tuple[Role, DLPack]],
+        draws: _Ints,
+        size: tuple[int, int] | None = ...,
+        *,
+        pool: CpuPool,
+        crops: _Floats | None = ...,
+        flips: _Ints | None = ...,
+        out: tuple[int, int] | None = ...,
+    ) -> list[HostTensor]: ...
 
 @final
 class CpuMixupExec:
     """`forebay.mixup.apply`'s work on the CPU (host arrays): the draws, the mix and the soft targets, one call per batch."""
 
     def __new__(cls, spec: MixupSpec) -> Self: ...
-    def run(self, x: DLPack, labels: _Ints, draws: _Ints, *,
-            pool: CpuPool) -> tuple[HostTensor, HostTensor]: ...
+    def run(
+        self, x: DLPack, labels: _Ints, draws: _Ints, *, pool: CpuPool
+    ) -> tuple[HostTensor, HostTensor]: ...
 
 @final
 class CpuPixelNormalize:
@@ -2137,33 +2552,62 @@ class CpuMosaicExec:
     """`forebay.mosaic.apply`'s work on the CPU (host arrays): the tables and the composition, one call per batch."""
 
     def __new__(cls, spec: MosaicSpec) -> Self: ...
-    def run(self, images: DLPack, draws: _Ints, sizes: _Ints,
-            boxes: Sequence[_Floats], cls: Sequence[_Ints], *,
-            pool: CpuPool) -> tuple[HostTensor, _PackedBoxes]: ...
+    def run(
+        self,
+        images: DLPack,
+        draws: _Ints,
+        sizes: _Ints,
+        boxes: Sequence[_Floats],
+        cls: Sequence[_Ints],
+        *,
+        pool: CpuPool,
+    ) -> tuple[HostTensor, _PackedBoxes]: ...
 
 @final
 class CpuHeatmapExec:
     """`forebay.heatmap.apply`'s work on the CPU (host arrays), one call per batch."""
 
-    def __new__(cls, nbr: Sequence[tuple[int, int]], size: tuple[int, int], out: tuple[int, int], sigma: float,
-                radius: float, along: float, snap: bool, shift: float) -> Self: ...
+    def __new__(
+        cls,
+        nbr: Sequence[tuple[int, int]],
+        size: tuple[int, int],
+        out: tuple[int, int],
+        sigma: float,
+        radius: float,
+        along: float,
+        snap: bool,
+        shift: float,
+    ) -> Self: ...
     def run(self, points: DLPack, *, pool: CpuPool) -> HostTensor: ...
 
 def manifest_open(dir: str, cache_dir: str | None = ...) -> int: ...
 def manifest_blob_bytes(dir: str) -> int:
     """The stored bytes of a local manifest: its blob lengths summed in place."""
+
 def manifest_kinds(dir: str) -> dict[str, tuple[str, str | None, list[int | None] | None]]:
     """The blob columns' kinds of a local manifest as the engine reads them: (codec, dtype, shape) each."""
+
 def build_pack(root: str, out: str, shuffle_seed: int | None = ...) -> int: ...
-def encode_blob(data: bytes, filter: str = ..., elem: int = ..., width: int = ..., height: int = ...,
-                chunk: int = ..., level: int = ...) -> bytes: ...
+def encode_blob(
+    data: bytes,
+    filter: str = ...,
+    elem: int = ...,
+    width: int = ...,
+    height: int = ...,
+    chunk: int = ...,
+    level: int = ...,
+) -> bytes: ...
 def decode_blob(data: bytes) -> bytes: ...
-def set_debug(log: bool | None = ..., verify: bool | None = ..., no_skip: bool | None = ...) -> None: ...
+def set_debug(
+    log: bool | None = ..., verify: bool | None = ..., no_skip: bool | None = ...
+) -> None: ...
 def inject_failures(io_rows: Sequence[int] = ..., decode_rows: Sequence[int] = ...) -> None: ...
 def png_to_fbzc(png: bytes, level: int = ...) -> bytes: ...
+
 #: (height, width, packed RGB bytes).
 def decode_lossless(data: bytes, format: str = ...) -> tuple[int, int, bytes]: ...
 def trace_start(max_events: int) -> None: ...
+
 #: (spans, dropped).
 def trace_dump(path: _Path) -> tuple[int, int]: ...
 def trace_record(name: str, t0_ns: int, t1_ns: int) -> None: ...
@@ -2176,13 +2620,36 @@ def quiesce() -> None: ...
 def host_memory() -> tuple[int | None, int | None]: ...
 
 # --- video encoding (src/encode.rs; forebay.tools.ingest_video.encode_video and prime wrap them)
-def encode_video(src: _Path, dst: _Path, gop: float | None, short_side: int | None, crf: int, encoder: str,
-                 preset: str, ffmpeg: _Path) -> None: ...
-def encode_frames(rgb: bytes, width: int, height: int, fps: float, dst: _Path, gop: float | None,
-                  short_side: int | None, crf: int, encoder: str, preset: str, ffmpeg: _Path) -> None: ...
-def encode_pcm(pcm: bytes, rate: int, channels: int, codec: str, dst: _Path, ffmpeg: _Path) -> None: ...
+def encode_video(
+    src: _Path,
+    dst: _Path,
+    gop: float | None,
+    short_side: int | None,
+    crf: int,
+    encoder: str,
+    preset: str,
+    ffmpeg: _Path,
+) -> None: ...
+def encode_frames(
+    rgb: bytes,
+    width: int,
+    height: int,
+    fps: float,
+    dst: _Path,
+    gop: float | None,
+    short_side: int | None,
+    crf: int,
+    encoder: str,
+    preset: str,
+    ffmpeg: _Path,
+) -> None: ...
+def encode_pcm(
+    pcm: bytes, rate: int, channels: int, codec: str, dst: _Path, ffmpeg: _Path
+) -> None: ...
 def transcode_audio(src: _Path, dst: _Path, codec: str, ffmpeg: _Path) -> None: ...
-def decode_video_frames(data: bytes, k: int, size: tuple[int, int] | None = ...) -> list[tuple[bytes, int, int]]: ...
+def decode_video_frames(
+    data: bytes, k: int, size: tuple[int, int] | None = ...
+) -> list[tuple[bytes, int, int]]: ...
 
 # --- objects and Arrow tables (src/table.rs; forebay._table wraps them)
 def store_get(uri: str, endpoint: str | None = ...) -> bytes:
@@ -2221,20 +2688,33 @@ def store_list_modified(uri: str, endpoint: str | None = ...) -> list[tuple[str,
 def arrow_decode(data: bytes, columns: Sequence[str] | None = ...) -> dict[str | None, Any]:
     """Decode an Arrow IPC file into column buffers (see forebay._table)."""
 
-def media_write(names: Sequence[str], groups: Sequence[Sequence[tuple[Sequence[Buffer], bytes, bytes]]],
-                out: str | None = ..., endpoint: str | None = ...) -> tuple[int, list[tuple[bytes, bytes]]]: ...
-def arrow_encode(columns: Sequence[tuple[str, tuple[Any, ...]]], batch_rows: int = ...,
-                 metadata: dict[str, str] | None = ...) -> bytes:
+def media_write(
+    names: Sequence[str],
+    groups: Sequence[Sequence[tuple[Sequence[Buffer], bytes, bytes]]],
+    out: str | None = ...,
+    endpoint: str | None = ...,
+) -> tuple[int, list[tuple[bytes, bytes]]]: ...
+def arrow_encode(
+    columns: Sequence[tuple[str, tuple[Any, ...]]],
+    batch_rows: int = ...,
+    metadata: dict[str, str] | None = ...,
+) -> bytes:
     """Encode column buffers as a zstd-compressed Arrow IPC file (see forebay._table)."""
 
-def sql_query(query: str, tables: Sequence[tuple[str, bytes]], parquet: Sequence[tuple[str, Sequence[str]]] = ...,
-              endpoint: str | None = ...) -> bytes:
+def sql_query(
+    query: str,
+    tables: Sequence[tuple[str, bytes]],
+    parquet: Sequence[tuple[str, Sequence[str]]] = ...,
+    endpoint: str | None = ...,
+) -> bytes:
     """Run SQL (DataFusion) over named Arrow IPC tables and Parquet files; the result as an Arrow IPC file."""
 
 def arrow_text_files(data: bytes, prefix: str) -> list[tuple[str, int]]:
     """Write each string column of an Arrow IPC file as `<prefix>.<column>.offsets / .data / .valid`."""
 
-def substitutes(failed: list[bool], valid: int, step: int, failed_step: str = ...) -> tuple[list[int] | None, list[int]]:
+def substitutes(
+    failed: list[bool], valid: int, step: int, failed_step: str = ...
+) -> tuple[list[int] | None, list[int]]:
     """How a group's failures resolve under the engine's whole-example policy, as (src, zeroed).
 
     `src` is None when nothing is replaced, else the source slot of every slot; `zeroed` lists the failed slots
@@ -2247,7 +2727,6 @@ def draw_keys(draws: str, seed: int, units: Any, epochs: Any, positions: Any) ->
     int64 arrays in, int64 bytes out."""
     ...
 
-
 def size_columns(column: str, columns: Sequence[str]) -> tuple[str, str] | None:
     """Return the columns among `columns` that hold blob column `column`'s (width, height), or None.
 
@@ -2255,37 +2734,54 @@ def size_columns(column: str, columns: Sequence[str]) -> tuple[str, str] | None:
 
 def npy_header_len(head: bytes) -> int:
     """The bytes a `.npy` header takes (its data offset), from the file's first 12 bytes."""
+
 def npy_header(head: bytes) -> tuple[str, str | None, bool, list[int], bool, int, int]:
     """(descr, dtype or None, big-endian, shape, Fortran order, data offset, data bytes) of a `.npy` header."""
+
 def image_size(data: bytes) -> tuple[int, int]:
     """Return (width, height) of a JPEG, PNG, AVIF, WebP, TIFF, JPEG 2000 or FBZC image from its header."""
 
 def image_info(data: bytes) -> tuple[int, int, int, bool, str]:
     """Return what an image stores, from its header: (width, height, channels, alpha, depth "u8" / "u16" / "f32")."""
 
-def encode_image(pixels: Buffer, height: int, width: int, channels: int, bits: int, jpeg: bool = ...,
-                 quality: int = ...) -> bytes: ...
-def transcode_image(data: bytes, mask: bool, size: tuple[int, int] | None = ..., codec: str = ..., quality: int = ...,
-                    chunk: int = ..., level: int = ..., out: tuple[int, int] | None = ...) -> tuple[bytes, int, int]:
+def encode_image(
+    pixels: Buffer,
+    height: int,
+    width: int,
+    channels: int,
+    bits: int,
+    jpeg: bool = ...,
+    quality: int = ...,
+) -> bytes: ...
+def transcode_image(
+    data: bytes,
+    mask: bool,
+    size: tuple[int, int] | None = ...,
+    codec: str = ...,
+    quality: int = ...,
+    chunk: int = ...,
+    level: int = ...,
+    out: tuple[int, int] | None = ...,
+) -> tuple[bytes, int, int]:
     """Transcode one image for priming: decode, resize to (width, height), encode; (bytes, width, height)."""
 
 def decode_image(data: bytes, mask: bool) -> tuple[bytes, int, int, int, int]:
     """Decode an image: (samples, width, height, components, bytes per sample)."""
-
 
 def decoders() -> list[tuple[str, str]]:
     """The decoders of this build: (name, one-line description) each."""
     ...
 
 def decoder_outputs(
-    name: str, column: str, options: dict[str, bool | int | float | str | Sequence[int]] | None = ...,
+    name: str,
+    column: str,
+    options: dict[str, bool | int | float | str | Sequence[int]] | None = ...,
     kind: tuple[str, str | None, Sequence[int | None] | None] | None = ...,
 ) -> list[tuple[str, str, bool, list[int], bool]]:
     """The outputs decoder `name` declares: (name, dtype, ragged, dims or row shape, nullable) each.
 
     `kind` is the column's kind: (codec, dtype, shape)."""
     ...
-
 
 @final
 class Column:
@@ -2296,7 +2792,6 @@ class Column:
     def __release_buffer__(self, buffer: memoryview, /) -> None: ...
     @property
     def dtype(self) -> str: ...
-
 
 @final
 class DecodeLane:
@@ -2314,10 +2809,22 @@ class DecodeLane:
     #: (step, rows, positions, epochs, draws, failures, outputs, valid, slots delivered zeroed); an output is (key,
     #: values, shape, (offsets, lengths) for a ragged one, null mask for a nullable one): Columns on the CPU, device
     #: tensors on a GPU.
-    def next(self) -> tuple[int, list[int], list[int], list[int], list[int], int,
-                            list[tuple[str, Column, list[int], tuple[Column, Column] | None, Column | None]]
-                            | list[tuple[str, GpuTensor, list[int], tuple[GpuTensor, GpuTensor] | None,
-                                         GpuTensor | None]], int, list[int]]: ...
+    def next(
+        self,
+    ) -> tuple[
+        int,
+        list[int],
+        list[int],
+        list[int],
+        list[int],
+        int,
+        list[tuple[str, Column, list[int], tuple[Column, Column] | None, Column | None]]
+        | list[
+            tuple[str, GpuTensor, list[int], tuple[GpuTensor, GpuTensor] | None, GpuTensor | None]
+        ],
+        int,
+        list[int],
+    ]: ...
     def io_stats(self) -> str: ...
     def stop(self) -> None: ...
     def close(self) -> None: ...

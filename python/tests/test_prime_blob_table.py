@@ -1,4 +1,5 @@
 """priming._blob_table (sorts) numbers blobs exactly as the per-row definition does."""
+
 import numpy as np
 
 from forebay.priming import _blob_table

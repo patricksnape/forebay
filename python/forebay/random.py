@@ -21,6 +21,7 @@ The Rust engine and the Triton kernels compute exactly the same numbers:
     mix(x)               = splitmix64's finaliser: x += 0x9E3779B97F4A7C15, then two xor-shift-multiply
                            rounds (30, 0xBF58476D1CE4E5B9; 27, 0x94D049BB133111EB) and a final x ^ x >> 31
 """
+
 from __future__ import annotations
 
 import threading
@@ -34,7 +35,11 @@ import numpy.typing as npt
 from forebay._typing import F64, I64, Batch, NDArray
 from forebay.options import Draws
 
-_G, _C1, _C2 = np.uint64(0x9E3779B97F4A7C15), np.uint64(0xBF58476D1CE4E5B9), np.uint64(0x94D049BB133111EB)
+_G, _C1, _C2 = (
+    np.uint64(0x9E3779B97F4A7C15),
+    np.uint64(0xBF58476D1CE4E5B9),
+    np.uint64(0x94D049BB133111EB),
+)
 _S30, _S27, _S31, _S11 = np.uint64(30), np.uint64(27), np.uint64(31), np.uint64(11)
 _MASK = 0xFFFFFFFFFFFFFFFF
 
@@ -67,13 +72,16 @@ def batch_draws(batch: Batch) -> Any:
         KeyError: The batch has no `draw` key.
     """
     if "draw" not in batch:
-        raise KeyError("forebay: the batch has no 'draw' key: a pipeline's batches carry it; for a batch made by "
-                       "hand, set batch['draw'] = forebay.random.draw_keys(seed, positions)")
+        raise KeyError(
+            "forebay: the batch has no 'draw' key: a pipeline's batches carry it; for a batch made by "
+            "hand, set batch['draw'] = forebay.random.draw_keys(seed, positions)"
+        )
     return batch["draw"]
 
 
-def draw_keys(seed: int, positions: Any, draws: Draws = Draws.PER_USE, units: Any = None,
-              epochs: Any = None) -> I64:
+def draw_keys(
+    seed: int, positions: Any, draws: Draws = Draws.PER_USE, units: Any = None, epochs: Any = None
+) -> I64:
     """Return the draw keys a pipeline gives the samples at `positions`: `batch["draw"]`.
 
     A draw key folds the plan seed and the sample's use into one 64-bit key. Per use (the default) the use is the
@@ -102,7 +110,9 @@ def draw_keys(seed: int, positions: Any, draws: Draws = Draws.PER_USE, units: An
         raise ValueError("forebay.random.draw_keys: Draws.PER_EPOCH keys by epoch: give epochs=")
     u = np.zeros_like(pos) if units is None else np.asarray(units, np.int64).reshape(-1)
     e = np.zeros_like(pos) if epochs is None else np.asarray(epochs, np.int64).reshape(-1)
-    return np.frombuffer(_forebay.draw_keys(draws.value, int(seed) & 0xFFFFFFFFFFFFFFFF, u, e, pos), np.int64)
+    return np.frombuffer(
+        _forebay.draw_keys(draws.value, int(seed) & 0xFFFFFFFFFFFFFFFF, u, e, pos), np.int64
+    )
 
 
 def _keys(draws: Sequence[int] | NDArray) -> npt.NDArray[np.uint64]:
@@ -133,7 +143,9 @@ def uniform(draws: int | np.integer[Any] | Sequence[int] | NDArray, op: int, k: 
     if isinstance(draws, (int, np.integer)) or not np.ndim(draws):
         return (_mix_int((int(cast("int", draws)) & _MASK) ^ mk) >> 11) / float(1 << 53)
     if len(draws) <= 16:  # (a batch: Python ints beat numpy's per-ufunc cost on a few values)
-        return np.array([(_mix_int((int(q) & _MASK) ^ mk) >> 11) / float(1 << 53) for q in draws], np.float64)
+        return np.array(
+            [(_mix_int((int(q) & _MASK) ^ mk) >> 11) / float(1 << 53) for q in draws], np.float64
+        )
     x = _mix(_keys(draws) ^ np.uint64(mk))
     return (x >> _S11).astype(np.float64) / float(1 << 53)
 
@@ -171,7 +183,9 @@ _GLOBAL_RNG_LOCK = threading.Lock()
 def _bits(keys: npt.NDArray[np.uint64], start: int, count: int) -> npt.NDArray[np.uint64]:
     """The raw 64 bits of draws `start .. start + count` of a `Random` per key: shape `(len(keys), count)`."""
     n = np.arange(start, start + count, dtype=np.uint64)
-    opkeys = (np.uint64(RANDOM_OP << 8) + n) * np.uint64(0x632BE59BD9B4E019)  # ((op << 8) | k): wraps mod 2^64
+    opkeys = (np.uint64(RANDOM_OP << 8) + n) * np.uint64(
+        0x632BE59BD9B4E019
+    )  # ((op << 8) | k): wraps mod 2^64
     return _mix(keys[:, None] ^ _mix(opkeys)[None, :])
 
 
@@ -209,7 +223,13 @@ class Random:
         return out
 
     def _shape(self, size: int | Sequence[int] | None) -> tuple[int, ...]:
-        return () if size is None else (int(size),) if isinstance(size, (int, np.integer)) else tuple(int(s) for s in size)
+        return (
+            ()
+            if size is None
+            else (int(size),)
+            if isinstance(size, (int, np.integer))
+            else tuple(int(s) for s in size)
+        )
 
     def _uniforms(self, shape: tuple[int, ...]) -> F64:
         m = int(np.prod(shape, dtype=np.int64))
@@ -219,7 +239,9 @@ class Random:
     def _out(self, x: NDArray) -> Any:
         return x.item() if x.ndim == 0 else x
 
-    def uniform(self, low: float = 0.0, high: float = 1.0, size: int | Sequence[int] | None = None) -> Any:
+    def uniform(
+        self, low: float = 0.0, high: float = 1.0, size: int | Sequence[int] | None = None
+    ) -> Any:
         """Draw uniform values in `[low, high)`.
 
         Args:
@@ -232,7 +254,9 @@ class Random:
             batch."""
         return self._out(low + (high - low) * self._uniforms(self._shape(size)))
 
-    def normal(self, loc: float = 0.0, scale: float = 1.0, size: int | Sequence[int] | None = None) -> Any:
+    def normal(
+        self, loc: float = 0.0, scale: float = 1.0, size: int | Sequence[int] | None = None
+    ) -> Any:
         """Draw normal values (Box-Muller of two uniforms each).
 
         Args:
@@ -247,7 +271,9 @@ class Random:
         z = np.sqrt(-2.0 * np.log(np.maximum(u[..., 0], 1e-300))) * np.cos(2.0 * np.pi * u[..., 1])
         return self._out(loc + scale * z)
 
-    def integers(self, low: int, high: int | None = None, size: int | Sequence[int] | None = None) -> Any:
+    def integers(
+        self, low: int, high: int | None = None, size: int | Sequence[int] | None = None
+    ) -> Any:
         """Draw integers in `[low, high)`, or `[0, low)` without `high`.
 
         Args:
@@ -307,8 +333,10 @@ class Random:
 
     def _single(self, what: str) -> None:
         if not self._one:
-            raise ValueError(f"Random.{what}: one generator per sample: use Random(sample's draw) for each, or "
-                             "Random(batch['draw']).seed() for one seed per sample")
+            raise ValueError(
+                f"Random.{what}: one generator per sample: use Random(sample's draw) for each, or "
+                "Random(batch['draw']).seed() for one seed per sample"
+            )
 
     def numpy(self) -> np.random.Generator:
         """Return a NumPy `Generator` seeded from the next draw (one sample's).
@@ -350,7 +378,10 @@ class Random:
         import jax.numpy as jnp
 
         x = self._next(1)[:, 0]
-        data = np.stack([(x >> np.uint64(32)).astype(np.uint32), (x & np.uint64(0xFFFFFFFF)).astype(np.uint32)], -1)
+        data = np.stack(
+            [(x >> np.uint64(32)).astype(np.uint32), (x & np.uint64(0xFFFFFFFF)).astype(np.uint32)],
+            -1,
+        )
         keys = jax.random.wrap_key_data(jnp.asarray(data, jnp.uint32), impl="threefry2x32")
         return keys[0] if self._one else keys
 
@@ -374,9 +405,12 @@ class Random:
         with _GLOBAL_RNG_LOCK:
             torch = sys.modules.get("torch")
             cuda = torch is not None and torch.cuda.is_initialized()
-            saved = (_random.getstate(), np.random.get_state(),
-                     torch.random.get_rng_state() if torch is not None else None,
-                     torch.cuda.get_rng_state_all() if torch is not None and cuda else None)
+            saved = (
+                _random.getstate(),
+                np.random.get_state(),
+                torch.random.get_rng_state() if torch is not None else None,
+                torch.cuda.get_rng_state_all() if torch is not None and cuda else None,
+            )
             _random.seed(s)
             np.random.seed(s & 0xFFFFFFFF)
             if torch is not None:

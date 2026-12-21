@@ -15,6 +15,7 @@ its 12-byte header, a whole `.npy` file -> raw rows of its dtype after its heade
 records corrections as `kinds.arrow` in a new manifest version; `kinds(ds)` merges both. Sources pick decoders by
 codec. Unknown data stays `opaque` (bytes for `forebay.Bytes` or `forebay.Python`).
 """
+
 from __future__ import annotations
 
 from collections.abc import Mapping
@@ -27,7 +28,15 @@ from forebay.options import Codec, DType, dtype_of
 if TYPE_CHECKING:
     from forebay import Dataset, Pack
 
-IMAGE_CODECS = (Codec.JPEG, Codec.PNG, Codec.WEBP, Codec.FBZC, Codec.AVIF, Codec.TIFF, Codec.JPEG2000)
+IMAGE_CODECS = (
+    Codec.JPEG,
+    Codec.PNG,
+    Codec.WEBP,
+    Codec.FBZC,
+    Codec.AVIF,
+    Codec.TIFF,
+    Codec.JPEG2000,
+)
 """The codecs that decode to an image."""
 
 
@@ -53,6 +62,7 @@ class Kind:
 
     Raises:
         TypeError: An argument has the wrong type, such as a string."""
+
     codec: Codec = Codec.OPAQUE
     dtype: DType | None = None
     shape: tuple[int | None, ...] | None = None
@@ -62,13 +72,17 @@ class Kind:
         if self.dtype is not None:
             object.__setattr__(self, "dtype", dtype_of(self.dtype, "Kind(dtype=)"))
         if self.shape is not None:
-            object.__setattr__(self, "shape", tuple(None if d is None else int(d) for d in self.shape))
+            object.__setattr__(
+                self, "shape", tuple(None if d is None else int(d) for d in self.shape)
+            )
 
     def as_dict(self) -> JSON:
         """The dict form of the kind, with wire names (as columns.arrow / kinds.arrow store it)."""
-        return {"codec": self.codec.value,
-                "dtype": None if self.dtype is None else self.dtype.value,
-                "shape": None if self.shape is None else list(self.shape)}
+        return {
+            "codec": self.codec.value,
+            "dtype": None if self.dtype is None else self.dtype.value,
+            "shape": None if self.shape is None else list(self.shape),
+        }
 
     @staticmethod
     def from_dict(d: Mapping[str, Any]) -> "Kind":
@@ -77,18 +91,35 @@ class Kind:
         Args:
             d: A mapping with wire names, as columns.arrow / kinds.arrow store it.
         """
-        return Kind(Codec(d.get("codec", "opaque")),
-                    None if d.get("dtype") is None else DType(d["dtype"]),
-                    None if d.get("shape") is None else tuple(d["shape"]))
+        return Kind(
+            Codec(d.get("codec", "opaque")),
+            None if d.get("dtype") is None else DType(d["dtype"]),
+            None if d.get("shape") is None else tuple(d["shape"]),
+        )
 
 
 _BY_EXT = {
-    "jpg": Kind(Codec.JPEG), "jpeg": Kind(Codec.JPEG), "png": Kind(Codec.PNG), "avif": Kind(Codec.AVIF),
-    "webp": Kind(Codec.WEBP), "fbzc": Kind(Codec.FBZC), "tif": Kind(Codec.TIFF), "tiff": Kind(Codec.TIFF),
-    "jp2": Kind(Codec.JPEG2000), "j2k": Kind(Codec.JPEG2000), "j2c": Kind(Codec.JPEG2000),
-    "flo": Kind(Codec.RAW, DType.FLOAT32), "npy": Kind(Codec.NPY), "mp4": Kind(Codec.H264),
-    "mkv": Kind(Codec.H264), "flac": Kind(Codec.FLAC), "wav": Kind(Codec.WAV), "m4a": Kind(Codec.AAC),
-    "txt": Kind(Codec.UTF8), "json": Kind(Codec.UTF8), "pfm": Kind(Codec.RAW, DType.FLOAT32),
+    "jpg": Kind(Codec.JPEG),
+    "jpeg": Kind(Codec.JPEG),
+    "png": Kind(Codec.PNG),
+    "avif": Kind(Codec.AVIF),
+    "webp": Kind(Codec.WEBP),
+    "fbzc": Kind(Codec.FBZC),
+    "tif": Kind(Codec.TIFF),
+    "tiff": Kind(Codec.TIFF),
+    "jp2": Kind(Codec.JPEG2000),
+    "j2k": Kind(Codec.JPEG2000),
+    "j2c": Kind(Codec.JPEG2000),
+    "flo": Kind(Codec.RAW, DType.FLOAT32),
+    "npy": Kind(Codec.NPY),
+    "mp4": Kind(Codec.H264),
+    "mkv": Kind(Codec.H264),
+    "flac": Kind(Codec.FLAC),
+    "wav": Kind(Codec.WAV),
+    "m4a": Kind(Codec.AAC),
+    "txt": Kind(Codec.UTF8),
+    "json": Kind(Codec.UTF8),
+    "pfm": Kind(Codec.RAW, DType.FLOAT32),
 }
 
 
@@ -106,7 +137,9 @@ def infer(path_or_ext: str, offset: int = 0) -> Kind:
     ext = path_or_ext.rsplit("/", 1)[-1].rsplit(".", 1)[-1].lower()
     k = _BY_EXT.get(ext, Kind())
     if ext == "flo" and offset != 12:
-        return Kind(Codec.OPAQUE)  # the whole file (header + payload): only a forebay.Python reader knows it
+        return Kind(
+            Codec.OPAQUE
+        )  # the whole file (header + payload): only a forebay.Python reader knows it
     return k
 
 
@@ -131,8 +164,10 @@ def _dataset(ds: object, what: str) -> "Dataset":
     from forebay import Dataset
 
     if not isinstance(ds, Dataset):
-        raise TypeError(f"forebay.kinds.{what}: pass a forebay.Dataset, not {type(ds).__name__} (open a directory "
-                        "as forebay.Dataset(dataset_dir))")
+        raise TypeError(
+            f"forebay.kinds.{what}: pass a forebay.Dataset, not {type(ds).__name__} (open a directory "
+            "as forebay.Dataset(dataset_dir))"
+        )
     return ds
 
 
@@ -163,7 +198,9 @@ def _overrides(dest: str, endpoint: str | None) -> JSON:
     from forebay.tools import _manifest as M
 
     try:
-        return M.decode_kinds(_table.read(f"{M.manifest_path(dest, endpoint)}/{M.KINDS_FILE}", endpoint))
+        return M.decode_kinds(
+            _table.read(f"{M.manifest_path(dest, endpoint)}/{M.KINDS_FILE}", endpoint)
+        )
     except FileNotFoundError:
         return {}
 
@@ -193,7 +230,9 @@ def set_kinds(ds: "Dataset", mapping: Mapping[str, Kind]) -> dict[str, Kind]:
         if not isinstance(k, Kind):
             raise TypeError(f"set_kinds: {c!r} -> {k!r}: pass an forebay.kinds.Kind")
     if M.split(uri)[0] in ("http", "https"):
-        raise ValueError(f"{uri}: read-only (http): set kinds on a local or s3:// copy of the manifest")
+        raise ValueError(
+            f"{uri}: read-only (http): set kinds on a local or s3:// copy of the manifest"
+        )
     cur = _overrides(dest, endpoint)
     cur.update({c: k.as_dict() for c, k in mapping.items()})
     M.amend(dest, {M.KINDS_FILE: _table.encode(M.encode_kinds(cur))}, endpoint)

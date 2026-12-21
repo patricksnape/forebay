@@ -1,4 +1,5 @@
 """Path templates: fields read from where a file sits (`forebay.index.Template`)."""
+
 from __future__ import annotations
 
 import os
@@ -39,6 +40,7 @@ class Template:
         relative_to_dir: The directory paths are matched relative to. `None` uses the glob's fixed prefix, or the
             common directory of a list of paths. `""`: the whole path.
     """
+
     pattern: str
     label: str | None = None
     classes: Sequence[str] | None = None
@@ -49,7 +51,7 @@ class Template:
     def __post_init__(self) -> None:
         out, kinds, at = [], {}, 0
         for m in _TOKEN.finditer(self.pattern):
-            out.append(re.escape(self.pattern[at:m.start()]))
+            out.append(re.escape(self.pattern[at : m.start()]))
             at = m.end()
             tok = m.group(0)
             if tok == "**/":
@@ -63,19 +65,27 @@ class Template:
                 out.append("[^/]+?")
                 continue
             if not name.isidentifier() or name in kinds:
-                raise ValueError(f"Template({self.pattern!r}): field {name!r} is not a name, or is named twice")
+                raise ValueError(
+                    f"Template({self.pattern!r}): field {name!r} is not a name, or is named twice"
+                )
             if spec not in ("", "d", "f", "**"):
-                raise ValueError(f"Template({self.pattern!r}): {{{name}:{spec}}}: the format is :d, :f or :**")
+                raise ValueError(
+                    f"Template({self.pattern!r}): {{{name}:{spec}}}: the format is :d, :f or :**"
+                )
             kinds[name] = {"": "str", "**": "str", "d": "int", "f": "float"}[spec]
             body = {"": "[^/]+?", "**": ".+?", "d": r"[-+]?\d+", "f": _FLOAT}[spec]
             out.append(f"(?P<{name}>{body})")
         out.append(re.escape(self.pattern[at:]))
         if self.label is not None and self.label not in kinds:
-            raise ValueError(f"Template({self.pattern!r}): label {self.label!r} is not one of its fields {list(kinds)}")
+            raise ValueError(
+                f"Template({self.pattern!r}): label {self.label!r} is not one of its fields {list(kinds)}"
+            )
         reserved = {"label", "class"} if self.label is not None else set()
         clash = reserved & (set(kinds) - {self.label})
         if clash:
-            raise ValueError(f"Template({self.pattern!r}): {sorted(clash)} name the label columns; rename the field")
+            raise ValueError(
+                f"Template({self.pattern!r}): {sorted(clash)} name the label columns; rename the field"
+            )
         object.__setattr__(self, "_regex", re.compile("".join(out)))
         object.__setattr__(self, "_kinds", kinds)
 
@@ -89,9 +99,12 @@ class Template:
 
         They are categories of the rows, however many distinct values they have."""
         return (["class"] if self.label is not None else []) + [
-            k for k, kind in self._kinds.items() if kind == "str" and k != self.label]
+            k for k, kind in self._kinds.items() if kind == "str" and k != self.label
+        ]
 
-    def columns(self, paths: Sequence[str], relative_to_dir: str, keys: bool = False) -> dict[str, list[Any]]:
+    def columns(
+        self, paths: Sequence[str], relative_to_dir: str, keys: bool = False
+    ) -> dict[str, list[Any]]:
         """Return the fields of `paths` (relative to `relative_to_dir`, or this template's own) as columns.
 
         Args:
@@ -112,7 +125,7 @@ class Template:
             if base and not p.startswith(base):
                 outside.append(p)
                 continue
-            rel = p[len(base):]
+            rel = p[len(base) :]
             m = self._regex.fullmatch(rel)
             if m is None:
                 bad.append(rel)
@@ -121,13 +134,17 @@ class Template:
                 v = m.group(k)
                 values[k].append(int(v) if kind == "int" else float(v) if kind == "float" else v)
         if outside:
-            raise ValueError(f"Template({self.pattern!r}): {len(outside)} of {len(paths)} paths are not in "
-                             f"{base!r}, for example {outside[:3]}; pass the directory they are in as "
-                             "relative_to_dir=")
+            raise ValueError(
+                f"Template({self.pattern!r}): {len(outside)} of {len(paths)} paths are not in "
+                f"{base!r}, for example {outside[:3]}; pass the directory they are in as "
+                "relative_to_dir="
+            )
         if bad:
             where = f"below {base!r}" if base else "(whole paths)"
-            raise ValueError(f"Template({self.pattern!r}): {len(bad)} of {len(paths)} paths {where} do not match, "
-                             f"for example {bad[:3]}; pass relative_to_dir= if the paths are relative to another directory")
+            raise ValueError(
+                f"Template({self.pattern!r}): {len(bad)} of {len(paths)} paths {where} do not match, "
+                f"for example {bad[:3]}; pass relative_to_dir= if the paths are relative to another directory"
+            )
         if self.label is None:
             return values
         names = values.pop(self.label)
@@ -135,8 +152,10 @@ class Template:
         code = {c: i for i, c in enumerate(order)}
         unknown = sorted(set(names) - set(code))
         if unknown:
-            raise ValueError(f"Template({self.pattern!r}): classes {unknown[:5]} are not in classes= "
-                             f"({len(order)} names)")
+            raise ValueError(
+                f"Template({self.pattern!r}): classes {unknown[:5]} are not in classes= "
+                f"({len(order)} names)"
+            )
         return {"label": [code[c] for c in names], "class": names, **values}
 
 

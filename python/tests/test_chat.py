@@ -18,15 +18,21 @@ WORDS = ["[UNK]", "[EOS]", "<user>", "<assistant>", "<system>", "x", "y", "a", "
 ID = {w: i for i, w in enumerate(WORDS)}
 
 #: A chat template whose assistant output, with its end-of-turn token, is a `{% generation %}` block.
-GENERATION = ("{% for m in messages %}{% if m['role'] == 'user' %}<user> {{ m['content'] }} "
-              "{% elif m['role'] == 'system' %}<system> {{ m['content'] }} "
-              "{% else %}<assistant> {% generation %}{{ m['content'] }} [EOS]{% endgeneration %} {% endif %}"
-              "{% endfor %}{% if add_generation_prompt %}<assistant> {% endif %}")
+GENERATION = (
+    "{% for m in messages %}{% if m['role'] == 'user' %}<user> {{ m['content'] }} "
+    "{% elif m['role'] == 'system' %}<system> {{ m['content'] }} "
+    "{% else %}<assistant> {% generation %}{{ m['content'] }} [EOS]{% endgeneration %} {% endif %}"
+    "{% endfor %}{% if add_generation_prompt %}<assistant> {% endif %}"
+)
 #: The same template without the markers: masked by rendering prefixes.
 PLAIN = GENERATION.replace("{% generation %}", "").replace("{% endgeneration %}", "")
 
-TWO_TURNS = [{"role": "user", "content": "x"}, {"role": "assistant", "content": "a"},
-             {"role": "user", "content": "y"}, {"role": "assistant", "content": "b"}]
+TWO_TURNS = [
+    {"role": "user", "content": "x"},
+    {"role": "assistant", "content": "a"},
+    {"role": "user", "content": "y"},
+    {"role": "assistant", "content": "b"},
+]
 
 
 def _tokenizer() -> Any:
@@ -35,8 +41,11 @@ def _tokenizer() -> Any:
     transformers = pytest.importorskip("transformers")
     t = tokenizers.Tokenizer(tokenizers.models.WordLevel(ID, unk_token="[UNK]"))
     t.pre_tokenizer = tokenizers.pre_tokenizers.Whitespace()
-    return transformers.PreTrainedTokenizerFast(tokenizer_object=t, eos_token="[EOS]",
-                                                additional_special_tokens=["<user>", "<assistant>", "<system>"])
+    return transformers.PreTrainedTokenizerFast(
+        tokenizer_object=t,
+        eos_token="[EOS]",
+        additional_special_tokens=["<user>", "<assistant>", "<system>"],
+    )
 
 
 def _jsonl(path: Path, rows: list[dict[str, Any]]) -> str:
@@ -54,16 +63,21 @@ def _stored(directory: Path) -> tuple[np.ndarray, np.ndarray]:
 
 
 @pytest.mark.parametrize("template", [GENERATION, PLAIN], ids=["generation", "prefixes"])
-def test_chat_counts_the_assistant_turns_and_their_end_of_turn(tmp_path: Path, template: str) -> None:
+def test_chat_counts_the_assistant_turns_and_their_end_of_turn(
+    tmp_path: Path, template: str
+) -> None:
     """TRL's assistant-only loss: in a two-turn conversation exactly `a, EOS, b, EOS` count."""
     tok = _tokenizer()
     src = _jsonl(tmp_path / "chat.jsonl", [{"messages": TWO_TURNS}])
-    forebay.index.tokenize(str(tmp_path / "tok"), src, tok, column=forebay.index.Chat(template=template))
+    forebay.index.tokenize(
+        str(tmp_path / "tok"), src, tok, column=forebay.index.Chat(template=template)
+    )
     ids, mask = _stored(tmp_path / "tok")
     assert [WORDS[i] for i in ids[mask == 1]] == ["a", "[EOS]", "b", "[EOS]"]
     # (transformers' own assistant mask of the marked template, which TRL trains on)
-    ref = tok.apply_chat_template(TWO_TURNS, chat_template=GENERATION, return_dict=True,
-                                  return_assistant_tokens_mask=True)
+    ref = tok.apply_chat_template(
+        TWO_TURNS, chat_template=GENERATION, return_dict=True, return_assistant_tokens_mask=True
+    )
     np.testing.assert_array_equal(ids, ref["input_ids"])
     np.testing.assert_array_equal(mask, ref["assistant_masks"])
 
@@ -72,9 +86,15 @@ def test_chat_conversations_deliver_only_assistant_targets(tmp_path: Path) -> No
     tok = _tokenizer()
     convs = [[{"role": "system", "content": "c"}, *TWO_TURNS], TWO_TURNS[:2]] * 50
     src = _jsonl(tmp_path / "chat.jsonl", [{"messages": c, "other": 1} for c in convs])
-    ix = forebay.index.tokenize(str(tmp_path / "tok"), src, tok, column=forebay.index.Chat(template=PLAIN))
-    plan = forebay.Plan(ix.dataset, global_batch_size=4, seed=0,
-                        units=forebay.TokenWindows(32, packing=forebay.DocumentPacking(pad_id=0)))
+    ix = forebay.index.tokenize(
+        str(tmp_path / "tok"), src, tok, column=forebay.index.Chat(template=PLAIN)
+    )
+    plan = forebay.Plan(
+        ix.dataset,
+        global_batch_size=4,
+        seed=0,
+        units=forebay.TokenWindows(32, packing=forebay.DocumentPacking(pad_id=0)),
+    )
     pipe = forebay.Pipeline(plan, forebay.Tokens(loss_mask=True)).to_numpy()
     for step, b in pipe.epoch(0):
         t, lm = np.asarray(b["tokens"]), np.asarray(b["loss_mask"])
@@ -88,10 +108,14 @@ def test_chat_conversations_deliver_only_assistant_targets(tmp_path: Path) -> No
 def test_chat_template_that_rewrites_earlier_turns_needs_markers(tmp_path: Path) -> None:
     """A template that renders an earlier assistant turn unlike the last one cannot be masked by prefixes."""
     tok = _tokenizer()
-    last_only = PLAIN.replace("{{ m['content'] }} [EOS]", "{{ m['content'] if loop.last else 'c' }} [EOS]")
+    last_only = PLAIN.replace(
+        "{{ m['content'] }} [EOS]", "{{ m['content'] if loop.last else 'c' }} [EOS]"
+    )
     src = _jsonl(tmp_path / "chat.jsonl", [{"messages": TWO_TURNS}])
     with pytest.raises(ValueError, match="generation"):
-        forebay.index.tokenize(str(tmp_path / "tok"), src, tok, column=forebay.index.Chat(template=last_only))
+        forebay.index.tokenize(
+            str(tmp_path / "tok"), src, tok, column=forebay.index.Chat(template=last_only)
+        )
 
 
 def test_chat_refuses_what_is_not_a_conversation(tmp_path: Path) -> None:
@@ -109,15 +133,26 @@ def test_chat_refuses_what_is_not_a_conversation(tmp_path: Path) -> None:
 
 def test_rendered_ids_and_assistant_masks_from_a_dataset(tmp_path: Path) -> None:
     """Already-rendered `input_ids` and `assistant_masks` (a TRL-processed split) are written by from_loader."""
-    rows = [{"input_ids": [2, 5, 3, 7, 1, 2, 6, 3, 8, 1], "assistant_masks": [0, 0, 0, 1, 1, 0, 0, 0, 1, 1]}] * 20
+    rows = [
+        {
+            "input_ids": [2, 5, 3, 7, 1, 2, 6, 3, 8, 1],
+            "assistant_masks": [0, 0, 0, 1, 1, 0, 0, 0, 1, 1],
+        }
+    ] * 20
     schema = {"input_ids": writer.Tokens(), "assistant_masks": writer.LossMask()}
     ix = forebay.index.from_loader(str(tmp_path / "tok"), rows, schema)
-    plan = forebay.Plan(ix.dataset, global_batch_size=2, seed=0,
-                        units=forebay.TokenWindows(16, packing=forebay.DocumentPacking(pad_id=0)))
+    plan = forebay.Plan(
+        ix.dataset,
+        global_batch_size=2,
+        seed=0,
+        units=forebay.TokenWindows(16, packing=forebay.DocumentPacking(pad_id=0)),
+    )
     pipe = forebay.Pipeline(plan, forebay.Tokens(loss_mask=True)).to_numpy()
     _, b = next(iter(pipe))
     t, lm = np.asarray(b["tokens"]), np.asarray(b["loss_mask"])
-    assert sorted(t[:, 1:][lm == 1].tolist()) == sorted([7, 1, 8, 1] * len(t))  # (one document of 10 ids per sample of 17)
+    assert sorted(t[:, 1:][lm == 1].tolist()) == sorted(
+        [7, 1, 8, 1] * len(t)
+    )  # (one document of 10 ids per sample of 17)
 
 
 def _words() -> object:
@@ -136,7 +171,9 @@ def test_check_counts_documents_that_packing_cuts_past_their_answer(tmp_path: Pa
     src = _jsonl(tmp_path / "sft.jsonl", [short] * 30 + [long_prompt] * 2 + [long_answer])
     ix = forebay.index.tokenize(str(tmp_path / "tok"), src, _words(), column="a", prompt="q", eos=1)
     pack = forebay.DocumentPacking(pad_id=0)
-    plan = forebay.Plan(ix.dataset, global_batch_size=4, seed=0, units=forebay.TokenWindows(16, packing=pack))
+    plan = forebay.Plan(
+        ix.dataset, global_batch_size=4, seed=0, units=forebay.TokenWindows(16, packing=pack)
+    )
     pipe = forebay.Pipeline(plan, forebay.Tokens(loss_mask=True)).to_numpy()
     rep = pipe.check(print_report=False, raise_on=None)
     issue = next(i for i in rep if i.title == "packing cuts away every supervised target")
@@ -146,7 +183,8 @@ def test_check_counts_documents_that_packing_cuts_past_their_answer(tmp_path: Pa
         "[warning] packing cuts away every supervised target: 2 of 33 documents are longer than a sample (17 ids) "
         "and no target they keep counts in the loss (3 documents are cut in all)\n"
         "    fix: a larger seq_len, or shorter prompts when preparing the data (cut the prompt, keep the answer), "
-        "or leave these documents out")
+        "or leave these documents out"
+    )
     # (what training gets: the long prompts' samples count no target)
     for step, b in pipe.epoch(0):
         t, lm = np.asarray(b["tokens"]), np.asarray(b["loss_mask"])
@@ -154,9 +192,12 @@ def test_check_counts_documents_that_packing_cuts_past_their_answer(tmp_path: Pa
             if row[0] == 7:  # (a long prompt's sample: w5 is id 7)
                 assert not m.any()
     # Long enough for every document: nothing is cut.
-    whole = forebay.Pipeline(forebay.Plan(ix.dataset, global_batch_size=4, seed=0,
-                                          units=forebay.TokenWindows(64, packing=pack)),
-                             forebay.Tokens(loss_mask=True)).to_numpy()
+    whole = forebay.Pipeline(
+        forebay.Plan(
+            ix.dataset, global_batch_size=4, seed=0, units=forebay.TokenWindows(64, packing=pack)
+        ),
+        forebay.Tokens(loss_mask=True),
+    ).to_numpy()
     assert not [i for i in whole.check(print_report=False, raise_on=None) if "cut" in i.title]
     # Without a loss mask every target counts: the cut is information only.
     nomask = forebay.Pipeline(plan, forebay.Tokens()).to_numpy()

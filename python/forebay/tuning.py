@@ -12,6 +12,7 @@ batches (sizes, crops, codecs) stay on the engines.
 A field left None keeps its default. Files are read only when you load them (no environment variables, no
 implicit config). Pipeline.explain() shows the tuning in effect.
 """
+
 from __future__ import annotations
 
 import gc
@@ -253,8 +254,16 @@ class Text:
 
 
 #: The sections of a Tuning: field name to its class (`text` is a dict of `Text` by output name).
-SECTIONS: dict[str, type] = {"loader": Loader, "io": IO, "image": Image, "video": Video, "tensor": Tensor,
-                             "pools": Pools, "stages": Stages, "python": Python}
+SECTIONS: dict[str, type] = {
+    "loader": Loader,
+    "io": IO,
+    "image": Image,
+    "video": Video,
+    "tensor": Tensor,
+    "pools": Pools,
+    "stages": Stages,
+    "python": Python,
+}
 #: Knobs whose values are enums, by (section, knob): saved as their `.value`, read back as members.
 _ENUMS: dict[tuple[str, str], type[Option]] = {("io", "cache_store"): CacheStore}
 
@@ -308,8 +317,10 @@ class Tuning:
     def __post_init__(self) -> None:
         for name, cls in SECTIONS.items():
             if not isinstance(getattr(self, name), cls):
-                raise TypeError(f"forebay.Tuning({name}=): a forebay.tuning.{cls.__name__} "
-                                f"(got {type(getattr(self, name)).__name__})")
+                raise TypeError(
+                    f"forebay.Tuning({name}=): a forebay.tuning.{cls.__name__} "
+                    f"(got {type(getattr(self, name)).__name__})"
+                )
         for k, v in self.text.items():
             if not isinstance(k, str) or not isinstance(v, Text):  # type: ignore[redundant-expr]  # (callers' types)
                 raise TypeError("forebay.Tuning(text=): {output name: forebay.tuning.Text(...)}")
@@ -351,10 +362,13 @@ class Tuning:
 
         Every one of them, unset ones at their defaults, so a pipeline's knobs are always its tuning's."""
         lo = self.loader
-        return {"_threads": lo.threads, "_prefetch": lo.prefetch,
-                "_lookahead": 4 if lo.lookahead is None else lo.lookahead,
-                "_max_batches_out": 4 if lo.max_batches_out is None else lo.max_batches_out,
-                "_io_limit": 16 if self.io.io_limit is None else self.io.io_limit}
+        return {
+            "_threads": lo.threads,
+            "_prefetch": lo.prefetch,
+            "_lookahead": 4 if lo.lookahead is None else lo.lookahead,
+            "_max_batches_out": 4 if lo.max_batches_out is None else lo.max_batches_out,
+            "_io_limit": 16 if self.io.io_limit is None else self.io.io_limit,
+        }
 
     def _engine_kw(self, engine: str) -> dict[str, int]:
         """Return the engine arguments that live outside the IO tuning dict: decoded and GPU pools.
@@ -371,24 +385,36 @@ class Tuning:
 
     def as_kw(self) -> dict[str, int | bool | str]:
         """Return the engines' `tuning` argument: the IO knobs under the engines' names, sizes in bytes."""
+
         def b(v: float | None) -> int | None:
             return None if v is None else int(v * _MB)
 
         io, im, te, vi = self.io, self.image, self.tensor, self.video
-        kw = dict(io_threads=io.io_threads, part_size=b(io.part_mb), chunk=b(te.chunk_mb),
-                  local_staged=b(te.local_staged_mb), remote_staged=b(te.remote_staged_mb),
-                  local_window=te.local_window, remote_window=te.remote_window, tensor_pinned=b(te.pinned_mb),
-                  inline_first=io.inline_first,
-                  max_inflight_bytes=b(io.max_inflight_mb),
-                  coalesce_gap=None if io.coalesce_kb is None else int(io.coalesce_kb * 1024),
-                  staging_buffers=im.staging_buffers,
-                  decode_chunk=im.decode_chunk, hw_jpeg_batch=im.hw_jpeg_batch, hw_jpeg_workers=im.hw_jpeg_workers,
-                  gpu_huffman_px=im.gpu_huffman_px,
-                  read_arena=b(io.read_arena_mb), cpu_decode_nice=vi.cpu_decode_nice,
-                  hybrid_extra_mb=vi.hybrid_extra_mb, cache=b(io.cache_mb),
-                  cache_store=None if io.cache_store is None else io.cache_store.value,
-                  cache_dir=None if io.cache_dir is None else os.path.expanduser(io.cache_dir),
-                  cache_prefetch=io.cache_prefetch)
+        kw = dict(
+            io_threads=io.io_threads,
+            part_size=b(io.part_mb),
+            chunk=b(te.chunk_mb),
+            local_staged=b(te.local_staged_mb),
+            remote_staged=b(te.remote_staged_mb),
+            local_window=te.local_window,
+            remote_window=te.remote_window,
+            tensor_pinned=b(te.pinned_mb),
+            inline_first=io.inline_first,
+            max_inflight_bytes=b(io.max_inflight_mb),
+            coalesce_gap=None if io.coalesce_kb is None else int(io.coalesce_kb * 1024),
+            staging_buffers=im.staging_buffers,
+            decode_chunk=im.decode_chunk,
+            hw_jpeg_batch=im.hw_jpeg_batch,
+            hw_jpeg_workers=im.hw_jpeg_workers,
+            gpu_huffman_px=im.gpu_huffman_px,
+            read_arena=b(io.read_arena_mb),
+            cpu_decode_nice=vi.cpu_decode_nice,
+            hybrid_extra_mb=vi.hybrid_extra_mb,
+            cache=b(io.cache_mb),
+            cache_store=None if io.cache_store is None else io.cache_store.value,
+            cache_dir=None if io.cache_dir is None else os.path.expanduser(io.cache_dir),
+            cache_prefetch=io.cache_prefetch,
+        )
         return {k: v for k, v in kw.items() if v is not None}
 
     def save(self, json_path: str, note: str | None = None) -> str:
@@ -437,14 +463,23 @@ class Tuning:
                 bad = set(d[name]) - {f.name for f in fields(cast(Any, cls))}
                 if bad:
                     raise ValueError(f"{json_path}: unknown keys {sorted(bad)} in section {name!r}")
-                kw[name] = cls(**{k: _ENUMS[name, k](v) if (name, k) in _ENUMS else v for k, v in d[name].items()})
+                kw[name] = cls(
+                    **{
+                        k: _ENUMS[name, k](v) if (name, k) in _ENUMS else v
+                        for k, v in d[name].items()
+                    }
+                )
         if "text" in d:
             kw["text"] = {k: Text(**v) for k, v in d["text"].items()}
         return Tuning(**kw)
 
     def __str__(self) -> str:
         s = self.set()
-        return "Tuning(" + ", ".join(f"{k}={v}" for k, v in s.items()) + ")" if s else "Tuning(defaults)"
+        return (
+            "Tuning(" + ", ".join(f"{k}={v}" for k, v in s.items()) + ")"
+            if s
+            else "Tuning(defaults)"
+        )
 
 
 @dataclass(frozen=True)
@@ -461,6 +496,7 @@ class Trial:
         rejected: Why the value was not a candidate ("over the RAM budget", "out of GPU memory");
             `None` when it was measured.
     """
+
     knob: str
     value: object
     rate: float
@@ -483,6 +519,7 @@ class TuneReport:
         gbps: The data delivered to the GPU by each tuning tried, in GB/s.
         ram_budget_gb: The host memory that a trial was allowed to add, in GB.
         notes: Suggestions that `tune` does not measure, such as a cache for a remote dataset."""
+
     tuning: Tuning
     baseline: float
     best: float
@@ -494,22 +531,28 @@ class TuneReport:
 
     def text(self) -> str:
         """Return the report as text: the change in rate, the tuning, and one line per trial."""
-        lines = [f"tune: {self.baseline:.1f} -> {self.best:.1f} {self.unit} "
-                 f"({100 * (self.best / max(self.baseline, 1e-9) - 1):+.0f}%), {self.tuning} "
-                 f"(RAM budget {self.ram_budget_gb:.1f} GB per trial)"]
+        lines = [
+            f"tune: {self.baseline:.1f} -> {self.best:.1f} {self.unit} "
+            f"({100 * (self.best / max(self.baseline, 1e-9) - 1):+.0f}%), {self.tuning} "
+            f"(RAM budget {self.ram_budget_gb:.1f} GB per trial)"
+        ]
         for t in self.trials:
             if t.rejected:
                 lines.append(f"  {t.knob}={t.value}: {t.rejected}")
                 continue
-            lines.append(f"  {t.knob}={t.value}: {t.rate:.1f} {self.unit} ({', '.join(f'{r:.0f}' for r in t.runs)}), "
-                         f"+{t.ram_gb:.2f} GB RAM" + ("  <- kept" if t.kept else ""))
+            lines.append(
+                f"  {t.knob}={t.value}: {t.rate:.1f} {self.unit} ({', '.join(f'{r:.0f}' for r in t.runs)}), "
+                f"+{t.ram_gb:.2f} GB RAM" + ("  <- kept" if t.kept else "")
+            )
         lines += [f"- {n}" for n in self.notes]
         return "\n".join(lines)
 
 
 def _lanes(pipe: "Pipeline") -> set[str]:
     k: set[str] = set()
-    if pipe._python is not None or pipe._bytes or pipe._decoders:  # (decode lanes take the rows lanes' knobs)
+    if (
+        pipe._python is not None or pipe._bytes or pipe._decoders
+    ):  # (decode lanes take the rows lanes' knobs)
         return {"python", "windows"} if pipe._windowed() is not None else {"python"}
     if pipe._tensors:
         k.add("tensor")
@@ -562,9 +605,16 @@ def default_grid(pipe: "Pipeline") -> dict[str, list[int]]:
             g["image.gpu_huffman_px"] = [250_000, 1_000_000, 4_000_000]
     if "video" in lanes and pipe._video is not None:
         if pipe._video.decode != VideoDecode.CPU and pipe._device is not None:
-            g["video.sessions"] = [2, 3, 5, 8]   # (one per NVDEC engine and then some: the A100 has 5)
+            g["video.sessions"] = [
+                2,
+                3,
+                5,
+                8,
+            ]  # (one per NVDEC engine and then some: the A100 has 5)
         if pipe._video.decode != VideoDecode.NVDEC:
-            g["video.cpu_decoders"] = sorted({max(1, c // 4), max(1, c // 2), max(1, 2 * c // 3), max(1, 5 * c // 6)})
+            g["video.cpu_decoders"] = sorted(
+                {max(1, c // 4), max(1, c // 2), max(1, 2 * c // 3), max(1, 5 * c // 6)}
+            )
             # Hybrid: CPU workers decode further ahead with more look-ahead and output batches (primed whole
             # videos: look-ahead 64 +7%, plus a 2 GiB budget +15% for 1 GB more VRAM). (Video look-ahead counts
             # batches, at least 16 and 32 items in hybrid.)
@@ -631,8 +681,15 @@ class _RamWatch:
         return self.peak / 1e9
 
 
-def measure(pipe: "Pipeline", tuning: Tuning | None, batches: int = 100, warmup: int = 10, min_seconds: float = 3.0,
-            ram_limit: int | None = None, usage: dict[str, float] | None = None) -> tuple[float, float]:
+def measure(
+    pipe: "Pipeline",
+    tuning: Tuning | None,
+    batches: int = 100,
+    warmup: int = 10,
+    min_seconds: float = 3.0,
+    ram_limit: int | None = None,
+    usage: dict[str, float] | None = None,
+) -> tuple[float, float]:
     """Measure `pipe` with `tuning`.
 
     Short windows are noise: 60 whole videos took under 1 s and the same setting measured 966 and
@@ -669,7 +726,11 @@ def measure(pipe: "Pipeline", tuning: Tuning | None, batches: int = 100, warmup:
                 t0, n, nb = time.perf_counter(), 0, 0
             n += pipe.plan.local_batch_size
             nb += _nbytes(b, lib)
-            if i >= warmup + batches - 1 and t0 is not None and time.perf_counter() - t0 >= min_seconds:
+            if (
+                i >= warmup + batches - 1
+                and t0 is not None
+                and time.perf_counter() - t0 >= min_seconds
+            ):
                 break
         lib.synchronize()
         assert t0 is not None, "fewer batches than the warmup"
@@ -696,9 +757,17 @@ def _out_of_memory(e: BaseException) -> bool:
     return "OUT_OF_MEMORY" in str(e) or "out of memory" in str(e)
 
 
-def tune(pipe: "Pipeline", grid: Mapping[str, Sequence[float]] | None = None, start: Tuning | None = None, batches: int = 100, warmup: int = 10,
-         repeats: int = 2, min_gain: float = 0.03, min_seconds: float = 3.0,
-         ram_budget_gb: float | None = None) -> TuneReport:
+def tune(
+    pipe: "Pipeline",
+    grid: Mapping[str, Sequence[float]] | None = None,
+    start: Tuning | None = None,
+    batches: int = 100,
+    warmup: int = 10,
+    repeats: int = 2,
+    min_gain: float = 0.03,
+    min_seconds: float = 3.0,
+    ram_budget_gb: float | None = None,
+) -> TuneReport:
     """Find the fastest settings for a pipeline on this machine, by measuring them.
 
     ```python
@@ -736,9 +805,12 @@ def tune(pipe: "Pipeline", grid: Mapping[str, Sequence[float]] | None = None, st
         if gpu_available():
             import warnings
 
-            warnings.warn("forebay.tune: this pipeline has no output device, so the CPU path is measured. If it will "
-                          "run on a GPU, tune it as it runs: forebay.tune(pipe.to_torch('cuda')); the two paths "
-                          "size decode workers and look-ahead differently", stacklevel=2)
+            warnings.warn(
+                "forebay.tune: this pipeline has no output device, so the CPU path is measured. If it will "
+                "run on a GPU, tune it as it runs: forebay.tune(pipe.to_torch('cuda')); the two paths "
+                "size decode workers and look-ahead differently",
+                stacklevel=2,
+            )
     grid = grid or default_grid(pipe)
     cur = start or (pipe._tuning if pipe._tuning is not None else Tuning())
     budget = int((ram_budget_gb * 1e9) if ram_budget_gb is not None else available_ram_bytes() / 4)
@@ -750,7 +822,12 @@ def tune(pipe: "Pipeline", grid: Mapping[str, Sequence[float]] | None = None, st
             u: dict[str, float] = {}
             runs.append(measure(pipe, t, batches, warmup, min_seconds, ram_limit=budget, usage=u))
             ram = max(ram, u["ram_gb"])
-        return statistics.median(r[0] for r in runs), [r[0] for r in runs], statistics.median(r[1] for r in runs), ram
+        return (
+            statistics.median(r[0] for r in runs),
+            [r[0] for r in runs],
+            statistics.median(r[1] for r in runs),
+            ram,
+        )
 
     base, _, gb, _ = med(cur)
     rep = TuneReport(cur, base, base, "samples/s", gbps={str(cur): gb}, ram_budget_gb=budget / 1e9)

@@ -6,6 +6,7 @@ offsets index. `Pipeline.item_at` cuts a sample by these declarations, and `vali
 against them. A key no declaration covers is cut as a per-sample array when its length is the batch's, and left
 out of a sample otherwise.
 """
+
 from __future__ import annotations
 
 import enum
@@ -89,7 +90,11 @@ def output_of(outputs: Mapping[str, Output], key: str, value: Any, n: int) -> Ou
     o = outputs.get(key)
     if o is not None:
         return o
-    per = not isinstance(value, (str, bytes, int, float)) and hasattr(value, "__len__") and len(value) == n
+    per = (
+        not isinstance(value, (str, bytes, int, float))
+        and hasattr(value, "__len__")
+        and len(value) == n
+    )
     return _INFERRED_SAMPLE if per else _INFERRED_BATCH
 
 
@@ -103,16 +108,18 @@ def sample_of(outputs: Mapping[str, Output], batch: Mapping[str, Any], slot: int
         if o.slicing is Slicing.SAMPLE:
             item[k] = v[slot]
         elif o.slicing is Slicing.OFFSETS and o.span is None:
-            item[k] = v[slot:slot + 2] - v[slot]
+            item[k] = v[slot : slot + 2] - v[slot]
         elif o.slicing is Slicing.OFFSETS:
             span = o.span
             assert span is not None
             a, b = slot * span, (slot + 1) * span
-            item[k] = v[(v >= a) & (v <= b)] - a  # (each sample starts a segment: a and b are offsets)
+            item[k] = (
+                v[(v >= a) & (v <= b)] - a
+            )  # (each sample starts a segment: a and b are offsets)
         elif o.slicing is Slicing.RAGGED:
             assert o.offsets is not None
             off = _host(batch[o.offsets])
-            item[k] = v[int(off[slot]):int(off[slot + 1])]
+            item[k] = v[int(off[slot]) : int(off[slot + 1])]
         elif o.slicing is Slicing.LONGEST:
             longest.append((k, o))
     for k, o in longest:

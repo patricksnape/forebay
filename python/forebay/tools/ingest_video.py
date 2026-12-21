@@ -43,15 +43,32 @@ if TYPE_CHECKING:
 #: One ingested row: (id, source path, media bytes, media index bytes, ingest stats, label, class name).
 _Row: TypeAlias = tuple[int, str, bytes, bytes, JSON, int, str | None]
 
+
 def schema() -> dict[str, Any]:
     """The dataset's columns (`forebay.writer` types)."""
     from forebay import writer
 
-    return {"id": np.int64, "source": str, "label": np.int64, "class": str, "media": writer.Blob(),
-            "media_index": writer.Blob(), "format": str, "duration_s": np.float64, "video_codec": str, "width": np.int32,
-            "height": np.int32, "fps": np.float32, "frames": np.int32, "keyframe_times": writer.List(np.float32),
-            "audio_codec": str, "audio_rate": np.int32, "audio_channels": np.int32, "audio_decodable": np.bool_,
-            "audio_transcoded": np.bool_}
+    return {
+        "id": np.int64,
+        "source": str,
+        "label": np.int64,
+        "class": str,
+        "media": writer.Blob(),
+        "media_index": writer.Blob(),
+        "format": str,
+        "duration_s": np.float64,
+        "video_codec": str,
+        "width": np.int32,
+        "height": np.int32,
+        "fps": np.float32,
+        "frames": np.int32,
+        "keyframe_times": writer.List(np.float32),
+        "audio_codec": str,
+        "audio_rate": np.int32,
+        "audio_channels": np.int32,
+        "audio_decodable": np.bool_,
+        "audio_transcoded": np.bool_,
+    }
 
 
 TRANSCODE: str | None = None  # set from --transcode-audio
@@ -61,8 +78,16 @@ FFMPEG = "ffmpeg"  # set from --ffmpeg
 MEDIA_EXT = (".mp4", ".m4v", ".mov", ".mkv", ".webm")
 
 
-def encode_video(video_path: str, mp4_path: str, gop: float | None = None, short_side: int | None = None, crf: int = 20,
-                 preset: "X264Preset | None" = None, encoder: "Encoder | None" = None, ffmpeg: str = "ffmpeg") -> str:
+def encode_video(
+    video_path: str,
+    mp4_path: str,
+    gop: float | None = None,
+    short_side: int | None = None,
+    crf: int = 20,
+    preset: "X264Preset | None" = None,
+    encoder: "Encoder | None" = None,
+    ffmpeg: str = "ffmpeg",
+) -> str:
     """Re-encode the video at `video_path` as H.264 in the MP4 file `mp4_path`, copying its audio.
 
     Keyframes are placed every `gop` seconds on a fixed time grid, with no keyframes added at scene cuts, and the
@@ -90,8 +115,12 @@ def encode_video(video_path: str, mp4_path: str, gop: float | None = None, short
     from forebay.options import Encoder, X264Preset
 
     encoder = Encoder.of(Encoder.X264 if encoder is None else encoder, "encode_video(encoder=)")
-    preset = X264Preset.of(X264Preset.VERYFAST if preset is None else preset, "encode_video(preset=)")
-    _forebay.encode_video(video_path, mp4_path, gop, short_side, crf, encoder.value, preset.value, ffmpeg)
+    preset = X264Preset.of(
+        X264Preset.VERYFAST if preset is None else preset, "encode_video(preset=)"
+    )
+    _forebay.encode_video(
+        video_path, mp4_path, gop, short_side, crf, encoder.value, preset.value, ffmpeg
+    )
     return mp4_path
 
 
@@ -147,8 +176,12 @@ def _row(i_path: tuple[int, str]) -> tuple[int, str, bytes, bytes, JSON]:
     return i, path, media, index, s
 
 
-def batches(paths: Sequence[str], rows_per_batch: int = 32, workers: int | None = None,
-            labels: Mapping[str, tuple[int, str | None]] | None = None) -> Iterator[dict[str, Any]]:
+def batches(
+    paths: Sequence[str],
+    rows_per_batch: int = 32,
+    workers: int | None = None,
+    labels: Mapping[str, tuple[int, str | None]] | None = None,
+) -> Iterator[dict[str, Any]]:
     """The ingested rows of `paths` (indexed, optionally re-encoded) in batches of `rows_per_batch`."""
     labels = labels or {}
     with cf.ThreadPoolExecutor(workers or min(8, cores())) as ex:
@@ -166,12 +199,32 @@ def _batch(rows: Sequence[_Row]) -> dict[str, Any]:
     def get(k: str) -> list[Any]:
         return [r[4].get(k) for r in rows]
 
-    return {"id": [r[0] for r in rows], "source": [str(r[1]) for r in rows], "label": [r[5] for r in rows],
-            "class": [r[6] for r in rows], "media": [r[2] for r in rows], "media_index": [r[3] for r in rows],
-            **{k: get(k) for k in ("format", "duration_s", "video_codec", "width", "height", "fps", "frames",
-                                   "keyframe_times", "audio_codec", "audio_rate", "audio_channels",
-                                   "audio_decodable")},
-            "audio_transcoded": [r[4]["audio_transcoded"] for r in rows]}
+    return {
+        "id": [r[0] for r in rows],
+        "source": [str(r[1]) for r in rows],
+        "label": [r[5] for r in rows],
+        "class": [r[6] for r in rows],
+        "media": [r[2] for r in rows],
+        "media_index": [r[3] for r in rows],
+        **{
+            k: get(k)
+            for k in (
+                "format",
+                "duration_s",
+                "video_codec",
+                "width",
+                "height",
+                "fps",
+                "frames",
+                "keyframe_times",
+                "audio_codec",
+                "audio_rate",
+                "audio_channels",
+                "audio_decodable",
+            )
+        },
+        "audio_transcoded": [r[4]["audio_transcoded"] for r in rows],
+    }
 
 
 def main(argv: Sequence[str] | None = None) -> None:
@@ -182,19 +235,41 @@ def main(argv: Sequence[str] | None = None) -> None:
     from forebay import writer
     from forebay.options import Encoder
 
-    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap = argparse.ArgumentParser(
+        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
+    )
     ap.add_argument("dataset_dir")
-    ap.add_argument("files", nargs="+", help="media files and/or directories (walked; first sub-directory = class)")
+    ap.add_argument(
+        "files",
+        nargs="+",
+        help="media files and/or directories (walked; first sub-directory = class)",
+    )
     ap.add_argument("--seed", type=int, default=0, help="row order shuffle seed (-1: input order)")
     ap.add_argument("--workers", type=int, default=None)
-    ap.add_argument("--gop", type=float, default=None, help="re-encode: a keyframe every GOP seconds")
-    ap.add_argument("--short-side", type=int, default=None, help="re-encode: scale the short side to N pixels")
-    ap.add_argument("--encoder", choices=[e.value for e in Encoder], default=Encoder.X264.value,
-                    help="re-encode: x264 (in the ffmpeg program) or nvenc (on the GPU, in-process)")
-    ap.add_argument("--ffmpeg", default="ffmpeg", help="the ffmpeg program (x264 re-encodes, --transcode-audio)")
-    ap.add_argument("--endpoint", default=None, help="object-store endpoint for an s3:// DATASET_DIR")
-    ap.add_argument("--transcode-audio", choices=["flac", "aac"], default=None,
-                    help="re-encode audio forebay cannot decode (video is copied untouched)")
+    ap.add_argument(
+        "--gop", type=float, default=None, help="re-encode: a keyframe every GOP seconds"
+    )
+    ap.add_argument(
+        "--short-side", type=int, default=None, help="re-encode: scale the short side to N pixels"
+    )
+    ap.add_argument(
+        "--encoder",
+        choices=[e.value for e in Encoder],
+        default=Encoder.X264.value,
+        help="re-encode: x264 (in the ffmpeg program) or nvenc (on the GPU, in-process)",
+    )
+    ap.add_argument(
+        "--ffmpeg", default="ffmpeg", help="the ffmpeg program (x264 re-encodes, --transcode-audio)"
+    )
+    ap.add_argument(
+        "--endpoint", default=None, help="object-store endpoint for an s3:// DATASET_DIR"
+    )
+    ap.add_argument(
+        "--transcode-audio",
+        choices=["flac", "aac"],
+        default=None,
+        help="re-encode audio forebay cannot decode (video is copied untouched)",
+    )
     a = ap.parse_args(argv)
     global TRANSCODE, REENCODE, FFMPEG
     TRANSCODE, FFMPEG = a.transcode_audio, a.ffmpeg
@@ -203,7 +278,9 @@ def main(argv: Sequence[str] | None = None) -> None:
         REENCODE = (a.gop, a.short_side, encoder)
     needs = TRANSCODE or (REENCODE and encoder is Encoder.X264)
     if needs and shutil.which(FFMPEG) is None:
-        ap.error(f"--transcode-audio and x264 re-encodes need the ffmpeg program ({FFMPEG!r} not found)")
+        ap.error(
+            f"--transcode-audio and x264 re-encodes need the ffmpeg program ({FFMPEG!r} not found)"
+        )
     found = collect(a.files)
     if not found:
         ap.error("no media files found")
@@ -214,8 +291,14 @@ def main(argv: Sequence[str] | None = None) -> None:
         import random
 
         random.Random(a.seed).shuffle(paths)
-    rows = writer.write(a.dataset_dir, schema(), batches(paths, workers=a.workers, labels=labels), endpoint=a.endpoint,
-                        overwrite=True, builder="forebay.tools.ingest_video")
+    rows = writer.write(
+        a.dataset_dir,
+        schema(),
+        batches(paths, workers=a.workers, labels=labels),
+        endpoint=a.endpoint,
+        overwrite=True,
+        builder="forebay.tools.ingest_video",
+    )
     print(f"wrote {rows} rows to {a.dataset_dir}")
 
 

@@ -14,6 +14,7 @@ those byte ranges directly. features=None indexes whole records (a `record` blob
 Example bytes, for forebay.Bytes / forebay.Python). Compressed (GZIP / ZLIB) TFRecords cannot be ranged: refused.
 Lines: one row per line (a `line` blob), JSON fields optionally parsed into scalar columns.
 """
+
 from __future__ import annotations
 
 import json
@@ -100,7 +101,9 @@ def _fields(b: bytes, i: int, end: int) -> Iterator[tuple[int, int, int, int, in
             raise ValueError(f"unsupported protobuf wire type {wt}")
 
 
-def parse_example(b: bytes) -> dict[str, tuple[str, Any]]:  # (the value's type depends on the kind, as described)
+def parse_example(
+    b: bytes,
+) -> dict[str, tuple[str, Any]]:  # (the value's type depends on the kind, as described)
     """Find where the features of a serialised `tf.Example` lie in its bytes.
 
     Returns `{feature key: (kind, value)}`, where the value depends on the kind:
@@ -125,14 +128,25 @@ def parse_example(b: bytes) -> dict[str, tuple[str, Any]]:  # (the value's type 
                 continue
             for kind, _, a4, z4, _ in _fields(b, *val):  # Feature oneof: 1 bytes, 2 float, 3 int64
                 if kind == 1:
-                    out[key] = ("bytes", [(a5, z5) for ff, _, a5, z5, _ in _fields(b, a4, z4) if ff == 1])
+                    out[key] = (
+                        "bytes",
+                        [(a5, z5) for ff, _, a5, z5, _ in _fields(b, a4, z4) if ff == 1],
+                    )
                 elif kind == 2:
-                    packed = [(a5, z5) for ff, w5, a5, z5, _ in _fields(b, a4, z4) if ff == 1 and w5 == 2]
+                    packed = [
+                        (a5, z5) for ff, w5, a5, z5, _ in _fields(b, a4, z4) if ff == 1 and w5 == 2
+                    ]
                     if packed:
                         out[key] = ("float", ("packed",) + packed[0])
                     else:
-                        out[key] = ("float", [struct.unpack("<f", b[a5:z5])[0] for ff, w5, a5, z5, _ in
-                                              _fields(b, a4, z4) if ff == 1 and w5 == 5])
+                        out[key] = (
+                            "float",
+                            [
+                                struct.unpack("<f", b[a5:z5])[0]
+                                for ff, w5, a5, z5, _ in _fields(b, a4, z4)
+                                if ff == 1 and w5 == 5
+                            ],
+                        )
                 elif kind == 3:
                     vals: list[int] = []
                     for ff, w5, a5, z5, v in _fields(b, a4, z4):
@@ -165,9 +179,13 @@ def _records(f: IO[bytes]) -> Iterator[tuple[int, int]]:
         f.seek(pos)
 
 
-def index_tfrecord(manifest_dir: str, file_paths: str | list[str] | tuple[str, ...],
-                   features: Mapping[str, Bytes | Str | Int | Float | FloatList] | None = None,
-                   files_dir: str | None = None, endpoint: str | None = None) -> Indexed:
+def index_tfrecord(
+    manifest_dir: str,
+    file_paths: str | list[str] | tuple[str, ...],
+    features: Mapping[str, Bytes | Str | Int | Float | FloatList] | None = None,
+    files_dir: str | None = None,
+    endpoint: str | None = None,
+) -> Indexed:
     """Index TFRecord files in place, with one row per record.
 
     Each record's `tf.Example` is parsed once, without TensorFlow or protobuf, to find the byte ranges of its
@@ -214,7 +232,9 @@ def index_tfrecord(manifest_dir: str, file_paths: str | list[str] | tuple[str, .
             magic = f.read(2)
             f.seek(0)
             if magic == b"\x1f\x8b":
-                raise ValueError(f"{u}: GZIP-compressed TFRecords cannot be read by range; write them uncompressed")
+                raise ValueError(
+                    f"{u}: GZIP-compressed TFRecords cannot be read by range; write them uncompressed"
+                )
             for k, (off, n) in enumerate(_records(f)):
                 scalars["source"].append(f"{M.object_name(u)}#{k}")
                 if features is None:
@@ -228,19 +248,24 @@ def index_tfrecord(manifest_dir: str, file_paths: str | list[str] | tuple[str, .
                 for key, spec in specs.items():
                     kind, val = ex.get(key, (None, None))
                     if isinstance(spec, Bytes):
-                        a, z = (val[0] if kind == "bytes" and val else (0, 0))
+                        a, z = val[0] if kind == "bytes" and val else (0, 0)
                         loc = (oi, off + a, z - a) if z > a else (0, 0, 0)
                         for x, v in zip(blobs[spec.name], loc):
                             x.append(v)
                     elif isinstance(spec, Str):
-                        scalars[spec.name].append(rec[val[0][0]:val[0][1]].decode() if kind == "bytes" and val else None)
+                        scalars[spec.name].append(
+                            rec[val[0][0] : val[0][1]].decode() if kind == "bytes" and val else None
+                        )
                     elif isinstance(spec, Int):
                         scalars[spec.name].append(int(val[0]) if kind == "int64" and val else -1)
                     elif isinstance(spec, Float):
                         fv: float | None = None
                         if kind == "float":
-                            fv = (struct.unpack("<f", rec[val[1]:val[1] + 4])[0] if isinstance(val, tuple)
-                                  else (val[0] if val else None))
+                            fv = (
+                                struct.unpack("<f", rec[val[1] : val[1] + 4])[0]
+                                if isinstance(val, tuple)
+                                else (val[0] if val else None)
+                            )
                         scalars[spec.name].append(float("nan") if fv is None else fv)
                     elif isinstance(spec, FloatList):
                         if kind == "float" and isinstance(val, tuple):
@@ -257,11 +282,15 @@ def index_tfrecord(manifest_dir: str, file_paths: str | list[str] | tuple[str, .
                             for d in spec.shape:
                                 want *= d
                             if cnt != want:
-                                raise ValueError(f"{u} record {k}: {key} has {cnt} floats, shape {spec.shape} "
-                                                 f"wants {want} (use FloatList without shape for ragged)")
+                                raise ValueError(
+                                    f"{u} record {k}: {key} has {cnt} floats, shape {spec.shape} "
+                                    f"wants {want} (use FloatList without shape for ragged)"
+                                )
                         else:
                             scalars[spec.name + "_len"].append(cnt)
-                        for x, v in zip(blobs[spec.name], (oi, off + a, z - a) if z > a else (0, 0, 0)):
+                        for x, v in zip(
+                            blobs[spec.name], (oi, off + a, z - a) if z > a else (0, 0, 0)
+                        ):
                             x.append(v)
     from forebay.kinds import Kind
     from forebay.options import Codec, DType
@@ -274,12 +303,26 @@ def index_tfrecord(manifest_dir: str, file_paths: str | list[str] | tuple[str, .
             kinds[spec.name] = Kind(Codec.RAW, DType.FLOAT32, spec.shape)
     if features is None:
         kinds["record"] = Kind(Codec.OPAQUE)
-    return M.write_indexed(dataset_uri, blobs, scalars, [M.object_name(u) for u in uris],
-                            "forebay.tools.index_records", out, endpoint, kinds)
+    return M.write_indexed(
+        dataset_uri,
+        blobs,
+        scalars,
+        [M.object_name(u) for u in uris],
+        "forebay.tools.index_records",
+        out,
+        endpoint,
+        kinds,
+    )
 
 
-def index_lines(manifest_dir: str, file_paths: str | list[str] | tuple[str, ...], fields: Sequence[str] | None = None,
-                files_dir: str | None = None, endpoint: str | None = None, skip_header: bool = False) -> Indexed:
+def index_lines(
+    manifest_dir: str,
+    file_paths: str | list[str] | tuple[str, ...],
+    fields: Sequence[str] | None = None,
+    files_dir: str | None = None,
+    endpoint: str | None = None,
+    skip_header: bool = False,
+) -> Indexed:
     """Index text or JSONL files in place, with one row per line.
 
     Each line becomes a `line` blob, read in place without a copy. For JSONL files, the keys in `fields` are parsed
@@ -325,5 +368,13 @@ def index_lines(manifest_dir: str, file_paths: str | list[str] | tuple[str, ...]
     from forebay.kinds import Kind
     from forebay.options import Codec
 
-    return M.write_indexed(dataset_uri, blobs, scalars, [M.object_name(u) for u in uris],
-                            "forebay.tools.index_records", out, endpoint, {"line": Kind(Codec.UTF8)})
+    return M.write_indexed(
+        dataset_uri,
+        blobs,
+        scalars,
+        [M.object_name(u) for u in uris],
+        "forebay.tools.index_records",
+        out,
+        endpoint,
+        {"line": Kind(Codec.UTF8)},
+    )

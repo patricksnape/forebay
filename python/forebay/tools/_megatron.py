@@ -32,7 +32,9 @@ class ShardWriter:
         ValueError: `dtype` is not uint16 or int32.
     """
 
-    def __init__(self, directory: str, dtype: np.dtype, loss: bool = False, shard_bytes: int = 1 << 30) -> None:
+    def __init__(
+        self, directory: str, dtype: np.dtype, loss: bool = False, shard_bytes: int = 1 << 30
+    ) -> None:
         self.dtype = np.dtype(dtype)
         if self.dtype not in _CODES:
             raise ValueError(f"Megatron shards store uint16 or int32 ids, not {self.dtype}")
@@ -61,7 +63,12 @@ class ShardWriter:
         lens = np.asarray(self._lens, np.int32)
         ptrs = np.concatenate([[0], np.cumsum(lens[:-1], dtype=np.int64)]) * self.dtype.itemsize
         with open(self.files[-1][: -len(".bin")] + ".idx", "wb") as f:
-            f.write(_MAGIC + struct.pack("<Q", 1) + bytes([_CODES[self.dtype]]) + struct.pack("<QQ", n, n + 1))
+            f.write(
+                _MAGIC
+                + struct.pack("<Q", 1)
+                + bytes([_CODES[self.dtype]])
+                + struct.pack("<QQ", n, n + 1)
+            )
             f.write(lens.tobytes())
             f.write(ptrs.astype(np.int64).tobytes())
             f.write(np.arange(n + 1, dtype=np.int64).tobytes())

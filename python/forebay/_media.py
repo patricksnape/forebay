@@ -16,6 +16,7 @@ The plan is computed natively (`forebay_plan::media`) from the rows' sizes, fram
 runs per sample. [`pipeline`][forebay._media.pipeline] drives the image engine with the plan's image steps and the
 video engine with its clip steps, or the tensor engine with every step: rows of cached tensors (Wan latents
 `[16, F', H', W']`), each step's tensors of its key's shape ([`Tensor`][forebay._media.Tensor])."""
+
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
@@ -89,16 +90,22 @@ class Tensor:
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "dtype", dtype_of(self.dtype, "_media.Tensor(dtype=)"))
-        object.__setattr__(self, "decompress", Decompress.of(self.decompress, "_media.Tensor(decompress=)"))
+        object.__setattr__(
+            self, "decompress", Decompress.of(self.decompress, "_media.Tensor(decompress=)")
+        )
         shape = tuple(None if d is None else int(d) for d in self.shape)
         object.__setattr__(self, "shape", shape)
         object.__setattr__(self, "sizes", tuple(self.sizes))
         varying = sum(d is None for d in shape)
         if len(self.sizes) != varying or any(d is not None and d < 1 for d in shape) or not shape:
-            raise ValueError(f"_media.Tensor({self.column!r}): shape {shape} with sizes {self.sizes}: one sizing "
-                             "column per None axis, the other axes at least 1")
+            raise ValueError(
+                f"_media.Tensor({self.column!r}): shape {shape} with sizes {self.sizes}: one sizing "
+                "column per None axis, the other axes at least 1"
+            )
         if self.ragged and varying:
-            raise ValueError(f"_media.Tensor({self.column!r}): a ragged column's shape does not vary")
+            raise ValueError(
+                f"_media.Tensor({self.column!r}): a ragged column's shape does not vary"
+            )
 
 
 class MediaPlan:
@@ -117,19 +124,35 @@ class MediaPlan:
     Raises:
         ValueError: The manifest records no sizes or frame counts, or a used key has no batch size."""
 
-    def __init__(self, plan: Plan, units: Clips, batching: Buckets, size_column: str = "media",
-                 frames: str = "frames", fps: str = "fps") -> None:
+    def __init__(
+        self,
+        plan: Plan,
+        units: Clips,
+        batching: Buckets,
+        size_column: str = "media",
+        frames: str = "frames",
+        fps: str = "fps",
+    ) -> None:
         if not isinstance(plan.dataset, Dataset):
             raise ValueError("MediaPlan: a forebay.Dataset (its manifest records the sizes)")
         attrs = attributes(plan.dataset)
         names = _forebay.size_columns(size_column, list(attrs.keys()))
         if names is None or frames not in attrs:
-            raise ValueError(f"MediaPlan: the dataset records no sizes of {size_column!r} or no {frames!r} column")
+            raise ValueError(
+                f"MediaPlan: the dataset records no sizes of {size_column!r} or no {frames!r} column"
+            )
         if units.fps is not None and fps not in attrs:
-            raise ValueError(f"MediaPlan: Clips(fps=) needs each video's frame rate (column {fps!r})")
+            raise ValueError(
+                f"MediaPlan: Clips(fps=) needs each video's frame rate (column {fps!r})"
+            )
         keep = None if plan.rows is None else selection(plan.rows, attrs.rows)
-        weights = compile_weights(attrs, plan.where, plan.weights if isinstance(plan.weights, Term) else None,
-                                  plan.epoch_size, keep=keep)
+        weights = compile_weights(
+            attrs,
+            plan.where,
+            plan.weights if isinstance(plan.weights, Term) else None,
+            plan.epoch_size,
+            keep=keep,
+        )
         if plan.weights is not None and not isinstance(plan.weights, Term):
             weights = weights * np.asarray(plan.weights, float)
         stored = np.asarray(attrs[frames], np.int64)
@@ -145,10 +168,21 @@ class MediaPlan:
         self._widths = np.ascontiguousarray(attrs[names[0]], np.uint32)
         assigned = self._assigned(attrs, names, batching)
         self._native = _forebay.MediaPlanner(
-            self._heights, self._widths, np.ascontiguousarray(held, np.uint32), np.ascontiguousarray(weights, np.float64),
-            list(units.tiers), sizes, table, plan.global_batch_size,
-            world=plan.world_size, seed=plan.seed, shuffle=shuffle_of(plan.shuffle).value, draws=plan.draws.value,
-            last=plan.last.value, **({} if assigned is None else {"assigned": assigned}))
+            self._heights,
+            self._widths,
+            np.ascontiguousarray(held, np.uint32),
+            np.ascontiguousarray(weights, np.float64),
+            list(units.tiers),
+            sizes,
+            table,
+            plan.global_batch_size,
+            world=plan.world_size,
+            seed=plan.seed,
+            shuffle=shuffle_of(plan.shuffle).value,
+            draws=plan.draws.value,
+            last=plan.last.value,
+            **({} if assigned is None else {"assigned": assigned}),
+        )
 
     @staticmethod
     def _assigned(attrs: Any, names: Sequence[str], batching: Buckets) -> list[int] | None:
@@ -162,7 +196,10 @@ class MediaPlan:
             return [int(b) for b in batching.of]
         if batching.metric is BucketMetric.LOG_ASPECT:
             return None
-        return [int(b) for b in nearest(attrs[names[0]], attrs[names[1]], batching.spatial, batching.metric)]
+        return [
+            int(b)
+            for b in nearest(attrs[names[0]], attrs[names[1]], batching.spatial, batching.metric)
+        ]
 
     def steps(self, epoch: int = 0) -> int:
         """The steps of training epoch `epoch` (they vary from epoch to epoch)."""
@@ -177,7 +214,9 @@ class MediaPlan:
 
     def epoch_bounds(self, epoch: int = 0) -> tuple[int, int]:
         """The first step of `epoch` and the first after it."""
-        return int(self._native.epoch_first_step(epoch)), int(self._native.epoch_first_step(epoch + 1))
+        return int(self._native.epoch_first_step(epoch)), int(
+            self._native.epoch_first_step(epoch + 1)
+        )
 
     def keys(self) -> list[tuple[int, int, int]]:
         """Each row's key `(frames, height, width)`; `(0, 0, 0)` for a row never used."""
@@ -194,8 +233,11 @@ class MediaPlan:
         use), `draw` (its draw key: the seed and the use, never the rank or step), `real` and `weight` (one over
         the step's real samples, 0 for a filler slot)."""
         cols = self._native.tables(steps, start)
-        out: dict[str, NDArray] = {k: np.asarray(v, np.int64) for k, v in cols.items()
-                                   if k not in ("real", "weight", "draw")}
+        out: dict[str, NDArray] = {
+            k: np.asarray(v, np.int64)
+            for k, v in cols.items()
+            if k not in ("real", "weight", "draw")
+        }
         out["draw"] = np.asarray(cols["draw"], np.uint64)
         out["real"] = np.asarray(cols["real"], bool)
         out["weight"] = np.asarray(cols["weight"], np.float64)
@@ -229,8 +271,12 @@ class MediaPlan:
         return out
 
 
-def pipeline(mp: MediaPlan, image: str | None = None, video: str | None = None,
-             tensors: Sequence[Tensor] = ()) -> Pipeline:
+def pipeline(
+    mp: MediaPlan,
+    image: str | None = None,
+    video: str | None = None,
+    tensors: Sequence[Tensor] = (),
+) -> Pipeline:
     """A pipeline that delivers a media plan's steps, each at its key's size and batch size.
 
     Pixels: its image steps come from the image engine and its clip steps from the video engine, each sample resized
@@ -260,21 +306,56 @@ def pipeline(mp: MediaPlan, image: str | None = None, video: str | None = None,
     media = {Medium.IMAGE if f <= 1 else Medium.CLIP for f, _, _ in used}
     if tensors:
         if image is not None or video is not None:
-            raise ValueError("_media.pipeline: a media plan's tensor columns are read alone, not beside image or video")
+            raise ValueError(
+                "_media.pipeline: a media plan's tensor columns are read alone, not beside image or video"
+            )
         shapes = _shapes(mp, tensors)
-        largest = [tuple(max(s[i][d] for s in shapes) for d in range(len(t.shape))) for i, t in enumerate(tensors)]
-        entries = tuple((t.column, t.dtype, list(sh), t.ragged, t.decompress) for t, sh in zip(tensors, largest))
-        return replace(forebay.Pipeline(mp.plan), _tensors=entries, _media=mp, _shapes=tuple(shapes))
-    missing = [m.name.lower() for m, col in ((Medium.IMAGE, image), (Medium.CLIP, video)) if m in media and col is None]
+        largest = [
+            tuple(max(s[i][d] for s in shapes) for d in range(len(t.shape)))
+            for i, t in enumerate(tensors)
+        ]
+        entries = tuple(
+            (t.column, t.dtype, list(sh), t.ragged, t.decompress) for t, sh in zip(tensors, largest)
+        )
+        return replace(
+            forebay.Pipeline(mp.plan), _tensors=entries, _media=mp, _shapes=tuple(shapes)
+        )
+    missing = [
+        m.name.lower()
+        for m, col in ((Medium.IMAGE, image), (Medium.CLIP, video))
+        if m in media and col is None
+    ]
     if missing:
-        raise ValueError(f"_media.pipeline: the plan has {' and '.join(missing)} rows: name their column")
+        raise ValueError(
+            f"_media.pipeline: the plan has {' and '.join(missing)} rows: name their column"
+        )
     u = mp.units
     sizes = mp.batching.spatial
-    im = None if image is None else _Image(size=sizes[0], crop=Crop.COVER, flip=False, column=image, sized=True,
-                                           sized_by="the media plan")
-    vd = None if video is None else _Video(
-        frames=u.tiers[0], stride=u.stride, fps=u.fps, size=sizes[0],
-        crop=[tuple(map(float, b)) for b in mp.cover_boxes()], sized=True, column=video)
+    im = (
+        None
+        if image is None
+        else _Image(
+            size=sizes[0],
+            crop=Crop.COVER,
+            flip=False,
+            column=image,
+            sized=True,
+            sized_by="the media plan",
+        )
+    )
+    vd = (
+        None
+        if video is None
+        else _Video(
+            frames=u.tiers[0],
+            stride=u.stride,
+            fps=u.fps,
+            size=sizes[0],
+            crop=[tuple(map(float, b)) for b in mp.cover_boxes()],
+            sized=True,
+            column=video,
+        )
+    )
     return replace(forebay.Pipeline(mp.plan), _image=im, _video=vd, _media=mp)
 
 
@@ -290,15 +371,20 @@ def _shapes(mp: MediaPlan, tensors: Sequence[Tensor]) -> list[tuple[tuple[int, .
     frames, buckets = (np.asarray(x, np.int64) for x in mp._native.keys())
     used = mp._native.used_keys()
     index = {(int(f), int(b)): i for i, (f, b, _) in enumerate(used)}
-    of_row = np.array([index.get((int(f), int(b)), -1) if f else -1 for f, b in zip(frames, buckets)], np.int64)
+    of_row = np.array(
+        [index.get((int(f), int(b)), -1) if f else -1 for f, b in zip(frames, buckets)], np.int64
+    )
     rows = np.flatnonzero(of_row >= 0)
     out: list[list[tuple[int, ...]]] = [[] for _ in used]
     for t in tensors:
         absent = [c for c in t.sizes if c not in attrs]
         if absent:
             raise ValueError(f"_media.Tensor({t.column!r}): no column {absent[0]!r} sizes its axes")
-        lengths = np.stack([np.asarray(attrs[c], np.int64)[rows] for c in t.sizes], 1) if t.sizes else \
-            np.zeros((len(rows), 0), np.int64)
+        lengths = (
+            np.stack([np.asarray(attrs[c], np.int64)[rows] for c in t.sizes], 1)
+            if t.sizes
+            else np.zeros((len(rows), 0), np.int64)
+        )
         for i, (f, b, _) in enumerate(used):
             mine = of_row[rows] == i
             got = np.unique(lengths[mine], axis=0)
@@ -306,13 +392,17 @@ def _shapes(mp: MediaPlan, tensors: Sequence[Tensor]) -> list[tuple[tuple[int, .
                 r = rows[mine]
                 a, z = (int(r[np.flatnonzero((lengths[mine] == g).all(1))[0]]) for g in got[:2])
                 key = (f, *mp.batching.spatial[b])
-                raise ValueError(f"_media.Tensor({t.column!r}): key {key} holds rows of lengths "
-                                 f"{tuple(got[0].tolist())} (row {a}) and {tuple(got[1].tolist())} (row {z}) on its "
-                                 "varying axes: the key must fix the shape")
+                raise ValueError(
+                    f"_media.Tensor({t.column!r}): key {key} holds rows of lengths "
+                    f"{tuple(got[0].tolist())} (row {a}) and {tuple(got[1].tolist())} (row {z}) on its "
+                    "varying axes: the key must fix the shape"
+                )
             it = iter(got[0].tolist() if len(got) else [1] * len(t.sizes))
             shape = tuple(int(next(it)) if d is None else d for d in t.shape)
             if min(shape, default=1) < 1:
-                raise ValueError(f"_media.Tensor({t.column!r}): key {(f, *mp.batching.spatial[b])} has shape {shape}")
+                raise ValueError(
+                    f"_media.Tensor({t.column!r}): key {(f, *mp.batching.spatial[b])} has shape {shape}"
+                )
             out[i].append(shape)
     return [tuple(s) for s in out]
 

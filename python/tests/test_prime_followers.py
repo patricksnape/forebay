@@ -2,6 +2,7 @@
 follower of the image is resized with it exactly once, in the image's frame, the frame and the size are recorded,
 and an ambiguous resize raises. A plan on the primed copy then maps every sample's address (`source_rows`) and
 targets back to the source exactly, and priming the primed copy again transforms nothing a second time."""
+
 from __future__ import annotations
 
 import io
@@ -51,19 +52,28 @@ def source(tmp_path_factory: pytest.TempPathFactory) -> str:
     return str(d / "ds")
 
 
-SOURCES = (forebay.Image("image"), forebay.Image("mask", role=forebay.Role.MASK, belongs_to="image"),
-           forebay.Tensor("points", role=forebay.Role.POINTS, belongs_to="image"))
+SOURCES = (
+    forebay.Image("image"),
+    forebay.Image("mask", role=forebay.Role.MASK, belongs_to="image"),
+    forebay.Tensor("points", role=forebay.Role.POINTS, belongs_to="image"),
+)
 RESIZE = {"image": forebay.writer.Image(forebay.Codec.PNG, short_side=SHORT)}
 
 
 def _prime(src: str, out: Path, **kw: Any) -> forebay.Dataset:
-    forebay.prime(forebay.Dataset(src), str(out), **({"order": list(range(ROWS))[::-1], "transcode": RESIZE, "sources": SOURCES} | kw))
+    forebay.prime(
+        forebay.Dataset(src),
+        str(out),
+        **({"order": list(range(ROWS))[::-1], "transcode": RESIZE, "sources": SOURCES} | kw),
+    )
     return forebay.Dataset(str(out))
 
 
 def _delivered(ds: forebay.Dataset) -> list[tuple[int, dict[str, bytes]]]:
     """Every sample of a plan's first epoch over `ds`, read as stored: (row, {column: bytes})."""
-    pipe = forebay.Pipeline(forebay.Plan(ds, global_batch_size=4, seed=0), forebay.Bytes("image", "mask", "points"))
+    pipe = forebay.Pipeline(
+        forebay.Plan(ds, global_batch_size=4, seed=0), forebay.Bytes("image", "mask", "points")
+    )
     out = []
     for _, b in pipe.to_numpy().epoch(0):
         for i, row in enumerate(np.asarray(b["row"]).tolist()):
@@ -86,7 +96,9 @@ def _check_round_trip(primed: forebay.Dataset, src: str) -> None:
     a = forebay.attributes(primed)
     frame = forebay.priming._provenance(primed)["image"]
     assert frame.followers == ("mask", "points")
-    assert not any(c.endswith(("_frame_width", "_frame_height")) for c in a.keys()), "the frame is not a row column"
+    assert not any(c.endswith(("_frame_width", "_frame_height")) for c in a.keys()), (
+        "the frame is not a row column"
+    )
     got = _delivered(primed)
     assert sorted(r for r, _ in got) == list(range(ROWS))
     for row, blobs in got:
@@ -95,19 +107,26 @@ def _check_round_trip(primed: forebay.Dataset, src: str) -> None:
         tw, th = _target(w, h)
         image, mask = _pixels(blobs["image"]), _pixels(blobs["mask"])
         assert image.shape == (th, tw, 3) and mask.shape == (th, tw), (row, s)
-        assert (int(a["width"][row]), int(a["height"][row])) == (tw, th)  # (the image's recorded size)
+        assert (int(a["width"][row]), int(a["height"][row])) == (
+            tw,
+            th,
+        )  # (the image's recorded size)
         assert (int(frame.width[row]), int(frame.height[row])) == (w, h)
         # The mask: the source mask resampled (nearest) once, to the image's size.
-        ref, _, _ = forebay._forebay.transcode_image((Path(src).parent / f"{s}-mask.png").read_bytes(), True,
-                                                     (tw, th), "png")
+        ref, _, _ = forebay._forebay.transcode_image(
+            (Path(src).parent / f"{s}-mask.png").read_bytes(), True, (tw, th), "png"
+        )
         np.testing.assert_array_equal(mask, _pixels(ref))
         assert set(np.unique(mask)) <= {0, 1, 2, 3}
         # The points: scaled once into the stored frame, and back by the recorded frame.
         pts = np.frombuffer(blobs["points"], np.float32).reshape(-1, 2)
         scale = np.asarray([tw / w, th / h])
-        np.testing.assert_array_equal(pts, (_points(s).astype(np.float64) * scale).astype(np.float32))
-        back = pts.astype(np.float64) * np.asarray([frame.width[row] / a["width"][row],
-                                                    frame.height[row] / a["height"][row]])
+        np.testing.assert_array_equal(
+            pts, (_points(s).astype(np.float64) * scale).astype(np.float32)
+        )
+        back = pts.astype(np.float64) * np.asarray(
+            [frame.width[row] / a["width"][row], frame.height[row] / a["height"][row]]
+        )
         np.testing.assert_allclose(back, _points(s), rtol=0, atol=1e-4)
 
 
@@ -145,7 +164,9 @@ def test_an_ambiguous_resize_raises(source: str, tmp_path: Path) -> None:
         forebay.Image("image", belongs_to="mask")
 
 
-def test_plain_repacking_needs_no_roles_and_training_reads_the_same_declarations(source: str, tmp_path: Path) -> None:
+def test_plain_repacking_needs_no_roles_and_training_reads_the_same_declarations(
+    source: str, tmp_path: Path
+) -> None:
     """Without a resize, priming copies every column as is, declarations or none; the declarations give a training
     pipeline its targets."""
     forebay.prime(forebay.Dataset(source), str(tmp_path / "plain"))
@@ -154,12 +175,20 @@ def test_plain_repacking_needs_no_roles_and_training_reads_the_same_declarations
         s = int(forebay.source_rows(plain)[row])
         assert blobs["points"] == (Path(source).parent / f"{s}.pts").read_bytes()
     assert _declare.targets(forebay.sources.declared(SOURCES, by_key=True)) == {
-        "mask": forebay.Role.MASK, "points": forebay.Role.POINTS}
+        "mask": forebay.Role.MASK,
+        "points": forebay.Role.POINTS,
+    }
 
 
 def test_a_plain_repack_keeps_the_frames_of_the_first_source(source: str, tmp_path: Path) -> None:
     """A prime of the primed copy that resizes nothing keeps the dataset's provenance, row by row in its new order:
     every follower still maps back to the first source."""
     once = _prime(source, tmp_path / "once")
-    again = _prime(once.dataset_dir, tmp_path / "again", order=list(range(ROWS))[3:] + [0, 1, 2], transcode={}, sources=())
+    again = _prime(
+        once.dataset_dir,
+        tmp_path / "again",
+        order=list(range(ROWS))[3:] + [0, 1, 2],
+        transcode={},
+        sources=(),
+    )
     _check_round_trip(again, source)

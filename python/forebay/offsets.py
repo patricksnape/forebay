@@ -12,6 +12,7 @@ For each sample's anchor row, the rows anchor + delta for each delta, clamped to
 for row datasets); `groups`: [N] group ids (rows of a group contiguous); deltas in rows (LeRobot:
 round(seconds x fps)).
 """
+
 from __future__ import annotations
 
 from collections.abc import Iterable, Sequence
@@ -47,7 +48,9 @@ def bounds(groups: npt.ArrayLike) -> tuple[I64, I64]:
 
 
 #: NumPy dtype names that forebay's tensors carry (values of another dtype are gathered for host batches only).
-_DTYPES = frozenset({"uint8", "int16", "uint16", "int32", "int64", "float16", "float32", "float64", "bool"})
+_DTYPES = frozenset(
+    {"uint8", "int16", "uint16", "int32", "int64", "float16", "float32", "float64", "bool"}
+)
 
 
 def _exec(values: NDArray, deltas: Sequence[int], start: I64, end: I64) -> _forebay.OffsetsExec:
@@ -56,22 +59,31 @@ def _exec(values: NDArray, deltas: Sequence[int], start: I64, end: I64) -> _fore
 
     row = values.shape[1:]
     flat = values.reshape(-1).view(np.uint8) if values.size else np.zeros(0, np.uint8)
-    return _forebay.OffsetsExec(flat, [int(x) for x in row], values.itemsize * int(np.prod(row, dtype=np.int64)),
-                                values.dtype.name if values.dtype.name in _DTYPES else None,
-                                [int(d) for d in deltas], np.ascontiguousarray(start, np.int64),
-                                np.ascontiguousarray(end, np.int64))
+    return _forebay.OffsetsExec(
+        flat,
+        [int(x) for x in row],
+        values.itemsize * int(np.prod(row, dtype=np.int64)),
+        values.dtype.name if values.dtype.name in _DTYPES else None,
+        [int(d) for d in deltas],
+        np.ascontiguousarray(start, np.int64),
+        np.ascontiguousarray(end, np.int64),
+    )
 
 
-def _host(ex: _forebay.OffsetsExec, values: NDArray, anchors: NDArray, k: int
-          ) -> tuple[NDArray, npt.NDArray[np.bool_]]:
+def _host(
+    ex: _forebay.OffsetsExec, values: NDArray, anchors: NDArray, k: int
+) -> tuple[NDArray, npt.NDArray[np.bool_]]:
     v, pad = ex.host(anchors)
     b = len(anchors)
-    return (np.frombuffer(v, values.dtype).reshape(b, k, *values.shape[1:]),
-            np.frombuffer(pad, np.bool_).reshape(b, k))
+    return (
+        np.frombuffer(v, values.dtype).reshape(b, k, *values.shape[1:]),
+        np.frombuffer(pad, np.bool_).reshape(b, k),
+    )
 
 
-def gather(values: npt.ArrayLike, anchors: npt.ArrayLike, deltas: Iterable[int], start: I64,
-           end: I64) -> tuple[NDArray, npt.NDArray[np.bool_]]:
+def gather(
+    values: npt.ArrayLike, anchors: npt.ArrayLike, deltas: Iterable[int], start: I64, end: I64
+) -> tuple[NDArray, npt.NDArray[np.bool_]]:
     """Gather the rows at `anchor + delta`, clamped to each anchor's group (LeRobot `delta_window`), in Rust.
 
     Args:
@@ -87,7 +99,12 @@ def gather(values: npt.ArrayLike, anchors: npt.ArrayLike, deltas: Iterable[int],
     """
     vals = np.ascontiguousarray(values)
     d = list(deltas)
-    return _host(_exec(vals, d, start, end), vals, np.ascontiguousarray(anchors, np.int64).reshape(-1), len(d))
+    return _host(
+        _exec(vals, d, start, end),
+        vals,
+        np.ascontiguousarray(anchors, np.int64).reshape(-1),
+        len(d),
+    )
 
 
 class Offsets:
@@ -113,8 +130,15 @@ class Offsets:
         ValueError: `groups` does not have one id per row of `values`.
     """
 
-    def __init__(self, values: npt.ArrayLike, deltas: Iterable[int], groups: npt.ArrayLike | None = None,
-                 key: str = "unit", out: str = "offsets", positions: npt.ArrayLike | None = None) -> None:
+    def __init__(
+        self,
+        values: npt.ArrayLike,
+        deltas: Iterable[int],
+        groups: npt.ArrayLike | None = None,
+        key: str = "unit",
+        out: str = "offsets",
+        positions: npt.ArrayLike | None = None,
+    ) -> None:
         self.values = np.asarray(values)
         self.deltas = tuple(int(d) for d in deltas)
         n = len(self.values)
@@ -124,7 +148,9 @@ class Offsets:
         self.start, self.end = bounds(g)
         self.key, self.out = key, out
         self.positions = None if positions is None else np.ascontiguousarray(positions, np.int64)
-        self._exec: _forebay.OffsetsExec | None = None  # (built on first use: a Rust object does not pickle)
+        self._exec: _forebay.OffsetsExec | None = (
+            None  # (built on first use: a Rust object does not pickle)
+        )
 
     def __getstate__(self) -> dict[str, Any]:
         d = dict(self.__dict__)
@@ -152,7 +178,9 @@ class Offsets:
         like = next((x for x in batch.values() if library(x) in ("torch", "jax", "cupy")), None)
         dev = cuda_device(like) if like is not None else None
         if dev is not None and self.values.dtype.name in _DTYPES:
-            dv, dpad = self._exec.device(anchors, dev)  # (gathered on the host, one pinned upload on the stage's stream)
+            dv, dpad = self._exec.device(
+                anchors, dev
+            )  # (gathered on the host, one pinned upload on the stage's stream)
             out[self.out], out[is_pad_of(self.out)] = wrap_like(dv, like), wrap_like(dpad, like)
             return out
         v, pad = _host(self._exec, self.values, anchors, len(self.deltas))

@@ -1,4 +1,5 @@
 """forebay.text ops: uniform / deterministic draws keyed by (draw key, op), kohya semantics."""
+
 import numpy as np
 
 from forebay.text import CaptionDropout, Choice, TagDropout, TagShuffle, apply
@@ -9,8 +10,12 @@ def test_choice_uniform_and_keyed():
     picks = ["abcde".index(apply(t, [Choice()], p)) for p in range(20000)]
     h = np.bincount(picks, minlength=5) / len(picks)
     assert np.abs(h - 0.2).max() < 0.012
-    assert [apply(t, [Choice()], p) for p in range(50)] == [apply(t, [Choice()], p) for p in range(50)]
-    assert [apply(t, [Choice()], p) for p in range(50)] != [apply(t, [Choice()], p) for p in range(50, 100)]
+    assert [apply(t, [Choice()], p) for p in range(50)] == [
+        apply(t, [Choice()], p) for p in range(50)
+    ]
+    assert [apply(t, [Choice()], p) for p in range(50)] != [
+        apply(t, [Choice()], p) for p in range(50, 100)
+    ]
 
 
 def test_tag_shuffle_keeps_head_and_tags():
@@ -27,7 +32,9 @@ def test_tag_dropout_rate_and_keep():
 
 
 def test_caption_dropout():
-    d = np.mean([apply("x", [CaptionDropout(0.1, "<empty>")], p) == "<empty>" for p in range(20000)])
+    d = np.mean(
+        [apply("x", [CaptionDropout(0.1, "<empty>")], p) == "<empty>" for p in range(20000)]
+    )
     assert abs(d - 0.1) < 0.01
 
 
@@ -63,7 +70,8 @@ def test_tokenize_workers_do_not_rerun_unguarded_main(tmp_path):
         "    def __setstate__(self, s):\n"
         "        time.sleep(1.0)  # (slow worker start-up)\n"
         "    def __call__(self, texts):\n"
-        "        return np.char.str_len(texts)\n")
+        "        return np.char.str_len(texts)\n"
+    )
     script = tmp_path / "unguarded.py"
     script.write_text(
         "import numpy as np\n"
@@ -74,9 +82,14 @@ def test_tokenize_workers_do_not_rerun_unguarded_main(tmp_path):
         "texts = [f't{i}' * (i % 5 + 1) for i in range(64)]\n"
         "for _ in range(3):\n"
         "    assert np.array_equal(t._tokenize(texts), np.char.str_len(texts))\n"
-        "t.close()\n")
-    env = dict(os.environ, PYTHONPATH=os.pathsep.join([str(tmp_path), os.environ.get("PYTHONPATH", "")]))
-    out = subprocess.run([sys.executable, str(script)], capture_output=True, text=True, timeout=120, env=env)
+        "t.close()\n"
+    )
+    env = dict(
+        os.environ, PYTHONPATH=os.pathsep.join([str(tmp_path), os.environ.get("PYTHONPATH", "")])
+    )
+    out = subprocess.run(
+        [sys.executable, str(script)], capture_output=True, text=True, timeout=120, env=env
+    )
     assert out.returncode == 0, out.stderr[-2000:]
     assert out.stdout.count("body") == 1
 
@@ -98,8 +111,15 @@ def test_column_rows_with_ops_match_apply():
     import forebay
     from forebay.text import StringColumn, _ops, apply
 
-    ops = [forebay.text.Choice(), forebay.text.TagShuffle(keep=1), forebay.text.TagDropout(0.2), forebay.text.CaptionDropout(0.1, "-")]
-    vals = [None if i % 7 == 3 else f"cap {i}, tag a, tag b, tag c\nalt {i}, x, y" for i in range(40)]
+    ops = [
+        forebay.text.Choice(),
+        forebay.text.TagShuffle(keep=1),
+        forebay.text.TagDropout(0.2),
+        forebay.text.CaptionDropout(0.1, "-"),
+    ]
+    vals = [
+        None if i % 7 == 3 else f"cap {i}, tag a, tag b, tag c\nalt {i}, x, y" for i in range(40)
+    ]
     col = StringColumn.from_list(vals)
     rows = np.array([5, 3, 39, 0, 5, 12], np.int64)
     draws = np.array([100, 7, -8, 2**63 - 9, 101, 0], np.int64)

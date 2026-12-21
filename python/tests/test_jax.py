@@ -1,5 +1,6 @@
 """Pipeline.to_jax: batches as jax.Array (zero-copy through DLPack) without PyTorch, equal to
 to_torch's when both libraries are installed."""
+
 import sys
 
 import numpy as np
@@ -27,9 +28,17 @@ def ds(tmp_path):
 
 
 def pipe(ds):
-    return (fb.Pipeline(fb.Plan(fb.Dataset(ds), global_batch_size=8, seed=3), fb.Image())
-            .transform(fb.RandomResizedCrop(64), fb.HFlip(), fb.ColorJitter(0.4, 0.4, 0.4, 0.1), fb.Normalize(), fb.RandomErasing(0.5))
-            .mixup(fb.Mixup(num_classes=10)))
+    return (
+        fb.Pipeline(fb.Plan(fb.Dataset(ds), global_batch_size=8, seed=3), fb.Image())
+        .transform(
+            fb.RandomResizedCrop(64),
+            fb.HFlip(),
+            fb.ColorJitter(0.4, 0.4, 0.4, 0.1),
+            fb.Normalize(),
+            fb.RandomErasing(0.5),
+        )
+        .mixup(fb.Mixup(num_classes=10))
+    )
 
 
 def batches(p, n=3):
@@ -57,4 +66,6 @@ def test_to_jax_equals_to_torch(ds):
     js, ts = batches(pipe(ds).to_jax(0)), batches(pipe(ds).to_torch("cuda:0"))
     for j, t in zip(js, ts):
         for k in ("image", "target", "label"):
-            assert np.array_equal(np.asarray(j[k]), t[k].cpu().numpy().astype(np.asarray(j[k]).dtype)), k
+            assert np.array_equal(
+                np.asarray(j[k]), t[k].cpu().numpy().astype(np.asarray(j[k]).dtype)
+            ), k

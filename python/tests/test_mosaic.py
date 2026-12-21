@@ -1,5 +1,6 @@
 """forebay.mosaic: the Rust draws equal params_reference; forebay.mosaic.apply (images in one kernel through forebay.Kernel, boxes
 on the host) equals apply_reference (torch canvases, grid_sample, OpenCV's HSV tables)."""
+
 import numpy as np
 import pytest
 
@@ -23,14 +24,25 @@ def batch(n=8, seed=0):
         images[i, :, :h, :w] = torch.as_tensor(rng.integers(0, 256, (3, h, w)), dtype=torch.uint8)
         k = int(rng.integers(0, 6))
         x1, y1 = rng.uniform(0, w * 0.7, k), rng.uniform(0, h * 0.7, k)
-        b = np.stack([x1, y1, np.minimum(x1 + rng.uniform(4, w * 0.5, k), w), np.minimum(y1 + rng.uniform(4, h * 0.5, k), h)], 1)
+        b = np.stack(
+            [
+                x1,
+                y1,
+                np.minimum(x1 + rng.uniform(4, w * 0.5, k), w),
+                np.minimum(y1 + rng.uniform(4, h * 0.5, k), h),
+            ],
+            1,
+        )
         boxes.append(b.astype(np.float32))
         cls.append(rng.integers(0, 80, k).astype(np.int64))
     return images.cuda(), sizes, boxes, cls
 
 
-SPECS = [MO.Mosaic(imgsz=S), MO.Mosaic(imgsz=S, hsv=None, fliplr=0.0),
-         MO.Mosaic(imgsz=S, p=0.5, degrees=10.0, shear=5.0, translate=0.2, scale=0.3)]
+SPECS = [
+    MO.Mosaic(imgsz=S),
+    MO.Mosaic(imgsz=S, hsv=None, fliplr=0.0),
+    MO.Mosaic(imgsz=S, p=0.5, degrees=10.0, shear=5.0, translate=0.2, scale=0.3),
+]
 
 
 @pytest.mark.parametrize("m", SPECS)

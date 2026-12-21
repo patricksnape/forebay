@@ -141,7 +141,7 @@ Run what CI runs; a red `main` blocks everyone.
 | rust | `cargo fmt --all --check`; `python3 ci/crate_deps.py` (the crate dependency rules); `cargo clippy --all-targets -- -D warnings`; `cargo test` |
 | engine | `cargo clippy -p forebay-codec -p forebay-gpu -p forebay-runtime -p forebay-tensor -p forebay-tokens -p forebay-audio -p forebay-boxes -p forebay-image -p forebay-video -p forebay-encode -p forebay-python --all-targets -- -D warnings`; `cargo test` of those crates; `mypy.stubtest forebay._forebay` |
 | python | `cd python && mypy` (strict); `cd python && ty check` (both configured in `python/pyproject.toml`) |
-| docs | `cd python && ruff check --select D forebay`; `ruff format --check docs/snippets zoo && ruff check docs/snippets zoo`; `python plugins/forebay/build_references.py --check`; `mkdocs build --strict` |
+| docs | `cd python && ruff check --select D forebay`; `cd python && ruff format --check forebay tests` (100 columns); `ruff format --check docs/snippets zoo && ruff check docs/snippets zoo`; `python plugins/forebay/build_references.py --check`; `mkdocs build --strict` |
 | python-versions | the engine job's abi3 wheel and the Python suite on CPython 3.13 and 3.14 |
 | engine-cpu | the engine crates' and forebay-io's tests on macOS and Windows |
 | free-threaded | the extension built for CPython 3.14t and 3.15t, the Python suite with the GIL off |

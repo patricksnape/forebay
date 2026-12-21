@@ -11,6 +11,7 @@ CPU path's nearest_into computes the same), so values such as mask labels never 
 
 descs: the CropDesc array (40 bytes each: u64 offset; i32 width, height; f32 x, y, w, h; i32 flip),
 passed three times as int64 / int32 / float32 views."""
+
 import triton
 import triton.language as tl
 from triton.language.extra import libdevice
@@ -137,7 +138,9 @@ def image_crop_resize(staging, d64, d32, df, out, dw, dh, MODE, BLOCK: tl.conste
         r = tl.load(pp, mask=take, other=0).to(tl.float32)
         g = tl.load(pp + 1, mask=take, other=0).to(tl.float32)
         bl = tl.load(pp + 2, mask=take, other=0).to(tl.float32)
-    nyb = tl.where(MODE == 0, ny, 0)  # (the bilinear footprint average: bicubic, area and nearest computed above)
+    nyb = tl.where(
+        MODE == 0, ny, 0
+    )  # (the bilinear footprint average: bicubic, area and nearest computed above)
     for j in range(0, nyb):
         for i in range(0, nx):
             x = cx + (ox.to(tl.float32) + (i + 0.5) / nx) * sx - 0.5
@@ -174,8 +177,16 @@ def image_crop_resize(staging, d64, d32, df, out, dw, dh, MODE, BLOCK: tl.conste
     plane = (dw * dh).to(tl.int64)
     o = out + b.to(tl.int64) * 3 * plane + offs
     tl.store(o, tl.minimum(tl.maximum(libdevice.rint(r * inv), 0.0), 255.0).to(tl.uint8), mask=live)
-    tl.store(o + plane, tl.minimum(tl.maximum(libdevice.rint(g * inv), 0.0), 255.0).to(tl.uint8), mask=live)
-    tl.store(o + 2 * plane, tl.minimum(tl.maximum(libdevice.rint(bl * inv), 0.0), 255.0).to(tl.uint8), mask=live)
+    tl.store(
+        o + plane,
+        tl.minimum(tl.maximum(libdevice.rint(g * inv), 0.0), 255.0).to(tl.uint8),
+        mask=live,
+    )
+    tl.store(
+        o + 2 * plane,
+        tl.minimum(tl.maximum(libdevice.rint(bl * inv), 0.0), 255.0).to(tl.uint8),
+        mask=live,
+    )
 
 
 @triton.jit
@@ -184,7 +195,9 @@ def _px_store(o, v, live):
     if o.dtype.element_ty == tl.uint8:
         tl.store(o, tl.minimum(tl.maximum(libdevice.rint(v), 0.0), 255.0).to(tl.uint8), mask=live)
     elif o.dtype.element_ty == tl.uint16:
-        tl.store(o, tl.minimum(tl.maximum(libdevice.rint(v), 0.0), 65535.0).to(tl.uint16), mask=live)
+        tl.store(
+            o, tl.minimum(tl.maximum(libdevice.rint(v), 0.0), 65535.0).to(tl.uint16), mask=live
+        )
     else:
         tl.store(o, v.to(o.dtype.element_ty), mask=live)
 

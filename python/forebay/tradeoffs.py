@@ -17,6 +17,7 @@ Candidates no other candidate beats on samples/s, GETs and diversity at once are
 Every number is a pure function of the spec (deterministic), so the curve can be computed before
 training and re-checked any time.
 """
+
 from __future__ import annotations
 
 import math
@@ -116,6 +117,7 @@ def _label(c: Candidate) -> str:
 
 def _pareto(rows: list[TradeoffRow]) -> None:
     """Mark rows not dominated on (samples_per_s up, gets_per_sample down, diversity up)."""
+
     def key(r: TradeoffRow) -> tuple[float, float, float]:
         div = r.get("diversity")
         div = r.get("diversity_min", div)  # (a plan is as good as its worst window)
@@ -123,8 +125,11 @@ def _pareto(rows: list[TradeoffRow]) -> None:
 
     ks = [key(r) for r in rows]
     for i, r in enumerate(rows):
-        r["pareto"] = not any(all(b >= a for a, b in zip(ks[i], ks[j])) and ks[j] != ks[i]
-                              for j in range(len(rows)) if j != i)
+        r["pareto"] = not any(
+            all(b >= a for a, b in zip(ks[i], ks[j])) and ks[j] != ks[i]
+            for j in range(len(rows))
+            if j != i
+        )
 
 
 class Tradeoffs(list[TradeoffRow]):
@@ -135,25 +140,40 @@ class Tradeoffs(list[TradeoffRow]):
 
     def text(self) -> str:
         """Return the table of candidates, Pareto rows marked with `*`."""
-        head = f"{'plan':<58} {'samples/s':>10} {'bound':>7} {'GET/smp':>8} {'MB/smp':>7} {'read/use':>8} " \
-               f"{'$/epoch':>8} {'divers.':>7} {'div.min':>7} {'missing':>7} {'rule ok':>7} {'pool':>6}"
+        head = (
+            f"{'plan':<58} {'samples/s':>10} {'bound':>7} {'GET/smp':>8} {'MB/smp':>7} {'read/use':>8} "
+            f"{'$/epoch':>8} {'divers.':>7} {'div.min':>7} {'missing':>7} {'rule ok':>7} {'pool':>6}"
+        )
         lines = [head]
         for r in self:
+
             def f(v: object, fmt: str) -> str:  # (a float, or None: not applicable)
                 if v is None or (isinstance(v, float) and math.isnan(v)):
-                    return "-".rjust(int("".join(ch for ch in fmt.split(".")[0] if ch.isdigit()) or 0))
+                    return "-".rjust(
+                        int("".join(ch for ch in fmt.split(".")[0] if ch.isdigit()) or 0)
+                    )
                 return format(v, fmt)
-            lines.append(f"{('* ' if r['pareto'] else '  ') + r['plan']:<58} {f(r['samples_per_s'], '10.0f')} "
-                         f"{r['binding']:>7} {f(r['gets_per_sample'], '8.3f')} {f(r['mb_per_sample'], '7.3f')} "
-                         f"{f(r['read_per_use'], '8.2f')} {f(r['usd_per_epoch'], '8.4f')} {f(r['diversity'], '7.2f')} "
-                         f"{f(r.get('diversity_min'), '7.2f')} {f(r.get('missing'), '7d')} "
-                         f"{f(r['well_formed'], '7.1%')} {f(r.get('pool_hits'), '6.0%')}")
-        lines.append("* = Pareto (no other plan is faster, uses fewer GETs and mixes as well at once)")
+
+            lines.append(
+                f"{('* ' if r['pareto'] else '  ') + r['plan']:<58} {f(r['samples_per_s'], '10.0f')} "
+                f"{r['binding']:>7} {f(r['gets_per_sample'], '8.3f')} {f(r['mb_per_sample'], '7.3f')} "
+                f"{f(r['read_per_use'], '8.2f')} {f(r['usd_per_epoch'], '8.4f')} {f(r['diversity'], '7.2f')} "
+                f"{f(r.get('diversity_min'), '7.2f')} {f(r.get('missing'), '7d')} "
+                f"{f(r['well_formed'], '7.1%')} {f(r.get('pool_hits'), '6.0%')}"
+            )
+        lines.append(
+            "* = Pareto (no other plan is faster, uses fewer GETs and mixes as well at once)"
+        )
         return "\n".join(lines)
 
 
-def tradeoffs(pipe: Pipeline, candidates: list[Candidate] | None = None, steps: int = 300,
-              print_report: bool = True, **estimate_kw: Unpack[EstimateKw]) -> Tradeoffs:
+def tradeoffs(
+    pipe: Pipeline,
+    candidates: list[Candidate] | None = None,
+    steps: int = 300,
+    print_report: bool = True,
+    **estimate_kw: Unpack[EstimateKw],
+) -> Tradeoffs:
     """Compare the cost and quality of candidate sampling and read plans, before training.
 
     Each candidate is planned with `plan_view`, which reads no data, and estimated with `PlanView.estimate`, the
@@ -196,28 +216,50 @@ def tradeoffs(pipe: Pipeline, candidates: list[Candidate] | None = None, steps: 
         s = view.summary()
         sm, st = view.samples, view.steps
         n = max(len(sm["step"]), 1)
-        fetched, used = float(st["fetched"].sum()) if "fetched" in st else math.nan, \
-            float(st["bytes"].sum()) if "bytes" in st else math.nan
+        fetched, used = (
+            float(st["fetched"].sum()) if "fetched" in st else math.nan,
+            float(st["bytes"].sum()) if "bytes" in st else math.nan,
+        )
         gets = float(st["gets"].sum()) if "gets" in st else math.nan
         epoch_uses = view.epoch_samples
         div = div_min = missing = None
-        if "label" in sm and (np.asarray(sm["label"]) >= 0).any() and len(np.unique(sm["label"])) > 1:
+        if (
+            "label" in sm
+            and (np.asarray(sm["label"]) >= 0).any()
+            and len(np.unique(sm["label"])) > 1
+        ):
             across = diversity_across(p, steps=min(steps, 50))
-            div, div_min, missing = across["diversity_median"], across["diversity_min"], across["missing_max"]
+            div, div_min, missing = (
+                across["diversity_median"],
+                across["diversity_min"],
+                across["missing_max"],
+            )
         _, rule, groups = _units_and_groups(p)
         wf = _rule_share(rule, groups, sm, "unit" if "unit" in sm else "row")
         pool = None
         if "pool_hits" in st and st["pool_hits"].sum() > 0:
-            pool = float(st["pool_hits"].sum() / max(st["chunks"].sum() if "chunks" in st else st["samples"].sum(), 1))
-        rows.append({
-            "pool_hits": pool,
-            "plan": _label(c), "overrides": c, "samples_per_s": float(est["samples_per_s"]),
-            "binding": est["binding"], "gets_per_sample": gets / n, "mb_per_sample": fetched / n / 1e6,
-            "read_per_use": fetched / used if used else math.nan,
-            "usd_per_epoch": gets / n * epoch_uses / 1000 * USD_PER_1000_GET,
-            "diversity": div, "diversity_min": div_min, "missing": missing,
-            "well_formed": wf, "distinct_units": s.get("distinct_units"),
-        })
+            pool = float(
+                st["pool_hits"].sum()
+                / max(st["chunks"].sum() if "chunks" in st else st["samples"].sum(), 1)
+            )
+        rows.append(
+            {
+                "pool_hits": pool,
+                "plan": _label(c),
+                "overrides": c,
+                "samples_per_s": float(est["samples_per_s"]),
+                "binding": est["binding"],
+                "gets_per_sample": gets / n,
+                "mb_per_sample": fetched / n / 1e6,
+                "read_per_use": fetched / used if used else math.nan,
+                "usd_per_epoch": gets / n * epoch_uses / 1000 * USD_PER_1000_GET,
+                "diversity": div,
+                "diversity_min": div_min,
+                "missing": missing,
+                "well_formed": wf,
+                "distinct_units": s.get("distinct_units"),
+            }
+        )
     _pareto(rows)
     if print_report:
         print(rows.text())

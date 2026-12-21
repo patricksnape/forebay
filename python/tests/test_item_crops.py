@@ -2,6 +2,7 @@
 its decode drew them: a bright square at a known source position, carried by
 forebay.geometric.crop_points, lands where the square lands in the output, through random resized
 crops with flips, short-edge resizes (detectron2) with flips, and centre crops."""
+
 import numpy as np
 import pytest
 
@@ -24,7 +25,7 @@ def ds(tmp_path_factory):
         h, w = int(rng.integers(160, 260)), int(rng.integers(160, 300))
         im = np.full((h, w, 3), 40, np.uint8)
         cx, cy = int(rng.integers(30, w - 30)), int(rng.integers(30, h - 30))
-        im[cy - 5:cy + 6, cx - 5:cx + 6] = 250
+        im[cy - 5 : cy + 6, cx - 5 : cx + 6] = 250
         p = d / f"{i:03d}.png"
         PIL.fromarray(im).save(p)  # (lossless: the square stays sharp)
         rows.append({"image": str(p), "label": 0, "width": w, "height": h})
@@ -39,25 +40,40 @@ def landed(img):
     m = (g > 145).float()
     if m.sum() < 4:
         return None
-    yy, xx = torch.meshgrid(torch.arange(g.shape[0], device=g.device), torch.arange(g.shape[1], device=g.device),
-                            indexing="ij")
+    yy, xx = torch.meshgrid(
+        torch.arange(g.shape[0], device=g.device),
+        torch.arange(g.shape[1], device=g.device),
+        indexing="ij",
+    )
     return float((m * xx).sum() / m.sum()) + 0.5, float((m * yy).sum() / m.sum()) + 0.5
 
 
-@pytest.mark.parametrize("mode,resize", [(fb.Crop.RANDOM_RESIZED, fb.ResizeOn.GPU), (fb.Crop.SHORT_EDGE, fb.ResizeOn.GPU),
-                                         (fb.Crop.CENTER, fb.ResizeOn.GPU), (fb.Crop.RANDOM_RESIZED, fb.ResizeOn.CPU),
-                                         (fb.Crop.CENTER, fb.ResizeOn.CPU)])
+@pytest.mark.parametrize(
+    "mode,resize",
+    [
+        (fb.Crop.RANDOM_RESIZED, fb.ResizeOn.GPU),
+        (fb.Crop.SHORT_EDGE, fb.ResizeOn.GPU),
+        (fb.Crop.CENTER, fb.ResizeOn.GPU),
+        (fb.Crop.RANDOM_RESIZED, fb.ResizeOn.CPU),
+        (fb.Crop.CENTER, fb.ResizeOn.CPU),
+    ],
+)
 def test_square_lands_where_crop_points_says(ds, mode, resize):
     """(PNG items: resize_on=fb.ResizeOn.CPU decodes lossless images whole on the decode threads, as the GPU path.)"""
     uri, centres = ds
     plan = fb.Plan(fb.Dataset(uri), global_batch_size=8, seed=5)
     if mode is fb.Crop.RANDOM_RESIZED:
-        p = fb.Pipeline(plan, fb.Image(resize_on=resize)).transform(fb.RandomResizedCrop(96, scale=(0.5, 1.0)), fb.HFlip())
+        p = fb.Pipeline(plan, fb.Image(resize_on=resize)).transform(
+            fb.RandomResizedCrop(96, scale=(0.5, 1.0)), fb.HFlip()
+        )
     elif mode is fb.Crop.SHORT_EDGE:
-        p = fb.Pipeline(plan, fb.Image()).transform(fb.ResizeShortestEdge((120, 140), max_size=200, divisibility=32),
-                                                    fb.HFlip())
+        p = fb.Pipeline(plan, fb.Image()).transform(
+            fb.ResizeShortestEdge((120, 140), max_size=200, divisibility=32), fb.HFlip()
+        )
     else:
-        p = fb.Pipeline(plan, fb.Image(resize_on=resize)).transform(fb.Resize(112), fb.CenterCrop(96))
+        p = fb.Pipeline(plan, fb.Image(resize_on=resize)).transform(
+            fb.Resize(112), fb.CenterCrop(96)
+        )
     it = iter(p.to_torch("cuda:0"))
     errs, flips = [], 0
     for k, (_, b) in enumerate(it):
@@ -65,8 +81,13 @@ def test_square_lands_where_crop_points_says(ds, mode, resize):
         assert b["failures"] == 0
         rows = np.asarray(b["row"])
         oh, ow = b["image"].shape[-2:]
-        pts = fb.geometric.crop_points(centres[rows][:, None], np.asarray(b["crop"]), (oh, ow), fb.Coords.CONTINUOUS,
-                                       np.asarray(b["flip"]))[:, 0]
+        pts = fb.geometric.crop_points(
+            centres[rows][:, None],
+            np.asarray(b["crop"]),
+            (oh, ow),
+            fb.Coords.CONTINUOUS,
+            np.asarray(b["flip"]),
+        )[:, 0]
         flips += int(np.asarray(b["flip"]).sum())
         for j in range(len(rows)):
             x, y = pts[j]
@@ -92,14 +113,19 @@ def test_bicubic_matches_pil(tmp_path, resize):
     for i in range(16):
         h, w = int(rng.integers(300, 420)), int(rng.integers(300, 480))
         yy, xx = np.mgrid[0:h, 0:w]
-        im = np.stack([(np.sin(xx / 7.0) * 100 + 128), (np.cos(yy / 5.0) * 100 + 128), ((xx + yy) % 256)], -1)
+        im = np.stack(
+            [(np.sin(xx / 7.0) * 100 + 128), (np.cos(yy / 5.0) * 100 + 128), ((xx + yy) % 256)], -1
+        )
         p = tmp_path / f"{i:03d}.jpg"
         PIL.fromarray(im.astype(np.uint8)).save(p, quality=100)
         rows.append({"image": str(p), "label": 0, "width": w, "height": h})
     fb.index.table(str(tmp_path), rows, file_columns={"image": fb.index.File()})
     errs = {}
     for interp in (fb.Interpolation.BICUBIC, fb.Interpolation.BILINEAR):
-        p = fb.Pipeline(fb.Plan(fb.Dataset(str(tmp_path)), global_batch_size=8, seed=2), fb.Image(dct_scaling=False, resize_on=resize)).transform(fb.RandomResizedCrop(96, scale=(0.3, 1.0), interpolation=interp))
+        p = fb.Pipeline(
+            fb.Plan(fb.Dataset(str(tmp_path)), global_batch_size=8, seed=2),
+            fb.Image(dct_scaling=False, resize_on=resize),
+        ).transform(fb.RandomResizedCrop(96, scale=(0.3, 1.0), interpolation=interp))
         it = iter(p.to_torch("cuda:0"))
         _, b = next(it)
         it.close()
@@ -108,7 +134,9 @@ def test_bicubic_matches_pil(tmp_path, resize):
         for j, r in enumerate(np.asarray(b["row"])):
             x, y, cw, ch = (float(v) for v in np.asarray(b["crop"])[j])
             src = PIL.open(rows[r]["image"]).convert("RGB")
-            ref = np.asarray(src.resize((96, 96), PIL.Resampling.BICUBIC, box=(x, y, x + cw, y + ch))).astype(np.float32)
+            ref = np.asarray(
+                src.resize((96, 96), PIL.Resampling.BICUBIC, box=(x, y, x + cw, y + ch))
+            ).astype(np.float32)
             got = b["image"][j].permute(1, 2, 0).cpu().numpy().astype(np.float32)
             e.append(np.abs(got - ref).mean())
         errs[interp] = float(np.mean(e))
@@ -120,6 +148,7 @@ def _area(img, box, size, pad):
     """Area averaging of the box (x, y, w, h) of an HWC image to size x size (the reference of Interpolation.AREA):
     each output pixel averages the source pixels under its footprint, weighted by overlap; past the image black
     (pad) or the edge pixel."""
+
     def taps(c0, s, n_src, n_out):
         m = np.zeros((n_out, n_src))
         for u in range(n_out):
@@ -131,9 +160,12 @@ def _area(img, box, size, pad):
                     m[u, int(min(max(x, 0), n_src - 1))] += wgt / s
                 x += 1
         return m
+
     x, y, w, h = box
     ty, tx = taps(y, h / size, img.shape[0], size), taps(x, w / size, img.shape[1], size)
-    return np.einsum("ui,ijc,vj->uvc", ty, img.astype(np.float64), tx, optimize=True)  # (two matmuls, not a 4-deep loop)
+    return np.einsum(
+        "ui,ijc,vj->uvc", ty, img.astype(np.float64), tx, optimize=True
+    )  # (two matmuls, not a 4-deep loop)
 
 
 def test_area_reference_is_opencv_inter_area():
@@ -159,9 +191,15 @@ def test_area_matches_the_reference(tmp_path, resize, crop):
         rows.append({"image": str(p), "label": 0, "width": w, "height": h})
     fb.index.table(str(tmp_path), rows, file_columns={"image": fb.index.File()})
     area = fb.Interpolation.AREA
-    ops = ([fb.RandomResizedCrop(96, scale=(0.3, 1.0), interpolation=area), fb.HFlip()]
-           if crop is fb.Crop.RANDOM_RESIZED else [fb.Resize((96, 96), fit=fb.Fit.CONTAIN, interpolation=area)])
-    p = fb.Pipeline(fb.Plan(fb.Dataset(str(tmp_path)), global_batch_size=8, seed=2), fb.Image(resize_on=resize, dct_scaling=False)).transform(*ops)
+    ops = (
+        [fb.RandomResizedCrop(96, scale=(0.3, 1.0), interpolation=area), fb.HFlip()]
+        if crop is fb.Crop.RANDOM_RESIZED
+        else [fb.Resize((96, 96), fit=fb.Fit.CONTAIN, interpolation=area)]
+    )
+    p = fb.Pipeline(
+        fb.Plan(fb.Dataset(str(tmp_path)), global_batch_size=8, seed=2),
+        fb.Image(resize_on=resize, dct_scaling=False),
+    ).transform(*ops)
     it = iter(p.to_torch("cuda:0"))
     _, b = next(it)
     it.close()

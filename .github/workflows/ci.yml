@@ -274,6 +274,8 @@ jobs:
           python-version: "3.12"
       # Public-API docstrings are Google style (python/pyproject.toml [tool.ruff.lint.pydocstyle]).
       - run: pip install ruff==0.17.6 && cd python && ruff check --select D forebay
+      # The package and its tests are formatted at 100 columns (python/pyproject.toml [tool.ruff]).
+      - run: cd python && ruff format --check forebay tests
       # The example code the docs show (docs/snippets, zoo/*/forebay_loader.py) is formatted and fully
       # annotated: docs/snippets/ruff.toml and zoo/ruff.toml. `pre-commit install` runs the same on commit.
       - run: ruff format --check docs/snippets zoo && ruff check docs/snippets zoo

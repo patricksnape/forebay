@@ -20,6 +20,7 @@ its flip), `PAIR`, `ELEM` (per pair / element, partner `B - 1 - i`); mixup with 
 probability `prob`; targets one-hot smoothed (`label_smoothing / C` off, `1 - s + s / C` on) and
 mixed by lambda.
 """
+
 from __future__ import annotations
 
 import math
@@ -72,6 +73,7 @@ class Mixup:
     Raises:
         TypeError: `mode` is a string rather than a `forebay.MixupMode`.
     """
+
     mixup_alpha: float = 0.8
     cutmix_alpha: float = 1.0
     cutmix_minmax: tuple[float, float] | None = None
@@ -139,29 +141,49 @@ def _draw(mx: Mixup, pos: int) -> tuple[float, bool]:
 
 def _box(mx: Mixup, pos: int, h: int, w: int, lam: float) -> tuple[int, int, int, int]:
     """Return timm's rand_bbox (or the cutmix_minmax box)."""
+
     def int_in(lo: int, hi: int, k: int) -> int:
         return lo + math.floor(_u(pos, _OP, k) * (hi - lo))
+
     mm = mx.cutmix_minmax
     if mm is not None:
-        ch, cw = int_in(int(h * mm[0]), int(h * mm[1]), 210), int_in(int(w * mm[0]), int(w * mm[1]), 211)
+        ch, cw = (
+            int_in(int(h * mm[0]), int(h * mm[1]), 210),
+            int_in(int(w * mm[0]), int(w * mm[1]), 211),
+        )
         yl, xl = int_in(0, h - ch + 1, 212), int_in(0, w - cw + 1, 213)
         return yl, yl + ch, xl, xl + cw
     r = math.sqrt(1 - lam)
     ch, cw = int(h * r), int(w * r)
     cy, cx = int_in(0, h, 210), int_in(0, w, 211)
-    return (min(max(cy - ch // 2, 0), h), min(max(cy + (ch + 1) // 2, 0), h),
-            min(max(cx - cw // 2, 0), w), min(max(cx + (cw + 1) // 2, 0), w))
+    return (
+        min(max(cy - ch // 2, 0), h),
+        min(max(cy + (ch + 1) // 2, 0), h),
+        min(max(cx - cw // 2, 0), w),
+        min(max(cx + (cw + 1) // 2, 0), w),
+    )
 
 
 def _native(mx: Mixup) -> _forebay.MixupSpec:
     """`mx` as forebay_plan::augment's spec (forebay._forebay.MixupSpec, defined in Rust)."""
     from forebay import _forebay as F
 
-    mm = None if mx.cutmix_minmax is None else (float(mx.cutmix_minmax[0]), float(mx.cutmix_minmax[1]))
-    return F.MixupSpec(mixup_alpha=float(mx.mixup_alpha), cutmix_alpha=float(mx.cutmix_alpha), cutmix_minmax=mm,
-                       prob=float(mx.prob), switch_prob=float(mx.switch_prob),
-                       mode=getattr(F.MixupMode, mx.mode.value.capitalize()), correct_lam=bool(mx.correct_lam),
-                       label_smoothing=float(mx.label_smoothing), num_classes=int(mx.num_classes))
+    mm = (
+        None
+        if mx.cutmix_minmax is None
+        else (float(mx.cutmix_minmax[0]), float(mx.cutmix_minmax[1]))
+    )
+    return F.MixupSpec(
+        mixup_alpha=float(mx.mixup_alpha),
+        cutmix_alpha=float(mx.cutmix_alpha),
+        cutmix_minmax=mm,
+        prob=float(mx.prob),
+        switch_prob=float(mx.switch_prob),
+        mode=getattr(F.MixupMode, mx.mode.value.capitalize()),
+        correct_lam=bool(mx.correct_lam),
+        label_smoothing=float(mx.label_smoothing),
+        num_classes=int(mx.num_classes),
+    )
 
 
 def params(mx: Mixup, draw_keys: Sequence[int] | NDArray, h: int, w: int) -> Params:
@@ -219,10 +241,13 @@ def params_reference(mx: Mixup, draw_keys: Sequence[int] | NDArray, h: int, w: i
             if mx.correct_lam or mx.cutmix_minmax is not None:
                 li = 1.0 - (b[1] - b[0]) * (b[3] - b[2]) / float(h * w)
         return li, ci and li != 1.0, b
+
     n = {MixupMode.BATCH: min(B, 1), MixupMode.PAIR: B // 2, MixupMode.ELEM: B}[mx.mode]
     for i in range(n):
         li, ci, b = one(int(pos[i]))
-        for j in {MixupMode.BATCH: range(B), MixupMode.PAIR: (i, B - 1 - i), MixupMode.ELEM: (i,)}[mx.mode]:
+        for j in {MixupMode.BATCH: range(B), MixupMode.PAIR: (i, B - 1 - i), MixupMode.ELEM: (i,)}[
+            mx.mode
+        ]:
             lam[j], cut[j], box[j] = li, ci, b
     return dict(lam=lam, cutmix=cut, box=box, partner=np.arange(B)[::-1].copy())
 
@@ -254,18 +279,46 @@ def kernels(mx: Mixup, x: str = "x", labels: str = "labels") -> list[K.Kernel]:
     s, c = mx.label_smoothing, float(mx.num_classes)
     mix = K.Kernel(
         "forebay.kernels.mixup:mixup_mix",
-        args={"x": K.In(x), "out": K.Out(mx.column, K.dtype_like(x), K.like(x)), "lam": K.In("_lam", DType.FLOAT32),
-              "cut": K.In("_cut", DType.INT32), "box": K.In("_box", DType.INT64), "B": B, "CT": ct, "H": H, "W": W,
-              "s_b": K.i64(ct * hw), "s_c": K.i64(hw), "s_h": K.i64(W), "s_w": K.i64(1),
-              "o_b": K.i64(ct * hw), "o_c": K.i64(hw), "o_h": K.i64(W), "o_w": K.i64(1)},
-        grid=(B, K.cdiv(hw, MIX_BLOCK)), constexprs={"BLOCK": MIX_BLOCK}, name=K.Name("mixup_mix", x),
-        variants=tuple({x: d} for d in (DType.FLOAT32, DType.BFLOAT16, DType.FLOAT16)))
+        args={
+            "x": K.In(x),
+            "out": K.Out(mx.column, K.dtype_like(x), K.like(x)),
+            "lam": K.In("_lam", DType.FLOAT32),
+            "cut": K.In("_cut", DType.INT32),
+            "box": K.In("_box", DType.INT64),
+            "B": B,
+            "CT": ct,
+            "H": H,
+            "W": W,
+            "s_b": K.i64(ct * hw),
+            "s_c": K.i64(hw),
+            "s_h": K.i64(W),
+            "s_w": K.i64(1),
+            "o_b": K.i64(ct * hw),
+            "o_c": K.i64(hw),
+            "o_h": K.i64(W),
+            "o_w": K.i64(1),
+        },
+        grid=(B, K.cdiv(hw, MIX_BLOCK)),
+        constexprs={"BLOCK": MIX_BLOCK},
+        name=K.Name("mixup_mix", x),
+        variants=tuple({x: d} for d in (DType.FLOAT32, DType.BFLOAT16, DType.FLOAT16)),
+    )
     targets = K.Kernel(
         "forebay.kernels.mixup:mixup_targets",
-        args={"labels": K.In(labels), "lam": K.In("_lam", DType.FLOAT32), "out": K.Out(mx.key, DType.FLOAT32, (B, int(mx.num_classes))),
-              "B": B, "C": int(mx.num_classes), "OFF": float(s / c), "ON": float(1.0 - s + s / c)},
-        grid=(B, -(-int(mx.num_classes) // TARGET_BLOCK)), constexprs={"BLOCK": TARGET_BLOCK},
-        name=K.Name("mixup_targets", labels), variants=tuple({labels: d} for d in (DType.INT64, DType.INT32)))
+        args={
+            "labels": K.In(labels),
+            "lam": K.In("_lam", DType.FLOAT32),
+            "out": K.Out(mx.key, DType.FLOAT32, (B, int(mx.num_classes))),
+            "B": B,
+            "C": int(mx.num_classes),
+            "OFF": float(s / c),
+            "ON": float(1.0 - s + s / c),
+        },
+        grid=(B, -(-int(mx.num_classes) // TARGET_BLOCK)),
+        constexprs={"BLOCK": TARGET_BLOCK},
+        name=K.Name("mixup_targets", labels),
+        variants=tuple({labels: d} for d in (DType.INT64, DType.INT32)),
+    )
     return [mix, targets]
 
 
@@ -289,7 +342,9 @@ def _cpu_exec(mx: Mixup) -> _forebay.CpuMixupExec | None:
     return once(_CPU_EXECS, mx, lambda: _forebay.CpuMixupExec(_native(mx)))
 
 
-def apply(x: Array, labels: Array, mx: Mixup, draw_keys: Sequence[int] | NDArray) -> tuple[Array, Array]:
+def apply(
+    x: Array, labels: Array, mx: Mixup, draw_keys: Sequence[int] | NDArray
+) -> tuple[Array, Array]:
     """Mix a batch and make its soft targets.
 
     On CUDA, the draws are made in Rust (`forebay_plan::augment`) and the two kernels are launched from Rust through
@@ -317,16 +372,24 @@ def apply(x: Array, labels: Array, mx: Mixup, draw_keys: Sequence[int] | NDArray
     cx = _cpu_exec(mx) if dev is None and is_host(x) else None
     if cx is not None:
         pos = np.asarray(draw_keys, np.int64).reshape(-1)
-        lab = np.asarray(labels.cpu() if hasattr(labels, "cpu") else labels).astype(np.int64).reshape(-1)
+        lab = (
+            np.asarray(labels.cpu() if hasattr(labels, "cpu") else labels)
+            .astype(np.int64)
+            .reshape(-1)
+        )
         if len(lab) != len(pos):
-            raise ValueError(f"mixup: labels: {len(pos)} integers, got shape {list(np.shape(labels))}")
+            raise ValueError(
+                f"mixup: labels: {len(pos)} integers, got shape {list(np.shape(labels))}"
+            )
         xo, t = cx.run(host_input(x), lab, pos, pool=stage_pool())
         return wrap_like(xo, x), wrap_like(t, x)
     if dev is None:
         return apply_reference(x, labels, mx, draw_keys)
     if dtype_name(x.dtype) not in ("float32", "bfloat16", "float16") or x.ndim not in (4, 5):
-        raise ValueError(f"mixup: float32 / bfloat16 / float16 images [B, (T,) C, H, W], got {dtype_name(x.dtype)} "
-                         f"{list(x.shape)}")
+        raise ValueError(
+            f"mixup: float32 / bfloat16 / float16 images [B, (T,) C, H, W], got {dtype_name(x.dtype)} "
+            f"{list(x.shape)}"
+        )
     pos = np.asarray(draw_keys, np.int64).reshape(-1)
     if len(pos) != x.shape[0]:
         raise ValueError(f"mixup: {x.shape[0]} images for {len(pos)} draw_keys")
@@ -340,13 +403,21 @@ def apply(x: Array, labels: Array, mx: Mixup, draw_keys: Sequence[int] | NDArray
     from forebay.kernel import KernelStage
 
     st = once(_STAGES, mx, lambda: KernelStage(kernels(mx)))
-    out = st({"x": x, "labels": labels, "_lam": d["lam"].astype(np.float32), "_cut": d["cutmix"].astype(np.int32),
-              "_box": np.ascontiguousarray(d["box"], np.int64)})
+    out = st(
+        {
+            "x": x,
+            "labels": labels,
+            "_lam": d["lam"].astype(np.float32),
+            "_cut": d["cutmix"].astype(np.int32),
+            "_box": np.ascontiguousarray(d["box"], np.int64),
+        }
+    )
     return out[mx.column], out[mx.key]
 
 
-def apply_reference(x: torch.Tensor, labels: Array, mx: Mixup, draw_keys: Sequence[int] | NDArray
-                    ) -> tuple[torch.Tensor, torch.Tensor]:
+def apply_reference(
+    x: torch.Tensor, labels: Array, mx: Mixup, draw_keys: Sequence[int] | NDArray
+) -> tuple[torch.Tensor, torch.Tensor]:
     """Apply Mixup / CutMix in torch (one slice per CutMix sample), on `params_reference`'s draws.
 
     Args:
@@ -366,7 +437,11 @@ def apply_reference(x: torch.Tensor, labels: Array, mx: Mixup, draw_keys: Sequen
     lam = torch.as_tensor(pr["lam"], device=x.device, dtype=torch.float32)
     shape = (B,) + (1,) * (x.ndim - 1)
     blend = ~torch.as_tensor(pr["cutmix"], device=x.device)
-    out = torch.where(blend.view(shape), x * lam.view(shape).to(x.dtype) + src * (1 - lam).view(shape).to(x.dtype), x)
+    out = torch.where(
+        blend.view(shape),
+        x * lam.view(shape).to(x.dtype) + src * (1 - lam).view(shape).to(x.dtype),
+        x,
+    )
     for i in np.flatnonzero(pr["cutmix"]):
         yl, yh, xl, xh = (int(v) for v in pr["box"][i])
         out[i, ..., yl:yh, xl:xh] = src[i, ..., yl:yh, xl:xh]

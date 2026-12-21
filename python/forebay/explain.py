@@ -19,7 +19,16 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, TypedDict
 
 from forebay._typing import JSON
-from forebay.options import Align, Blocks, Decompress, DType, FindingKind, Runs, VideoCrop, VideoDecode
+from forebay.options import (
+    Align,
+    Blocks,
+    Decompress,
+    DType,
+    FindingKind,
+    Runs,
+    VideoCrop,
+    VideoDecode,
+)
 
 if TYPE_CHECKING:
     from forebay import Pipeline, _Stats
@@ -39,10 +48,20 @@ def _constants() -> tuple[float, float, str]:
 
     c = calibrate.load()
     if c is None:
-        return PICTURE_PX, CPU_NS_PER_PX, ("estimates use defaults fitted on an RTX 2060 SUPER + Ryzen 5 3600; "
-                                           "python -m forebay.tools.calibrate measures this machine (~1 min)")
+        return (
+            PICTURE_PX,
+            CPU_NS_PER_PX,
+            (
+                "estimates use defaults fitted on an RTX 2060 SUPER + Ryzen 5 3600; "
+                "python -m forebay.tools.calibrate measures this machine (~1 min)"
+            ),
+        )
     pp = c.get("picture_px") or PICTURE_PX
-    return pp, c.get("cpu_decode_ns_per_px") or CPU_NS_PER_PX, f"estimates use this machine's calibration ({c['time']})"
+    return (
+        pp,
+        c.get("cpu_decode_ns_per_px") or CPU_NS_PER_PX,
+        f"estimates use this machine's calibration ({c['time']})",
+    )
 
 
 @dataclass
@@ -57,6 +76,7 @@ class Finding:
             at the measured `Pipeline.ceiling()` when there is one.
         kind: The category: speed, cost or quality.
     """
+
     title: str
     why: str
     do: str
@@ -74,6 +94,7 @@ class HwJpeg:
         engine: Whether the batched decode ran on the GPU's hardware JPEG engine (else nvJPEG's
             GPU-hybrid batched decode).
     """
+
     decoded: int
     jpegs: int
     engine: bool
@@ -91,6 +112,7 @@ class Report:
         loader_bound: Whether the training loop waits on the loader (`None` if it could not be determined).
         hw_jpeg: Batched nvJPEG decode facts, for image pipelines that use it.
     """
+
     summary: list[str] = field(default_factory=list)
     findings: list[Finding] = field(default_factory=list)
     loader_bound: bool | None = None
@@ -104,20 +126,31 @@ class Report:
         out = ["forebay explain", "=" * 15, *self.summary, ""]
         if not self.findings:
             if self.loader_bound:
-                out.append("No recommendation: the loader binds, but none of explain()'s checks found the cause "
-                           "(see the summary; pipe.ceiling(step) shows whether it matters for training).")
+                out.append(
+                    "No recommendation: the loader binds, but none of explain()'s checks found the cause "
+                    "(see the summary; pipe.ceiling(step) shows whether it matters for training)."
+                )
             else:
-                out.append("Nothing to change: the loader is not the bottleneck and reads what it needs.")
+                out.append(
+                    "Nothing to change: the loader is not the bottleneck and reads what it needs."
+                )
         for i, f in enumerate(self.findings, 1):
-            gain = f" (est. up to {f.gain:.1f}x loader throughput)" if f.kind is FindingKind.SPEED and f.gain > 1.05 else ""
+            gain = (
+                f" (est. up to {f.gain:.1f}x loader throughput)"
+                if f.kind is FindingKind.SPEED and f.gain > 1.05
+                else ""
+            )
             out += [f"{i}. {f.title}{gain}", f"   why: {f.why}", f"   do:  {f.do}", ""]
         return "\n".join(out)
 
     def as_dict(self) -> JSON:
         """Return the report as JSON-ready data, with enums as their wire names."""
-        return {"summary": list(self.summary), "loader_bound": self.loader_bound,
-                "hw_jpeg": None if self.hw_jpeg is None else self.hw_jpeg.__dict__ | {},
-                "findings": [f.__dict__ | {"kind": f.kind.value} for f in self.findings]}
+        return {
+            "summary": list(self.summary),
+            "loader_bound": self.loader_bound,
+            "hw_jpeg": None if self.hw_jpeg is None else self.hw_jpeg.__dict__ | {},
+            "findings": [f.__dict__ | {"kind": f.kind.value} for f in self.findings],
+        }
 
 
 def _mb(b: float) -> str:
@@ -130,18 +163,26 @@ def _apply_ceiling(pipe: Pipeline, st: _Stats, r: Report) -> None:
     Each finding's gain is capped there (past it the training step binds: a faster loader gains nothing)."""
     c = pipe._state.get("ceiling")
     if not c:
-        r.summary.append("ceiling: not measured; pipe.ceiling(train_step) measures the IO-free limit "
-                         "(one cached batch repeated), so speedups can be capped where they stop paying")
+        r.summary.append(
+            "ceiling: not measured; pipe.ceiling(train_step) measures the IO-free limit "
+            "(one cached batch repeated), so speedups can be capped where they stop paying"
+        )
         return
     wall = max(st["last"] - st["t0"], 1e-9)
     rate = st["samples"] / wall
     cap = c["samples_per_s"] / max(rate, 1e-9)
-    what = "your training step" if c["with_step"] else "delivery of cached batches (no training step)"
+    what = (
+        "your training step" if c["with_step"] else "delivery of cached batches (no training step)"
+    )
     r.summary.append(
         f"ceiling: {c['samples_per_s']:.0f} samples/s IO-free ({what}, {c['step_ms']:.1f} ms per batch of "
         f"{c['batch']}); the loader delivers {rate:.0f}/s = {100 / cap:.0f}% of it"
-        + (": the loader is not what limits training" if cap < 1.1 else
-           f"; at most {cap:.1f}x more from any loader change"))
+        + (
+            ": the loader is not what limits training"
+            if cap < 1.1
+            else f"; at most {cap:.1f}x more from any loader change"
+        )
+    )
     for f in r.findings:
         if f.kind is FindingKind.SPEED and f.gain > cap:
             f.gain = max(cap, 1.0)
@@ -159,10 +200,16 @@ def _steady(st: _Stats) -> _Stats:
         return st
     s = st.copy()
     s["startup"] = st["first"] - st["t0"]
-    s["t0"], s["samples"], s["steps"] = st["first"], st["samples"] - st["first_samples"], st["steps"] - 1
+    s["t0"], s["samples"], s["steps"] = (
+        st["first"],
+        st["samples"] - st["first_samples"],
+        st["steps"] - 1,
+    )
     s["wait_s"] = st["wait_s"] - st.get("first_wait", 0.0)
     if len(st["waits"]) == st["steps"]:  # (the first wait is still in the window)
-        s["waits"] = collections.deque(itertools.islice(st["waits"], 1, None), maxlen=st["waits"].maxlen)
+        s["waits"] = collections.deque(
+            itertools.islice(st["waits"], 1, None), maxlen=st["waits"].maxlen
+        )
     return s
 
 
@@ -180,6 +227,7 @@ class _Verdict:
         share: `waited / wall`.
         loader_bound: `share` is above `LOADER_BOUND_SHARE`.
     """
+
     wall: float
     waited: float
     share: float
@@ -194,7 +242,9 @@ class _Verdict:
 
     def line(self) -> str:
         """The report's verdict line."""
-        return "verdict: " + ("loader-bound" if self.loader_bound else "training-bound: the loader keeps up")
+        return "verdict: " + (
+            "loader-bound" if self.loader_bound else "training-bound: the loader keeps up"
+        )
 
 
 def explain(pipe: Pipeline, print_report: bool = True) -> Report:
@@ -220,17 +270,25 @@ def explain(pipe: Pipeline, print_report: bool = True) -> Report:
     """
     st = pipe._state.get("stats")
     if not st or not st["lanes"]:
-        raise RuntimeError("iterate the pipeline (a few hundred batches of training) before explain()")
+        raise RuntimeError(
+            "iterate the pipeline (a few hundred batches of training) before explain()"
+        )
     st = _steady(st)
     verdict = _Verdict.of(st)
     from forebay._routing import Engine
 
     # (a join is explained by its first engine's report)
     engine = pipe._route().branches[0].engine
-    explainers = {Engine.VIDEO: _explain_video, Engine.IMAGE: _explain_image, Engine.AUDIO: _explain_audio,
-                  Engine.BOXES: _explain_patches if pipe._patches is not None else _explain_python,
-                  Engine.TENSOR: _explain_tensor, Engine.TOKENS: _explain_tokens,
-                  Engine.ROWS: _explain_python, Engine.DECODE: _explain_python}
+    explainers = {
+        Engine.VIDEO: _explain_video,
+        Engine.IMAGE: _explain_image,
+        Engine.AUDIO: _explain_audio,
+        Engine.BOXES: _explain_patches if pipe._patches is not None else _explain_python,
+        Engine.TENSOR: _explain_tensor,
+        Engine.TOKENS: _explain_tokens,
+        Engine.ROWS: _explain_python,
+        Engine.DECODE: _explain_python,
+    }
     if engine is Engine.DECODE and not pipe._decoders:
         raise NotImplementedError("explain() does not cover raw_bytes alone")
     r = explainers[engine](pipe, st, verdict)
@@ -241,7 +299,9 @@ def explain(pipe: Pipeline, print_report: bool = True) -> Report:
     _tuning_note(pipe, verdict, r)
     _cache_note(pipe, verdict, r)
     if "startup" in st:
-        r.summary.append(f"first batch after {st['startup']:.1f} s (planning, engine start-up; excluded above)")
+        r.summary.append(
+            f"first batch after {st['startup']:.1f} s (planning, engine start-up; excluded above)"
+        )
     if print_report:
         print(r.text())
     return r
@@ -251,19 +311,25 @@ def _cpu_paths(pipe: Pipeline) -> list[str]:
     """The GPU paths a CPU pipeline's engines would take on a CUDA device (for `_cpu_note`)."""
     paths = []
     if pipe._image is not None:
-        paths.append("images resized by the GPU kernel (resize_on=forebay.ResizeOn.GPU), optionally nvJPEG / the hardware "
-                     "JPEG engine (jpeg=forebay.Jpeg.HARDWARE), nvCOMP for FBZC and a GPU decoded pool "
-                     "(forebay.tuning.Image(gpu_pool_mb=))")
+        paths.append(
+            "images resized by the GPU kernel (resize_on=forebay.ResizeOn.GPU), optionally nvJPEG / the hardware "
+            "JPEG engine (jpeg=forebay.Jpeg.HARDWARE), nvCOMP for FBZC and a GPU decoded pool "
+            "(forebay.tuning.Image(gpu_pool_mb=))"
+        )
     if pipe._video is not None:
-        paths.append("video decoded by NVDEC (decode=forebay.VideoDecode.NVDEC / HYBRID) with colour conversion and "
-                     "resize on the GPU, and a GPU decoded pool (forebay.tuning.Video(gpu_pool_mb=))")
+        paths.append(
+            "video decoded by NVDEC (decode=forebay.VideoDecode.NVDEC / HYBRID) with colour conversion and "
+            "resize on the GPU, and a GPU decoded pool (forebay.tuning.Video(gpu_pool_mb=))"
+        )
     if pipe._audio is not None:
         paths.append("audio batches uploaded to the GPU (decoding stays on the CPU)")
     if pipe._tensors:
         paths.append("tensor chunks streamed straight into device memory")
     if pipe._patches is not None:
-        paths.append("volume chunks decompressed by nvCOMP and patches gathered by a GPU kernel "
-                     "(decompress=forebay.Decompress.GPU)")
+        paths.append(
+            "volume chunks decompressed by nvCOMP and patches gathered by a GPU kernel "
+            "(decompress=forebay.Decompress.GPU)"
+        )
     return paths
 
 
@@ -274,23 +340,37 @@ def _cpu_note(pipe: Pipeline, r: Report) -> None:
     from forebay.host import cores
 
     st = pipe._tuning.stages.threads if pipe._tuning is not None else None
-    stages = (f"; built-in stages on {cores() if st is None else st} stage threads (forebay.tuning.Stages(threads=))"
-              if pipe._maps else "")
+    stages = (
+        f"; built-in stages on {cores() if st is None else st} stage threads (forebay.tuning.Stages(threads=))"
+        if pipe._maps
+        else ""
+    )
     threads = f"{pipe._worker_threads()} per engine: forebay.tuning.Loader(threads=)"
     if pipe._video is not None:
         n = pipe._video_decode(pipe._video)[2]
-        threads = (f"video: {n} decoders" if pipe._image is None and pipe._audio is None and not pipe._tensors
-                   and pipe._patches is None else f"{threads}; video: {n} decoders")
-    r.summary.append("device: the CPU (host batches; no CUDA): decode, resize and layout run on the engines' CPU "
-                     f"threads ({threads}){stages}")
+        threads = (
+            f"video: {n} decoders"
+            if pipe._image is None
+            and pipe._audio is None
+            and not pipe._tensors
+            and pipe._patches is None
+            else f"{threads}; video: {n} decoders"
+        )
+    r.summary.append(
+        "device: the CPU (host batches; no CUDA): decode, resize and layout run on the engines' CPU "
+        f"threads ({threads}){stages}"
+    )
     paths = _cpu_paths(pipe)
-    r.findings.append(Finding(
-        "This pipeline runs on the CPU",
-        "no CUDA device was asked for, so every engine ran its CPU path"
-        + (": on a GPU, " + "; ".join(paths) if paths else "")
-        + "; forebay's built-in stages (.augment, .geometric, .mixup, ...) run as GPU kernels there",
-        'deliver to a GPU when there is one: .to_torch("cuda") (or .to_jax(), .to_numpy(0) to inspect)',
-        kind=FindingKind.COST))
+    r.findings.append(
+        Finding(
+            "This pipeline runs on the CPU",
+            "no CUDA device was asked for, so every engine ran its CPU path"
+            + (": on a GPU, " + "; ".join(paths) if paths else "")
+            + "; forebay's built-in stages (.augment, .geometric, .mixup, ...) run as GPU kernels there",
+            'deliver to a GPU when there is one: .to_torch("cuda") (or .to_jax(), .to_numpy(0) to inspect)',
+            kind=FindingKind.COST,
+        )
+    )
 
 
 def _map_note(pipe: Pipeline, st: _Stats, verdict: _Verdict, r: Report) -> None:
@@ -306,21 +386,30 @@ def _map_note(pipe: Pipeline, st: _Stats, verdict: _Verdict, r: Report) -> None:
     total = sum(per.values())
     wait = 1e3 * st["wait_s"] / max(st["steps"], 1)
     ahead = pipe._prefetch_depth()
-    where = (f"on a helper thread, {ahead} batches ahead" if ahead > 0 else "on the consumer's thread")
-    r.summary.append(f"map stages {where}: " + ", ".join(
-        f"{k} {ms:.2f} ms" for k, ms in sorted(per.items(), key=lambda kv: -kv[1])) + " per batch"
-        + (f" (of a {wait:.1f} ms wait per batch)" if ahead <= 0 else ""))
+    where = (
+        f"on a helper thread, {ahead} batches ahead" if ahead > 0 else "on the consumer's thread"
+    )
+    r.summary.append(
+        f"map stages {where}: "
+        + ", ".join(f"{k} {ms:.2f} ms" for k, ms in sorted(per.items(), key=lambda kv: -kv[1]))
+        + " per batch"
+        + (f" (of a {wait:.1f} ms wait per batch)" if ahead <= 0 else "")
+    )
     if ahead <= 0 and wait > 0 and total > 0.3 * wait and verdict.loader_bound:
-        r.findings.append(Finding(
-            f"Map stages take {100 * total / wait:.0f}% of the loop's wait",
-            "the .map / .augment stages and forebay.Text sources run on the training loop's thread after the engines deliver, so "
-            "their host time (draws, launches, uploads) adds to every step even when the GPU is idle",
-            "run them on helper threads, 2 batches ahead, with identical batches: "
-            "forebay.Tuning(loader=forebay.tuning.Loader(prefetch=2)) (a .map function must be safe to call from "
-            "another thread); else move per-sample Python work out of the stages (or into forebay ops), use fewer, "
-            "larger stages, and tokenizer processes for forebay.Text sources "
-            "(forebay.Tuning(text={forebay.keys.tokens_of(name): forebay.tuning.Text(workers=N)}))",
-            gain=wait / max(wait - total, 1e-3), kind=FindingKind.SPEED))
+        r.findings.append(
+            Finding(
+                f"Map stages take {100 * total / wait:.0f}% of the loop's wait",
+                "the .map / .augment stages and forebay.Text sources run on the training loop's thread after the engines deliver, so "
+                "their host time (draws, launches, uploads) adds to every step even when the GPU is idle",
+                "run them on helper threads, 2 batches ahead, with identical batches: "
+                "forebay.Tuning(loader=forebay.tuning.Loader(prefetch=2)) (a .map function must be safe to call from "
+                "another thread); else move per-sample Python work out of the stages (or into forebay ops), use fewer, "
+                "larger stages, and tokenizer processes for forebay.Text sources "
+                "(forebay.Tuning(text={forebay.keys.tokens_of(name): forebay.tuning.Text(workers=N)}))",
+                gain=wait / max(wait - total, 1e-3),
+                kind=FindingKind.SPEED,
+            )
+        )
 
 
 def _cache_note(pipe: Pipeline, verdict: _Verdict, r: Report) -> None:
@@ -338,8 +427,10 @@ def _cache_note(pipe: Pipeline, verdict: _Verdict, r: Report) -> None:
     per_epoch = epoch_bytes(pipe)
     if io is not None and io.cache_mb:
         share = 1.0 if not per_epoch else min(1.0, io.cache_mb * (1 << 20) / per_epoch)
-        r.summary.append(f"cache: {io.cache_mb:,.0f} MiB ({io.cache_store or CacheStore.DISK!r}), about "
-                         f"{100 * share:.0f}% of each later epoch served locally")
+        r.summary.append(
+            f"cache: {io.cache_mb:,.0f} MiB ({io.cache_store or CacheStore.DISK!r}), about "
+            f"{100 * share:.0f}% of each later epoch served locally"
+        )
         return
     waited = verdict.share
     if not verdict.loader_bound:
@@ -347,12 +438,16 @@ def _cache_note(pipe: Pipeline, verdict: _Verdict, r: Report) -> None:
     c = suggest_cache(pipe, per_epoch, available_ram_bytes())
     if c is None:
         return
-    r.findings.append(Finding(
-        "Cache the remote dataset locally",
-        f"the loop waited for data {100 * waited:.0f}% of the time, and every epoch fetches "
-        f"{'the dataset' if per_epoch is None else _mb(per_epoch)} from the remote store again",
-        cache_note(c),
-        gain=1 / max(1 - waited * c.share, 0.05), kind=FindingKind.SPEED))
+    r.findings.append(
+        Finding(
+            "Cache the remote dataset locally",
+            f"the loop waited for data {100 * waited:.0f}% of the time, and every epoch fetches "
+            f"{'the dataset' if per_epoch is None else _mb(per_epoch)} from the remote store again",
+            cache_note(c),
+            gain=1 / max(1 - waited * c.share, 0.05),
+            kind=FindingKind.SPEED,
+        )
+    )
 
 
 def _tuning_note(pipe: Pipeline, verdict: _Verdict, r: Report) -> None:
@@ -362,13 +457,17 @@ def _tuning_note(pipe: Pipeline, verdict: _Verdict, r: Report) -> None:
     t = pipe._tuning or Tuning()
     r.summary.append(f"tuning: {t}" + ("" if t.set() else " (engine defaults)"))
     if verdict.loader_bound and not t.set():
-        r.findings.append(Finding(
-            "Measure this machine's IO knobs (forebay.tune)",
-            "the loop waits for data and the IO knobs are at their defaults; their best values depend on the "
-            "machine (cores, L3, DRAM / PCIe bandwidth, store latency): on the dev box the tensor engine went from "
-            "84% to 98% of PCIe by staging less",
-            "rep = forebay.tune(pipe); rep.tuning.save(PATH); then .to_torch(..., tuning=forebay.Tuning.load(PATH))",
-            gain=1.0, kind=FindingKind.SPEED))
+        r.findings.append(
+            Finding(
+                "Measure this machine's IO knobs (forebay.tune)",
+                "the loop waits for data and the IO knobs are at their defaults; their best values depend on the "
+                "machine (cores, L3, DRAM / PCIe bandwidth, store latency): on the dev box the tensor engine went from "
+                "84% to 98% of PCIe by staging less",
+                "rep = forebay.tune(pipe); rep.tuning.save(PATH); then .to_torch(..., tuning=forebay.Tuning.load(PATH))",
+                gain=1.0,
+                kind=FindingKind.SPEED,
+            )
+        )
 
 
 def _explain_video(pipe: Pipeline, st: _Stats, verdict: _Verdict) -> Report:
@@ -415,8 +514,10 @@ def _explain_video(pipe: Pipeline, st: _Stats, verdict: _Verdict) -> Report:
         f"({100 * c['media_bytes'] / n / max(facts['media_bytes'] / facts['videos'], 1):.0f}% of a mean file)",
     ]
     if not loader_bound:
-        r.summary.append("verdict: training-bound: the loader keeps up; changes below save CPU, bytes or setup time, "
-                         "not step time")
+        r.summary.append(
+            "verdict: training-bound: the loader keeps up; changes below save CPU, bytes or setup time, "
+            "not step time"
+        )
     else:
         r.summary.append("verdict: loader-bound: the training loop is waiting for data")
 
@@ -426,13 +527,18 @@ def _explain_video(pipe: Pipeline, st: _Stats, verdict: _Verdict) -> Report:
     out_px = vd.size[0] * vd.size[1]
     src_px = c["src_pixels"] / n
     long_gop = gop > max(1.0, 1.5 * clip)
-    side = max(256, 32 * round(1.43 * min(vd.size) / 32))  # 320 for 224 outputs (crop / scale jitter room)
+    side = max(
+        256, 32 * round(1.43 * min(vd.size) / 32)
+    )  # 320 for 224 outputs (crop / scale jitter room)
     short_src = math.sqrt(src_px * 3 / 4)  # mean short side, assuming ~4:3
     new_px = src_px * (side / short_src) ** 2 if short_src > 0 else src_px
     oversized = short_src > 1.25 * side
     gop_s = max(0.5, round(clip / 2, 1))
     lead_first = c["lead_in_first"] / fed
-    engine_bound = decode_busy > 0.8 and (c.get("nvdec_call_ns", 0) + c.get("frame_output_ns", 0)) > 0.6 * c["decode_ns"]
+    engine_bound = (
+        decode_busy > 0.8
+        and (c.get("nvdec_call_ns", 0) + c.get("frame_output_ns", 0)) > 0.6 * c["decode_ns"]
+    )
     flags = (f" --gop {gop_s}" if long_gop else "") + (f" --short-side {side}" if oversized else "")
     uri = plan.dataset._root.rstrip("/")
     ingest = f"python -m forebay.tools.ingest_video {uri}-ds {uri}{flags}"
@@ -449,12 +555,16 @@ def _explain_video(pipe: Pipeline, st: _Stats, verdict: _Verdict) -> Report:
         threads = max(1, cores // 2)
         cpu_rate = threads / max(per_clip_s, 1e-6)
         gain = 1 + cpu_rate / max(rate, 1e-6)
-        f.append(Finding(
-            f'Decode on idle CPU cores too (decode=forebay.VideoDecode.HYBRID, {threads} threads)',
-            f"NVDEC is the binding resource while the CPU is mostly idle; libavcodec workers add an estimated "
-            f"{cpu_rate:.0f} clips/s ({per_clip_s * 1e3:.0f} ms of one core per clip) and batches stay "
-            "byte-identical (conversion and resize still run on the GPU). Costs those cores",
-            f'forebay.Video(decode=forebay.VideoDecode.HYBRID) with forebay.Tuning(video=forebay.tuning.Video(cpu_decoders={threads}))', gain=gain))
+        f.append(
+            Finding(
+                f"Decode on idle CPU cores too (decode=forebay.VideoDecode.HYBRID, {threads} threads)",
+                f"NVDEC is the binding resource while the CPU is mostly idle; libavcodec workers add an estimated "
+                f"{cpu_rate:.0f} clips/s ({per_clip_s * 1e3:.0f} ms of one core per clip) and batches stay "
+                "byte-identical (conversion and resize still run on the GPU). Costs those cores",
+                f"forebay.Video(decode=forebay.VideoDecode.HYBRID) with forebay.Tuning(video=forebay.tuning.Video(cpu_decoders={threads}))",
+                gain=gain,
+            )
+        )
     # --- Indexing on the fly (folder sources).
     if c["index_built"] or facts["source"] == "folder":
         built = c["index_built"]
@@ -462,79 +572,122 @@ def _explain_video(pipe: Pipeline, st: _Stats, verdict: _Verdict) -> Report:
         setup = c["setup_ns"] / 1e9
         why = []
         if built:
-            why.append(f"{built} videos were indexed on the fly ({ms:.0f} ms each, "
-                       f"{c['index_build_ns'] / 1e9:.0f} s of process time)")
+            why.append(
+                f"{built} videos were indexed on the fly ({ms:.0f} ms each, "
+                f"{c['index_build_ns'] / 1e9:.0f} s of process time)"
+            )
         if c["index_disk_hits"]:
-            why.append(f"{c['index_disk_hits']} came from the local index cache (a new machine or job pays again)")
+            why.append(
+                f"{c['index_disk_hits']} came from the local index cache (a new machine or job pays again)"
+            )
         if setup > 1:
             why.append(f"start-up took {setup:.0f} s indexing every video for segments / buckets")
         if c["index_download_bytes"]:
-            why.append(f"{_mb(c['index_download_bytes'])} of whole S3 objects were downloaded only to index them")
+            why.append(
+                f"{_mb(c['index_download_bytes'])} of whole S3 objects were downloaded only to index them"
+            )
         if facts["remote"]:
-            why.append(f"{facts['objects']} small objects on S3: one GET per clip per object, no coalescing")
+            why.append(
+                f"{facts['objects']} small objects on S3: one GET per clip per object, no coalescing"
+            )
         # Indexing runs during start-up and the run, on up to max(4, cores // 2) builder threads: measure it
         # against both (against the timed run alone, start-up indexing read as hundreds of busy cores).
         elapsed = wall + setup
         busy_cores = c["index_build_ns"] / 1e9 / elapsed
         if busy_cores > 0.05:
-            why.append(f"indexing kept ~{busy_cores:.1f} CPU cores busy"
-                       + (" (off the critical path: NVDEC is the binding resource)" if engine_bound else ""))
+            why.append(
+                f"indexing kept ~{busy_cores:.1f} CPU cores busy"
+                + (
+                    " (off the critical path: NVDEC is the binding resource)"
+                    if engine_bound
+                    else ""
+                )
+            )
         share = min(c["index_build_ns"] / 1e9 / max(4, cores // 2) / elapsed, 0.5)
         gain = 1 / (1 - share) if loader_bound and not engine_bound else 1.0
         if c["index_download_bytes"]:
-            gain = max(gain, (c["index_download_bytes"] + c["media_bytes"]) / max(c["media_bytes"], 1))
-        f.append(Finding(
-            "Ingest the folder once into a packed dataset (indexes built once, travel with the data)",
-            "; ".join(why) or "indexes are rebuilt per machine",
-            f"{ingest}  (builds the manifest too), then forebay.Dataset('{uri}-ds'); upload the directory "
-            "for S3",
-            gain=gain, kind=FindingKind.SPEED if gain > 1.05 else FindingKind.COST))
+            gain = max(
+                gain, (c["index_download_bytes"] + c["media_bytes"]) / max(c["media_bytes"], 1)
+            )
+        f.append(
+            Finding(
+                "Ingest the folder once into a packed dataset (indexes built once, travel with the data)",
+                "; ".join(why) or "indexes are rebuilt per machine",
+                f"{ingest}  (builds the manifest too), then forebay.Dataset('{uri}-ds'); upload the directory "
+                "for S3",
+                gain=gain,
+                kind=FindingKind.SPEED if gain > 1.05 else FindingKind.COST,
+            )
+        )
     # --- Sessions vs. the NVDEC engine. Session time splits into waiting on the engine (decode calls
     # blocking on surfaces, mapping frames as they finish) and host-side work (parsing, feeding,
     # flushing); more sessions only overlap the host-side part.
-    engine_share = (c.get("nvdec_call_ns", 0) + c.get("frame_output_ns", 0)) / max(c["decode_ns"], 1)
+    engine_share = (c.get("nvdec_call_ns", 0) + c.get("frame_output_ns", 0)) / max(
+        c["decode_ns"], 1
+    )
     if loader_bound and decode_busy > 0.8 and engine_share < 0.6 and 0 < vd_sessions < 8:
         more = min(8, vd_sessions * 2)
-        f.append(Finding(
-            f"Use more NVDEC sessions (sessions={more})",
-            f"the {vd_sessions} session(s) per GPU are {100 * min(decode_busy, 1):.0f}% busy but only "
-            f"{100 * engine_share:.0f}% of that is waiting on the decoder engine; more sessions overlap the rest",
-            f"forebay.Tuning(video=forebay.tuning.Video(sessions={more}))", gain=min(2.0, 1 / max(engine_share, 0.5))))
+        f.append(
+            Finding(
+                f"Use more NVDEC sessions (sessions={more})",
+                f"the {vd_sessions} session(s) per GPU are {100 * min(decode_busy, 1):.0f}% busy but only "
+                f"{100 * engine_share:.0f}% of that is waiting on the decoder engine; more sessions overlap the rest",
+                f"forebay.Tuning(video=forebay.tuning.Video(sessions={more}))",
+                gain=min(2.0, 1 / max(engine_share, 0.5)),
+            )
+        )
     elif loader_bound and decode_busy > 0.8:
-        r.summary.append(f"decoder engine: {100 * engine_share:.0f}% of session time waits on NVDEC (it is the "
-                         "binding resource: decode fewer or smaller frames)")
+        r.summary.append(
+            f"decoder engine: {100 * engine_share:.0f}% of session time waits on NVDEC (it is the "
+            "binding resource: decode fewer or smaller frames)"
+        )
     # --- Keyframe alignment.
     if vd.align is Align.RANDOM and lead_first > 0.15:
         starts = max(1.0, 10.0 / max(gop, 1e-3))
-        f.append(Finding(
-            'Start clips on keyframes (align=forebay.Align.KEYFRAME)',
-            f"{100 * lead_first:.0f}% of decoded frames are lead-in before each clip's first frame (mean GOP "
-            f"{gop:.2f} s); aligned starts decode none of it. Trade-off: starts fall on the GOP grid "
-            f"(~{starts:.0f} start points per 10 s of video)",
-            'Plan(units=forebay.Clips(..., align=forebay.Align.KEYFRAME))',
-            gain=1 / max(1 - lead_first, 0.2) if loader_bound else 1.0))
+        f.append(
+            Finding(
+                "Start clips on keyframes (align=forebay.Align.KEYFRAME)",
+                f"{100 * lead_first:.0f}% of decoded frames are lead-in before each clip's first frame (mean GOP "
+                f"{gop:.2f} s); aligned starts decode none of it. Trade-off: starts fall on the GOP grid "
+                f"(~{starts:.0f} start points per 10 s of video)",
+                "Plan(units=forebay.Clips(..., align=forebay.Align.KEYFRAME))",
+                gain=1 / max(1 - lead_first, 0.2) if loader_bound else 1.0,
+            )
+        )
     # --- GOP structure.
     if long_gop:
-        f.append(Finding(
-            f"Re-encode with short GOPs (mean GOP is {gop:.1f} s, clips span {clip:.1f} s)",
-            "long GOPs cap random access: random starts decode up to a whole GOP of lead-in, keyframe-aligned "
-            f"starts get few start points; a {gop_s} s GOP costs ~30% more bytes (K400 at 320p, CRF 20: +33%)",
-            f"re-encode while ingesting: {ingest}" if facts["source"] == "folder" else
-            f"prime a re-encoded copy, the GOP measured for this pipeline: forebay.prime(forebay.Dataset('{uri}'), NEW, order=pipe, "
-            "transcode={'media': forebay.writer.Video(gop=forebay.options.Gop.AUTO, pipeline=pipe)}) (forebay.gop.choose_gop(pipe): the table only)",
-            gain=1 / max(1 - lead_first * (1 - gop_s / gop), 0.2) if loader_bound and vd.align is Align.RANDOM else 1.0,
-            kind=FindingKind.SPEED if loader_bound and vd.align is Align.RANDOM else FindingKind.QUALITY))
+        f.append(
+            Finding(
+                f"Re-encode with short GOPs (mean GOP is {gop:.1f} s, clips span {clip:.1f} s)",
+                "long GOPs cap random access: random starts decode up to a whole GOP of lead-in, keyframe-aligned "
+                f"starts get few start points; a {gop_s} s GOP costs ~30% more bytes (K400 at 320p, CRF 20: +33%)",
+                f"re-encode while ingesting: {ingest}"
+                if facts["source"] == "folder"
+                else f"prime a re-encoded copy, the GOP measured for this pipeline: forebay.prime(forebay.Dataset('{uri}'), NEW, order=pipe, "
+                "transcode={'media': forebay.writer.Video(gop=forebay.options.Gop.AUTO, pipeline=pipe)}) (forebay.gop.choose_gop(pipe): the table only)",
+                gain=1 / max(1 - lead_first * (1 - gop_s / gop), 0.2)
+                if loader_bound and vd.align is Align.RANDOM
+                else 1.0,
+                kind=FindingKind.SPEED
+                if loader_bound and vd.align is Align.RANDOM
+                else FindingKind.QUALITY,
+            )
+        )
     # --- Source resolution. (Not with crops: shrinking whole frames shrinks the crops too, often
     # below the output size; the pre-crop finding covers those.)
     if oversized and vd.crop is None:
-        f.append(Finding(
-            f"Store a downscaled copy (sources are {src_px / out_px:.0f}x the output pixels)",
-            f"NVDEC decodes every frame at full size (mean short side ~{short_src:.0f} px) before the resize; "
-            f"decode time per frame ~ a fixed cost + pixels, so short side {side} decodes "
-            f"{(picture_px + src_px) / (picture_px + new_px):.1f}x faster (and reads fewer bytes)",
-            f"downscale while ingesting: {ingest}" if facts["source"] == "folder" else
-            f"re-ingest downscaled: python -m forebay.tools.ingest_video NEW <sources> --short-side {side}",
-            gain=(picture_px + src_px) / (picture_px + new_px) if loader_bound else 1.0))
+        f.append(
+            Finding(
+                f"Store a downscaled copy (sources are {src_px / out_px:.0f}x the output pixels)",
+                f"NVDEC decodes every frame at full size (mean short side ~{short_src:.0f} px) before the resize; "
+                f"decode time per frame ~ a fixed cost + pixels, so short side {side} decodes "
+                f"{(picture_px + src_px) / (picture_px + new_px):.1f}x faster (and reads fewer bytes)",
+                f"downscale while ingesting: {ingest}"
+                if facts["source"] == "folder"
+                else f"re-ingest downscaled: python -m forebay.tools.ingest_video NEW <sources> --short-side {side}",
+                gain=(picture_px + src_px) / (picture_px + new_px) if loader_bound else 1.0,
+            )
+        )
     # --- Small crops: every frame is decoded whole, so a small region costs a full-frame decode.
     # 300VW faces (~10-20% of a 720p frame), 32-frame clips: whole H.264 frames 2.7k frames/s (hybrid);
     # pre-cropped H.264 18-19k; crop regions as JPEG frames (region decode) 12.75k.
@@ -548,48 +701,64 @@ def _explain_video(pipe: Pipeline, st: _Stats, verdict: _Verdict) -> Report:
         crop_frac = sum(areas) / len(areas) / max(src_px, 1)
         if crop_frac < 0.25:
             gain = min(1 / max(crop_frac, 0.02), 7.0) if loader_bound else 1.0
-            f.append(Finding(
-                f"Pre-crop the videos to the crop regions (crops are {100 * crop_frac:.0f}% of a frame)",
-                "video can't be region-decoded: every frame is decoded whole and the crop is cut after. "
-                "Re-encoding each video (or unit) cropped to its box (plus the jitter margin) decodes only "
-                "those pixels (300VW faces: 2.7k -> 18k frames/s); alternatively store the frames as JPEG "
-                "rows read as forebay.Image under Clips(group=, crop=), which decodes only the region (12.75k frames/s)",
-                "ffmpeg -i in.mp4 -vf crop=W:H:X:Y (even integer X, Y, W, H) -c:v libx264 -crf 18 out.mp4 per "
-                "box with margin, then shift the boxes by (X, Y)",
-                gain=gain))
+            f.append(
+                Finding(
+                    f"Pre-crop the videos to the crop regions (crops are {100 * crop_frac:.0f}% of a frame)",
+                    "video can't be region-decoded: every frame is decoded whole and the crop is cut after. "
+                    "Re-encoding each video (or unit) cropped to its box (plus the jitter margin) decodes only "
+                    "those pixels (300VW faces: 2.7k -> 18k frames/s); alternatively store the frames as JPEG "
+                    "rows read as forebay.Image under Clips(group=, crop=), which decodes only the region (12.75k frames/s)",
+                    "ffmpeg -i in.mp4 -vf crop=W:H:X:Y (even integer X, Y, W, H) -c:v libx264 -crf 18 out.mp4 per "
+                    "box with margin, then shift the boxes by (X, Y)",
+                    gain=gain,
+                )
+            )
     # --- Units sharing clips (multi-view crops of one clip, several boxes per clip): without the
     # decoded pool each unit decodes the clip again (K400 5 clips x 3 crops: 3 decodes per clip).
     from forebay import _UnitTable
 
     units = pipe._units
-    vids, unit_starts, unit_ends = (units.video, units.start, units.end) if isinstance(units, _UnitTable) \
+    vids, unit_starts, unit_ends = (
+        (units.video, units.start, units.end)
+        if isinstance(units, _UnitTable)
         else (None, None, None)
+    )
     pool_on = bool(pipe._tuning is not None and pipe._tuning.video.gpu_pool_mb)
     if vids and unit_starts and unit_ends and not pool_on:
         total = len(vids)
         distinct = len(set(zip(vids, unit_starts, unit_ends)))
         if distinct < 0.9 * total:
-            f.append(Finding(
-                f"Turn on the decoded pool ({total / distinct:.1f} units per distinct clip)",
-                "units repeat the same clip (same video and frames; e.g. several crops of one clip) and "
-                "each decodes it again; the pool keeps a clip's decoded frames on the GPU and serves the "
-                "other units with their own crop / flip, skipping their reads and decode",
-                ".tuned(forebay.Tuning(video=forebay.tuning.Video(gpu_pool_mb=256))) (or to_torch(..., tuning=...)); size it for a batch's "
-                "distinct clips at source resolution",
-                gain=total / distinct if loader_bound else 1.0))
+            f.append(
+                Finding(
+                    f"Turn on the decoded pool ({total / distinct:.1f} units per distinct clip)",
+                    "units repeat the same clip (same video and frames; e.g. several crops of one clip) and "
+                    "each decodes it again; the pool keeps a clip's decoded frames on the GPU and serves the "
+                    "other units with their own crop / flip, skipping their reads and decode",
+                    ".tuned(forebay.Tuning(video=forebay.tuning.Video(gpu_pool_mb=256))) (or to_torch(..., tuning=...)); size it for a batch's "
+                    "distinct clips at source resolution",
+                    gain=total / distinct if loader_bound else 1.0,
+                )
+            )
     # --- Data issues.
     if c["short"]:
-        f.append(Finding(
-            f"{c['short']} clips were shorter than requested (last frame repeated)",
-            f"{100 * c['short'] / n:.1f}% of clips cover less than {clip:.1f} s",
-            'Clips(short=forebay.Short.SKIP) to drop them, fewer frames / a lower fps, or Clips(tile=forebay.Tile(...))',
-            kind=FindingKind.QUALITY))
+        f.append(
+            Finding(
+                f"{c['short']} clips were shorter than requested (last frame repeated)",
+                f"{100 * c['short'] / n:.1f}% of clips cover less than {clip:.1f} s",
+                "Clips(short=forebay.Short.SKIP) to drop them, fewer frames / a lower fps, or Clips(tile=forebay.Tile(...))",
+                kind=FindingKind.QUALITY,
+            )
+        )
     if c["skipped"] or c["decode_failed"]:
-        f.append(Finding(
-            f"{c['skipped']} items skipped (unreadable) and {c['decode_failed']} replaced (decode failed)",
-            "skipped items shift later batches (resume stays exact through state_dict); replaced slots "
-            "repeat another clip of the same batch",
-            "forebay.debug(log=True) prints each failure", kind=FindingKind.QUALITY))
+        f.append(
+            Finding(
+                f"{c['skipped']} items skipped (unreadable) and {c['decode_failed']} replaced (decode failed)",
+                "skipped items shift later batches (resume stays exact through state_dict); replaced slots "
+                "repeat another clip of the same batch",
+                "forebay.debug(log=True) prints each failure",
+                kind=FindingKind.QUALITY,
+            )
+        )
     f.sort(key=lambda x: (x.kind is not FindingKind.SPEED, -x.gain))
     return r
 
@@ -600,22 +769,30 @@ def _explain_image(pipe: Pipeline, st: _Stats, verdict: _Verdict) -> Report:
     c: dict[str, int] = {}
     from forebay import _CountingLane
 
-    image_lanes = [lane for lane in st["lanes"] if isinstance(lane, _CountingLane)]  # (tensor lanes have none)
+    image_lanes = [
+        lane for lane in st["lanes"] if isinstance(lane, _CountingLane)
+    ]  # (tensor lanes have none)
     for lane in image_lanes:
         for k, v in lane.counters().items():
             c[k] = c.get(k, 0) + v
     wall, waited, loader_bound = verdict.wall, verdict.waited, verdict.loader_bound
     n = max(c.get("images", 0), 1)
-    threads = pipe._lane_threads(len(image_lanes)) * max(len(image_lanes), 1)  # (what the lanes ran)
+    threads = pipe._lane_threads(len(image_lanes)) * max(
+        len(image_lanes), 1
+    )  # (what the lanes ran)
     busy = c.get("decode_ns", 0) / 1e9 / (threads * wall)
     r = Report()
     if c.get("staging_full", 0):
-        r.findings.append(Finding(
-            f"{c['staging_full']} items ({100 * c['staging_full'] / n:.2f}%) spilled past the batch's pinned staging",
-            "decoded crops larger than the staging sizing assumed (large boxes, high-resolution PNG / FBZC "
-            "frames) went to a heap buffer uploaded with a pageable copy (batches are unchanged); the engine's "
-            "regions grow to the high-water need, so spills stop after the first batches",
-            "raise forebay.tuning.Image(staging_mb=...) to skip the early spills", gain=1.0))
+        r.findings.append(
+            Finding(
+                f"{c['staging_full']} items ({100 * c['staging_full'] / n:.2f}%) spilled past the batch's pinned staging",
+                "decoded crops larger than the staging sizing assumed (large boxes, high-resolution PNG / FBZC "
+                "frames) went to a heap buffer uploaded with a pageable copy (batches are unchanged); the engine's "
+                "regions grow to the high-water need, so spills stop after the first batches",
+                "raise forebay.tuning.Image(staging_mb=...) to skip the early spills",
+                gain=1.0,
+            )
+        )
     unit = "clips" if im.clips else "images"
     r.summary += [
         f"delivered: {st['samples']} {unit} in {wall:.1f} s = {st['samples'] / wall:.1f}/s; the training loop "
@@ -625,65 +802,87 @@ def _explain_image(pipe: Pipeline, st: _Stats, verdict: _Verdict) -> Report:
         f"{c.get('bytes', 0) / n / 1e6:.2f} MB each; {threads} decode threads {100 * min(busy, 1):.0f}% busy",
     ]
     if c.get("hw_backend"):
-        who = "the GPU's hardware JPEG engine" if c["hw_backend"] == 1 else \
-            "nvJPEG's GPU-hybrid batched decode (this GPU has no JPEG engine)"
+        who = (
+            "the GPU's hardware JPEG engine"
+            if c["hw_backend"] == 1
+            else "nvJPEG's GPU-hybrid batched decode (this GPU has no JPEG engine)"
+        )
         ti = pipe._tuning.image if pipe._tuning is not None else None
         hw_batch = ti.hw_jpeg_batch if ti is not None and ti.hw_jpeg_batch else 64
         hw_workers = ti.hw_jpeg_workers if ti is not None and ti.hw_jpeg_workers else 4
         hw_busy = c.get("hw_ns", 0) / 1e9 / max(wall * max(hw_workers, 1), 1e-9)
-        r.hw_jpeg = HwJpeg(int(c.get('hw_jpeg', 0)), int(c.get('jpeg', 0)), c["hw_backend"] == 1)
-        r.summary.append(f"batched JPEG decode: {c.get('hw_jpeg', 0)} of {c.get('jpeg', 0)} JPEGs ("
-                         f"{100 * c.get('hw_jpeg', 0) / max(c.get('jpeg', 0), 1):.0f}%) by {who}; the decode threads took "
-                         f"the rest; batched workers {100 * min(hw_busy, 1):.0f}% busy; {c.get('hw_calls', 0)} calls, "
-                         f"{100 * c.get('hw_padded', 0) / max(c.get('hw_calls', 0) * hw_batch, 1):.0f}% padding")
+        r.hw_jpeg = HwJpeg(int(c.get("hw_jpeg", 0)), int(c.get("jpeg", 0)), c["hw_backend"] == 1)
+        r.summary.append(
+            f"batched JPEG decode: {c.get('hw_jpeg', 0)} of {c.get('jpeg', 0)} JPEGs ("
+            f"{100 * c.get('hw_jpeg', 0) / max(c.get('jpeg', 0), 1):.0f}%) by {who}; the decode threads took "
+            f"the rest; batched workers {100 * min(hw_busy, 1):.0f}% busy; {c.get('hw_calls', 0)} calls, "
+            f"{100 * c.get('hw_padded', 0) / max(c.get('hw_calls', 0) * hw_batch, 1):.0f}% padding"
+        )
     if c.get("extra_bytes"):
         r.summary.append(f"extras: {c['extra_bytes'] / 1e6:.0f} MB read with the clips")
     r.summary.append(verdict.line())
     if c.get("png", 0) > 0.5 * n:
         # Measured on MPI-Sintel (1024x436): PNG 2.1x of raw; HEVC 4:4:4 CRF 10 ~20x smaller than PNG at
         # 43-45 dB (mean |err| < 1 level); lossless RGB video ~1.4x smaller than PNG but 4-8x slower.
-        r.findings.append(Finding(
-            "Near-lossless video would store these frames ~20x smaller (lossless sources as PNG)",
-            "the images are PNG. On MPI-Sintel, HEVC 4:4:4 at CRF 10 is ~20x smaller than PNG at 43-45 dB PSNR "
-            "(mean per-pixel error < 1 of 255, far below the training-time colour jitter); forebay decodes "
-            "it on NVDEC or the CPU. It decodes slower than PNG (Sintel pairs: 250 vs 710/s here), so it pays "
-            "when storage or IO binds (object storage, datasets larger than RAM). Lossless RGB video is not "
-            "worth it: only ~1.4x smaller than PNG and 4-8x slower to decode",
-            "measure on your frames: python -m forebay.tools.storage_probe <frame dirs>; then encode with "
-            "ffmpeg -c:v libx265 -pix_fmt yuv444p -x265-params crf=10:keyint=8 and ingest_video",
-            kind=FindingKind.COST))
+        r.findings.append(
+            Finding(
+                "Near-lossless video would store these frames ~20x smaller (lossless sources as PNG)",
+                "the images are PNG. On MPI-Sintel, HEVC 4:4:4 at CRF 10 is ~20x smaller than PNG at 43-45 dB PSNR "
+                "(mean per-pixel error < 1 of 255, far below the training-time colour jitter); forebay decodes "
+                "it on NVDEC or the CPU. It decodes slower than PNG (Sintel pairs: 250 vs 710/s here), so it pays "
+                "when storage or IO binds (object storage, datasets larger than RAM). Lossless RGB video is not "
+                "worth it: only ~1.4x smaller than PNG and 4-8x slower to decode",
+                "measure on your frames: python -m forebay.tools.storage_probe <frame dirs>; then encode with "
+                "ffmpeg -c:v libx265 -pix_fmt yuv444p -x265-params crf=10:keyint=8 and ingest_video",
+                kind=FindingKind.COST,
+            )
+        )
     if c.get("png", 0) > 0.5 * n and loader_bound and busy > 0.6:
         # Measured on MPI-Sintel (1024x436): FBZC rgb8 32 KiB chunks at zstd 3 2.76x / 2.26x of raw
         # (PNG 2.87x / 2.20x); nvCOMP on an RTX 2060 SUPER decodes 2,500-2,800 frames/s per 12-frame call.
-        r.findings.append(Finding(
-            "Store the frames as FBZC and decompress them on the GPU",
-            f"the training loop waits and the decode threads are {100 * min(busy, 1):.0f}% busy decoding PNG. "
-            "FBZC (forebay's chunked codec) is bit-exact, about PNG's size, and decompresses on the GPU "
-            "(nvCOMP), so the CPU only copies compressed chunks and PCIe carries compressed bytes",
-            "re-encode each frame with forebay.writer.encode_blob(rgb) (or _forebay.png_to_fbzc(png_bytes)), "
-            "pip install nvidia-libnvcomp-cu13, then forebay.Image(format=forebay.ImageFormat.FBZC)",
-            gain=1.3))
+        r.findings.append(
+            Finding(
+                "Store the frames as FBZC and decompress them on the GPU",
+                f"the training loop waits and the decode threads are {100 * min(busy, 1):.0f}% busy decoding PNG. "
+                "FBZC (forebay's chunked codec) is bit-exact, about PNG's size, and decompresses on the GPU "
+                "(nvCOMP), so the CPU only copies compressed chunks and PCIe carries compressed bytes",
+                "re-encode each frame with forebay.writer.encode_blob(rgb) (or _forebay.png_to_fbzc(png_bytes)), "
+                "pip install nvidia-libnvcomp-cu13, then forebay.Image(format=forebay.ImageFormat.FBZC)",
+                gain=1.3,
+            )
+        )
     if loader_bound and busy > 0.8:
         from forebay.host import cores as _cores
 
         cores = _cores()
         more = min(threads * 2, cores)
         if more > threads:
-            r.findings.append(Finding(
-                f"Use more decode threads (threads={more})",
-                f"the {threads} decode threads are {100 * min(busy, 1):.0f}% busy and the training loop waits",
-                f"forebay.Tuning(loader=forebay.tuning.Loader(threads={more}))", gain=min(1.5, more / threads)))
+            r.findings.append(
+                Finding(
+                    f"Use more decode threads (threads={more})",
+                    f"the {threads} decode threads are {100 * min(busy, 1):.0f}% busy and the training loop waits",
+                    f"forebay.Tuning(loader=forebay.tuning.Loader(threads={more}))",
+                    gain=min(1.5, more / threads),
+                )
+            )
         else:
             # (More threads than hardware threads only time-slice the same cores.)
             jpeg = c.get("jpeg", 0) > 0.5 * n
-            r.findings.append(Finding(
-                "Image decode is CPU-bound",
-                f"the {threads} decode threads ({cores} hardware threads here) are {100 * min(busy, 1):.0f}% busy at "
-                f"{c.get('decode_ns', 0) / 1e6 / n:.2f} ms per image",
-                ("prime at the training size (forebay.priming.prime_for: fewer pixels to decode), "
-                 'jpeg=forebay.Jpeg.GPU (nvJPEG; the hardware JPEG engine on A100 / H100 frees the CPU), '
-                 "or more CPU per GPU") if jpeg else
-                "prime at the training size (forebay.priming.prime_for), or more CPU per GPU", kind=FindingKind.COST))
+            r.findings.append(
+                Finding(
+                    "Image decode is CPU-bound",
+                    f"the {threads} decode threads ({cores} hardware threads here) are {100 * min(busy, 1):.0f}% busy at "
+                    f"{c.get('decode_ns', 0) / 1e6 / n:.2f} ms per image",
+                    (
+                        "prime at the training size (forebay.priming.prime_for: fewer pixels to decode), "
+                        "jpeg=forebay.Jpeg.GPU (nvJPEG; the hardware JPEG engine on A100 / H100 frees the CPU), "
+                        "or more CPU per GPU"
+                    )
+                    if jpeg
+                    else "prime at the training size (forebay.priming.prime_for), or more CPU per GPU",
+                    kind=FindingKind.COST,
+                )
+            )
     _explain_reads(pipe, st, r, wall, unit, loader_bound)
     return r
 
@@ -698,7 +897,9 @@ S3_PREFIX_GETS = 5500
 """Per-prefix request rate S3 sustains before throttling (503 SlowDown)."""
 
 
-def _explain_reads(pipe: Pipeline, st: _Stats, r: Report, wall: float, unit: str, loader_bound: bool) -> None:
+def _explain_reads(
+    pipe: Pipeline, st: _Stats, r: Report, wall: float, unit: str, loader_bound: bool
+) -> None:
     """Report what the plan's reads cost in requests (from the manifest and the plan, no IO).
 
     Also suggests plans that issue fewer: shuffles that keep runs of adjacent rows, or a dataset
@@ -721,7 +922,8 @@ def _explain_reads(pipe: Pipeline, st: _Stats, r: Report, wall: float, unit: str
     primed = cur["baked_gets"] / cur["samples"]
     r.summary.append(
         f"reads: {per:.2f} GETs per {unit[:-1]} ({mb:.2f} MB each{merged}) = {rate:.0f} GETs/s at this rate; "
-        f"primed in plan order: {primed:.2f} per {unit[:-1]}")
+        f"primed in plan order: {primed:.2f} per {unit[:-1]}"
+    )
     if mb >= SMALL_GET_MB or per <= 1.5 * primed or not remote:
         return
     # Alternatives: shuffles keeping runs of adjacent rows (item datasets; clips are already whole
@@ -732,35 +934,53 @@ def _explain_reads(pipe: Pipeline, st: _Stats, r: Report, wall: float, unit: str
         for sh in [Runs(k) for k in (16, 64) if k <= b] + [Blocks(64, 16)]:
             alts.append((sh, lane.read_plan(READ_PLAN_STEPS, shuffle=sh.value)))
     alts = [(sh, a) for sh, a in alts if a["gets"] < 0.5 * cur["gets"]]
-    lines = [f"shuffle={sh!r}: {a['gets'] / a['samples']:.2f} GETs per {unit[:-1]} "
-             f"({a['fetched'] / a['gets'] / 1e6:.1f} MB each)" for sh, a in alts]
-    lines.append(f"prime (rows rewritten in this plan's order): {primed:.2f} per {unit[:-1]} "
-                 f"({cur['bytes'] / cur['baked_gets'] / 1e6:.1f} MB each), global-shuffle quality for the "
-                 "primed epochs")
+    lines = [
+        f"shuffle={sh!r}: {a['gets'] / a['samples']:.2f} GETs per {unit[:-1]} "
+        f"({a['fetched'] / a['gets'] / 1e6:.1f} MB each)"
+        for sh, a in alts
+    ]
+    lines.append(
+        f"prime (rows rewritten in this plan's order): {primed:.2f} per {unit[:-1]} "
+        f"({cur['bytes'] / cur['baked_gets'] / 1e6:.1f} MB each), global-shuffle quality for the "
+        "primed epochs"
+    )
     best = min([a["gets"] for _, a in alts] + [cur["baked_gets"]])
     cost = per * 1e6 * S3_GET_PRICE / 1000
-    why = (f"{per:.2f} GETs per {unit[:-1]} of {mb * 1e3:.0f} KB: on object storage each GET pays a round trip "
-           f"(~20-100 ms), so the read rate is set by requests, not bandwidth (ImageNet from S3 + 20 ms, "
-           f"batch 256: global shuffle 2,295 img/s; block:64,16 merged across batches 7,150 and runs:64 8,514, "
-           f"~32x fewer GETs). "
-           f"S3 GETs cost ${cost:.2f} per million {unit}")
+    why = (
+        f"{per:.2f} GETs per {unit[:-1]} of {mb * 1e3:.0f} KB: on object storage each GET pays a round trip "
+        f"(~20-100 ms), so the read rate is set by requests, not bandwidth (ImageNet from S3 + 20 ms, "
+        f"batch 256: global shuffle 2,295 img/s; block:64,16 merged across batches 7,150 and runs:64 8,514, "
+        f"~32x fewer GETs). "
+        f"S3 GETs cost ${cost:.2f} per million {unit}"
+    )
     if rate > 0.5 * S3_PREFIX_GETS:
-        why += f"; {rate:.0f} GETs/s nears S3's ~{S3_PREFIX_GETS} per prefix per second (503 SlowDown)"
+        why += (
+            f"; {rate:.0f} GETs/s nears S3's ~{S3_PREFIX_GETS} per prefix per second (503 SlowDown)"
+        )
     same, chance = cur["adjacent_same_label_ppm"] / 1e4, cur["chance_same_label_ppm"] / 1e4
     if alts and same > max(5 * chance, chance + 10):
-        mixing = (f". The rows are stored sorted by label ({same:.0f}% of neighbouring rows share one; random "
-                  f"order: {chance:.1f}%), so runs and blocks would be (nearly) single-class: prime, or rewrite "
-                  "the dataset in a random row order first")
+        mixing = (
+            f". The rows are stored sorted by label ({same:.0f}% of neighbouring rows share one; random "
+            f"order: {chance:.1f}%), so runs and blocks would be (nearly) single-class: prime, or rewrite "
+            "the dataset in a random row order first"
+        )
         lines = lines[-1:]
     else:
-        mixing = (". Runs and blocks mix less: adjacent rows train together (labels look unsorted: "
-                  f"{same:.1f}% of neighbouring rows share one, {chance:.1f}% by chance)" if alts else "")
-    r.findings.append(Finding(
-        f"Issue fewer, larger reads ({per:.2f} -> {best / cur['samples']:.2f} GETs per {unit[:-1]})",
-        why,
-        "; ".join(lines) + mixing,
-        gain=min(cur["gets"] / best, 3.0) if loader_bound else 1.0,
-        kind=FindingKind.SPEED if loader_bound else FindingKind.COST))
+        mixing = (
+            ". Runs and blocks mix less: adjacent rows train together (labels look unsorted: "
+            f"{same:.1f}% of neighbouring rows share one, {chance:.1f}% by chance)"
+            if alts
+            else ""
+        )
+    r.findings.append(
+        Finding(
+            f"Issue fewer, larger reads ({per:.2f} -> {best / cur['samples']:.2f} GETs per {unit[:-1]})",
+            why,
+            "; ".join(lines) + mixing,
+            gain=min(cur["gets"] / best, 3.0) if loader_bound else 1.0,
+            kind=FindingKind.SPEED if loader_bound else FindingKind.COST,
+        )
+    )
 
 
 PAD_WORTH = 0.10
@@ -812,47 +1032,66 @@ def _explain_audio(pipe: Pipeline, st: _Stats, verdict: _Verdict) -> Report:
     # Padding: predict the padding of quantile edges (or finer ones) from the plan itself.
     if pad > PAD_WORTH and au.window is None:
         view = pipe._view(steps=AUDIO_PLAN_STEPS)
-        edges = _duration_edges(view.samples["duration"], k=8 if not au.buckets else 2 * (len(au.buckets) + 1))
+        edges = _duration_edges(
+            view.samples["duration"], k=8 if not au.buckets else 2 * (len(au.buckets) + 1)
+        )
         if edges:
             alt = replace(pipe, _audio=replace(au, buckets=edges))._view(steps=AUDIO_PLAN_STEPS)
             new_pad = alt.summary()["padded_fraction"]
             if new_pad < 0.7 * pad:
-                r.findings.append(Finding(
-                    f"Bucket clips by duration ({100 * pad:.0f}% -> {100 * new_pad:.0f}% padding)",
-                    f"batches are padded to their longest clip, so {100 * pad:.0f}% of the audio the model processes "
-                    "is zeros: compute spent on nothing (the planner predicts the bucketed plan's padding from the "
-                    "manifest durations, exactly as the engine would batch them)",
-                    f"Plan(batching=forebay.Buckets(seconds={edges}))", kind=FindingKind.COST))
+                r.findings.append(
+                    Finding(
+                        f"Bucket clips by duration ({100 * pad:.0f}% -> {100 * new_pad:.0f}% padding)",
+                        f"batches are padded to their longest clip, so {100 * pad:.0f}% of the audio the model processes "
+                        "is zeros: compute spent on nothing (the planner predicts the bucketed plan's padding from the "
+                        "manifest durations, exactly as the engine would batch them)",
+                        f"Plan(batching=forebay.Buckets(seconds={edges}))",
+                        kind=FindingKind.COST,
+                    )
+                )
     if loader_bound and busy > 0.8:
         from forebay.host import cores as _cores
 
         cores = _cores()
         more = min(threads * 2, cores)
         if more > threads:
-            r.findings.append(Finding(
-                f"Use more decode threads (threads={more})",
-                f"the {threads} decode threads are {100 * min(busy, 1):.0f}% busy and the training loop waits "
-                "(audio decodes on the CPU)",
-                f"forebay.Tuning(loader=forebay.tuning.Loader(threads={more}))", gain=min(1.5, more / threads)))
+            r.findings.append(
+                Finding(
+                    f"Use more decode threads (threads={more})",
+                    f"the {threads} decode threads are {100 * min(busy, 1):.0f}% busy and the training loop waits "
+                    "(audio decodes on the CPU)",
+                    f"forebay.Tuning(loader=forebay.tuning.Loader(threads={more}))",
+                    gain=min(1.5, more / threads),
+                )
+            )
         else:
-            r.findings.append(Finding(
-                "Audio decode is CPU-bound",
-                f"the {threads} decode threads ({cores} hardware threads here) are {100 * min(busy, 1):.0f}% busy at "
-                f"{c.get('decode_ns', 0) / 1e6 / max(audio_s, 1e-9):.2f} ms per audio second",
-                "a cheaper-to-decode storage format (PCM / WAV decodes ~10x faster than FLAC, at ~2x the bytes), "
-                "or more CPU per GPU", kind=FindingKind.COST))
+            r.findings.append(
+                Finding(
+                    "Audio decode is CPU-bound",
+                    f"the {threads} decode threads ({cores} hardware threads here) are {100 * min(busy, 1):.0f}% busy at "
+                    f"{c.get('decode_ns', 0) / 1e6 / max(audio_s, 1e-9):.2f} ms per audio second",
+                    "a cheaper-to-decode storage format (PCM / WAV decodes ~10x faster than FLAC, at ~2x the bytes), "
+                    "or more CPU per GPU",
+                    kind=FindingKind.COST,
+                )
+            )
     _explain_view_reads(pipe, st, r, wall, "clips", loader_bound)
     return r
 
 
-def _explain_view_reads(pipe: Pipeline, st: _Stats, r: Report, wall: float, unit: str, loader_bound: bool) -> None:
+def _explain_view_reads(
+    pipe: Pipeline, st: _Stats, r: Report, wall: float, unit: str, loader_bound: bool
+) -> None:
     """Report the request cost of an audio / video plan from its plan view.
 
     Also suggests shuffles / a primed dataset that issue fewer GETs (as _explain_reads does for images)."""
     import numpy as np
 
-    view = pipe._view(steps=AUDIO_PLAN_STEPS, resolve=True) if pipe._video is not None else \
-        pipe._view(steps=AUDIO_PLAN_STEPS)
+    view = (
+        pipe._view(steps=AUDIO_PLAN_STEPS, resolve=True)
+        if pipe._video is not None
+        else pipe._view(steps=AUDIO_PLAN_STEPS)
+    )
     s = view.summary()
     if "gets_per_sample" not in s:
         return
@@ -861,8 +1100,10 @@ def _explain_view_reads(pipe: Pipeline, st: _Stats, r: Report, wall: float, unit
     remote = "://" in pipe.plan.dataset._root
     bytes_step = np.asarray(view.steps["bytes"], float)
     primed = float(np.maximum(1, np.ceil(bytes_step / (8 << 20))).sum()) / max(s["samples"], 1)
-    r.summary.append(f"reads: {per:.2f} GETs per {unit[:-1]} ({mb:.2f} MB each) = {rate:.0f} GETs/s at this rate; "
-                     f"primed in plan order: {primed:.2f} per {unit[:-1]}")
+    r.summary.append(
+        f"reads: {per:.2f} GETs per {unit[:-1]} ({mb:.2f} MB each) = {rate:.0f} GETs/s at this rate; "
+        f"primed in plan order: {primed:.2f} per {unit[:-1]}"
+    )
     if not remote or mb >= SMALL_GET_MB or per <= 1.5 * primed:
         return
     alts = []
@@ -871,24 +1112,45 @@ def _explain_view_reads(pipe: Pipeline, st: _Stats, r: Report, wall: float, unit
             a = pipe._view(steps=AUDIO_PLAN_STEPS, shuffle=sh).summary()
             if a["gets_per_sample"] < 0.5 * per:
                 alts.append((sh, a))
-    lines = [f"shuffle={sh!r}: {a['gets_per_sample']:.2f} GETs per {unit[:-1]} ({a['mb_per_get']:.1f} MB each)"
-             for sh, a in alts]
+    lines = [
+        f"shuffle={sh!r}: {a['gets_per_sample']:.2f} GETs per {unit[:-1]} ({a['mb_per_get']:.1f} MB each)"
+        for sh, a in alts
+    ]
     lines.append(f"prime (rows rewritten in this plan's order): {primed:.2f} per {unit[:-1]}")
     best = min([a["gets_per_sample"] for _, a in alts] + [primed])
-    r.findings.append(Finding(
-        f"Issue fewer, larger reads ({per:.2f} -> {best:.2f} GETs per {unit[:-1]})",
-        f"{per:.2f} GETs per {unit[:-1]} of {mb * 1e3:.0f} KB: on object storage each GET pays a round trip, so "
-        f"requests, not bandwidth, set the read rate; S3 GETs cost ${per * 1e6 * S3_GET_PRICE / 1000:.2f} per "
-        f"million {unit}",
-        "; ".join(lines) + (". Runs and blocks train adjacent rows together: only if the rows are stored in a "
-                            "random order. Datasets ingested in source order (LibriSpeech by speaker and chapter, "
-                            "video datasets by video or class) would batch near-duplicates; prime instead, which "
-                            "keeps the shuffle" if alts else ""),
-        gain=min(per / best, 3.0) if loader_bound else 1.0, kind=FindingKind.SPEED if loader_bound else FindingKind.COST))
+    r.findings.append(
+        Finding(
+            f"Issue fewer, larger reads ({per:.2f} -> {best:.2f} GETs per {unit[:-1]})",
+            f"{per:.2f} GETs per {unit[:-1]} of {mb * 1e3:.0f} KB: on object storage each GET pays a round trip, so "
+            f"requests, not bandwidth, set the read rate; S3 GETs cost ${per * 1e6 * S3_GET_PRICE / 1000:.2f} per "
+            f"million {unit}",
+            "; ".join(lines)
+            + (
+                ". Runs and blocks train adjacent rows together: only if the rows are stored in a "
+                "random order. Datasets ingested in source order (LibriSpeech by speaker and chapter, "
+                "video datasets by video or class) would batch near-duplicates; prime instead, which "
+                "keeps the shuffle"
+                if alts
+                else ""
+            ),
+            gain=min(per / best, 3.0) if loader_bound else 1.0,
+            kind=FindingKind.SPEED if loader_bound else FindingKind.COST,
+        )
+    )
 
 
-_DTYPE_BYTES = {"float32": 4, "float16": 2, "bfloat16": 2, "int64": 8, "int32": 4, "int16": 2, "uint8": 1,
-                "int8": 1, "float64": 8, "bool": 1}
+_DTYPE_BYTES = {
+    "float32": 4,
+    "float16": 2,
+    "bfloat16": 2,
+    "int64": 8,
+    "int32": 4,
+    "int16": 2,
+    "uint8": 1,
+    "int8": 1,
+    "float64": 8,
+    "bool": 1,
+}
 
 
 def _explain_patches(pipe: Pipeline, st: _Stats, verdict: _Verdict) -> Report:
@@ -937,26 +1199,44 @@ def _explain_patches(pipe: Pipeline, st: _Stats, verdict: _Verdict) -> Report:
     ]
     f = r.findings
     if loader_bound and busy > 0.8 and not gpu:
-        f.append(Finding(
-            "Decompress on the GPU (or add workers)",
-            f"the {workers} CPU workers are {100 * min(busy, 1):.0f}% busy decompressing chunks and assembling patches",
-            'forebay.Tensor("image", role=forebay.Role.IMAGE, decompress=forebay.Decompress.GPU) (nvCOMP zstd + a GPU gather; pip install nvidia-libnvcomp-cu13), or '
-            f"forebay.Tuning(loader=forebay.tuning.Loader(threads={2 * workers}))",
-            gain=min(2.0, 1 / max(1 - busy, 0.5)), kind=FindingKind.SPEED))
-    elif loader_bound and busy < 0.5 and not gpu:  # (GPU mode: idle workers say nothing about reads)
-        f.append(Finding(
-            "Reading binds (workers idle)" + ("" if window else ": read each volume once for its patches"),
-            f"the workers are {100 * busy:.0f}% busy while the loop waits: the chunk reads are the limit "
-            f"({per_chunks:.1f} chunks per patch)",
-            ("Plan(window=forebay.StorageWindow(reuse=samples, pool_mb=..., block_mb=...)) so a volume is read whole once and "
-             "serves all its patches" if not window else "forebay.Tuning(io=forebay.tuning.IO(io_limit=128)) / forebay.tune(pipe)"),
-            gain=1.5, kind=FindingKind.SPEED))
+        f.append(
+            Finding(
+                "Decompress on the GPU (or add workers)",
+                f"the {workers} CPU workers are {100 * min(busy, 1):.0f}% busy decompressing chunks and assembling patches",
+                'forebay.Tensor("image", role=forebay.Role.IMAGE, decompress=forebay.Decompress.GPU) (nvCOMP zstd + a GPU gather; pip install nvidia-libnvcomp-cu13), or '
+                f"forebay.Tuning(loader=forebay.tuning.Loader(threads={2 * workers}))",
+                gain=min(2.0, 1 / max(1 - busy, 0.5)),
+                kind=FindingKind.SPEED,
+            )
+        )
+    elif (
+        loader_bound and busy < 0.5 and not gpu
+    ):  # (GPU mode: idle workers say nothing about reads)
+        f.append(
+            Finding(
+                "Reading binds (workers idle)"
+                + ("" if window else ": read each volume once for its patches"),
+                f"the workers are {100 * busy:.0f}% busy while the loop waits: the chunk reads are the limit "
+                f"({per_chunks:.1f} chunks per patch)",
+                (
+                    "Plan(window=forebay.StorageWindow(reuse=samples, pool_mb=..., block_mb=...)) so a volume is read whole once and "
+                    "serves all its patches"
+                    if not window
+                    else "forebay.Tuning(io=forebay.tuning.IO(io_limit=128)) / forebay.tune(pipe)"
+                ),
+                gain=1.5,
+                kind=FindingKind.SPEED,
+            )
+        )
     if loader_bound and gbps > 0.75 * h2d:
-        f.append(Finding(
-            "The PCIe link binds",
-            f"{gbps:.1f} GB/s of patches is {100 * gbps / h2d:.0f}% of the pinned host -> GPU bandwidth",
-            "deliver the stored dtype (no intensity= scaling on the host side) or smaller patches",
-            kind=FindingKind.COST))
+        f.append(
+            Finding(
+                "The PCIe link binds",
+                f"{gbps:.1f} GB/s of patches is {100 * gbps / h2d:.0f}% of the pinned host -> GPU bandwidth",
+                "deliver the stored dtype (no intensity= scaling on the host side) or smaller patches",
+                kind=FindingKind.COST,
+            )
+        )
     r.findings.sort(key=lambda x: -x.gain)
     return r
 
@@ -995,8 +1275,13 @@ def io_queue(io: str) -> IoQueue:
         m = re.search(pat, io)
         return float(m.group(1)) if m else None
 
-    return IoQueue(limit=num(r"limit (\d+)"), in_flight=num(r"in flight (\d+)"), queued=num(r"queued (\d+)") or 0,
-                   p50=num(r"latency p50 ([\d.]+)"), base=num(r"\(base ([\d.]+)\)"))
+    return IoQueue(
+        limit=num(r"limit (\d+)"),
+        in_flight=num(r"in flight (\d+)"),
+        queued=num(r"queued (\d+)") or 0,
+        p50=num(r"latency p50 ([\d.]+)"),
+        base=num(r"\(base ([\d.]+)\)"),
+    )
 
 
 def tensor_item_bytes(tensors: Iterable[tuple[str, DType, Sequence[int], bool, Decompress]]) -> int:
@@ -1034,12 +1319,15 @@ def _explain_tokens(pipe: Pipeline, st: _Stats, verdict: _Verdict) -> Report:
         block = max(1, int((1 << 20) // max(window_bytes, 1.0)))
         sh = pipe.plan.shuffle
         pool = sh.window or 64 if isinstance(sh, Blocks) else 64
-        r.findings.append(Finding(
-            f"Reads are small ({s['mb_per_get'] * 1e3:.0f} KB each)",
-            "each window is read on its own; disks and object stores deliver far more in reads of 1 MiB or more",
-            f"Plan(shuffle=forebay.Blocks({block}, {pool})): {block} consecutive windows per read, shuffled within "
-            f"{block * pool} windows",
-            gain=2.0))
+        r.findings.append(
+            Finding(
+                f"Reads are small ({s['mb_per_get'] * 1e3:.0f} KB each)",
+                "each window is read on its own; disks and object stores deliver far more in reads of 1 MiB or more",
+                f"Plan(shuffle=forebay.Blocks({block}, {pool})): {block} consecutive windows per read, shuffled within "
+                f"{block * pool} windows",
+                gain=2.0,
+            )
+        )
     return r
 
 
@@ -1049,13 +1337,17 @@ def _supervised_lines(pipe: Pipeline, st: _Stats) -> list[str]:
         return []
     counted, slots = st["supervised"], st["target_slots"]
     total, all_slots = float(counted.sum()), float(slots.sum())
-    lines = [f"supervised: {total:.0f} of {all_slots:.0f} target slots delivered count in the loss "
-             f"({total / max(all_slots, 1.0):.1%})"]
+    lines = [
+        f"supervised: {total:.0f} of {all_slots:.0f} target slots delivered count in the loss "
+        f"({total / max(all_slots, 1.0):.1%})"
+    ]
     if len(counted) > 1:
         names = pipe._token_source_names()
         for name, c, n in zip(names, counted, slots):
-            lines.append(f"  {name}: {c:.0f} supervised ({c / max(total, 1.0):.1%} of them), {c / max(n, 1.0):.1%} "
-                         f"of its {n:.0f} slots")
+            lines.append(
+                f"  {name}: {c:.0f} supervised ({c / max(total, 1.0):.1%} of them), {c / max(n, 1.0):.1%} "
+                f"of its {n:.0f} slots"
+            )
     return lines
 
 
@@ -1082,46 +1374,63 @@ def _explain_tensor(pipe: Pipeline, st: _Stats, verdict: _Verdict) -> Report:
         verdict.line(),
     ]
     if loader_bound and gbps > 0.75 * h2d:
-        r.findings.append(Finding(
-            "The PCIe link binds",
-            f"{gbps:.1f} GB/s of tensors is {100 * gbps / h2d:.0f}% of the pinned host -> GPU bandwidth: reading faster "
-            "cannot help",
-            "store fewer bytes per item: a smaller dtype (bfloat16 / float8), fewer or lower-resolution tensors",
-            kind=FindingKind.COST))
+        r.findings.append(
+            Finding(
+                "The PCIe link binds",
+                f"{gbps:.1f} GB/s of tensors is {100 * gbps / h2d:.0f}% of the pinned host -> GPU bandwidth: reading faster "
+                "cannot help",
+                "store fewer bytes per item: a smaller dtype (bfloat16 / float8), fewer or lower-resolution tensors",
+                kind=FindingKind.COST,
+            )
+        )
     elif loader_bound and remote:
         q = io_queue(io)
         if q["queued"] > 0 or q["limit"] is None:
-            r.findings.append(Finding(
-                "Read more items at once",
-                f"the loader waits at {gbps:.2f} GB/s ({100 * gbps / h2d:.0f}% of PCIe) from object storage with reads "
-                "queued behind the concurrency limit: each item's tensors stream on their own, so throughput is "
-                "items in flight x per-stream rate",
-                "forebay.Tuning(io=forebay.tuning.IO(io_limit=128)) (more concurrent streams); for many small tensors, store several items "
-                "per row (the tensor engine does not merge reads across items)",
-                gain=min(2.0, 0.75 * h2d / max(gbps, 1e-9))))
+            r.findings.append(
+                Finding(
+                    "Read more items at once",
+                    f"the loader waits at {gbps:.2f} GB/s ({100 * gbps / h2d:.0f}% of PCIe) from object storage with reads "
+                    "queued behind the concurrency limit: each item's tensors stream on their own, so throughput is "
+                    "items in flight x per-stream rate",
+                    "forebay.Tuning(io=forebay.tuning.IO(io_limit=128)) (more concurrent streams); for many small tensors, store several items "
+                    "per row (the tensor engine does not merge reads across items)",
+                    gain=min(2.0, 0.75 * h2d / max(gbps, 1e-9)),
+                )
+            )
         elif q["p50"] is not None and q["base"] and q["p50"] > 2 * q["base"]:
-            r.findings.append(Finding(
-                "The store's throughput binds",
-                f"no read waits for the concurrency limit ({q['limit']}), yet requests take {q['p50']:.0f} ms (p50) "
-                f"against {q['base']:.0f} ms unloaded: the store slows as load rises, so more requests in flight "
-                f"(io_limit) cannot help at {gbps:.2f} GB/s",
-                "fewer bytes per item (smaller dtype), a store / endpoint nearer the GPUs, or a copy in local NVMe",
-                kind=FindingKind.COST))
+            r.findings.append(
+                Finding(
+                    "The store's throughput binds",
+                    f"no read waits for the concurrency limit ({q['limit']}), yet requests take {q['p50']:.0f} ms (p50) "
+                    f"against {q['base']:.0f} ms unloaded: the store slows as load rises, so more requests in flight "
+                    f"(io_limit) cannot help at {gbps:.2f} GB/s",
+                    "fewer bytes per item (smaller dtype), a store / endpoint nearer the GPUs, or a copy in local NVMe",
+                    kind=FindingKind.COST,
+                )
+            )
         else:
-            r.findings.append(Finding(
-                "Latency binds the reads",
-                f"no read waits for the concurrency limit ({q['limit']}) and requests run near the store's unloaded "
-                f"latency: the pipeline does not ask for enough at once (look-ahead / chunks in flight)",
-                "forebay.tune(pipe) sweeps lookahead, remote_window and remote_staged_mb on this store",
-                gain=1.3))
+            r.findings.append(
+                Finding(
+                    "Latency binds the reads",
+                    f"no read waits for the concurrency limit ({q['limit']}) and requests run near the store's unloaded "
+                    f"latency: the pipeline does not ask for enough at once (look-ahead / chunks in flight)",
+                    "forebay.tune(pipe) sweeps lookahead, remote_window and remote_staged_mb on this store",
+                    gain=1.3,
+                )
+            )
     if remote and s["mb_per_get"] < SMALL_GET_MB:
-        r.findings.append(Finding(
-            f"Tensors are small for object storage ({s['mb_per_get'] * 1e3:.0f} KB per GET)",
-            "each GET pays a round trip, and the tensor engine reads every item's tensors separately (runs, blocks "
-            "and priming do not merge them)",
-            "store several items per row (one blob holding K items' tensors), so one GET serves K items",
-            gain=1.0 if not loader_bound else min(3.0, SMALL_GET_MB / max(s["mb_per_get"], 1e-3)),
-            kind=FindingKind.SPEED if loader_bound else FindingKind.COST))
+        r.findings.append(
+            Finding(
+                f"Tensors are small for object storage ({s['mb_per_get'] * 1e3:.0f} KB per GET)",
+                "each GET pays a round trip, and the tensor engine reads every item's tensors separately (runs, blocks "
+                "and priming do not merge them)",
+                "store several items per row (one blob holding K items' tensors), so one GET serves K items",
+                gain=1.0
+                if not loader_bound
+                else min(3.0, SMALL_GET_MB / max(s["mb_per_get"], 1e-3)),
+                kind=FindingKind.SPEED if loader_bound else FindingKind.COST,
+            )
+        )
     return r
 
 
@@ -1137,50 +1446,79 @@ def _explain_python(pipe: Pipeline, st: _Stats, verdict: _Verdict) -> Report:
     n = st["samples"]
     from forebay import _CountingLane
 
-    if pipe._windowed() is not None:  # (a window lane: the engine reads and cuts; its counters say what it read)
+    if (
+        pipe._windowed() is not None
+    ):  # (a window lane: the engine reads and cuts; its counters say what it read)
         c: dict[str, int] = {}
         for lane in st["lanes"]:
             if isinstance(lane, _CountingLane):
                 c = lane.counters()
         w = max(c.get("windows", 0), 1)
-        r.summary += [f"delivered: {n} windows in {wall:.1f} s = {n / wall:.1f}/s on {threads} threads; the "
-                      f"training loop waited {waits / wall:.0%} of the time for batches",
-                      f"chunks per window: {c.get('window_chunks', 0) / w:.2f} overlapped, "
-                      f"{c.get('chunk_reads', 0) / w:.2f} read, {c.get('pool_hits', 0) / w:.2f} from the decoded "
-                      f"pool; bytes read per window byte: "
-                      f"{c.get('read_bytes', 0) / max(c.get('window_bytes', 0), 1):.2f}",
-                      verdict.line()]
+        r.summary += [
+            f"delivered: {n} windows in {wall:.1f} s = {n / wall:.1f}/s on {threads} threads; the "
+            f"training loop waited {waits / wall:.0%} of the time for batches",
+            f"chunks per window: {c.get('window_chunks', 0) / w:.2f} overlapped, "
+            f"{c.get('chunk_reads', 0) / w:.2f} read, {c.get('pool_hits', 0) / w:.2f} from the decoded "
+            f"pool; bytes read per window byte: "
+            f"{c.get('read_bytes', 0) / max(c.get('window_bytes', 0), 1):.2f}",
+            verdict.line(),
+        ]
         if loader_bound:
-            r.findings.append(Finding(
-                "More decode threads, or a decoded pool", f"the loop waits {waits / wall:.0%} of the time for windows",
-                f"forebay.Tuning(python=forebay.tuning.Python(threads={threads * 2}), "
-                "pools=forebay.tuning.Pools(decoded_pool_mb=1024))", gain=1.5))
+            r.findings.append(
+                Finding(
+                    "More decode threads, or a decoded pool",
+                    f"the loop waits {waits / wall:.0%} of the time for windows",
+                    f"forebay.Tuning(python=forebay.tuning.Python(threads={threads * 2}), "
+                    "pools=forebay.tuning.Pools(decoded_pool_mb=1024))",
+                    gain=1.5,
+                )
+            )
         return r
     if pipe._decoders:  # (decode lanes: the engines read and decode; no Python per sample)
-        by = " and ".join(f"the {d.decoder.name!r} decoder of {d.decoder.column!r}" for d in pipe._decoders)
-        r.summary += [f"delivered: {n} samples in {wall:.1f} s = {n / wall:.1f}/s by {by} on "
-                      f"{threads} threads; the training loop waited {waits / wall:.0%} of the time for batches",
-                      verdict.line()]
+        by = " and ".join(
+            f"the {d.decoder.name!r} decoder of {d.decoder.column!r}" for d in pipe._decoders
+        )
+        r.summary += [
+            f"delivered: {n} samples in {wall:.1f} s = {n / wall:.1f}/s by {by} on "
+            f"{threads} threads; the training loop waited {waits / wall:.0%} of the time for batches",
+            verdict.line(),
+        ]
         if loader_bound:
-            r.findings.append(Finding(
-                "More decode threads", f"the loop waits {waits / wall:.0%} of the time for the decoder",
-                f"forebay.Tuning(python=forebay.tuning.Python(threads={threads * 2}))", gain=1.5))
+            r.findings.append(
+                Finding(
+                    "More decode threads",
+                    f"the loop waits {waits / wall:.0%} of the time for the decoder",
+                    f"forebay.Tuning(python=forebay.tuning.Python(threads={threads * 2}))",
+                    gain=1.5,
+                )
+            )
         return r
     fn_busy = t.get("fn_s", 0.0) / (wall * max(threads, 1))
-    r.summary += [f"delivered: {n} samples in {wall:.1f} s = {n / wall:.1f}/s; the training loop waited "
-                  f"{waits / wall:.0%} of the time for batches",
-                  f"user fn: {1e3 * t.get('fn_s', 0.0) / max(n, 1):.2f} ms per sample, {threads} threads "
-                  f"{fn_busy:.0%} busy; reads {t.get('read_s', 0.0):.1f} s (reader thread, overlaps); "
-                  f"collate {t.get('collate_s', 0.0):.1f} s (consumer thread)",
-                  verdict.line()]
+    r.summary += [
+        f"delivered: {n} samples in {wall:.1f} s = {n / wall:.1f}/s; the training loop waited "
+        f"{waits / wall:.0%} of the time for batches",
+        f"user fn: {1e3 * t.get('fn_s', 0.0) / max(n, 1):.2f} ms per sample, {threads} threads "
+        f"{fn_busy:.0%} busy; reads {t.get('read_s', 0.0):.1f} s (reader thread, overlaps); "
+        f"collate {t.get('collate_s', 0.0):.1f} s (consumer thread)",
+        verdict.line(),
+    ]
     if loader_bound and fn_busy > 0.8:
-        r.findings.append(Finding(
-            "More threads for the per-sample function",
-            f"its {threads} threads are {fn_busy:.0%} busy and the loop waits {waits / wall:.0%} of the time "
-            "(helps when fn releases the GIL: OpenCV, PIL decode, numpy; else move work to a forebay engine or .map)",
-            f"forebay.Tuning(python=forebay.tuning.Python(threads={threads * 2}))", gain=1.5))
+        r.findings.append(
+            Finding(
+                "More threads for the per-sample function",
+                f"its {threads} threads are {fn_busy:.0%} busy and the loop waits {waits / wall:.0%} of the time "
+                "(helps when fn releases the GIL: OpenCV, PIL decode, numpy; else move work to a forebay engine or .map)",
+                f"forebay.Tuning(python=forebay.tuning.Python(threads={threads * 2}))",
+                gain=1.5,
+            )
+        )
     if loader_bound and t.get("read_s", 0.0) > 0.8 * wall:
-        r.findings.append(Finding(
-            "Reads bind", f"the reader spent {t['read_s']:.1f} s of {wall:.1f} s reading",
-            "Plan(window=forebay.StorageWindow(...)) or shuffle=forebay.Runs(k) merges reads (pipe.tradeoffs())", gain=1.5))
+        r.findings.append(
+            Finding(
+                "Reads bind",
+                f"the reader spent {t['read_s']:.1f} s of {wall:.1f} s reading",
+                "Plan(window=forebay.StorageWindow(...)) or shuffle=forebay.Runs(k) merges reads (pipe.tradeoffs())",
+                gain=1.5,
+            )
+        )
     return r

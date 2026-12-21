@@ -54,10 +54,16 @@ def test_mixup_elem_and_pair():
 @pytest.mark.parametrize("mode", list(fb.MixupMode))
 def test_rust_mixup_draws_equal_reference(mode):
     """forebay_plan::augment::mixup_params == params_reference (the same keyed draws)."""
-    for mx in (fb.Mixup(mode=mode, num_classes=7), fb.Mixup(mode=mode, mixup_alpha=0.2, cutmix_alpha=0.0),
-               fb.Mixup(mode=mode, mixup_alpha=0.0, cutmix_minmax=(0.2, 0.8)), fb.Mixup(mode=mode, prob=0.5)):
+    for mx in (
+        fb.Mixup(mode=mode, num_classes=7),
+        fb.Mixup(mode=mode, mixup_alpha=0.2, cutmix_alpha=0.0),
+        fb.Mixup(mode=mode, mixup_alpha=0.0, cutmix_minmax=(0.2, 0.8)),
+        fb.Mixup(mode=mode, prob=0.5),
+    ):
         for start in range(0, 2000, 16):
             pos = np.arange(start, start + 16)
             a, b = M.params(mx, pos, 224, 192), M.params_reference(mx, pos, 224, 192)
-            assert np.array_equal(a["cutmix"], b["cutmix"]) and np.array_equal(a["box"], b["box"]), (mx, start)
+            assert np.array_equal(a["cutmix"], b["cutmix"]) and np.array_equal(
+                a["box"], b["box"]
+            ), (mx, start)
             assert np.allclose(a["lam"], b["lam"], rtol=1e-12, atol=1e-12), (mx, start)

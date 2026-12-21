@@ -19,6 +19,7 @@ One row per case. Blob columns:
 intensity windows, foreground crop: prime them in once). Arrays are taken in the order given
 (nibabel's: x, y, z); `image` may have a leading channel axis.
 """
+
 from __future__ import annotations
 
 import argparse
@@ -37,8 +38,14 @@ from forebay._paths import location
 #: A case: (image, label[, name]); image / label are paths (NIfTI) or arrays.
 _Case: TypeAlias = Sequence[str | NDArray]
 
-DTYPES = {np.dtype("uint8"): 0, np.dtype("int16"): 1, np.dtype("uint16"): 2, np.dtype("float32"): 3,
-          np.dtype("int32"): 4, np.dtype("float16"): 5}
+DTYPES = {
+    np.dtype("uint8"): 0,
+    np.dtype("int16"): 1,
+    np.dtype("uint16"): 2,
+    np.dtype("float32"): 3,
+    np.dtype("int32"): 4,
+    np.dtype("float16"): 5,
+}
 MAGIC = b"FBVI"
 
 
@@ -63,8 +70,14 @@ def _image_dtype(a: NDArray) -> NDArray:
     return a.astype(np.float32)
 
 
-def encode_case(image: NDArray, label: NDArray, chunk: int = 32, level: int = 3, frame_kb: int = 64,
-                image_threshold: float | None = None) -> tuple[bytes, bytes, bytes]:
+def encode_case(
+    image: NDArray,
+    label: NDArray,
+    chunk: int = 32,
+    level: int = 3,
+    frame_kb: int = 64,
+    image_threshold: float | None = None,
+) -> tuple[bytes, bytes, bytes]:
     """Encode one case, an image volume and its label volume, as the three blobs that `ingest_volumes` stores.
 
     Args:
@@ -108,10 +121,22 @@ def encode_case(image: NDArray, label: NDArray, chunk: int = 32, level: int = 3,
     for z in range(gd):
         for y in range(gh):
             for x in range(gw):
-                sl = (slice(z * chunk, (z + 1) * chunk), slice(y * chunk, (y + 1) * chunk),
-                      slice(x * chunk, (x + 1) * chunk))
-                a = encode_blob(np.ascontiguousarray(img[(slice(None),) + sl]), chunk=frame_kb << 10, level=level)
-                b = encode_blob(np.ascontiguousarray(lab[sl]), filter=BlobFilter.NONE, chunk=frame_kb << 10, level=level)
+                sl = (
+                    slice(z * chunk, (z + 1) * chunk),
+                    slice(y * chunk, (y + 1) * chunk),
+                    slice(x * chunk, (x + 1) * chunk),
+                )
+                a = encode_blob(
+                    np.ascontiguousarray(img[(slice(None),) + sl]),
+                    chunk=frame_kb << 10,
+                    level=level,
+                )
+                b = encode_blob(
+                    np.ascontiguousarray(lab[sl]),
+                    filter=BlobFilter.NONE,
+                    chunk=frame_kb << 10,
+                    level=level,
+                )
                 ib.append(a)
                 lb.append(b)
                 io += len(a)
@@ -120,9 +145,16 @@ def encode_case(image: NDArray, label: NDArray, chunk: int = 32, level: int = 3,
                 lend.append(lo)
     flat = lab.reshape(-1)
     k = int(flat.max())
-    parts = [MAGIC, struct.pack("<IBBH", 1, DTYPES[img.dtype], 0, 0), struct.pack("<4I", C, D, H, W),
-             struct.pack("<3I", chunk, chunk, chunk), struct.pack("<I", len(iend)),
-             np.asarray(iend, "<u8").tobytes(), np.asarray(lend, "<u8").tobytes(), struct.pack("<I", k)]
+    parts = [
+        MAGIC,
+        struct.pack("<IBBH", 1, DTYPES[img.dtype], 0, 0),
+        struct.pack("<4I", C, D, H, W),
+        struct.pack("<3I", chunk, chunk, chunk),
+        struct.pack("<I", len(iend)),
+        np.asarray(iend, "<u8").tobytes(),
+        np.asarray(lend, "<u8").tobytes(),
+        struct.pack("<I", k),
+    ]
     for v in range(1, k + 1):
         idx = np.flatnonzero(flat == v).astype("<u4")
         d = np.diff(idx, prepend=np.uint32(0)).astype("<u4")
@@ -143,14 +175,25 @@ def msd_cases(task_dir: str, split: str = "training") -> Iterator[tuple[str, str
     """(image path, label path, case name) of a Medical Segmentation Decathlon task folder."""
     meta = json.loads(pathlib.Path(task_dir, "dataset.json").read_text())
     for c in meta[split]:
-        yield (os.path.join(task_dir, c["image"]), os.path.join(task_dir, c["label"]),
-               os.path.basename(c["image"]).split(".")[0])
+        yield (
+            os.path.join(task_dir, c["image"]),
+            os.path.join(task_dir, c["label"]),
+            os.path.basename(c["image"]).split(".")[0],
+        )
 
 
-def ingest(dataset_dir: str, cases: Iterable[_Case], chunk: int = 32,
-           preprocess: Callable[[NDArray, NDArray], tuple[NDArray, NDArray]] | None = None, level: int = 3,
-           endpoint: str | None = None, rows_per_batch: int = 4,
-           frame_kb: int = 16, image_threshold: float | None = None, verbose: bool = True) -> str:
+def ingest(
+    dataset_dir: str,
+    cases: Iterable[_Case],
+    chunk: int = 32,
+    preprocess: Callable[[NDArray, NDArray], tuple[NDArray, NDArray]] | None = None,
+    level: int = 3,
+    endpoint: str | None = None,
+    rows_per_batch: int = 4,
+    frame_kb: int = 16,
+    image_threshold: float | None = None,
+    verbose: bool = True,
+) -> str:
     """Write `cases` ((image, label[, name]) of paths or arrays, streamed) as the dataset `dataset_dir`.
 
     The dataset is written with `forebay.writer`; `verbose` prints each case."""
@@ -159,8 +202,16 @@ def ingest(dataset_dir: str, cases: Iterable[_Case], chunk: int = 32,
     from forebay.options import Codec
 
     out = location(dataset_dir)
-    sch = {"id": np.int64, "source": str, "shape": fl.List(np.int32), "label_max": np.int32, "image": fl.Blob(),
-           "label": fl.Blob(), "patch_index": fl.Blob()}
+    sch = {
+        "id": np.int64,
+        "source": str,
+        "shape": fl.List(np.int32),
+        "label_max": np.int32,
+        "image": fl.Blob(),
+        "label": fl.Blob(),
+        "patch_index": fl.Blob(),
+    }
+
     def batches() -> Iterator[dict[str, Any]]:
         # (the cases stream: one batch of rows_per_batch volumes in memory at a time)
         rows: list[tuple[int, str, list[int], int, bytes, bytes, bytes]] = []
@@ -173,7 +224,10 @@ def ingest(dataset_dir: str, cases: Iterable[_Case], chunk: int = 32,
             shp = (1, *np.shape(img)) if np.ndim(img) == 3 else tuple(np.shape(img))
             rows.append((i, str(name), list(map(int, shp)), int(np.max(lab)), a, b, x))
             if verbose:
-                print(f"  {name}: {shp} -> {len(a) / 2**20:.1f} MB image, {len(x) / 2**10:.0f} KB index", flush=True)
+                print(
+                    f"  {name}: {shp} -> {len(a) / 2**20:.1f} MB image, {len(x) / 2**10:.0f} KB index",
+                    flush=True,
+                )
             if len(rows) == rows_per_batch:
                 yield dict(zip(sch, (list(col) for col in zip(*rows))))
                 rows = []
@@ -183,8 +237,16 @@ def ingest(dataset_dir: str, cases: Iterable[_Case], chunk: int = 32,
     # (one volume per record batch: a patch read touches one row's chunks)
     # (the image and label are chunked arrays: their kind routes a Tensor of them on boxes to the box engine)
     chunked = Kind(Codec.VOLUME)
-    fl.write(out, sch, batches(), endpoint=endpoint, overwrite=True, group_rows=1,
-             builder="forebay.tools.ingest_volumes", kinds={"image": chunked, "label": chunked})
+    fl.write(
+        out,
+        sch,
+        batches(),
+        endpoint=endpoint,
+        overwrite=True,
+        group_rows=1,
+        builder="forebay.tools.ingest_volumes",
+        kinds={"image": chunked, "label": chunked},
+    )
     _write_codec(out, {"chunk": chunk, "frame_kb": frame_kb, "level": level}, endpoint)
     return out
 
@@ -200,24 +262,39 @@ def _write_codec(out: str, info: Mapping[str, int], endpoint: str | None = None)
 
     from forebay.tools import _manifest as M
 
-    M.amend(out.rstrip("/") + "/_forebay",
-            {"volumes.arrow": _table.encode({k: np.asarray([int(v)], np.int64) for k, v in info.items()})}, endpoint)
+    M.amend(
+        out.rstrip("/") + "/_forebay",
+        {
+            "volumes.arrow": _table.encode(
+                {k: np.asarray([int(v)], np.int64) for k, v in info.items()}
+            )
+        },
+        endpoint,
+    )
 
 
 def main(argv: Sequence[str] | None = None) -> None:
-    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap = argparse.ArgumentParser(
+        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
+    )
     ap.add_argument("dataset_dir")
-    ap.add_argument("--msd", required=True, help="Medical Segmentation Decathlon task folder (dataset.json)")
+    ap.add_argument(
+        "--msd", required=True, help="Medical Segmentation Decathlon task folder (dataset.json)"
+    )
     ap.add_argument("--chunk", type=int, default=32)
     ap.add_argument("--level", type=int, default=3)
     ap.add_argument("--frame-kb", type=int, default=16, help="FBZC frame size (KiB) of chunk blobs")
     ap.add_argument("--limit", type=int, default=0)
-    ap.add_argument("--endpoint", default=None, help="object-store endpoint for an s3:// DATASET_DIR")
+    ap.add_argument(
+        "--endpoint", default=None, help="object-store endpoint for an s3:// DATASET_DIR"
+    )
     a = ap.parse_args(argv)
     cases = list(msd_cases(a.msd))
     if a.limit:
-        cases = cases[:a.limit]
-    ingest(a.dataset_dir, cases, chunk=a.chunk, level=a.level, endpoint=a.endpoint, frame_kb=a.frame_kb)
+        cases = cases[: a.limit]
+    ingest(
+        a.dataset_dir, cases, chunk=a.chunk, level=a.level, endpoint=a.endpoint, frame_kb=a.frame_kb
+    )
     print(f"{len(cases)} cases -> {a.dataset_dir}")
 
 

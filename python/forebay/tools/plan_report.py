@@ -20,6 +20,7 @@ Metrics (per strategy):
   next epoch, relative to the global shuffle (pattern reuse across epochs).
 - GETs per 1,000 samples and the predicted samples/s (PlanView.estimate with the storage model).
 """
+
 from __future__ import annotations
 
 import argparse
@@ -43,6 +44,7 @@ if TYPE_CHECKING:
 #: One strategy's results, built in compare(): name, view (PlanView), div (plan_metrics.diversity), sps, binding,
 #: gets_k, mb_get, well_formed, model and recur_x. A dict of mixed values, read by key throughout.
 _Row: TypeAlias = dict[str, Any]
+
 
 class StorageModel(TypedDict, total=False):
     """The storage model for `compare(storage=)`: `PlanView.estimate`'s latency, bandwidth and concurrency. A missing or `None` field takes the source's default."""
@@ -178,6 +180,7 @@ def _scatter(rows: Sequence[_Row]) -> str:
     ys: list[float] = [r["div"]["diversity"] for r in rows]
     xmax: float = max(xs) * 1.12
     ymax: float = max(1.15, max(ys) * 1.08)
+
     def X(v: float) -> float:
         return L + (v / xmax) * (W - L - R)
 
@@ -186,22 +189,35 @@ def _scatter(rows: Sequence[_Row]) -> str:
 
     front: list[bool] = []
     for i, r in enumerate(rows):
-        dominated = any((xs[j] >= xs[i] and ys[j] >= ys[i]) and (xs[j] > xs[i] or ys[j] > ys[i]) for j in range(len(rows)))
+        dominated = any(
+            (xs[j] >= xs[i] and ys[j] >= ys[i]) and (xs[j] > xs[i] or ys[j] > ys[i])
+            for j in range(len(rows))
+        )
         front.append(not dominated)
-    out = [f'<svg class="wide" viewBox="0 0 {W} {H}" width="100%" role="img" aria-label="Predicted throughput against label diversity per strategy">']
+    out = [
+        f'<svg class="wide" viewBox="0 0 {W} {H}" width="100%" role="img" aria-label="Predicted throughput against label diversity per strategy">'
+    ]
     out.append('<g class="grid">')
     for t in _ticks(0, ymax):
         out.append(f'<line x1="{L}" x2="{W - R}" y1="{Y(t):.1f}" y2="{Y(t):.1f}"/>')
     out.append("</g>")
     for t in _ticks(0, xmax):
-        out.append(f'<text class="tick" x="{X(t):.1f}" y="{H - B + 16}" text-anchor="middle">{_e(_fmt(t, 0))}</text>')
+        out.append(
+            f'<text class="tick" x="{X(t):.1f}" y="{H - B + 16}" text-anchor="middle">{_e(_fmt(t, 0))}</text>'
+        )
     for t in _ticks(0, ymax):
-        out.append(f'<text class="tick" x="{L - 8}" y="{Y(t) + 4:.1f}" text-anchor="end">{t:.2g}</text>')
+        out.append(
+            f'<text class="tick" x="{L - 8}" y="{Y(t) + 4:.1f}" text-anchor="end">{t:.2g}</text>'
+        )
     out.append(f'<line class="baseline" x1="{L}" x2="{W - R}" y1="{H - B}" y2="{H - B}"/>')
     out.append(f'<line class="ref" x1="{L}" x2="{W - R}" y1="{Y(1):.1f}" y2="{Y(1):.1f}"/>')
     out.append(f'<text class="tick" x="{L + 6}" y="{Y(1) - 6:.1f}">true shuffle = 1.0</text>')
-    out.append(f'<text class="tick" x="{(L + W - R) / 2}" y="{H - 6}" text-anchor="middle">estimated images per second</text>')
-    out.append(f'<text class="tick" x="14" y="{(T + H - B) / 2}" transform="rotate(-90 14 {(T + H - B) / 2})" text-anchor="middle">label diversity (1.0 = true shuffle)</text>')
+    out.append(
+        f'<text class="tick" x="{(L + W - R) / 2}" y="{H - 6}" text-anchor="middle">estimated images per second</text>'
+    )
+    out.append(
+        f'<text class="tick" x="14" y="{(T + H - B) / 2}" transform="rotate(-90 14 {(T + H - B) / 2})" text-anchor="middle">label diversity (1.0 = true shuffle)</text>'
+    )
     # Labels: place to the right; nudge to avoid overlaps.
     placed: list[tuple[float, float]] = []
     order = sorted(range(len(rows)), key=lambda i: Y(ys[i]))
@@ -213,39 +229,59 @@ def _scatter(rows: Sequence[_Row]) -> str:
                 ly = py + 15
         placed.append((x, ly))
         r = rows[i]
-        tipt = (f"{r['name']}\nabout {_fmt(r['sps'], 0)} images per second (limited by {r['binding']})\n"
-                f"label diversity {ys[i]:.2f}\n"
-                f"most common label: up to {100 * r['div']['top_share_p95']:.0f}% of a batch\n"
-                f"{_fmt(r['gets_k'], 1)} requests per 1,000 images")
+        tipt = (
+            f"{r['name']}\nabout {_fmt(r['sps'], 0)} images per second (limited by {r['binding']})\n"
+            f"label diversity {ys[i]:.2f}\n"
+            f"most common label: up to {100 * r['div']['top_share_p95']:.0f}% of a batch\n"
+            f"{_fmt(r['gets_k'], 1)} requests per 1,000 images"
+        )
         color = "var(--series-1)" if front[i] else "var(--deemph)"
-        out.append(f'<g data-tip="{_e(tipt)}"><circle cx="{x:.1f}" cy="{y:.1f}" r="14" fill="transparent"/>'
-                   f'<circle cx="{x:.1f}" cy="{y:.1f}" r="5" fill="{color}" stroke="var(--ring)" stroke-width="2"/></g>')
-        out.append(f'<text class="{"lbl-strong" if front[i] else "lbl"}" x="{x + 10:.1f}" y="{ly:.1f}">{_e(r["name"])}</text>')
+        out.append(
+            f'<g data-tip="{_e(tipt)}"><circle cx="{x:.1f}" cy="{y:.1f}" r="14" fill="transparent"/>'
+            f'<circle cx="{x:.1f}" cy="{y:.1f}" r="5" fill="{color}" stroke="var(--ring)" stroke-width="2"/></g>'
+        )
+        out.append(
+            f'<text class="{"lbl-strong" if front[i] else "lbl"}" x="{x + 10:.1f}" y="{ly:.1f}">{_e(r["name"])}</text>'
+        )
     out.append("</svg>")
-    legend = ('<div class="legend"><span><span class="sw" style="background:var(--series-1)"></span>best trade-off'
-              '</span><span><span class="sw" style="background:var(--deemph)"></span>another strategy is faster and '
-              'more varied</span></div>')
+    legend = (
+        '<div class="legend"><span><span class="sw" style="background:var(--series-1)"></span>best trade-off'
+        '</span><span><span class="sw" style="background:var(--deemph)"></span>another strategy is faster and '
+        "more varied</span></div>"
+    )
     return legend + "".join(out)
 
 
-def _bars(rows: Sequence[_Row], key: str, fmt: Callable[[float], str], unit: str, title: str) -> str:
+def _bars(
+    rows: Sequence[_Row], key: str, fmt: Callable[[float], str], unit: str, title: str
+) -> str:
     """Ranked horizontal bars, one hue; value at the tip."""
     rs = sorted(rows, key=lambda r: -r[key])
     W, L, R, bh, gap = 1060, 210, 110, 16, 12
     H = len(rs) * (bh + gap) + 8
     vmax = max(r[key] for r in rs) or 1
-    out = [f'<svg class="wide" viewBox="0 0 {W} {H}" width="100%" role="img" aria-label="{_e(title)}">']
+    out = [
+        f'<svg class="wide" viewBox="0 0 {W} {H}" width="100%" role="img" aria-label="{_e(title)}">'
+    ]
     for i, r in enumerate(rs):
         y = 4 + i * (bh + gap)
         w = max(2.0, (r[key] / vmax) * (W - L - R))
         x0 = L
         # 4px rounded data end, square at the baseline.
         rr = min(4, w / 2)
-        path = (f"M{x0},{y} H{x0 + w - rr} Q{x0 + w},{y} {x0 + w},{y + rr} V{y + bh - rr} "
-                f"Q{x0 + w},{y + bh} {x0 + w - rr},{y + bh} H{x0} Z")
-        out.append(f'<text class="lbl" x="{L - 10}" y="{y + bh - 4}" text-anchor="end">{_e(r["name"])}</text>')
-        out.append(f'<path d="{path}" fill="var(--series-1)" data-tip="{_e(r["name"] + chr(10) + fmt(r[key]) + " " + unit)}"/>')
-        out.append(f'<text class="lbl" x="{x0 + w + 8:.1f}" y="{y + bh - 4}">{_e(fmt(r[key]))}</text>')
+        path = (
+            f"M{x0},{y} H{x0 + w - rr} Q{x0 + w},{y} {x0 + w},{y + rr} V{y + bh - rr} "
+            f"Q{x0 + w},{y + bh} {x0 + w - rr},{y + bh} H{x0} Z"
+        )
+        out.append(
+            f'<text class="lbl" x="{L - 10}" y="{y + bh - 4}" text-anchor="end">{_e(r["name"])}</text>'
+        )
+        out.append(
+            f'<path d="{path}" fill="var(--series-1)" data-tip="{_e(r["name"] + chr(10) + fmt(r[key]) + " " + unit)}"/>'
+        )
+        out.append(
+            f'<text class="lbl" x="{x0 + w + 8:.1f}" y="{y + bh - 4}">{_e(fmt(r[key]))}</text>'
+        )
     out.append(f'<line class="baseline" x1="{L}" x2="{L}" y1="0" y2="{H}"/></svg>')
     return "".join(out)
 
@@ -253,14 +289,21 @@ def _bars(rows: Sequence[_Row], key: str, fmt: Callable[[float], str], unit: str
 def _multiples(rows: Sequence[_Row], epoch_steps: Sequence[int]) -> str:
     """Distinct labels per batch over the viewed steps, one panel per strategy, one y-scale."""
     W, H, L, R, T, B = 330, 130, 34, 8, 8, 22
-    ymax: float = max(max(r["div"]["distinct_per_step"].max() for r in rows), max(r["div"]["distinct_iid"] for r in rows)) * 1.08
+    ymax: float = (
+        max(
+            max(r["div"]["distinct_per_step"].max() for r in rows),
+            max(r["div"]["distinct_iid"] for r in rows),
+        )
+        * 1.08
+    )
     cards: list[str] = []
     for r in rows:
         d = r["div"]["distinct_per_step"]
         n = len(d)
         bins = min(n, 300)
         edges = np.linspace(0, n, bins + 1).astype(int)
-        vals = np.array([d[edges[i]:edges[i + 1]].mean() for i in range(bins)])
+        vals = np.array([d[edges[i] : edges[i + 1]].mean() for i in range(bins)])
+
         def X(i: float) -> float:
             return L + i / max(bins - 1, 1) * (W - L - R)
 
@@ -269,28 +312,50 @@ def _multiples(rows: Sequence[_Row], epoch_steps: Sequence[int]) -> str:
 
         pts = " ".join(f"{X(i):.1f},{Y(v):.1f}" for i, v in enumerate(vals))
         exp = r["div"]["distinct_iid"]
-        parts = [f'<svg viewBox="0 0 {W} {H}" width="100%" role="img" aria-label="distinct labels per batch, {_e(r["name"])}">']
+        parts = [
+            f'<svg viewBox="0 0 {W} {H}" width="100%" role="img" aria-label="distinct labels per batch, {_e(r["name"])}">'
+        ]
         parts.append('<g class="grid">')
         for t in _ticks(0, ymax, 3):
             parts.append(f'<line x1="{L}" x2="{W - R}" y1="{Y(t):.1f}" y2="{Y(t):.1f}"/>')
-            parts.append(f'<text class="tick" x="{L - 6}" y="{Y(t) + 4:.1f}" text-anchor="end">{t:.0f}</text>')
+            parts.append(
+                f'<text class="tick" x="{L - 6}" y="{Y(t) + 4:.1f}" text-anchor="end">{t:.0f}</text>'
+            )
         parts.append("</g>")
         for e in range(1, len(epoch_steps)):
             xe = L + (sum(epoch_steps[:e]) / n) * (W - L - R)
             if xe < W - R:
-                parts.append(f'<line class="baseline" x1="{xe:.1f}" x2="{xe:.1f}" y1="{T}" y2="{H - B}"/>')
-                parts.append(f'<text class="tick" x="{xe + 3:.1f}" y="{T + 10}">epoch {e + 1}</text>')
-        parts.append(f'<line class="ref" x1="{L}" x2="{W - R}" y1="{Y(exp):.1f}" y2="{Y(exp):.1f}"/>')
-        parts.append(f'<polyline points="{pts}" fill="none" stroke="var(--series-1)" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>')
-        tipt = (f"{r['name']}\non average {r['div']['distinct_mean']:.0f} different labels per batch of {r['div']['batch']}\n"
-                f"a true shuffle gives {exp:.0f} (gray line)")
-        parts.append(f'<rect x="{L}" y="{T}" width="{W - L - R}" height="{H - T - B}" fill="transparent" data-tip="{_e(tipt)}"/>')
-        parts.append(f'<text class="tick" x="{(L + W - R) / 2}" y="{H - 6}" text-anchor="middle">step</text></svg>')
-        cards.append(f'<div class="card"><div class="panel-title">{_e(r["name"])}</div>{"".join(parts)}</div>')
+                parts.append(
+                    f'<line class="baseline" x1="{xe:.1f}" x2="{xe:.1f}" y1="{T}" y2="{H - B}"/>'
+                )
+                parts.append(
+                    f'<text class="tick" x="{xe + 3:.1f}" y="{T + 10}">epoch {e + 1}</text>'
+                )
+        parts.append(
+            f'<line class="ref" x1="{L}" x2="{W - R}" y1="{Y(exp):.1f}" y2="{Y(exp):.1f}"/>'
+        )
+        parts.append(
+            f'<polyline points="{pts}" fill="none" stroke="var(--series-1)" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>'
+        )
+        tipt = (
+            f"{r['name']}\non average {r['div']['distinct_mean']:.0f} different labels per batch of {r['div']['batch']}\n"
+            f"a true shuffle gives {exp:.0f} (gray line)"
+        )
+        parts.append(
+            f'<rect x="{L}" y="{T}" width="{W - L - R}" height="{H - T - B}" fill="transparent" data-tip="{_e(tipt)}"/>'
+        )
+        parts.append(
+            f'<text class="tick" x="{(L + W - R) / 2}" y="{H - 6}" text-anchor="middle">step</text></svg>'
+        )
+        cards.append(
+            f'<div class="card"><div class="panel-title">{_e(r["name"])}</div>{"".join(parts)}</div>'
+        )
     return f'<div class="multiples">{"".join(cards)}</div>'
 
 
-def _heatmaps(rows: Sequence[_Row], names: Collection[str], label_bins: int = 40, step_bins: int = 120) -> str:
+def _heatmaps(
+    rows: Sequence[_Row], names: Collection[str], label_bins: int = 40, step_bins: int = 120
+) -> str:
     """Label bins (rows, in label-id order) x step bins.
 
     How many samples of each label range each
@@ -311,36 +376,81 @@ def _heatmaps(rows: Sequence[_Row], names: Collection[str], label_bins: int = 40
         exp = grid.mean()
         W, H, L, T, B = 330, 170, 34, 6, 22
         cw, ch = (W - L - 4) / step_bins, (H - T - B) / label_bins
-        ramp = ["var(--ramp-0)", "var(--ramp-1)", "var(--ramp-2)", "var(--ramp-3)", "var(--ramp-4)", "var(--ramp-5)"]
+        ramp = [
+            "var(--ramp-0)",
+            "var(--ramp-1)",
+            "var(--ramp-2)",
+            "var(--ramp-3)",
+            "var(--ramp-4)",
+            "var(--ramp-5)",
+        ]
         # Ratio to the even wash, bucketed: <0.5, <0.8, <1.25, <2, <4, >=4.
         cuts = [0.5, 0.8, 1.25, 2.0, 4.0]
-        parts = [f'<svg viewBox="0 0 {W} {H}" width="100%" role="img" aria-label="label x step heatmap, {_e(r["name"])}">']
+        parts = [
+            f'<svg viewBox="0 0 {W} {H}" width="100%" role="img" aria-label="label x step heatmap, {_e(r["name"])}">'
+        ]
         for i in range(label_bins):
             for j in range(step_bins):
                 v = grid[i, j] / exp if exp else 0
                 k = sum(v >= c for c in cuts)
-                parts.append(f'<rect x="{L + j * cw:.2f}" y="{T + i * ch:.2f}" width="{cw + 0.05:.2f}" height="{ch + 0.05:.2f}" fill="{ramp[k]}"/>')
-        parts.append(f'<rect x="{L}" y="{T}" width="{W - L - 4}" height="{H - T - B}" fill="transparent" data-tip="{_e(r["name"] + chr(10) + "rows: ranges of labels; columns: stretches of steps" + chr(10) + "darker: this label range is seen more often than usual here")}"/>')
+                parts.append(
+                    f'<rect x="{L + j * cw:.2f}" y="{T + i * ch:.2f}" width="{cw + 0.05:.2f}" height="{ch + 0.05:.2f}" fill="{ramp[k]}"/>'
+                )
+        parts.append(
+            f'<rect x="{L}" y="{T}" width="{W - L - 4}" height="{H - T - B}" fill="transparent" data-tip="{_e(r["name"] + chr(10) + "rows: ranges of labels; columns: stretches of steps" + chr(10) + "darker: this label range is seen more often than usual here")}"/>'
+        )
         parts.append(f'<text class="tick" x="{L - 6}" y="{T + 8}" text-anchor="end">{lmin}</text>')
-        parts.append(f'<text class="tick" x="{L - 6}" y="{H - B}" text-anchor="end">{lmax - 1}</text>')
-        parts.append(f'<text class="tick" x="{(L + W) / 2}" y="{H - 6}" text-anchor="middle">step {s0}-{s1 - 1}</text></svg>')
-        cards.append(f'<div class="card"><div class="panel-title">{_e(r["name"])}</div>{"".join(parts)}</div>')
-    leg = ('<div class="legend">how often, compared with an even spread:' + "".join(
-        f'<span><span class="sw" style="border-radius:2px;background:var(--ramp-{k})"></span>{t}</span>'
-        for k, t in enumerate(["< 0.5x", "0.5-0.8x", "0.8-1.25x", "1.25-2x", "2-4x", ">= 4x"])) + "</div>")
+        parts.append(
+            f'<text class="tick" x="{L - 6}" y="{H - B}" text-anchor="end">{lmax - 1}</text>'
+        )
+        parts.append(
+            f'<text class="tick" x="{(L + W) / 2}" y="{H - 6}" text-anchor="middle">step {s0}-{s1 - 1}</text></svg>'
+        )
+        cards.append(
+            f'<div class="card"><div class="panel-title">{_e(r["name"])}</div>{"".join(parts)}</div>'
+        )
+    leg = (
+        '<div class="legend">how often, compared with an even spread:'
+        + "".join(
+            f'<span><span class="sw" style="border-radius:2px;background:var(--ramp-{k})"></span>{t}</span>'
+            for k, t in enumerate(["< 0.5x", "0.5-0.8x", "0.8-1.25x", "1.25-2x", "2-4x", ">= 4x"])
+        )
+        + "</div>"
+    )
     return leg + f'<div class="multiples">{"".join(cards)}</div>'
 
 
 def _table(rows: Sequence[_Row], base: float | None) -> str:
-    head = ["Strategy", "Images/s (est.)", "Limited by", "Requests per 1,000 images", "MB per request", "Diversity",
-            "Largest class p95", "Pair recurrence", "Well-formed", "Coverage"]
-    out = ["<table><thead><tr>" + "".join(f"<th>{_e(h)}</th>" for h in head) + "</tr></thead><tbody>"]
+    head = [
+        "Strategy",
+        "Images/s (est.)",
+        "Limited by",
+        "Requests per 1,000 images",
+        "MB per request",
+        "Diversity",
+        "Largest class p95",
+        "Pair recurrence",
+        "Well-formed",
+        "Coverage",
+    ]
+    out = [
+        "<table><thead><tr>" + "".join(f"<th>{_e(h)}</th>" for h in head) + "</tr></thead><tbody>"
+    ]
     for r in rows:
         d = r["div"]
         rec = d["pair_recurrence"] / base if d["pair_recurrence"] and base else None
-        cells = [r["name"], _fmt(r["sps"], 0), r["binding"], _fmt(r["gets_k"], 1), _fmt(r["mb_get"], 2),
-                 f"{d['diversity']:.3f}", f"{100 * d['top_share_p95']:.1f}%", _fmt(rec, 1) + ("x" if rec else ""),
-                 f"{100 * r['well_formed']:.1f}%", _fmt(d["coverage"], 3)]
+        cells = [
+            r["name"],
+            _fmt(r["sps"], 0),
+            r["binding"],
+            _fmt(r["gets_k"], 1),
+            _fmt(r["mb_get"], 2),
+            f"{d['diversity']:.3f}",
+            f"{100 * d['top_share_p95']:.1f}%",
+            _fmt(rec, 1) + ("x" if rec else ""),
+            f"{100 * r['well_formed']:.1f}%",
+            _fmt(d["coverage"], 3),
+        ]
         out.append("<tr>" + "".join(f"<td>{_e(c)}</td>" for c in cells) + "</tr>")
     out.append("</tbody></table>")
     return "".join(out)
@@ -350,11 +460,19 @@ def _apply(pipe: "Pipeline", overrides: Mapping[str, Any]) -> "Pipeline":
     return replace(pipe, plan=replace(pipe.plan, **overrides))
 
 
-def compare(pipe: "Pipeline", strategies: Mapping[str, Mapping[str, Any]] | None = None, *, epochs: int = 3,
-            html_path: str = "plan_report.html", storage: StorageModel | None = None,
-            decode_ms_per_sample: float | None = None, decode_threads: int = 1,
-            heatmaps: Sequence[str] | None = None, title: str | None = None,
-            theme_toggle: bool = True) -> dict[str, dict[str, Any]]:
+def compare(
+    pipe: "Pipeline",
+    strategies: Mapping[str, Mapping[str, Any]] | None = None,
+    *,
+    epochs: int = 3,
+    html_path: str = "plan_report.html",
+    storage: StorageModel | None = None,
+    decode_ms_per_sample: float | None = None,
+    decode_threads: int = 1,
+    heatmaps: Sequence[str] | None = None,
+    title: str | None = None,
+    theme_toggle: bool = True,
+) -> dict[str, dict[str, Any]]:
     """Write an HTML report that compares read strategies for an image pipeline over `epochs` epochs.
 
     Args:
@@ -386,16 +504,34 @@ def compare(pipe: "Pipeline", strategies: Mapping[str, Mapping[str, Any]] | None
         v = p._view(steps=steps)
         d = diversity(v, p._label_distribution())
         s = v.summary()
-        e = v.estimate(decode_ms_per_sample=decode_ms_per_sample, decode_threads=decode_threads, **storage)
-        wf = np.asarray(v.steps.get("well_formed", np.ones(len(v.steps["step"]), bool)), bool).mean()
-        rows.append({"name": name, "view": v, "div": d, "sps": e["samples_per_s"], "binding": e["binding"],
-                     "gets_k": 1000 * s["gets_per_sample"], "mb_get": s["mb_per_get"], "well_formed": float(wf),
-                     "model": e["model"]})
-    base = next((r["div"]["pair_recurrence"] for r in rows if not strategies[r["name"]]), None) or \
-        rows[0]["div"]["pair_recurrence"]
+        e = v.estimate(
+            decode_ms_per_sample=decode_ms_per_sample, decode_threads=decode_threads, **storage
+        )
+        wf = np.asarray(
+            v.steps.get("well_formed", np.ones(len(v.steps["step"]), bool)), bool
+        ).mean()
+        rows.append(
+            {
+                "name": name,
+                "view": v,
+                "div": d,
+                "sps": e["samples_per_s"],
+                "binding": e["binding"],
+                "gets_k": 1000 * s["gets_per_sample"],
+                "mb_get": s["mb_per_get"],
+                "well_formed": float(wf),
+                "model": e["model"],
+            }
+        )
+    base = (
+        next((r["div"]["pair_recurrence"] for r in rows if not strategies[r["name"]]), None)
+        or rows[0]["div"]["pair_recurrence"]
+    )
     for r in rows:
         r["recur_x"] = (r["div"]["pair_recurrence"] / base) if base else 0.0
-    labels = np.asarray(rows[0]["view"].samples["label"]) if "label" in rows[0]["view"].samples else None
+    labels = (
+        np.asarray(rows[0]["view"].samples["label"]) if "label" in rows[0]["view"].samples else None
+    )
     same: tuple[float, float] | None = None
     try:
         args, kw = pipe._image_args(gpu=False)
@@ -408,7 +544,9 @@ def compare(pipe: "Pipeline", strategies: Mapping[str, Mapping[str, Any]] | None
     if heatmaps:
         heat = tuple(heatmaps)
     else:
-        least = min(rows[1:], key=lambda r: r["div"]["diversity"])["name"] if len(rows) > 1 else None
+        least = (
+            min(rows[1:], key=lambda r: r["div"]["diversity"])["name"] if len(rows) > 1 else None
+        )
         names = [rows[0]["name"], *([least] if least else [])]
         names += [r["name"] for r in rows if r["name"].startswith("window")][:4]
         heat = tuple(h for h in dict.fromkeys(names) if h)
@@ -417,9 +555,13 @@ def compare(pipe: "Pipeline", strategies: Mapping[str, Mapping[str, Any]] | None
     src = pipe.plan.dataset._root
     best = max(rows, key=lambda r: r["sps"] if r["div"]["diversity"] >= 0.95 else -1)
     title = title or f"Sampling strategies for {src.rstrip('/').split('/')[-1]}"
-    tiles = [("Images", f"{n:,}"), ("Labels", f"{len(np.unique(labels)) if labels is not None else 'n/a'}"),
-             ("Batch size", f"{batch}"), ("Epochs shown", f"{epochs} ({steps:,} steps)"),
-             ("Fastest with full diversity", f"{best['name']}")]
+    tiles = [
+        ("Images", f"{n:,}"),
+        ("Labels", f"{len(np.unique(labels)) if labels is not None else 'n/a'}"),
+        ("Batch size", f"{batch}"),
+        ("Epochs shown", f"{epochs} ({steps:,} steps)"),
+        ("Fastest with full diversity", f"{best['name']}"),
+    ]
     order_html = ""
     if same:
         if same[0] > max(5 * same[1], same[1] + 10):
@@ -428,31 +570,37 @@ def compare(pipe: "Pipeline", strategies: Mapping[str, Mapping[str, Any]] | None
                 f"<p>{same[0]:.0f}% of neighbouring images share a label. In a random order it would be about "
                 f"{same[1]:.1f}%.</p>"
                 "<p>Strategies that read neighbouring images together will put many images of the same label "
-                "in one batch. The charts below show how much.</p>")
+                "in one batch. The charts below show how much.</p>"
+            )
         else:
             order_html = (
                 "<h3>This dataset is stored in random order</h3>"
                 f"<p>Only {same[0]:.1f}% of neighbouring images share a label, about what chance gives "
                 f"({same[1]:.1f}%).</p>"
                 "<p>Reading neighbouring images together therefore still mixes labels well. The cost shows up "
-                "elsewhere: the same images end up in a batch together again in later epochs.</p>")
-    dec = (f"Decoding takes {model['decode_ms_per_sample']:g} ms per image, on {model['decode_threads']} threads. "
-           if model.get("decode_ms_per_sample") else "Decoding is not included. ")
+                "elsewhere: the same images end up in a batch together again in later epochs.</p>"
+            )
+    dec = (
+        f"Decoding takes {model['decode_ms_per_sample']:g} ms per image, on {model['decode_threads']} threads. "
+        if model.get("decode_ms_per_sample")
+        else "Decoding is not included. "
+    )
     model_html = (
         "<p>How speed is estimated: each request to storage takes "
         f"{model['latency_ms']:g} ms, storage delivers {model['bandwidth_gbps']:g} GB/s, and up to "
         f"{model['concurrency']} requests run at once. {_e(dec)}</p>"
         "<p>These are estimates, not measurements. To check one, run the pipeline for a few hundred steps "
-        "and call <code>pipe.explain()</code>.</p>")
+        "and call <code>pipe.explain()</code>.</p>"
+    )
     doc = f"""<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{_e(title)}</title><style>{CSS}</style></head><body><div class="viz-root">
-{'<button class="toggle" id="theme" type="button">Light / dark</button>' if theme_toggle else ''}
+{'<button class="toggle" id="theme" type="button">Light / dark</button>' if theme_toggle else ""}
 <h1>{_e(title)}</h1>
 <p class="lead">This page compares ways of sampling the same dataset. For each one it shows how varied the batches are, and how fast the data can be read.</p>
 <p class="lead">Nothing was read to make it. Every number comes from forebay's plan, which fixes in advance exactly which images go into each batch.</p>
 <p class="src">Dataset: {_e(src)}</p>
 <div class="tiles">{"".join(f'<div class="tile"><div class="label">{_e(a)}</div><div class="value">{_e(b)}</div></div>' for a, b in tiles)}</div>
-{f'<div class="callout">{order_html}</div>' if order_html else ''}
+{f'<div class="callout">{order_html}</div>' if order_html else ""}
 <h2>Speed against label diversity</h2>
 <p class="sub">Each dot is one strategy. Further right is faster. Higher up means more different labels in each batch.</p>
 <p class="sub">A true shuffle scores 1.0. Blue dots are the best trade-offs: no other strategy is both faster and more varied. Hover a dot to see its numbers.</p>
@@ -486,17 +634,30 @@ def compare(pipe: "Pipeline", strategies: Mapping[str, Mapping[str, Any]] | None
 <div id="tip" role="tooltip"></div></div><script>{JS}</script></body></html>"""
     with open(html_path, "w") as f:
         f.write(doc)
-    summary = {r["name"]: {k: (v if not isinstance(v, np.ndarray) else None) for k, v in r["div"].items()
-                           if k not in ("distinct_per_step", "step")} | {"samples_per_s": r["sps"], "binding": r["binding"],
-                                                                        "gets_per_1000": r["gets_k"], "mb_per_get": r["mb_get"],
-                                                                        "well_formed": r["well_formed"]} for r in rows}
+    summary = {
+        r["name"]: {
+            k: (v if not isinstance(v, np.ndarray) else None)
+            for k, v in r["div"].items()
+            if k not in ("distinct_per_step", "step")
+        }
+        | {
+            "samples_per_s": r["sps"],
+            "binding": r["binding"],
+            "gets_per_1000": r["gets_k"],
+            "mb_per_get": r["mb_get"],
+            "well_formed": r["well_formed"],
+        }
+        for r in rows
+    }
     return summary
 
 
 def main(argv: Sequence[str] | None = None) -> None:
     import forebay
 
-    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap = argparse.ArgumentParser(
+        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
+    )
     ap.add_argument("dataset_dir")
     ap.add_argument("--batch", type=int, default=256)
     ap.add_argument("--epochs", type=int, default=3)
@@ -508,13 +669,35 @@ def main(argv: Sequence[str] | None = None) -> None:
     ap.add_argument("--decode-ms", type=float, default=None)
     ap.add_argument("--decode-threads", type=int, default=1)
     a = ap.parse_args(argv)
-    plan = forebay.Plan(forebay.Dataset(a.dataset_dir, endpoint=a.endpoint), global_batch_size=a.batch)
-    pipe = forebay.Pipeline(plan, forebay.Image()).transform(forebay.RandomResizedCrop(224), forebay.HFlip())
-    storage = StorageModel(latency_ms=a.latency_ms, bandwidth_gbps=a.bandwidth_gbps, concurrency=a.concurrency)
-    res = compare(pipe, epochs=a.epochs, html_path=a.html_path, storage=storage, decode_ms_per_sample=a.decode_ms,
-                  decode_threads=a.decode_threads)
-    print(json.dumps({k: {kk: vv for kk, vv in v.items() if not isinstance(vv, float) or math.isfinite(vv)}
-                      for k, v in res.items()}, indent=1, default=str)[:2000])
+    plan = forebay.Plan(
+        forebay.Dataset(a.dataset_dir, endpoint=a.endpoint), global_batch_size=a.batch
+    )
+    pipe = forebay.Pipeline(plan, forebay.Image()).transform(
+        forebay.RandomResizedCrop(224), forebay.HFlip()
+    )
+    storage = StorageModel(
+        latency_ms=a.latency_ms, bandwidth_gbps=a.bandwidth_gbps, concurrency=a.concurrency
+    )
+    res = compare(
+        pipe,
+        epochs=a.epochs,
+        html_path=a.html_path,
+        storage=storage,
+        decode_ms_per_sample=a.decode_ms,
+        decode_threads=a.decode_threads,
+    )
+    print(
+        json.dumps(
+            {
+                k: {
+                    kk: vv for kk, vv in v.items() if not isinstance(vv, float) or math.isfinite(vv)
+                }
+                for k, v in res.items()
+            },
+            indent=1,
+            default=str,
+        )[:2000]
+    )
     print(f"-> {a.html_path}")
 
 

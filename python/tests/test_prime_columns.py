@@ -1,4 +1,5 @@
 """prime_for primes only the blob columns its pipeline reads, so a skipped column does not sit between rows."""
+
 import io
 
 import numpy as np
@@ -17,17 +18,26 @@ def test_prime_for_skips_unread_columns(tmp_path):
         jpgs.append(b.getvalue())
         aux.append(rng.bytes(5000))
     src = str(tmp_path / "src")
-    with writer.Writer(src, {"image": writer.Blob(), "aux": writer.Blob(), "label": np.int64},
-                       kinds={"image": forebay.kinds.Kind(forebay.Codec.JPEG)}) as w:
+    with writer.Writer(
+        src,
+        {"image": writer.Blob(), "aux": writer.Blob(), "label": np.int64},
+        kinds={"image": forebay.kinds.Kind(forebay.Codec.JPEG)},
+    ) as w:
         w.write({"image": jpgs, "aux": aux, "label": [i % 4 for i in range(64)]})
 
-    pipe = forebay.Pipeline(forebay.Plan(forebay.Dataset(src), global_batch_size=16, seed=0), forebay.Image()).transform(forebay.RandomResizedCrop(32), forebay.HFlip())
+    pipe = forebay.Pipeline(
+        forebay.Plan(forebay.Dataset(src), global_batch_size=16, seed=0), forebay.Image()
+    ).transform(forebay.RandomResizedCrop(32), forebay.HFlip())
     out = str(tmp_path / "prime")
-    rep = forebay.priming.prime_for(pipe, out, codec=forebay.Codec.JPEG, verify=0)  # (noise: under the 30 dB floor)
+    rep = forebay.priming.prime_for(
+        pipe, out, codec=forebay.Codec.JPEG, verify=0
+    )  # (noise: under the 30 dB floor)
     assert rep.columns == ["image"]
     from forebay.tools import _manifest as M
 
-    m = M.read_rows(forebay.Dataset(out).manifest_path())  # (a primed manifest is grouped: locations from its index)
+    m = M.read_rows(
+        forebay.Dataset(out).manifest_path()
+    )  # (a primed manifest is grouped: locations from its index)
     assert not [c for c in m if c.startswith("aux.")]
     off, ln = (np.asarray(m[f"image_{k}"], np.int64) for k in ("offset", "len"))
     order = np.argsort(off)

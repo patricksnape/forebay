@@ -3,6 +3,7 @@
 They are recorded beside the engines' spans (`_forebay.trace_record`, on the clock of `time.monotonic_ns`). While
 nothing records, a span costs one list read: `start()` returns 0 and `end()` returns at once.
 """
+
 from __future__ import annotations
 
 import time

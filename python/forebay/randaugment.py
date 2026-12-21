@@ -20,6 +20,7 @@ N(m, mstd) clipped to [0, mmax]; signed ops negated with probability 1/2. Geomet
 affine transforms (bilinear; timm picks bilinear or bicubic at random, forebay bilinear) with
 `fill` outside the image (timm: the ImageNet mean).
 """
+
 from __future__ import annotations
 
 import math
@@ -39,9 +40,23 @@ if TYPE_CHECKING:
     from forebay import _forebay
 
 #: The op names RandAugment draws from (timm's `_RAND_INCREASING_TRANSFORMS`).
-NAMES = ("AutoContrast", "Equalize", "Invert", "Rotate", "PosterizeIncreasing", "SolarizeIncreasing",
-         "SolarizeAdd", "ColorIncreasing", "ContrastIncreasing", "BrightnessIncreasing", "SharpnessIncreasing",
-         "ShearX", "ShearY", "TranslateXRel", "TranslateYRel")
+NAMES = (
+    "AutoContrast",
+    "Equalize",
+    "Invert",
+    "Rotate",
+    "PosterizeIncreasing",
+    "SolarizeIncreasing",
+    "SolarizeAdd",
+    "ColorIncreasing",
+    "ContrastIncreasing",
+    "BrightnessIncreasing",
+    "SharpnessIncreasing",
+    "ShearX",
+    "ShearY",
+    "TranslateXRel",
+    "TranslateYRel",
+)
 #: The ops that are PIL affine transforms (filled with `RandAugment.fill` outside the image).
 GEOMETRIC: set[str] = {"Rotate", "ShearX", "ShearY", "TranslateXRel", "TranslateYRel"}
 from forebay._forebay import DrawOp as _D  # noqa: E402
@@ -77,6 +92,7 @@ class RandAugment:
         translate_pct: The largest translation of `TranslateXRel` and `TranslateYRel` at full magnitude, as a
             fraction of the image's size. timm uses 0.45.
     """
+
     m: float = 9.0
     n: int = 2
     mstd: float = 0.5
@@ -87,7 +103,9 @@ class RandAugment:
     translate_pct: float = 0.45
 
 
-def decisions(ra: RandAugment, draw_keys: Sequence[int] | NDArray) -> tuple[I64, npt.NDArray[np.bool_], F64, F64]:
+def decisions(
+    ra: RandAugment, draw_keys: Sequence[int] | NDArray
+) -> tuple[I64, npt.NDArray[np.bool_], F64, F64]:
     """Draw, per sample and layer, the op choice and its magnitude.
 
     Args:
@@ -125,9 +143,16 @@ def _native_ra(ra: RandAugment) -> _forebay.RaSpec:
     """`ra` as forebay_plan::augment's spec (forebay._forebay.RaSpec, defined in Rust)."""
     from forebay import _forebay as F
 
-    return F.RaSpec(ops=[getattr(F.RaOp, nm) for nm in ra.ops], n=int(ra.n), m=float(ra.m), mstd=float(ra.mstd),
-                    p=float(ra.p), mmax=float(ra.mmax), fill=[int(v) for v in ra.fill],
-                    translate_pct=float(ra.translate_pct))
+    return F.RaSpec(
+        ops=[getattr(F.RaOp, nm) for nm in ra.ops],
+        n=int(ra.n),
+        m=float(ra.m),
+        mstd=float(ra.mstd),
+        p=float(ra.p),
+        mmax=float(ra.mmax),
+        fill=[int(v) for v in ra.fill],
+        translate_pct=float(ra.translate_pct),
+    )
 
 
 def draws(ra: RandAugment, draw_keys: Sequence[int] | NDArray) -> tuple[I64, F64]:
@@ -148,7 +173,10 @@ def draws(ra: RandAugment, draw_keys: Sequence[int] | NDArray) -> tuple[I64, F64
 
     pos = np.asarray(draw_keys, np.int64).reshape(-1)
     (bi, ba) = _forebay.randaugment_draws(_native_ra(ra), pos)
-    return (np.frombuffer(bi[0], bi[1]).reshape(bi[2]).copy(), np.frombuffer(ba[0], ba[1]).reshape(ba[2]).copy())
+    return (
+        np.frombuffer(bi[0], bi[1]).reshape(bi[2]).copy(),
+        np.frombuffer(ba[0], ba[1]).reshape(ba[2]).copy(),
+    )
 
 
 def draws_reference(ra: RandAugment, draw_keys: Sequence[int] | NDArray) -> tuple[I64, F64]:
@@ -174,7 +202,12 @@ def draws_reference(ra: RandAugment, draw_keys: Sequence[int] | NDArray) -> tupl
             a = 256 - min(256, int(lv * 256))
         elif name == "SolarizeAdd":
             a = min(128, int(lv * 110))
-        elif name.endswith("Increasing") and name[:-10] in ("Color", "Contrast", "Brightness", "Sharpness"):
+        elif name.endswith("Increasing") and name[:-10] in (
+            "Color",
+            "Contrast",
+            "Brightness",
+            "Sharpness",
+        ):
             a = max(0.1, 1.0 + s * lv * 0.9)
         elif name in ("ShearX", "ShearY"):
             a = s * lv * 0.3
@@ -189,12 +222,13 @@ def draws_reference(ra: RandAugment, draw_keys: Sequence[int] | NDArray) -> tupl
 # ---------------------------------------------------------------------------------------------
 # PIL arithmetic on uint8 tensors (the reference; one image [3, H, W] at a time).
 
+
 def _gray(x: torch.Tensor) -> torch.Tensor:
     """PIL convert('L'): (19595 R + 38470 G + 7471 B + 0x8000) >> 16."""
     import torch
 
     x = x.to(torch.int64)
-    return ((x[0] * 19595 + x[1] * 38470 + x[2] * 7471 + 0x8000) >> 16)
+    return (x[0] * 19595 + x[1] * 38470 + x[2] * 7471 + 0x8000) >> 16
 
 
 def _blend(a: torch.Tensor, b: torch.Tensor, f: float | torch.Tensor) -> torch.Tensor:
@@ -212,7 +246,9 @@ def _lut(x: torch.Tensor, lut: torch.Tensor) -> torch.Tensor:
     return torch.stack([lut[c][x[c].long()] for c in range(3)]).to(torch.uint8)
 
 
-def pil_op(x: torch.Tensor, name: str, arg: float, fill: Sequence[float] = (124, 116, 104)) -> torch.Tensor:
+def pil_op(
+    x: torch.Tensor, name: str, arg: float, fill: Sequence[float] = (124, 116, 104)
+) -> torch.Tensor:
     """Apply one timm op to one `uint8 [3, H, W]` image (torch, any device), with PIL semantics.
 
     Args:
@@ -241,7 +277,9 @@ def pil_op(x: torch.Tensor, name: str, arg: float, fill: Sequence[float] = (124,
     if name == "SolarizeIncreasing":
         return torch.where(x >= int(arg), 255 - x, x)
     if name == "SolarizeAdd":
-        return torch.where(x < 128, (x.to(torch.int32) + int(arg)).clamp(max=255), x.to(torch.int32)).to(torch.uint8)
+        return torch.where(
+            x < 128, (x.to(torch.int32) + int(arg)).clamp(max=255), x.to(torch.int32)
+        ).to(torch.uint8)
     if name == "BrightnessIncreasing":
         return _blend(torch.zeros_like(x), x, arg)
     if name == "ColorIncreasing":
@@ -290,7 +328,9 @@ def pil_op(x: torch.Tensor, name: str, arg: float, fill: Sequence[float] = (124,
     raise ValueError(f"RandAugment: unknown op {name!r}")
 
 
-def _geo_matrix(name: str, arg: float, w: int, h: int) -> tuple[float, float, float, float, float, float]:
+def _geo_matrix(
+    name: str, arg: float, w: int, h: int
+) -> tuple[float, float, float, float, float, float]:
     """PIL's (a, b, c, d, e, f): output (x, y) -> input (a x + b y + c, d x + e y + f)."""
     if name == "ShearX":
         return (1.0, arg, 0.0, 0.0, 1.0, 0.0)
@@ -302,8 +342,14 @@ def _geo_matrix(name: str, arg: float, w: int, h: int) -> tuple[float, float, fl
         return (1.0, 0.0, 0.0, 0.0, 1.0, arg * h)
     # Rotate (PIL Image.rotate, about the centre, counter-clockwise degrees).
     ang = -math.radians(arg)
-    m = [round(math.cos(ang), 15), round(math.sin(ang), 15), 0.0, round(-math.sin(ang), 15),
-         round(math.cos(ang), 15), 0.0]
+    m = [
+        round(math.cos(ang), 15),
+        round(math.sin(ang), 15),
+        0.0,
+        round(-math.sin(ang), 15),
+        round(math.cos(ang), 15),
+        0.0,
+    ]
     cx, cy = w / 2.0, h / 2.0
     m[2] = m[0] * -cx + m[1] * -cy + cx
     m[5] = m[3] * -cx + m[4] * -cy + cy
@@ -329,8 +375,11 @@ def pil_affine(x: torch.Tensor, m: Sequence[float], fill: Sequence[float]) -> to
 
     _, H, W = x.shape
     dev = x.device
-    yy, xx = torch.meshgrid(torch.arange(H, device=dev, dtype=torch.float64) + 0.5,
-                            torch.arange(W, device=dev, dtype=torch.float64) + 0.5, indexing="ij")
+    yy, xx = torch.meshgrid(
+        torch.arange(H, device=dev, dtype=torch.float64) + 0.5,
+        torch.arange(W, device=dev, dtype=torch.float64) + 0.5,
+        indexing="ij",
+    )
     a, b, c, d, e, f = m
     sx = a * xx + b * yy + c - 0.5
     sy = d * xx + e * yy + f - 0.5
@@ -354,14 +403,18 @@ def pil_affine(x: torch.Tensor, m: Sequence[float], fill: Sequence[float]) -> to
 # ---------------------------------------------------------------------------------------------
 # Batched (the pipeline path): per layer, the images of each op together.
 
+
 def _hist(x: torch.Tensor) -> torch.Tensor:
     """Per image and channel 256-bin histograms [n, 3, 256] (int64)."""
     import torch
 
     n = x.shape[0]
     h = torch.zeros(n, 3, 256, dtype=torch.int64, device=x.device)
-    return h.scatter_add_(2, x.reshape(n, 3, -1).long(), torch.ones(1, 1, 1, dtype=torch.int64,
-                                                                    device=x.device).expand(n, 3, x[0, 0].numel()))
+    return h.scatter_add_(
+        2,
+        x.reshape(n, 3, -1).long(),
+        torch.ones(1, 1, 1, dtype=torch.int64, device=x.device).expand(n, 3, x[0, 0].numel()),
+    )
 
 
 def _gray_b(x: torch.Tensor) -> torch.Tensor:
@@ -392,8 +445,11 @@ def _affine_b(x: torch.Tensor, m: torch.Tensor, fill: Sequence[float]) -> torch.
 
     n, _, H, W = x.shape
     dev = x.device
-    yy, xx = torch.meshgrid(torch.arange(H, device=dev, dtype=torch.float64) + 0.5,
-                            torch.arange(W, device=dev, dtype=torch.float64) + 0.5, indexing="ij")
+    yy, xx = torch.meshgrid(
+        torch.arange(H, device=dev, dtype=torch.float64) + 0.5,
+        torch.arange(W, device=dev, dtype=torch.float64) + 0.5,
+        indexing="ij",
+    )
     M = m[:, :, None, None]
     sx = M[:, 0] * xx + M[:, 1] * yy + M[:, 2] - 0.5
     sy = M[:, 3] * xx + M[:, 4] * yy + M[:, 5] - 0.5
@@ -408,8 +464,9 @@ def _affine_b(x: torch.Tensor, m: torch.Tensor, fill: Sequence[float]) -> torch.
         k = (yi.clamp(0, H - 1) * W + xi.clamp(0, W - 1)).reshape(n, 1, -1).expand(n, 3, -1)
         return torch.gather(flat, 2, k).reshape(n, 3, H, W)
 
-    out = ((tap(y0, x0) * (1 - fx) + tap(y0, x0 + 1) * fx) * (1 - fy)
-           + (tap(y0 + 1, x0) * (1 - fx) + tap(y0 + 1, x0 + 1) * fx) * fy)
+    out = (tap(y0, x0) * (1 - fx) + tap(y0, x0 + 1) * fx) * (1 - fy) + (
+        tap(y0 + 1, x0) * (1 - fx) + tap(y0 + 1, x0 + 1) * fx
+    ) * fy
     inside = ((sx >= -0.5) & (sx < W - 0.5) & (sy >= -0.5) & (sy < H - 0.5))[:, None]
     fl = torch.as_tensor(fill, device=dev, dtype=torch.float64)[None, :, None, None]
     return torch.where(inside, out, fl).trunc().clamp(0, 255).to(torch.uint8)
@@ -443,9 +500,14 @@ def _op_b(x: torch.Tensor, name: str, a: torch.Tensor, fill: Sequence[float]) ->
         return _blend_b(mean[:, None, None, None].expand_as(x), x, a)
     if name == "SharpnessIncreasing":
         kern = torch.tensor([[1, 1, 1], [1, 5, 1], [1, 1, 1]], dtype=torch.float32, device=dev)
-        sm = torch.nn.functional.conv2d(x.float().reshape(k * 3, 1, *x.shape[2:]), kern[None, None]) / 13.0
+        sm = (
+            torch.nn.functional.conv2d(x.float().reshape(k * 3, 1, *x.shape[2:]), kern[None, None])
+            / 13.0
+        )
         deg = x.clone()
-        deg[:, :, 1:-1, 1:-1] = (sm.reshape(k, 3, *sm.shape[2:]) + 0.5).floor().clamp(0, 255).to(torch.uint8)
+        deg[:, :, 1:-1, 1:-1] = (
+            (sm.reshape(k, 3, *sm.shape[2:]) + 0.5).floor().clamp(0, 255).to(torch.uint8)
+        )
         return _blend_b(deg, x, a)
     if name == "AutoContrast":
         h = _hist(x)
@@ -470,13 +532,16 @@ def _op_b(x: torch.Tensor, name: str, a: torch.Tensor, fill: Sequence[float]) ->
         return _lut_b(x, lut)
     if name in GEOMETRIC:
         W, H = x.shape[3], x.shape[2]
-        m = torch.tensor([_geo_matrix(name, float(v), W, H) for v in a.tolist()], dtype=torch.float64, device=dev)
+        m = torch.tensor(
+            [_geo_matrix(name, float(v), W, H) for v in a.tolist()], dtype=torch.float64, device=dev
+        )
         return _affine_b(x, m, fill)
     raise ValueError(f"RandAugment: unknown op {name!r}")
 
 
-def apply_reference(x: torch.Tensor, ra: RandAugment, draw_keys: Sequence[int] | NDArray,
-                    frames: int = 1) -> torch.Tensor:
+def apply_reference(
+    x: torch.Tensor, ra: RandAugment, draw_keys: Sequence[int] | NDArray, frames: int = 1
+) -> torch.Tensor:
     """Apply RandAugment in torch, PIL's arithmetic op by op.
 
     The augment stage runs it in Rust, inside `forebay._forebay.AugmentExec`.

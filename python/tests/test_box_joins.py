@@ -5,6 +5,7 @@ every source at once, on the host and on the GPU (the box engine's chunks decomp
 
 Volume r is a 12^3 image of value r (int16) with a label of r % 3 at every odd voxel, beside a tensor `meta` of
 (r, -r) and a blob `note` of b"vol r"."""
+
 from __future__ import annotations
 
 import os
@@ -18,7 +19,9 @@ import forebay
 from forebay import writer
 from forebay.kinds import Kind
 
-gpu = pytest.mark.skipif(os.environ.get("FOREBAY_GPU_TESTS") != "1", reason="needs FOREBAY_GPU_TESTS=1")
+gpu = pytest.mark.skipif(
+    os.environ.get("FOREBAY_GPU_TESTS") != "1", reason="needs FOREBAY_GPU_TESTS=1"
+)
 pytestmark = pytest.mark.filterwarnings("ignore::RuntimeWarning", "ignore::UserWarning")
 
 VOLUMES = 10
@@ -32,18 +35,38 @@ def vols(tmp_path_factory: pytest.TempPathFactory) -> str:
     from forebay.tools.ingest_volumes import encode_case
 
     d = str(tmp_path_factory.mktemp("box-joins") / "vols")
-    blobs = [encode_case(np.full((12, 12, 12), r, np.int16),
-                         ((np.arange(12 ** 3) % 2) * (r % 3)).reshape(12, 12, 12).astype(np.uint8), chunk=4,
-                         frame_kb=16)
-             for r in range(VOLUMES)]
-    writer.write(d, {"image": writer.Blob(), "label": writer.Blob(), "patch_index": writer.Blob(),
-                     "meta": writer.Tensor(forebay.DType.INT32, (2,)), "note": writer.Blob(), "label_max": np.int32},
-                 [{"image": [b[0] for b in blobs], "label": [b[1] for b in blobs],
-                   "patch_index": [b[2] for b in blobs],
-                   "meta": [np.array([r, -r], np.int32) for r in range(VOLUMES)],
-                   "note": [f"vol {r}".encode() for r in range(VOLUMES)],
-                   "label_max": [r % 3 for r in range(VOLUMES)]}], group_rows=1,
-                 kinds={"image": Kind(forebay.Codec.VOLUME), "label": Kind(forebay.Codec.VOLUME)})
+    blobs = [
+        encode_case(
+            np.full((12, 12, 12), r, np.int16),
+            ((np.arange(12**3) % 2) * (r % 3)).reshape(12, 12, 12).astype(np.uint8),
+            chunk=4,
+            frame_kb=16,
+        )
+        for r in range(VOLUMES)
+    ]
+    writer.write(
+        d,
+        {
+            "image": writer.Blob(),
+            "label": writer.Blob(),
+            "patch_index": writer.Blob(),
+            "meta": writer.Tensor(forebay.DType.INT32, (2,)),
+            "note": writer.Blob(),
+            "label_max": np.int32,
+        },
+        [
+            {
+                "image": [b[0] for b in blobs],
+                "label": [b[1] for b in blobs],
+                "patch_index": [b[2] for b in blobs],
+                "meta": [np.array([r, -r], np.int32) for r in range(VOLUMES)],
+                "note": [f"vol {r}".encode() for r in range(VOLUMES)],
+                "label_max": [r % 3 for r in range(VOLUMES)],
+            }
+        ],
+        group_rows=1,
+        kinds={"image": Kind(forebay.Codec.VOLUME), "label": Kind(forebay.Codec.VOLUME)},
+    )
     return d
 
 
@@ -51,13 +74,22 @@ def _host(v: Any) -> np.ndarray:
     return np.asarray(v.cpu() if hasattr(v, "cpu") else v)
 
 
-def _patches(ds: str, *sources: Any, decompress: forebay.Decompress = forebay.Decompress.CPU, batch: int = 4,
-             **plan: Any) -> forebay.Pipeline:
+def _patches(
+    ds: str,
+    *sources: Any,
+    decompress: forebay.Decompress = forebay.Decompress.CPU,
+    batch: int = 4,
+    **plan: Any,
+) -> forebay.Pipeline:
     """Boxes of the volumes (half centred on the foreground), and `sources` beside them."""
     units = forebay.Boxes(size=SIZE, per_row=2, centre=forebay.Foreground("label", fraction=0.5))
     p = forebay.Plan(forebay.Dataset(ds), global_batch_size=batch, seed=3, units=units, **plan)
-    return forebay.Pipeline(p, forebay.Tensor("image", role=forebay.Role.IMAGE, decompress=decompress),
-                            forebay.Tensor("label", role=forebay.Role.MASK, belongs_to="image"), *sources)
+    return forebay.Pipeline(
+        p,
+        forebay.Tensor("image", role=forebay.Role.IMAGE, decompress=decompress),
+        forebay.Tensor("label", role=forebay.Role.MASK, belongs_to="image"),
+        *sources,
+    )
 
 
 def _out(p: forebay.Pipeline, device: str) -> forebay.Pipeline:
@@ -68,7 +100,15 @@ def _steps(p: forebay.Pipeline, n: int | None = None) -> list[tuple[int, dict[st
     """Epoch 0 (or its first `n` steps), every entry on the host."""
     out = []
     for step, b in p.epoch(0):
-        out.append((step, {k: (v if k == "note" or isinstance(v, (int, list)) else _host(v)) for k, v in b.items()}))
+        out.append(
+            (
+                step,
+                {
+                    k: (v if k == "note" or isinstance(v, (int, list)) else _host(v))
+                    for k, v in b.items()
+                },
+            )
+        )
         if n is not None and len(out) == n:
             break
     return out
@@ -83,36 +123,76 @@ def _check_rows(b: dict[str, Any]) -> None:
     np.testing.assert_array_equal(b["label_max"], rows % 3)
 
 
-CASES = [("cpu", forebay.Decompress.CPU), pytest.param("cuda", forebay.Decompress.CPU, marks=gpu),
-         pytest.param("cuda", forebay.Decompress.GPU, marks=gpu)]
+CASES = [
+    ("cpu", forebay.Decompress.CPU),
+    pytest.param("cuda", forebay.Decompress.CPU, marks=gpu),
+    pytest.param("cuda", forebay.Decompress.GPU, marks=gpu),
+]
 
 
 @pytest.mark.parametrize(("device", "decompress"), CASES)
-def test_patches_join_their_rows_tensor_and_bytes(vols: str, device: str, decompress: forebay.Decompress) -> None:
+def test_patches_join_their_rows_tensor_and_bytes(
+    vols: str, device: str, decompress: forebay.Decompress
+) -> None:
     """Patches beside their volume's tensor and raw byte columns join natively: the patches are the ones the box
     engine delivers alone (same boxes, same voxels), and every other output is the box's row's."""
     forebay._forebay.inject_failures(decode_rows=[])
     alone = _steps(_out(_patches(vols, forebay.Fields("label_max"), decompress=decompress), device))
-    joined = _steps(_out(_patches(vols, forebay.Tensor("meta"), forebay.Bytes("note"), forebay.Fields("label_max"),
-                                  decompress=decompress), device))
-    assert [s for s, _ in joined] == [s for s, _ in alone] and len(joined) == 5  # (10 volumes x 2 boxes / 4)
+    joined = _steps(
+        _out(
+            _patches(
+                vols,
+                forebay.Tensor("meta"),
+                forebay.Bytes("note"),
+                forebay.Fields("label_max"),
+                decompress=decompress,
+            ),
+            device,
+        )
+    )
+    assert [s for s, _ in joined] == [s for s, _ in alone] and len(
+        joined
+    ) == 5  # (10 volumes x 2 boxes / 4)
     for (_, j), (_, a) in zip(joined, alone):
-        for k in ("row", "position", "epoch", "start", "centre", "class", "image", "label", "label_max"):
+        for k in (
+            "row",
+            "position",
+            "epoch",
+            "start",
+            "centre",
+            "class",
+            "image",
+            "label",
+            "label_max",
+        ):
             np.testing.assert_array_equal(j[k], a[k], err_msg=k)
         _check_rows(j)
         assert j["failures"] == 0
 
 
 @pytest.mark.parametrize(("device", "decompress"), CASES)
-def test_a_failed_box_is_replaced_in_every_joined_source(vols: str, device: str,
-                                                         decompress: forebay.Decompress) -> None:
+def test_a_failed_box_is_replaced_in_every_joined_source(
+    vols: str, device: str, decompress: forebay.Decompress
+) -> None:
     """A box whose chunks fail takes another box of its step in every source: the patches as the engine alone
     replaces them, and the tensor, bytes and fields of the substitute's row, counted once."""
     forebay._forebay.inject_failures(decode_rows=list(BAD))
     try:
-        alone = _steps(_out(_patches(vols, forebay.Fields("label_max"), decompress=decompress), device))
-        joined = _steps(_out(_patches(vols, forebay.Tensor("meta"), forebay.Bytes("note"), forebay.Fields("label_max"),
-                                      decompress=decompress), device))
+        alone = _steps(
+            _out(_patches(vols, forebay.Fields("label_max"), decompress=decompress), device)
+        )
+        joined = _steps(
+            _out(
+                _patches(
+                    vols,
+                    forebay.Tensor("meta"),
+                    forebay.Bytes("note"),
+                    forebay.Fields("label_max"),
+                    decompress=decompress,
+                ),
+                device,
+            )
+        )
     finally:
         forebay._forebay.inject_failures(decode_rows=[])
     assert sum(b["failures"] for _, b in joined) == sum(b["failures"] for _, b in alone) == 4
@@ -130,9 +210,19 @@ def test_a_box_join_on_the_gpu_delivers_the_host_joins_batches(vols: str) -> Non
     host join's."""
     forebay._forebay.inject_failures(decode_rows=list(BAD))
     try:
+
         def pipe(device: str, decompress: forebay.Decompress) -> list[tuple[int, dict[str, Any]]]:
-            return _steps(_out(_patches(vols, forebay.Tensor("meta"), forebay.Fields("label_max"),
-                                        decompress=decompress), device))
+            return _steps(
+                _out(
+                    _patches(
+                        vols,
+                        forebay.Tensor("meta"),
+                        forebay.Fields("label_max"),
+                        decompress=decompress,
+                    ),
+                    device,
+                )
+            )
 
         host = pipe("cpu", forebay.Decompress.CPU)
         for dev in (pipe("cuda", forebay.Decompress.CPU), pipe("cuda", forebay.Decompress.GPU)):
@@ -140,15 +230,23 @@ def test_a_box_join_on_the_gpu_delivers_the_host_joins_batches(vols: str) -> Non
             for (hs, h), (cs, c) in zip(host, dev):
                 assert hs == cs and h.keys() == c.keys()
                 for k in h:
-                    np.testing.assert_array_equal(np.asarray(h[k]), np.asarray(c[k]), err_msg=f"step {hs} {k}")
+                    np.testing.assert_array_equal(
+                        np.asarray(h[k]), np.asarray(c[k]), err_msg=f"step {hs} {k}"
+                    )
     finally:
         forebay._forebay.inject_failures(decode_rows=[])
 
 
 def test_a_partial_epoch_end_joins_on_its_real_boxes(vols: str) -> None:
     """At a Last.PARTIAL epoch's end the joined box step holds only its real boxes, in every source."""
-    p = _patches(vols, forebay.Tensor("meta"), forebay.Fields("label_max"), batch=3, last=forebay.Last.PARTIAL,
-                 shuffle=forebay.Shuffle.NONE)
+    p = _patches(
+        vols,
+        forebay.Tensor("meta"),
+        forebay.Fields("label_max"),
+        batch=3,
+        last=forebay.Last.PARTIAL,
+        shuffle=forebay.Shuffle.NONE,
+    )
     got = _steps(_out(p, "cpu"))
     assert [len(b["row"]) for _, b in got] == [3] * 6 + [2]
     for _, b in got:
@@ -162,7 +260,12 @@ def test_a_window_plan_joins_boxes_with_their_rows(vols: str) -> None:
     plan and deliver the boxes the engine delivers alone."""
     window = forebay.StorageWindow(reuse=2, pool_mb=1, block_mb=1)
     alone = _steps(_out(_patches(vols, window=window), "cpu"))
-    joined = _steps(_out(_patches(vols, forebay.Tensor("meta"), forebay.Fields("label_max"), window=window), "cpu"))
+    joined = _steps(
+        _out(
+            _patches(vols, forebay.Tensor("meta"), forebay.Fields("label_max"), window=window),
+            "cpu",
+        )
+    )
     assert len(joined) == len(alone)
     for (_, j), (_, a) in zip(joined, alone):
         for k in ("row", "position", "image", "start"):
@@ -178,8 +281,14 @@ def grid(tmp_path_factory: pytest.TempPathFactory) -> tuple[str, np.ndarray]:
     d = tmp_path_factory.mktemp("box-grid")
     values = np.arange(8 * 12 * 10, dtype=np.float32).reshape(8, 12, 10)
     root = z.open_group(str(d / "store.zarr"), mode="w", zarr_format=3)
-    a = root.create_array("v", shape=values.shape, chunks=(4, 5, 4), dtype="float32", fill_value=0,
-                          dimension_names=("t", "y", "x"))
+    a = root.create_array(
+        "v",
+        shape=values.shape,
+        chunks=(4, 5, 4),
+        dtype="float32",
+        fill_value=0,
+        dimension_names=("t", "y", "x"),
+    )
     a[:] = values
     forebay.index.zarr(str(d / "plain"), str(d / "store.zarr"), "v")
     return str(d / "plain"), values
@@ -187,8 +296,13 @@ def grid(tmp_path_factory: pytest.TempPathFactory) -> tuple[str, np.ndarray]:
 
 def _windows(ds: str, *sources: Any, batch: int = 4, **plan: Any) -> forebay.Pipeline:
     """The grid's windows, and `sources` beside them."""
-    p = forebay.Plan(forebay.Dataset(ds), global_batch_size=batch, seed=2,
-                     units=forebay.Grid("v", size=(4, 6, 5), stride=(2, 3, 5)), **plan)
+    p = forebay.Plan(
+        forebay.Dataset(ds),
+        global_batch_size=batch,
+        seed=2,
+        units=forebay.Grid("v", size=(4, 6, 5), stride=(2, 3, 5)),
+        **plan,
+    )
     return forebay.Pipeline(p, forebay.Tensor("v"), *sources)
 
 
@@ -197,10 +311,12 @@ def test_windows_come_with_their_origins(grid: tuple[str, np.ndarray], device: s
     """A grid's windows with their origins as fields: each window cut from the array at its origin, every window
     of the grid once."""
     ds, values = grid
-    pipe = _windows(ds, forebay.Fields("origin_t", "origin_y", "origin_x"), last=forebay.Last.PARTIAL)
+    pipe = _windows(
+        ds, forebay.Fields("origin_t", "origin_y", "origin_x"), last=forebay.Last.PARTIAL
+    )
     seen = set()
     for _, j in _steps(_out(pipe, device)):
         for w, t, y, x in zip(j["v"], j["origin_t"], j["origin_y"], j["origin_x"]):
-            np.testing.assert_array_equal(w, values[t:t + 4, y:y + 6, x:x + 5])
+            np.testing.assert_array_equal(w, values[t : t + 4, y : y + 6, x : x + 5])
             seen.add((int(t), int(y), int(x)))
     assert seen == {(t, y, x) for t in (0, 2, 4) for y in (0, 3, 6) for x in (0, 5)}

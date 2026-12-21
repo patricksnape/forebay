@@ -3,6 +3,7 @@
 Every row r holds an image of grey level r and a tensor of value r, so slot i of a batch is one example exactly when
 its pixels, tensor, label and row agree. Rows in BAD fail: their image read (injected) or their tensor (truncated).
 """
+
 from __future__ import annotations
 
 import os
@@ -14,7 +15,9 @@ from PIL import Image
 
 import forebay
 
-gpu = pytest.mark.skipif(os.environ.get("FOREBAY_GPU_TESTS") != "1", reason="needs FOREBAY_GPU_TESTS=1")
+gpu = pytest.mark.skipif(
+    os.environ.get("FOREBAY_GPU_TESTS") != "1", reason="needs FOREBAY_GPU_TESTS=1"
+)
 DEVICES = ["cpu", pytest.param("cuda", marks=gpu)]
 pytestmark = pytest.mark.filterwarnings("ignore::RuntimeWarning", "ignore::UserWarning")
 
@@ -34,15 +37,34 @@ def rows(tmp_path_factory: pytest.TempPathFactory) -> str:
         table["image"].append(str(image))
         table["raw"].append(str(raw))
         table["label"].append(r)
-    forebay.index.table(str(root / "ds"), table, file_columns={"image": forebay.index.File(), "raw": forebay.index.File()})
+    forebay.index.table(
+        str(root / "ds"),
+        table,
+        file_columns={"image": forebay.index.File(), "raw": forebay.index.File()},
+    )
     return str(root / "ds")
 
 
-def _pipe(ds: str, device: str, world: int = 1, rank: int = 0, batch: int = 6,
-          last: forebay.Last = forebay.Last.WRAP, failed_step: forebay.FailedStep | None = None) -> forebay.Pipeline:
-    plan = forebay.Plan(forebay.Dataset(ds), global_batch_size=batch, seed=3, world_size=world, rank=rank, last=last)
-    p = forebay.Pipeline(plan, forebay.Image(), forebay.Tensor("raw", dtype=forebay.DType.INT32, shape=(1,))).transform(forebay.Resize((12, 12)))
-    return p.to_numpy(failed_step=failed_step) if device == "cpu" else p.to_torch("cuda:0", failed_step=failed_step)
+def _pipe(
+    ds: str,
+    device: str,
+    world: int = 1,
+    rank: int = 0,
+    batch: int = 6,
+    last: forebay.Last = forebay.Last.WRAP,
+    failed_step: forebay.FailedStep | None = None,
+) -> forebay.Pipeline:
+    plan = forebay.Plan(
+        forebay.Dataset(ds), global_batch_size=batch, seed=3, world_size=world, rank=rank, last=last
+    )
+    p = forebay.Pipeline(
+        plan, forebay.Image(), forebay.Tensor("raw", dtype=forebay.DType.INT32, shape=(1,))
+    ).transform(forebay.Resize((12, 12)))
+    return (
+        p.to_numpy(failed_step=failed_step)
+        if device == "cpu"
+        else p.to_torch("cuda:0", failed_step=failed_step)
+    )
 
 
 def _host(v: Any) -> np.ndarray:
@@ -151,7 +173,10 @@ def test_a_cancelled_loop_reopens_on_the_same_pipeline(rows: str) -> None:
 def test_an_empty_rank_advances_with_the_others(rows: str) -> None:
     """Thirty rows in global batches of 12 on two ranks: the last step holds 6 real examples, all on rank 0, so rank
     1's last batch is empty; both ranks deliver the same steps, and every real slot is delivered once."""
-    got = [_run(_pipe(rows, "cpu", world=2, rank=r, batch=12, last=forebay.Last.PARTIAL), epochs=1) for r in (0, 1)]
+    got = [
+        _run(_pipe(rows, "cpu", world=2, rank=r, batch=12, last=forebay.Last.PARTIAL), epochs=1)
+        for r in (0, 1)
+    ]
     assert [s for s, _, _ in got[0]] == [s for s, _, _ in got[1]]
     assert len(got[1][-1][1]["row"]) == 0
     seen = sorted(p for g in got for _, b, _ in g for p in b["position"].tolist())

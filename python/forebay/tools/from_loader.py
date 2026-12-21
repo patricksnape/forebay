@@ -41,26 +41,38 @@ from forebay.tools._indexed import Indexed, indexed
 _BATCH = 256
 
 
-def _identity(x: Any) -> Any:  # (the DataLoader's collate: a module-level function, picklable for its workers)
+def _identity(
+    x: Any,
+) -> Any:  # (the DataLoader's collate: a module-level function, picklable for its workers)
     return x
 
 
-def _record(sample: Any, names: Sequence[str] | None, schema: Mapping[str, Any], where: str) -> dict[str, Any]:
+def _record(
+    sample: Any, names: Sequence[str] | None, schema: Mapping[str, Any], where: str
+) -> dict[str, Any]:
     """A sample as `{column: value}`: a mapping as it is, or a tuple / list by `names`."""
     if isinstance(sample, Mapping):
         rec = dict(sample)
     elif isinstance(sample, (tuple, list)):
         if names is None:
-            raise ValueError(f"from_loader: {where} is a {type(sample).__name__}: give names= for its values")
+            raise ValueError(
+                f"from_loader: {where} is a {type(sample).__name__}: give names= for its values"
+            )
         if len(sample) != len(names):
-            raise ValueError(f"from_loader: {where} has {len(sample)} values for names {list(names)}")
+            raise ValueError(
+                f"from_loader: {where} has {len(sample)} values for names {list(names)}"
+            )
         rec = dict(zip(names, sample))
     else:
-        raise ValueError(f"from_loader: {where} is a {type(sample).__name__}: a dict, or a tuple with names=")
+        raise ValueError(
+            f"from_loader: {where} is a {type(sample).__name__}: a dict, or a tuple with names="
+        )
     missing, extra = set(schema) - set(rec), set(rec) - set(schema)
     if missing or extra:
-        raise ValueError(f"from_loader: {where} has no {sorted(missing)} and unknown {sorted(extra)}: the schema "
-                         "names every value a sample has")
+        raise ValueError(
+            f"from_loader: {where} has no {sorted(missing)} and unknown {sorted(extra)}: the schema "
+            "names every value a sample has"
+        )
     return rec
 
 
@@ -86,7 +98,10 @@ def _encoded(rec: Mapping[str, Any], schema: Mapping[str, Any], where: str) -> d
 
 def _rng_states() -> dict[str, Any]:
     """The process's global generators' states (torch's when torch is imported)."""
-    states: dict[str, Any] = {"random": _random.getstate(), "numpy.random": np.random.get_state()[1].tobytes()}
+    states: dict[str, Any] = {
+        "random": _random.getstate(),
+        "numpy.random": np.random.get_state()[1].tobytes(),
+    }
     torch = sys.modules.get("torch")
     if torch is not None:
         states["torch"] = torch.random.get_rng_state().numpy().tobytes()
@@ -98,10 +113,16 @@ def _moved(before: Mapping[str, Any], after: Mapping[str, Any]) -> list[str]:
 
 
 def _differs(a: Mapping[str, Any], b: Mapping[str, Any]) -> list[str]:
-    return [c for c in a if not (a[c] == b[c] if not isinstance(a[c], np.ndarray) else np.array_equal(a[c], b[c]))]
+    return [
+        c
+        for c in a
+        if not (a[c] == b[c] if not isinstance(a[c], np.ndarray) else np.array_equal(a[c], b[c]))
+    ]
 
 
-def _check_map(loader: Any, n: int, count: int, names: Sequence[str] | None, schema: Mapping[str, Any]) -> None:
+def _check_map(
+    loader: Any, n: int, count: int, names: Sequence[str] | None, schema: Mapping[str, Any]
+) -> None:
     """Call `count` samples twice and compare their values.
 
     Raises:
@@ -114,28 +135,42 @@ def _check_map(loader: Any, n: int, count: int, names: Sequence[str] | None, sch
         diff = _differs(a, b)
         if diff:
             hint = f"; the global generators of {moved} moved while it ran" if moved else ""
-            raise ValueError(f"from_loader: sample {i} gives other values for {diff} when asked again{hint}. "
-                             "Random augmentation would be frozen into the dataset: write the deterministic part "
-                             "(reading, decoding) and apply the random part when training (forebay's transforms, a "
-                             ".map, or .python with forebay.random.Random)")
+            raise ValueError(
+                f"from_loader: sample {i} gives other values for {diff} when asked again{hint}. "
+                "Random augmentation would be frozen into the dataset: write the deterministic part "
+                "(reading, decoding) and apply the random part when training (forebay's transforms, a "
+                ".map, or .python with forebay.random.Random)"
+            )
 
 
-def _check_iter(loader: Iterable[Any], count: int, key: str | None, names: Sequence[str] | None,
-                schema: Mapping[str, Any]) -> None:
+def _check_iter(
+    loader: Iterable[Any],
+    count: int,
+    key: str | None,
+    names: Sequence[str] | None,
+    schema: Mapping[str, Any],
+) -> None:
     """Read the first `count` samples of two passes and compare them, matched by `key` (else by order).
 
     Raises:
         ValueError: The second pass yields nothing, or a sample's values differ between the passes."""
+
     def first(where: str) -> list[dict[str, Any]]:
         out = []
         for j, s in zip(range(count), iter(loader)):
-            out.append(_encoded(_record(s, names, schema, f"{where} sample {j}"), schema, f"{where} sample {j}"))
+            out.append(
+                _encoded(
+                    _record(s, names, schema, f"{where} sample {j}"), schema, f"{where} sample {j}"
+                )
+            )
         return out
 
     a, b = first("pass 1"), first("pass 2")
     if a and not b:
-        raise ValueError("from_loader: the loader yields nothing a second time, so it cannot be checked: pass "
-                         "deterministic=True if its samples carry no random augmentation")
+        raise ValueError(
+            "from_loader: the loader yields nothing a second time, so it cannot be checked: pass "
+            "deterministic=True if its samples carry no random augmentation"
+        )
     if key is not None:
         by_key = {s[key]: s for s in b}
         pairs = [(s, by_key.get(s[key])) for s in a]
@@ -144,13 +179,17 @@ def _check_iter(loader: Iterable[Any], count: int, key: str | None, names: Seque
     for j, (x, y) in enumerate(pairs):
         if y is None:
             assert key is not None  # (only a key's match can be missing)
-            raise ValueError(f"from_loader: key {x[key]!r} of the first pass is not among the second pass's first "
-                             f"{count} samples: pass deterministic=True if the order alone differs")
+            raise ValueError(
+                f"from_loader: key {x[key]!r} of the first pass is not among the second pass's first "
+                f"{count} samples: pass deterministic=True if the order alone differs"
+            )
         diff = _differs(x, y)
         if diff:
-            raise ValueError(f"from_loader: sample {j} gives other values for {diff} on a second pass. Random "
-                             "augmentation would be frozen into the dataset: write the deterministic part and apply "
-                             "the random part when training")
+            raise ValueError(
+                f"from_loader: sample {j} gives other values for {diff} on a second pass. Random "
+                "augmentation would be frozen into the dataset: write the deterministic part and apply "
+                "the random part when training"
+            )
 
 
 def _samples(loader: Any, mapped: bool, workers: int) -> Iterator[Any]:
@@ -158,7 +197,9 @@ def _samples(loader: Any, mapped: bool, workers: int) -> Iterator[Any]:
     if workers > 0:
         from torch.utils.data import DataLoader
 
-        yield from DataLoader(loader, batch_size=None, shuffle=False, num_workers=workers, collate_fn=_identity)
+        yield from DataLoader(
+            loader, batch_size=None, shuffle=False, num_workers=workers, collate_fn=_identity
+        )
     elif mapped:
         for i in range(len(loader)):
             yield loader[i]
@@ -166,9 +207,17 @@ def _samples(loader: Any, mapped: bool, workers: int) -> Iterator[Any]:
         yield from loader
 
 
-def from_loader(dataset_dir: str, loader: Any, schema: Mapping[str, Any], names: Sequence[str] | None = None,
-                key: str | None = None, workers: int = 0, check: int = 8, deterministic: bool = False,
-                overwrite: bool = False) -> Indexed:
+def from_loader(
+    dataset_dir: str,
+    loader: Any,
+    schema: Mapping[str, Any],
+    names: Sequence[str] | None = None,
+    key: str | None = None,
+    workers: int = 0,
+    check: int = 8,
+    deterministic: bool = False,
+    overwrite: bool = False,
+) -> Indexed:
     """Write every sample of an existing loader to a forebay dataset, and index it.
 
     `loader` is a map-style dataset (`len` and integer indexing, such as a torch `Dataset`) or any iterable of
@@ -205,7 +254,9 @@ def from_loader(dataset_dir: str, loader: Any, schema: Mapping[str, Any], names:
             column without `key="id"`."""
     dataset_uri = location(dataset_dir)
     if "id" in schema and key != "id":
-        raise ValueError("from_loader: the schema's 'id' column would be the rows' keys: pass key='id', or rename it")
+        raise ValueError(
+            "from_loader: the schema's 'id' column would be the rows' keys: pass key='id', or rename it"
+        )
     mapped = hasattr(loader, "__len__") and hasattr(loader, "__getitem__")
     if check and not deterministic:
         if mapped:
@@ -219,12 +270,16 @@ def from_loader(dataset_dir: str, loader: Any, schema: Mapping[str, Any], names:
     if layouts:
         return _write_tokens(out, loader, mapped, workers, names, schema)
     # (the samples are encoded here, one by one, so an error names its sample: the writer stores bytes)
-    cols: dict[str, Any] = {c: writer.Blob() if isinstance(t, writer._BLOB_TYPES) else t for c, t in schema.items()}
+    cols: dict[str, Any] = {
+        c: writer.Blob() if isinstance(t, writer._BLOB_TYPES) else t for c, t in schema.items()
+    }
     kinds = {c: k for c, t in schema.items() if (k := writer._kind_of(c, t)) is not None}
     if key is None:
         cols["id"] = str
     rows = 0
-    with writer.Writer(out, cols, overwrite=overwrite, builder="forebay.index.from_loader", kinds=kinds) as w:
+    with writer.Writer(
+        out, cols, overwrite=overwrite, builder="forebay.index.from_loader", kinds=kinds
+    ) as w:
         batch: dict[str, list[Any]] = {c: [] for c in cols}
         for i, s in enumerate(_samples(loader, mapped, workers)):
             rec = _encoded(_record(s, names, schema, f"sample {i}"), schema, f"sample {i}")
@@ -240,18 +295,28 @@ def from_loader(dataset_dir: str, loader: Any, schema: Mapping[str, Any], names:
             w.write(batch)
     if rows == 0:
         raise ValueError("from_loader: the loader has no samples")
-    return indexed(out, M.manifest_path(os.path.join(out, "_forebay")), rows, tuple(cols), None, None)
+    return indexed(
+        out, M.manifest_path(os.path.join(out, "_forebay")), rows, tuple(cols), None, None
+    )
 
 
-def _layout_samples(loader: Any, mapped: bool, workers: int, names: Sequence[str] | None,
-                    schema: Mapping[str, Any]) -> Iterator[tuple[int, dict[str, Any]]]:
+def _layout_samples(
+    loader: Any, mapped: bool, workers: int, names: Sequence[str] | None, schema: Mapping[str, Any]
+) -> Iterator[tuple[int, dict[str, Any]]]:
     """Each sample's index and values, checked against the schema."""
     for i, s in enumerate(_samples(loader, mapped, workers)):
         yield i, _encoded(_record(s, names, schema, f"sample {i}"), schema, f"sample {i}")
 
 
-def _write_volumes(out: str, loader: Any, mapped: bool, workers: int, names: Sequence[str] | None,
-                   schema: Mapping[str, Any], key: str | None) -> Indexed:
+def _write_volumes(
+    out: str,
+    loader: Any,
+    mapped: bool,
+    workers: int,
+    names: Sequence[str] | None,
+    schema: Mapping[str, Any],
+    key: str | None,
+) -> Indexed:
     """Write a loader of volumes (`image` and `label` `writer.Volume` columns) as a patch dataset.
 
     Raises:
@@ -260,10 +325,17 @@ def _write_volumes(out: str, loader: Any, mapped: bool, workers: int, names: Seq
 
     image, label = schema.get("image"), schema.get("label")
     others = set(schema) - {"image", "label"} - ({key} if key is not None else set())
-    if not (isinstance(image, writer.Volume) and not image.label and isinstance(label, writer.Volume) and label.label
-            and not others):
-        raise ValueError("from_loader: a volume dataset is an 'image' writer.Volume() and a 'label' "
-                         f"writer.Volume(label=True) (and key=), not {dict(schema)}")
+    if not (
+        isinstance(image, writer.Volume)
+        and not image.label
+        and isinstance(label, writer.Volume)
+        and label.label
+        and not others
+    ):
+        raise ValueError(
+            "from_loader: a volume dataset is an 'image' writer.Volume() and a 'label' "
+            f"writer.Volume(label=True) (and key=), not {dict(schema)}"
+        )
     rows = [0]
 
     def cases() -> Iterator[tuple[Any, Any, str]]:
@@ -274,12 +346,24 @@ def _write_volumes(out: str, loader: Any, mapped: bool, workers: int, names: Seq
     ingest_volumes.ingest(out, cases(), chunk=image.chunk, level=image.level, verbose=False)
     if rows[0] == 0:
         raise ValueError("from_loader: the loader has no samples")
-    return indexed(out, M.manifest_path(os.path.join(out, "_forebay")), rows[0],
-                   ("image", "label", "patch_index", "id", "source", "shape", "label_max"), None, None)
+    return indexed(
+        out,
+        M.manifest_path(os.path.join(out, "_forebay")),
+        rows[0],
+        ("image", "label", "patch_index", "id", "source", "shape", "label_max"),
+        None,
+        None,
+    )
 
 
-def _write_tokens(out: str, loader: Any, mapped: bool, workers: int, names: Sequence[str] | None,
-                  schema: Mapping[str, Any]) -> Indexed:
+def _write_tokens(
+    out: str,
+    loader: Any,
+    mapped: bool,
+    workers: int,
+    names: Sequence[str] | None,
+    schema: Mapping[str, Any],
+) -> Indexed:
     """Write a loader of documents (a `writer.Tokens` column, and a `writer.LossMask`) as Megatron shards, indexed.
 
     Raises:
@@ -290,10 +374,14 @@ def _write_tokens(out: str, loader: Any, mapped: bool, workers: int, names: Sequ
     toks = [c for c, t in schema.items() if isinstance(t, writer.Tokens)]
     masks = [c for c, t in schema.items() if isinstance(t, writer.LossMask)]
     if len(toks) != 1 or len(masks) > 1 or len(toks) + len(masks) != len(schema):
-        raise ValueError("from_loader: a token dataset is one writer.Tokens() column and at most one "
-                         f"writer.LossMask() column, not {dict(schema)}")
+        raise ValueError(
+            "from_loader: a token dataset is one writer.Tokens() column and at most one "
+            f"writer.LossMask() column, not {dict(schema)}"
+        )
     if "://" in out:
-        raise ValueError("from_loader: token shards are written to a local directory: copy them to the store after")
+        raise ValueError(
+            "from_loader: token shards are written to a local directory: copy them to the store after"
+        )
     t = schema[toks[0]]
     assert isinstance(t, writer.Tokens)
     w = ShardWriter(out, np.dtype(t.dtype.value), loss=bool(masks))

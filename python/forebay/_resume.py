@@ -11,6 +11,7 @@ mappings; an audio engine's budget and clip length; a `.python` stage's failure 
 (`forebay.Tuning`) is in none of them: it never changes the data, so a state resumes under any tuning.
 
 Each field belongs to one of the parts of a plan named in `PARTS`, which a refused resume reports."""
+
 from __future__ import annotations
 
 import ast
@@ -44,10 +45,17 @@ class Part(enum.Enum):
 
 #: The part each fingerprint field belongs to (a field not listed is a sampling rule).
 PARTS: dict[str, Part] = {
-    "format": Part.SAMPLING, "dataset": Part.DATASET, "sampled_by": Part.DATASET,
-    "global_batch_size": Part.LIMITS, "audio_max_seconds": Part.LIMITS, "last": Part.TAIL,
-    "image_buckets": Part.BUCKETS, "audio_buckets": Part.BUCKETS, "video_buckets": Part.BUCKETS,
-    "audio_budget": Part.COSTS, "failures": Part.FAILURES,
+    "format": Part.SAMPLING,
+    "dataset": Part.DATASET,
+    "sampled_by": Part.DATASET,
+    "global_batch_size": Part.LIMITS,
+    "audio_max_seconds": Part.LIMITS,
+    "last": Part.TAIL,
+    "image_buckets": Part.BUCKETS,
+    "audio_buckets": Part.BUCKETS,
+    "video_buckets": Part.BUCKETS,
+    "audio_budget": Part.COSTS,
+    "failures": Part.FAILURES,
 }
 
 
@@ -86,14 +94,20 @@ def _canon(v: Any) -> Any:
         return v.item()
     if isinstance(v, np.ndarray):
         a = np.ascontiguousarray(v)
-        return {"ndarray": str(a.dtype), "shape": list(a.shape), "sha256": hashlib.sha256(a.tobytes()).hexdigest()}
+        return {
+            "ndarray": str(a.dtype),
+            "shape": list(a.shape),
+            "sha256": hashlib.sha256(a.tobytes()).hexdigest(),
+        }
     if isinstance(v, (list, tuple)):
         return [_canon(x) for x in v]
     if isinstance(v, dict):
         return {str(k): _canon(x) for k, x in sorted(v.items(), key=lambda kv: str(kv[0]))}
     if dataclasses.is_dataclass(v) and not isinstance(v, type):
-        return {"class": type(v).__name__,
-                **{f.name: _canon(getattr(v, f.name)) for f in dataclasses.fields(v) if f.init}}
+        return {
+            "class": type(v).__name__,
+            **{f.name: _canon(getattr(v, f.name)) for f in dataclasses.fields(v) if f.init},
+        }
     if callable(v):
         raise TypeError("forebay does not serialize Python functions")
     raise TypeError(f"cannot fingerprint a {type(v).__name__}")
@@ -111,9 +125,12 @@ def _dataset_identity(plan: Plan) -> str:
     uri = getattr(plan.dataset, "uri", None)
     if isinstance(uri, str):
         try:
-            recorded = M.read_meta(M.manifest_path(uri.rstrip("/") + "/_forebay", getattr(plan.dataset, "endpoint",
-                                                                                          None)),
-                                   getattr(plan.dataset, "endpoint", None)).get("row_keys")
+            recorded = M.read_meta(
+                M.manifest_path(
+                    uri.rstrip("/") + "/_forebay", getattr(plan.dataset, "endpoint", None)
+                ),
+                getattr(plan.dataset, "endpoint", None),
+            ).get("row_keys")
         except (FileNotFoundError, OSError, ValueError):
             recorded = None
         if recorded:
@@ -138,7 +155,9 @@ def _sampled_by(plan: Plan) -> tuple[set[str], set[str]]:
     names: set[str] = set()
     sets: set[str] = set()
     if plan.where:
-        names |= {n.id for n in ast.walk(ast.parse(plan.where, mode="eval")) if isinstance(n, ast.Name)}
+        names |= {
+            n.id for n in ast.walk(ast.parse(plan.where, mode="eval")) if isinstance(n, ast.Name)
+        }
 
     def walk(v: object) -> None:
         if isinstance(v, (list, tuple)):
@@ -183,7 +202,10 @@ def _sampling_identity(plan: Plan) -> str | None:
 
     try:
         attrs = attributes(plan.dataset)
-    except (FileNotFoundError, KeyError):  # (no attribute table: the sampling reads only the manifest's labels)
+    except (
+        FileNotFoundError,
+        KeyError,
+    ):  # (no attribute table: the sampling reads only the manifest's labels)
         return None
     h = hashlib.sha256()
     for n in sorted(names):
@@ -203,7 +225,14 @@ def _sampling_identity(plan: Plan) -> str | None:
 
 
 #: The members of a manifest version that say which bytes each row is (annotation sets and kind corrections are not).
-_DATA_MEMBERS = ("rows.arrow", "objects.arrow", "text.arrow", "fragments.arrow", "groups.arrow", "index.arrow")
+_DATA_MEMBERS = (
+    "rows.arrow",
+    "objects.arrow",
+    "text.arrow",
+    "fragments.arrow",
+    "groups.arrow",
+    "index.arrow",
+)
 
 
 def data_identity(plan: Plan) -> str | None:
@@ -226,8 +255,11 @@ def data_identity(plan: Plan) -> str | None:
         version = M.manifest_path(src._root.rstrip("/") + "/_forebay", ep)
     except (FileNotFoundError, OSError, ValueError):
         return None
-    members = sorted(f"{n}:{size}:{crc:08x}" for n, _, size, crc in _forebay.penstock_index(version, ep)
-                     if n in _DATA_MEMBERS or n.startswith("index/"))
+    members = sorted(
+        f"{n}:{size}:{crc:08x}"
+        for n, _, size, crc in _forebay.penstock_index(version, ep)
+        if n in _DATA_MEMBERS or n.startswith("index/")
+    )
     # (and the files the rows point at, when the version recorded them: rewritten in place, same names and sizes)
     members.append(f"files:{M.read_meta(version, ep).get('files') or ''}")
     return hashlib.sha256("\n".join(members).encode()).hexdigest()[:16]
@@ -253,12 +285,16 @@ def fingerprint(plan: Plan, pipeline: dict[str, Any] | None = None) -> tuple[str
         if f.name in ("dataset", "world_size", "rank"):
             continue
         v = getattr(plan, f.name)
-        if f.name == "rows" and v is not None:  # (Arrow, NumPy or list: the same membership, the same fingerprint)
+        if (
+            f.name == "rows" and v is not None
+        ):  # (Arrow, NumPy or list: the same membership, the same fingerprint)
             v = selected_rows(v)
         values[f.name] = v
     values.update(pipeline or {})
     for name, v in values.items():
         text = json.dumps(_canon(v), sort_keys=True, separators=(",", ":"))
-        fields[name] = text if len(text) <= 120 else "sha256:" + hashlib.sha256(text.encode()).hexdigest()[:16]
+        fields[name] = (
+            text if len(text) <= 120 else "sha256:" + hashlib.sha256(text.encode()).hexdigest()[:16]
+        )
     digest = hashlib.sha256(json.dumps(fields, sort_keys=True).encode()).hexdigest()[:16]
     return digest, fields

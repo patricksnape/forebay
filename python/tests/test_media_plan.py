@@ -7,6 +7,7 @@ carry into the next epoch with no filler, under `Last.PARTIAL` the last batches 
 nothing, and under `Last.DROP` they are dropped. Both ranks run the same steps, the weights make the ranks' losses
 sum to the step's mean, and a plan built afresh names the same samples at any step. Every rank's part of a step is
 images or clips, and a mixture counts samples. `forebay._media` is private until the API switch."""
+
 from __future__ import annotations
 
 import math
@@ -53,11 +54,24 @@ def ds(tmp_path_factory: pytest.TempPathFactory) -> str:
     return str(root / "ds")
 
 
-def _plan(ds: str, world: int = 2, last: forebay.Last = forebay.Last.PARTIAL, **kw: Any) -> _media.MediaPlan:
-    plan = forebay.Plan(forebay.Dataset(ds), global_batch_size=16, world_size=world, seed=kw.pop("seed", 5),
-                        last=last, **kw)
-    return _bind.media_plan(replace(plan, units=forebay.Clips(frames=TIERS),
-                                    batching=forebay.Buckets(sizes=SIZES, batch=BATCH)))
+def _plan(
+    ds: str, world: int = 2, last: forebay.Last = forebay.Last.PARTIAL, **kw: Any
+) -> _media.MediaPlan:
+    plan = forebay.Plan(
+        forebay.Dataset(ds),
+        global_batch_size=16,
+        world_size=world,
+        seed=kw.pop("seed", 5),
+        last=last,
+        **kw,
+    )
+    return _bind.media_plan(
+        replace(
+            plan,
+            units=forebay.Clips(frames=TIERS),
+            batching=forebay.Buckets(sizes=SIZES, batch=BATCH),
+        )
+    )
 
 
 # ------------------------------------------------------------------------------------- the independent reference
@@ -86,8 +100,13 @@ def _batch(key: tuple[int, int]) -> int:
 Steps = list[list[tuple[int, int, int, list[tuple[int, int, bool]]]]]
 
 
-def reference(keys: list[tuple[int, int] | None], stream: list[tuple[int, int]], world: int,
-              last: forebay.Last, carry: Any = None) -> tuple[Steps, Any]:
+def reference(
+    keys: list[tuple[int, int] | None],
+    stream: list[tuple[int, int]],
+    world: int,
+    last: forebay.Last,
+    carry: Any = None,
+) -> tuple[Steps, Any]:
     """An epoch's steps from its stream (`stream`: (row, position) per use, in order) and what the epoch before
     left: per step, per rank, (medium, frames, bucket, [(row, position, real) per slot]); and what it leaves."""
     queues: dict[tuple[int, int], list[tuple[int, int]]]
@@ -118,14 +137,18 @@ def reference(keys: list[tuple[int, int] | None], stream: list[tuple[int, int]],
     elif last is forebay.Last.PARTIAL:
         for k, q in sorted(((k, q) for k, q in queues.items() if q), key=lambda kq: kq[1][0][1]):
             add(k, q)
-        for m, bs in sorted(((m, bs) for m, bs in pending.items() if bs), key=lambda mb: mb[1][0][1][0][1]):
+        for m, bs in sorted(
+            ((m, bs) for m, bs in pending.items() if bs), key=lambda mb: mb[1][0][1][0][1]
+        ):
             steps.append((m, bs))
     out: Steps = []
     for m, bs in steps:
         ranks = []
         for key, items in bs:
             cap = _batch(key)
-            ranks.append((m, key[0], key[1], [(*items[i % len(items)], i < len(items)) for i in range(cap)]))
+            ranks.append(
+                (m, key[0], key[1], [(*items[i % len(items)], i < len(items)) for i in range(cap)])
+            )
         while len(ranks) < world:
             mm, f, b, slots = ranks[-1]
             ranks.append((mm, f, b, [(r, p, False) for r, p, _ in slots]))
@@ -141,8 +164,20 @@ def _as_steps(v: dict[str, np.ndarray]) -> Steps:
         ranks = []
         for r in np.unique(v["rank"][st]):
             sel = st & (v["rank"] == r)
-            ranks.append((int(v["medium"][sel][0]), int(v["frames"][sel][0]), int(v["bucket"][sel][0]),
-                          list(zip(v["row"][sel].tolist(), v["position"][sel].tolist(), v["real"][sel].tolist()))))
+            ranks.append(
+                (
+                    int(v["medium"][sel][0]),
+                    int(v["frames"][sel][0]),
+                    int(v["bucket"][sel][0]),
+                    list(
+                        zip(
+                            v["row"][sel].tolist(),
+                            v["position"][sel].tolist(),
+                            v["real"][sel].tolist(),
+                        )
+                    ),
+                )
+            )
         out.append(ranks)
     return out
 
@@ -162,8 +197,9 @@ def _stream(mp: _media.MediaPlan, e: int, first: int) -> list[tuple[int, int]]:
 
 @pytest.mark.parametrize("last", [forebay.Last.WRAP, forebay.Last.PARTIAL, forebay.Last.DROP])
 @pytest.mark.parametrize("shuffle", [forebay.Shuffle.NONE, forebay.Shuffle.GLOBAL])
-def test_two_ranks_match_the_reference_over_three_epochs(ds: str, shuffle: forebay.Shuffle,
-                                                         last: forebay.Last) -> None:
+def test_two_ranks_match_the_reference_over_three_epochs(
+    ds: str, shuffle: forebay.Shuffle, last: forebay.Last
+) -> None:
     """Every step of three epochs equals the reference computed from the manifest and each epoch's stream (the
     storage order unshuffled), each epoch's end included: carried, padded with fillers or dropped by `last`."""
     mp = _plan(ds, shuffle=shuffle, last=last)
@@ -180,7 +216,9 @@ def test_two_ranks_match_the_reference_over_three_epochs(ds: str, shuffle: foreb
         assert mp.samples(e) == (real if last is forebay.Last.DROP else len(stream))
         if last is forebay.Last.WRAP:
             assert v["real"].all(), "no filler under Last.WRAP"
-            assert e == 0 or (v["sample_epoch"] < e).any(), "the epoch before's leftovers lead the epoch"
+            assert e == 0 or (v["sample_epoch"] < e).any(), (
+                "the epoch before's leftovers lead the epoch"
+            )
         first += len(stream)
     if last is forebay.Last.PARTIAL:
         v = _epoch_view(mp, 0)
@@ -230,17 +268,25 @@ def test_a_fresh_plan_names_the_same_samples_at_any_step(ds: str, last: forebay.
     a, b = mp.epoch_bounds(1)
     for s in (b - 1, a, a - 1, 0, b + 3):
         again = _plan(ds, shuffle=forebay.Shuffle.GLOBAL, last=last)
-        assert {k: x.tolist() for k, x in again.view(2, s).items()} == {k: x.tolist() for k, x in mp.view(2, s).items()}
+        assert {k: x.tolist() for k, x in again.view(2, s).items()} == {
+            k: x.tolist() for k, x in mp.view(2, s).items()
+        }
     one = _plan(ds, world=1, shuffle=forebay.Shuffle.GLOBAL, last=last)
     v1, v2 = one.view(one.epoch_bounds(1)[1]), mp.view(b)
     draw1 = dict(zip(v1["position"].tolist(), v1["draw"].tolist()))
-    assert all(draw1[p] == d for p, d in zip(v2["position"].tolist(), v2["draw"].tolist()) if p in draw1)
+    assert all(
+        draw1[p] == d for p, d in zip(v2["position"].tolist(), v2["draw"].tolist()) if p in draw1
+    )
 
 
 def test_a_mixture_counts_samples_and_the_view_reports_both_shares(ds: str) -> None:
     """With 30% of the samples images, the images' share of samples is about 30% and their share of steps follows
     from the batch sizes, both as the reference counts them."""
-    mp = _plan(ds, shuffle=forebay.Shuffle.GLOBAL, weights=forebay.Mixture("kind", proportion={"image": 0.3}))
+    mp = _plan(
+        ds,
+        shuffle=forebay.Shuffle.GLOBAL,
+        weights=forebay.Mixture("kind", proportion={"image": 0.3}),
+    )
     keys = _keys(ds)
     first = 0
     for e in range(3):
@@ -250,7 +296,9 @@ def test_a_mixture_counts_samples_and_the_view_reports_both_shares(ds: str) -> N
         images = sum(keys[r] is not None and keys[r][0] == 1 for r, _ in stream)  # type: ignore[index]
         shares = mp.shares(e)
         assert shares[_media.Medium.IMAGE][0] == pytest.approx(images / len(stream))
-        assert shares[_media.Medium.IMAGE][1] == pytest.approx(sum(st[0][0] == 0 for st in ref) / len(ref))
+        assert shares[_media.Medium.IMAGE][1] == pytest.approx(
+            sum(st[0][0] == 0 for st in ref) / len(ref)
+        )
         assert abs(images / len(stream) - 0.3) < 0.1
         assert mp.steps(e) == len(ref)
 
@@ -267,7 +315,9 @@ def test_tiers_and_keys_come_from_the_manifest(ds: str) -> None:
     assert (v["cost"] == v["frames"] * v["height"] * v["width"]).all()
     assert {(int(h), int(w)) for h, w in zip(v["height"], v["width"])} <= set(SIZES)
     keys = _keys(ds)
-    assert [k if k[0] else None for k in mp.keys()] == [None if k is None else (k[0], *SIZES[k[1]]) for k in keys]
+    assert [k if k[0] else None for k in mp.keys()] == [
+        None if k is None else (k[0], *SIZES[k[1]]) for k in keys
+    ]
 
 
 def test_tiers_held_at_a_frame_rate() -> None:
@@ -285,7 +335,11 @@ def test_a_key_without_a_batch_size_raises(ds: str) -> None:
     plan = forebay.Plan(forebay.Dataset(ds), global_batch_size=16, world_size=2)
     table = {k: n for k, n in BATCH.items() if k[0] != 49}
     with pytest.raises(ValueError, match=r"no batch size for the keys .*\(49, "):
-        replace(plan, units=forebay.Clips(frames=TIERS), batching=forebay.Buckets(sizes=SIZES, batch=table)).steps()
+        replace(
+            plan,
+            units=forebay.Clips(frames=TIERS),
+            batching=forebay.Buckets(sizes=SIZES, batch=table),
+        ).steps()
     with pytest.raises(ValueError, match="spatial"):
         forebay.Buckets(sizes=((81, 480, 832),), batch=BATCH)
     with pytest.raises(ValueError, match="keys"):
@@ -294,8 +348,15 @@ def test_a_key_without_a_batch_size_raises(ds: str) -> None:
 
 def test_without_sizes_the_plan_raises(tmp_path: Path) -> None:
     (tmp_path / "x.bin").write_bytes(b"x")
-    forebay.index.table(str(tmp_path / "ds"), {"media": [str(tmp_path / "x.bin")]},
-                        file_columns={"media": forebay.index.File()})
+    forebay.index.table(
+        str(tmp_path / "ds"),
+        {"media": [str(tmp_path / "x.bin")]},
+        file_columns={"media": forebay.index.File()},
+    )
     plan = forebay.Plan(forebay.Dataset(str(tmp_path / "ds")), global_batch_size=2)
     with pytest.raises(ValueError, match="records no sizes"):
-        replace(plan, units=forebay.Clips(frames=TIERS), batching=forebay.Buckets(sizes=SIZES, batch=BATCH)).steps()
+        replace(
+            plan,
+            units=forebay.Clips(frames=TIERS),
+            batching=forebay.Buckets(sizes=SIZES, batch=BATCH),
+        ).steps()

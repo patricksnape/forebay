@@ -7,6 +7,7 @@ order over the canvas (each texel read from whichever of the 4 patches covers it
 zero padding of canvas - fill), rounded half to even; then OpenCV's 8-bit RGB -> HSV (fixed-point
 tables), the image's LUTs and OpenCV's float32 HSV -> RGB (truncation), as forebay.mosaic's
 reference."""
+
 import triton
 import triton.language as tl
 from triton.language.extra import libdevice
@@ -135,12 +136,33 @@ def mosaic_compose(img, out, prm, rect, lut, tabs, flip, S, CW, fill, HSV, BLOCK
         t1 = libdevice.mul_rn(vv, 1.0 - ss)
         t2 = libdevice.mul_rn(vv, 1.0 - libdevice.mul_rn(ss, f))
         t3 = libdevice.mul_rn(vv, 1.0 - libdevice.mul_rn(ss, 1.0 - f))
-        er = tl.where(sector == 0, 0, tl.where(sector == 1, 2, tl.where(sector == 2, 1, tl.where(sector == 3, 1,
-                                                                                               tl.where(sector == 4, 3, 0)))))
-        eg = tl.where(sector == 0, 3, tl.where(sector == 1, 0, tl.where(sector == 2, 0, tl.where(sector == 3, 2,
-                                                                                               tl.where(sector == 4, 1, 1)))))
-        eb = tl.where(sector == 0, 1, tl.where(sector == 1, 1, tl.where(sector == 2, 3, tl.where(sector == 3, 0,
-                                                                                               tl.where(sector == 4, 0, 2)))))
+        er = tl.where(
+            sector == 0,
+            0,
+            tl.where(
+                sector == 1,
+                2,
+                tl.where(sector == 2, 1, tl.where(sector == 3, 1, tl.where(sector == 4, 3, 0))),
+            ),
+        )
+        eg = tl.where(
+            sector == 0,
+            3,
+            tl.where(
+                sector == 1,
+                0,
+                tl.where(sector == 2, 0, tl.where(sector == 3, 2, tl.where(sector == 4, 1, 1))),
+            ),
+        )
+        eb = tl.where(
+            sector == 0,
+            1,
+            tl.where(
+                sector == 1,
+                1,
+                tl.where(sector == 2, 3, tl.where(sector == 3, 0, tl.where(sector == 4, 0, 2))),
+            ),
+        )
         gray = s2 == 0.0
         for c in range(0, 3):
             e = er if c == 0 else (eg if c == 1 else eb)

@@ -16,23 +16,40 @@ def _vectors(tmp_path: Path, columns: tuple[str, ...]) -> forebay.Plan:
     vecs = np.arange(48, dtype=np.float32).reshape(16, 3)
     with writer.Writer(str(tmp_path / "ds"), {c: writer.Blob() for c in columns}) as w:
         w.write({c: [row.tobytes() for row in vecs] for c in columns})
-    return forebay.Plan(forebay.Dataset(str(tmp_path / "ds")), global_batch_size=4, seed=0,
-                        shuffle=forebay.Shuffle.NONE)
+    return forebay.Plan(
+        forebay.Dataset(str(tmp_path / "ds")),
+        global_batch_size=4,
+        seed=0,
+        shuffle=forebay.Shuffle.NONE,
+    )
 
 
 def test_a_column_named_like_a_key_forebay_writes_is_refused(tmp_path: Path) -> None:
     plan = _vectors(tmp_path, ("position", "x"))
-    with pytest.raises(ValueError, match=r"'position' is a key forebay writes.*forebay\.keys\.Meta\.POSITION"):
-        forebay.Pipeline(plan, forebay.Tensor("position", dtype=forebay.DType.FLOAT32, shape=(3,))).to_numpy()
+    with pytest.raises(
+        ValueError, match=r"'position' is a key forebay writes.*forebay\.keys\.Meta\.POSITION"
+    ):
+        forebay.Pipeline(
+            plan, forebay.Tensor("position", dtype=forebay.DType.FLOAT32, shape=(3,))
+        ).to_numpy()
     # A ragged column reserves its lengths' key.
     with pytest.raises(ValueError, match=r"'x_len'.*length_of"):
-        forebay.Pipeline(plan, forebay.Tensor("x", dtype=forebay.DType.FLOAT32, shape=(None,), pad=3),
-                         forebay.Tensor("x_len", dtype=forebay.DType.FLOAT32, shape=(3,))).to_numpy()
+        forebay.Pipeline(
+            plan,
+            forebay.Tensor("x", dtype=forebay.DType.FLOAT32, shape=(None,), pad=3),
+            forebay.Tensor("x_len", dtype=forebay.DType.FLOAT32, shape=(3,)),
+        ).to_numpy()
 
 
 def test_keys_are_plain_strings(tmp_path: Path) -> None:
     plan = _vectors(tmp_path, ("x",))
-    _, b = next(iter(forebay.Pipeline(plan, forebay.Tensor("x", dtype=forebay.DType.FLOAT32, shape=(3,))).to_numpy()))
+    _, b = next(
+        iter(
+            forebay.Pipeline(
+                plan, forebay.Tensor("x", dtype=forebay.DType.FLOAT32, shape=(3,))
+            ).to_numpy()
+        )
+    )
     assert b[Meta.ROW] is b["row"] and Meta.POSITION in b
 
 

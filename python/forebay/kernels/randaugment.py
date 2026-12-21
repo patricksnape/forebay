@@ -5,6 +5,7 @@ R / G / B / gray histograms, only for images whose op needs them), randaugment_l
 one launch), randaugment_mean (the gray mean PIL's contrast blends with), randaugment_apply (one layer's op per
 image: LUT, PIL affine, or a blend with a degenerate image). Op kinds / LUT ops are Rust enums
 (forebay_plan::augment::{RaKind, LutOp}), read as constexprs."""
+
 import triton
 import triton.language as tl
 from triton.language.extra import libdevice
@@ -45,19 +46,23 @@ def randaugment_hist(x_ptr, h_ptr, need_ptr, HW, BLOCK: tl.constexpr):
     tl.atomic_add(hb + 512 + b, one, mask=m)
     tl.atomic_add(hb + 768 + gray, one, mask=m)
 
+
 @triton.jit
 def _blendf(a, b, f):
     v = a + f * (b - a)
     v = tl.where(v < 0.0, tl.math.ceil(v), tl.math.floor(v))  # trunc
     return tl.minimum(tl.maximum(v, 0.0), 255.0)
 
+
 @triton.jit
 def _px(base, plane, W, xi, yi, m):
     return tl.load(base + plane + yi.to(tl.int64) * W + xi, mask=m, other=0).to(tl.float64)
 
+
 @triton.jit
-def randaugment_apply(x_ptr, out_ptr, kind_ptr, f_ptr, mean_ptr, lut_ptr, mat_ptr, fill_ptr, H, W,
-             BLOCK: tl.constexpr):
+def randaugment_apply(
+    x_ptr, out_ptr, kind_ptr, f_ptr, mean_ptr, lut_ptr, mat_ptr, fill_ptr, H, W, BLOCK: tl.constexpr
+):
     img = tl.program_id(0).to(tl.int64)
     offs = tl.program_id(1) * BLOCK + tl.arange(0, BLOCK)
     HW = H * W
@@ -94,8 +99,9 @@ def randaugment_apply(x_ptr, out_ptr, kind_ptr, f_ptr, mean_ptr, lut_ptr, mat_pt
         inside = (sx >= -0.5) & (sx < W - 0.5) & (sy >= -0.5) & (sy < H - 0.5)
         for c in tl.static_range(3):
             p = c * HW
-            vg = ((_px(base, p, W, xa, ya, m) * (1.0 - fx) + _px(base, p, W, xb, ya, m) * fx) * (1.0 - fy)
-                  + (_px(base, p, W, xa, yb, m) * (1.0 - fx) + _px(base, p, W, xb, yb, m) * fx) * fy)
+            vg = (_px(base, p, W, xa, ya, m) * (1.0 - fx) + _px(base, p, W, xb, ya, m) * fx) * (
+                1.0 - fy
+            ) + (_px(base, p, W, xa, yb, m) * (1.0 - fx) + _px(base, p, W, xb, yb, m) * fx) * fy
             vg = tl.where(inside, vg, tl.load(fill_ptr + c).to(tl.float64))
             vg = tl.minimum(tl.maximum(tl.math.floor(vg), 0.0), 255.0)
             tl.store(ob + p + offs, vg.to(tl.uint8), mask=m)
@@ -121,15 +127,17 @@ def randaugment_apply(x_ptr, out_ptr, kind_ptr, f_ptr, mean_ptr, lut_ptr, mat_pt
                 xr = tl.minimum(ox + 1, W - 1)
                 yu = tl.maximum(oy - 1, 0)
                 yd = tl.minimum(oy + 1, H - 1)
-                s = (tl.load(base + p + yu.to(tl.int64) * W + xl, mask=m, other=0).to(tl.float32)
-                     + tl.load(base + p + yu.to(tl.int64) * W + ox, mask=m, other=0).to(tl.float32)
-                     + tl.load(base + p + yu.to(tl.int64) * W + xr, mask=m, other=0).to(tl.float32)
-                     + tl.load(base + p + oy.to(tl.int64) * W + xl, mask=m, other=0).to(tl.float32)
-                     + 5.0 * v
-                     + tl.load(base + p + oy.to(tl.int64) * W + xr, mask=m, other=0).to(tl.float32)
-                     + tl.load(base + p + yd.to(tl.int64) * W + xl, mask=m, other=0).to(tl.float32)
-                     + tl.load(base + p + yd.to(tl.int64) * W + ox, mask=m, other=0).to(tl.float32)
-                     + tl.load(base + p + yd.to(tl.int64) * W + xr, mask=m, other=0).to(tl.float32))
+                s = (
+                    tl.load(base + p + yu.to(tl.int64) * W + xl, mask=m, other=0).to(tl.float32)
+                    + tl.load(base + p + yu.to(tl.int64) * W + ox, mask=m, other=0).to(tl.float32)
+                    + tl.load(base + p + yu.to(tl.int64) * W + xr, mask=m, other=0).to(tl.float32)
+                    + tl.load(base + p + oy.to(tl.int64) * W + xl, mask=m, other=0).to(tl.float32)
+                    + 5.0 * v
+                    + tl.load(base + p + oy.to(tl.int64) * W + xr, mask=m, other=0).to(tl.float32)
+                    + tl.load(base + p + yd.to(tl.int64) * W + xl, mask=m, other=0).to(tl.float32)
+                    + tl.load(base + p + yd.to(tl.int64) * W + ox, mask=m, other=0).to(tl.float32)
+                    + tl.load(base + p + yd.to(tl.int64) * W + xr, mask=m, other=0).to(tl.float32)
+                )
                 sm = tl.math.floor(s / 13.0 + 0.5)
                 d = tl.where(edge, v, tl.minimum(tl.maximum(sm, 0.0), 255.0))
             tl.store(ob + p + offs, _blendf(d, v, f).to(tl.uint8), mask=m)

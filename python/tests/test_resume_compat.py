@@ -1,6 +1,7 @@
 """Resume compatibility: a state is bound to a versioned digest of the plan's parts (the dataset's rows, sampling
 rules, bucket mapping, batch costs and limits, epoch tail and failure policy). Changing any one part refuses the
 state and names that part; runtime tuning changes none of them."""
+
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -58,24 +59,48 @@ def clips(tmp_path_factory: pytest.TempPathFactory) -> str:
             w.writeframes((np.sin(np.arange(frames) / (9 + i)) * 8000).astype(np.int16).tobytes())
         paths.append(str(p))
         durations.append(frames / 8000)
-    forebay.index.table(str(d / "ds"), {"audio": paths, "duration": durations, "label": [0] * 12},
-                        file_columns={"audio": forebay.index.File()})
+    forebay.index.table(
+        str(d / "ds"),
+        {"audio": paths, "duration": durations, "label": [0] * 12},
+        file_columns={"audio": forebay.index.File()},
+    )
     return str(d / "ds")
 
 
-def _python(ds: str, seed: int = 3, last: forebay.Last = forebay.Last.WRAP, batch: int = 4,
-            on_error: forebay.OnError = forebay.OnError.RAISE, shuffle: Any = forebay.Shuffle.GLOBAL,
-            tuning: forebay.Tuning | None = None) -> forebay.Pipeline:
-    plan = forebay.Plan(forebay.Dataset(ds), global_batch_size=batch, seed=seed, last=last, shuffle=shuffle)
-    p = forebay.Pipeline(plan, forebay.Python(lambda s: {"row": np.int64(s["row"])}, on_error=on_error))
+def _python(
+    ds: str,
+    seed: int = 3,
+    last: forebay.Last = forebay.Last.WRAP,
+    batch: int = 4,
+    on_error: forebay.OnError = forebay.OnError.RAISE,
+    shuffle: Any = forebay.Shuffle.GLOBAL,
+    tuning: forebay.Tuning | None = None,
+) -> forebay.Pipeline:
+    plan = forebay.Plan(
+        forebay.Dataset(ds), global_batch_size=batch, seed=seed, last=last, shuffle=shuffle
+    )
+    p = forebay.Pipeline(
+        plan, forebay.Python(lambda s: {"row": np.int64(s["row"])}, on_error=on_error)
+    )
     return p.tuned(tuning) if tuning is not None else p
 
 
-def _audio(ds: str, buckets: tuple[float, ...] | None = (0.3,), seconds: float = 1.0,
-           max_seconds: float = 0.5) -> forebay.Pipeline:
-    plan = forebay.Plan(forebay.Dataset(ds), global_batch_size=4, seed=1, shuffle=forebay.Shuffle.NONE,
-                        units=forebay.Spans(max_seconds=max_seconds),
-                        batching=forebay.Budget(seconds=seconds, buckets=None if buckets is None else list(buckets)))
+def _audio(
+    ds: str,
+    buckets: tuple[float, ...] | None = (0.3,),
+    seconds: float = 1.0,
+    max_seconds: float = 0.5,
+) -> forebay.Pipeline:
+    plan = forebay.Plan(
+        forebay.Dataset(ds),
+        global_batch_size=4,
+        seed=1,
+        shuffle=forebay.Shuffle.NONE,
+        units=forebay.Spans(max_seconds=max_seconds),
+        batching=forebay.Budget(
+            seconds=seconds, buckets=None if buckets is None else list(buckets)
+        ),
+    )
     return forebay.Pipeline(plan, forebay.Audio(rate=8000)).to_numpy()
 
 
@@ -92,7 +117,11 @@ CHANGES: dict[str, tuple[Callable[[str], forebay.Pipeline], Part, str]] = {
     "shuffle": (lambda ds: _python(ds, shuffle=forebay.Shuffle.NONE), Part.SAMPLING, "shuffle"),
     "batch": (lambda ds: _python(ds, batch=8), Part.LIMITS, "global_batch_size"),
     "tail": (lambda ds: _python(ds, last=forebay.Last.DROP), Part.TAIL, "last"),
-    "failures": (lambda ds: _python(ds, on_error=forebay.OnError.REPLACE), Part.FAILURES, "failures"),
+    "failures": (
+        lambda ds: _python(ds, on_error=forebay.OnError.REPLACE),
+        Part.FAILURES,
+        "failures",
+    ),
 }
 
 
@@ -110,13 +139,17 @@ def test_other_rows_refuse_the_state(table: str, tmp_path: Path) -> None:
     _refused(state, _python(_table(tmp_path, 40, base=100)), Part.DATASET, "dataset")
 
 
-@pytest.mark.parametrize(("make", "part", "field"), [
-    (lambda ds: _audio(ds, buckets=(0.4,)), Part.BUCKETS, "audio_buckets"),
-    (lambda ds: _audio(ds, seconds=1.5), Part.COSTS, "audio_budget"),
-    (lambda ds: _audio(ds, max_seconds=0.6), Part.LIMITS, "audio_max_seconds"),
-])
-def test_bucket_mapping_costs_and_limits_bind_the_state(clips: str, make: Callable[[str], forebay.Pipeline],
-                                                          part: Part, field: str) -> None:
+@pytest.mark.parametrize(
+    ("make", "part", "field"),
+    [
+        (lambda ds: _audio(ds, buckets=(0.4,)), Part.BUCKETS, "audio_buckets"),
+        (lambda ds: _audio(ds, seconds=1.5), Part.COSTS, "audio_budget"),
+        (lambda ds: _audio(ds, max_seconds=0.6), Part.LIMITS, "audio_max_seconds"),
+    ],
+)
+def test_bucket_mapping_costs_and_limits_bind_the_state(
+    clips: str, make: Callable[[str], forebay.Pipeline], part: Part, field: str
+) -> None:
     p = _audio(clips)
     _rows(p, 1)
     state = dict(p.state_dict())
@@ -131,8 +164,13 @@ def test_tuning_changes_no_part(table: str) -> None:
     p = _python(table)
     _rows(p, 3)
     state = p.state_dict()
-    tuned = _python(table, tuning=forebay.Tuning(python=forebay.tuning.Python(threads=1, lookahead=1),
-                                                 loader=forebay.tuning.Loader(threads=1, lookahead=1)))
+    tuned = _python(
+        table,
+        tuning=forebay.Tuning(
+            python=forebay.tuning.Python(threads=1, lookahead=1),
+            loader=forebay.tuning.Loader(threads=1, lookahead=1),
+        ),
+    )
     tuned.load_state_dict(state)
     assert _rows(tuned, 2) == straight[3:]
 
@@ -140,14 +178,24 @@ def test_tuning_changes_no_part(table: str) -> None:
 def test_a_state_of_another_format_is_refused(table: str) -> None:
     state: dict[str, Any] = dict(_python(table).state_dict())
     assert state["format"] == _resume.FORMAT
-    for old in ({k: v for k, v in state.items() if k != "format"}, {**state, "format": _resume.FORMAT + 1}):
+    for old in (
+        {k: v for k, v in state.items() if k != "format"},
+        {**state, "format": _resume.FORMAT + 1},
+    ):
         with pytest.raises(ValueError, match=f"checks format {_resume.FORMAT}"):
             _python(table).load_state_dict(old)
     # (without its fingerprint, a state resumes at its step regardless)
-    _python(table).load_state_dict({k: v for k, v in state.items() if k not in ("format", "plan", "plan_fields")})
+    _python(table).load_state_dict(
+        {k: v for k, v in state.items() if k not in ("format", "plan", "plan_fields")}
+    )
 
 
 def test_every_fingerprint_field_has_a_part(table: str, clips: str) -> None:
     for p in (_python(table), _audio(clips)):
         _, fields = p._plan_fingerprint()
-        assert {_resume.part_of(f) for f in fields} >= {Part.DATASET, Part.SAMPLING, Part.LIMITS, Part.TAIL}
+        assert {_resume.part_of(f) for f in fields} >= {
+            Part.DATASET,
+            Part.SAMPLING,
+            Part.LIMITS,
+            Part.TAIL,
+        }

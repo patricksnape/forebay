@@ -1,4 +1,5 @@
 """forebay.geometric on synthetic targets with known answers (CPU torch)."""
+
 import numpy as np
 import pytest
 
@@ -10,7 +11,9 @@ from forebay.geometric import HFlip, RandomScaleCrop, VFlip, apply, params  # no
 
 def batch(B=16, H=120, W=200):
     yy, xx = torch.meshgrid(torch.arange(H), torch.arange(W), indexing="ij")
-    img = torch.stack([xx, yy, torch.zeros_like(xx)]).to(torch.uint8)[None].repeat(B, 1, 1, 1)  # NCHW
+    img = (
+        torch.stack([xx, yy, torch.zeros_like(xx)]).to(torch.uint8)[None].repeat(B, 1, 1, 1)
+    )  # NCHW
     # A float coordinate image (depth role keeps values): exact source x / y.
     coords = torch.stack([xx, yy], -1).float()[None].repeat(B, 1, 1, 1) + 0.5  # NHWC, pixel centres
     flow = torch.zeros(B, H, W, 2)
@@ -18,12 +21,27 @@ def batch(B=16, H=120, W=200):
     mask = ((xx // 10 + yy // 10) % 2).to(torch.uint8)[None].repeat(B, 1, 1)
     pts = torch.tensor([[30.5, 40.5], [100.5, 60.5], [150.5, 20.5]])[None].repeat(B, 1, 1)
     boxes = torch.tensor([[20.0, 30.0, 60.0, 70.0]])[None].repeat(B, 1, 1)
-    return {"image": img, "cx": coords[..., 0], "cy": coords[..., 1], "flow": flow, "mask": mask, "pts": pts,
-            "boxes": boxes, "draw": list(range(100, 100 + B))}
+    return {
+        "image": img,
+        "cx": coords[..., 0],
+        "cy": coords[..., 1],
+        "flow": flow,
+        "mask": mask,
+        "pts": pts,
+        "boxes": boxes,
+        "draw": list(range(100, 100 + B)),
+    }
 
 
-TARGETS = {"image": fb.Role.IMAGE, "cx": fb.Role.DEPTH, "cy": fb.Role.DEPTH, "flow": fb.Role.VECTOR_FIELD, "mask": fb.Role.MASK, "pts": fb.Role.POINTS,
-           "boxes": fb.Role.BOXES}
+TARGETS = {
+    "image": fb.Role.IMAGE,
+    "cx": fb.Role.DEPTH,
+    "cy": fb.Role.DEPTH,
+    "flow": fb.Role.VECTOR_FIELD,
+    "mask": fb.Role.MASK,
+    "pts": fb.Role.POINTS,
+    "boxes": fb.Role.BOXES,
+}
 OPS = (RandomScaleCrop((64, 96), scale=(-0.2, 0.4)), HFlip(0.5), VFlip(0.5))
 
 
@@ -42,8 +60,12 @@ def test_consistent_roles():
         assert np.isclose(slope_y, pr["fy"][i] / (pr["sh"][i] / 120), rtol=1e-3)
         # Flow (1, 2) scaled by the resize and signed by the flips.
         f = out["flow"][i, 10:50, 10:80]
-        assert torch.allclose(f[..., 0], torch.tensor(pr["sx"][i] * pr["fx"][i], dtype=torch.float32), atol=1e-4)
-        assert torch.allclose(f[..., 1], torch.tensor(2 * pr["sy"][i] * pr["fy"][i], dtype=torch.float32), atol=1e-4)
+        assert torch.allclose(
+            f[..., 0], torch.tensor(pr["sx"][i] * pr["fx"][i], dtype=torch.float32), atol=1e-4
+        )
+        assert torch.allclose(
+            f[..., 1], torch.tensor(2 * pr["sy"][i] * pr["fy"][i], dtype=torch.float32), atol=1e-4
+        )
         # Points land where the coordinate image says they came from.
         for (px, py), (sx_, sy_) in zip(out["pts"][i].tolist(), b["pts"][i].tolist()):
             u, v = int(px), int(py)

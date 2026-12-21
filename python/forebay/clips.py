@@ -13,6 +13,7 @@ The plan's items are then units; each becomes `frames` consecutive rows at a ran
 around the unit's box (only the box is decoded). `window_stride` instead splits every unit into
 fixed T-row windows; `extra` delivers another blob column (e.g. optical flow) per clip.
 """
+
 from __future__ import annotations
 
 import math
@@ -52,9 +53,14 @@ class ClipUnits:
     extra_row: tuple[int, ...] | None
     window_of: tuple[int, ...] | None = field(repr=False)
 
-    def __init__(self, first: Iterable[SupportsInt], rows: Iterable[SupportsInt],
-                 box: Iterable[Iterable[SupportsFloat]], extra_row: Iterable[SupportsInt] | None = None,
-                 window_of: Iterable[SupportsInt] | None = None) -> None:
+    def __init__(
+        self,
+        first: Iterable[SupportsInt],
+        rows: Iterable[SupportsInt],
+        box: Iterable[Iterable[SupportsFloat]],
+        extra_row: Iterable[SupportsInt] | None = None,
+        window_of: Iterable[SupportsInt] | None = None,
+    ) -> None:
         s = object.__setattr__
         s(self, "first", tuple(int(v) for v in first))
         s(self, "rows", tuple(int(v) for v in rows))
@@ -64,7 +70,9 @@ class ClipUnits:
         s(self, "box", boxes)
         n = len(self.first)
         if len(self.rows) != n or len(self.box) != n:
-            raise ValueError(f"ClipUnits: first, rows and box differ in length ({n}, {len(self.rows)}, {len(self.box)})")
+            raise ValueError(
+                f"ClipUnits: first, rows and box differ in length ({n}, {len(self.rows)}, {len(self.box)})"
+            )
         if any(r < 1 for r in self.rows):
             raise ValueError("ClipUnits.rows: at least 1 row per unit")
         for name, v in (("extra_row", extra_row), ("window_of", window_of)):
@@ -99,7 +107,9 @@ class ClipExtra:
     shape: tuple[int, ...]
     codec: Codec = Codec.RAW
 
-    def __init__(self, blob: str, dtype: DTypeArg, shape: Iterable[SupportsInt], codec: Codec = Codec.RAW) -> None:
+    def __init__(
+        self, blob: str, dtype: DTypeArg, shape: Iterable[SupportsInt], codec: Codec = Codec.RAW
+    ) -> None:
         object.__setattr__(self, "blob", blob)
         object.__setattr__(self, "dtype", dtype)
         object.__setattr__(self, "shape", shape)
@@ -155,7 +165,9 @@ class FrameClips:
         if not isinstance(self.units, ClipUnits):
             raise TypeError(f"Clips(units=): expected ClipUnits (got {type(self.units).__name__})")
         if self.extra is not None and not isinstance(self.extra, ClipExtra):
-            raise TypeError(f"Clips(extra=): expected forebay.ClipExtra or None (got {type(self.extra).__name__})")
+            raise TypeError(
+                f"Clips(extra=): expected forebay.ClipExtra or None (got {type(self.extra).__name__})"
+            )
         if int(self.frames) < 1:
             raise ValueError("Clips(frames=): at least 1")
         object.__setattr__(self, "frames", int(self.frames))

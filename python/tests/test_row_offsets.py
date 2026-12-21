@@ -5,6 +5,7 @@ dataset reader's query indices), written out per sample here: in the episode-sor
 clamped to the episode's rows `[from, to)`, with `is_pad` where the clamp moved a row. A dataset stored in another
 row order (as a priming that permutes rows leaves it) is read in the logical order of its `order=` column, and
 refused without one."""
+
 from __future__ import annotations
 
 import os
@@ -17,7 +18,9 @@ import forebay
 from forebay import writer
 from forebay.keys import is_pad_of
 
-gpu = pytest.mark.skipif(os.environ.get("FOREBAY_GPU_TESTS") != "1", reason="needs FOREBAY_GPU_TESTS=1")
+gpu = pytest.mark.skipif(
+    os.environ.get("FOREBAY_GPU_TESTS") != "1", reason="needs FOREBAY_GPU_TESTS=1"
+)
 
 #: Episode lengths (frames), and the deltas of diffusion policy on pusht (state: -1, 0; action: -1 .. 14).
 LENGTHS = (5, 1, 9, 3, 12)
@@ -29,11 +32,17 @@ def _table() -> dict[str, np.ndarray]:
     ep = np.concatenate([np.full(n, e) for e, n in enumerate(LENGTHS)]).astype(np.int64)
     fi = np.concatenate([np.arange(n) for n in LENGTHS]).astype(np.int64)
     k = np.arange(len(ep), dtype=np.float32)
-    return {"episode": ep, "frame_index": fi, "state": np.stack([k, -k], 1),
-            "action": np.stack([k + 0.5, 100 + k], 1)}
+    return {
+        "episode": ep,
+        "frame_index": fi,
+        "state": np.stack([k, -k], 1),
+        "action": np.stack([k + 0.5, 100 + k], 1),
+    }
 
 
-def _lerobot(t: dict[str, np.ndarray], idx: int, deltas: tuple[int, ...]) -> tuple[list[int], list[bool]]:
+def _lerobot(
+    t: dict[str, np.ndarray], idx: int, deltas: tuple[int, ...]
+) -> tuple[list[int], list[bool]]:
     """LeRobot's query rows and is_pad for frame `idx` of the sorted table (per sample, plain Python)."""
     e = int(t["episode"][idx])
     rows_of = [i for i in range(len(t["episode"])) if int(t["episode"][i]) == e]
@@ -48,19 +57,35 @@ def _lerobot(t: dict[str, np.ndarray], idx: int, deltas: tuple[int, ...]) -> tup
 
 def _write(path: str, perm: np.ndarray) -> str:
     t = _table()
-    writer.write(path, {"episode": np.int64, "frame_index": np.int64, "state": writer.List(np.float32),
-                        "action": writer.List(np.float32)},
-                 [{"episode": t["episode"][perm].tolist(), "frame_index": t["frame_index"][perm].tolist(),
-                   "state": [x.tolist() for x in t["state"][perm]],
-                   "action": [x.tolist() for x in t["action"][perm]]}])
+    writer.write(
+        path,
+        {
+            "episode": np.int64,
+            "frame_index": np.int64,
+            "state": writer.List(np.float32),
+            "action": writer.List(np.float32),
+        },
+        [
+            {
+                "episode": t["episode"][perm].tolist(),
+                "frame_index": t["frame_index"][perm].tolist(),
+                "state": [x.tolist() for x in t["state"][perm]],
+                "action": [x.tolist() for x in t["action"][perm]],
+            }
+        ],
+    )
     return path
 
 
 def _pipe(ds: forebay.Dataset, order: str | None, device: str) -> forebay.Pipeline:
-    p = forebay.Pipeline(forebay.Plan(ds, global_batch_size=4, seed=0, last=forebay.Last.PARTIAL),
-                         forebay.Fields("episode", "frame_index"),
-                         *(forebay.Fields(col, rows=forebay.RowOffsets(deltas, group="episode", order=order))
-                           for col, deltas in (("state", STATE), ("action", ACTION))))
+    p = forebay.Pipeline(
+        forebay.Plan(ds, global_batch_size=4, seed=0, last=forebay.Last.PARTIAL),
+        forebay.Fields("episode", "frame_index"),
+        *(
+            forebay.Fields(col, rows=forebay.RowOffsets(deltas, group="episode", order=order))
+            for col, deltas in (("state", STATE), ("action", ACTION))
+        ),
+    )
     return p.to_numpy() if device == "cpu" else p.to_torch("cuda:0")
 
 
@@ -100,15 +125,25 @@ def test_permuted_layout_reads_logical_order(tmp_path: Path, device: str) -> Non
     ds = forebay.Dataset(_write(str(tmp_path / "d"), perm))
     assert _check(_pipe(ds, "frame_index", device)) == sum(LENGTHS)
     with pytest.raises(ValueError, match="not contiguous"):
-        forebay.Pipeline(forebay.Plan(ds), forebay.Fields("state", rows=forebay.RowOffsets(STATE, group="episode")))
+        forebay.Pipeline(
+            forebay.Plan(ds),
+            forebay.Fields("state", rows=forebay.RowOffsets(STATE, group="episode")),
+        )
 
 
 def test_refusals(tmp_path: Path) -> None:
     ds = forebay.Dataset(_write(str(tmp_path / "d"), np.arange(sum(LENGTHS))))
     with pytest.raises(ValueError, match="no column 'nope'"):
-        forebay.Pipeline(forebay.Plan(ds), forebay.Fields("nope", rows=forebay.RowOffsets(STATE, group="episode")))
+        forebay.Pipeline(
+            forebay.Plan(ds),
+            forebay.Fields("nope", rows=forebay.RowOffsets(STATE, group="episode")),
+        )
     with pytest.raises(ValueError, match="share an order value"):
-        forebay.Pipeline(forebay.Plan(ds), forebay.Fields("state", rows=forebay.RowOffsets(STATE, group="episode",
-                                                                                          order="episode")))
+        forebay.Pipeline(
+            forebay.Plan(ds),
+            forebay.Fields(
+                "state", rows=forebay.RowOffsets(STATE, group="episode", order="episode")
+            ),
+        )
     with pytest.raises(ValueError, match="at least one delta"):
         forebay.RowOffsets((), group="episode")

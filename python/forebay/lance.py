@@ -13,6 +13,7 @@ become attributes.
 
 Needs pylance: `pip install 'forebay[lance]'`.
 """
+
 from __future__ import annotations
 
 import os
@@ -40,7 +41,13 @@ def storage_options(lance_dir: str, endpoint: str | None = None) -> dict[str, st
     if endpoint:
         opts["aws_endpoint"] = endpoint
         opts["allow_http"] = "true" if endpoint.startswith("http://") else "false"
-    for k in ("AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN", "AWS_REGION", "AWS_DEFAULT_REGION"):
+    for k in (
+        "AWS_ACCESS_KEY_ID",
+        "AWS_SECRET_ACCESS_KEY",
+        "AWS_SESSION_TOKEN",
+        "AWS_REGION",
+        "AWS_DEFAULT_REGION",
+    ):
         if os.environ.get(k):
             opts[k.lower()] = os.environ[k]
     return opts or None
@@ -54,9 +61,15 @@ def _pylance() -> Any:
     return lance
 
 
-def index(lance_dir: str, blobs: Sequence[str] | None = None, columns: Sequence[str] | None = None,
-          manifest_dir: str | None = None, version: int | None = None, endpoint: str | None = None,
-          batch_rows: int = 65536) -> Indexed:
+def index(
+    lance_dir: str,
+    blobs: Sequence[str] | None = None,
+    columns: Sequence[str] | None = None,
+    manifest_dir: str | None = None,
+    version: int | None = None,
+    endpoint: str | None = None,
+    batch_rows: int = 65536,
+) -> Indexed:
     """Write a forebay manifest for a Lance dataset, which stays where it is.
 
     Args:
@@ -97,14 +110,28 @@ def index(lance_dir: str, blobs: Sequence[str] | None = None, columns: Sequence[
     def is_scalar(t: pa.DataType) -> bool:
         if pa.types.is_list(t) or pa.types.is_large_list(t):
             v = t.value_type
-            return bool(pa.types.is_integer(v) or pa.types.is_floating(v) or pa.types.is_string(v)
-                        or pa.types.is_large_string(v))
-        return bool(pa.types.is_integer(t) or pa.types.is_floating(t) or pa.types.is_boolean(t)
-                    or pa.types.is_string(t) or pa.types.is_large_string(t))
+            return bool(
+                pa.types.is_integer(v)
+                or pa.types.is_floating(v)
+                or pa.types.is_string(v)
+                or pa.types.is_large_string(v)
+            )
+        return bool(
+            pa.types.is_integer(t)
+            or pa.types.is_floating(t)
+            or pa.types.is_boolean(t)
+            or pa.types.is_string(t)
+            or pa.types.is_large_string(t)
+        )
 
-    media = list(blobs) if blobs is not None else [f.name for f in schema if is_blob(f) or is_binary(f)]
-    scal = (list(columns) if columns is not None
-            else [f.name for f in schema if f.name not in media and is_scalar(f.type)])
+    media = (
+        list(blobs) if blobs is not None else [f.name for f in schema if is_blob(f) or is_binary(f)]
+    )
+    scal = (
+        list(columns)
+        if columns is not None
+        else [f.name for f in schema if f.name not in media and is_scalar(f.type)]
+    )
     data_dir = f"{uri.rstrip('/')}/data"
     frags = {fr.fragment_id: fr.metadata for fr in ds.get_fragments()}
     # Per media column and fragment: its data file, and for legacy binary columns every row's byte range.
@@ -128,8 +155,11 @@ def index(lance_dir: str, blobs: Sequence[str] | None = None, columns: Sequence[
                 raise ValueError(
                     f"{c} is a plain binary column in a Lance {df.file_major_version}.{df.file_minor_version} data "
                     "file, whose values are encoded in pages and cannot be read as byte ranges; write it as a blob "
-                    "column, or forebay.prime the dataset")
-            legacy[c][fid] = legacy_binary_ranges(f"{data_dir}/{df.path}", ids[c], list(df.fields), endpoint)
+                    "column, or forebay.prime the dataset"
+                )
+            legacy[c][fid] = legacy_binary_ranges(
+                f"{data_dir}/{df.path}", ids[c], list(df.fields), endpoint
+            )
     objects: list[str] = []
     obj_id: dict[str, int] = {}
 
@@ -142,7 +172,9 @@ def index(lance_dir: str, blobs: Sequence[str] | None = None, columns: Sequence[
     loc: dict[str, list[list[int]]] = {c: [[], [], []] for c in media}
     vals: dict[str, list[Any]] = {c: [] for c in scal}
     scan_cols = scal + [c for c in media if c not in legacy]
-    sc = ds.scanner(columns=scan_cols, with_row_address=True, scan_in_order=True, batch_size=batch_rows)
+    sc = ds.scanner(
+        columns=scan_cols, with_row_address=True, scan_in_order=True, batch_size=batch_rows
+    )
     for b in sc.to_batches():
         addr = b.column("_rowaddr").to_numpy()
         frag, off = (addr >> 32).astype(np.int64), (addr & 0xFFFFFFFF).astype(np.int64)
@@ -174,13 +206,16 @@ def index(lance_dir: str, blobs: Sequence[str] | None = None, columns: Sequence[
                     o.append(oid(buri[i]))
                     s.append(int(pos[i]))
                 else:
-                    raise ValueError(f"{c}: blob kind {k} at row address {int(addr[i])} cannot be located")
+                    raise ValueError(
+                        f"{c}: blob kind {k} at row address {int(addr[i])} cannot be located"
+                    )
                 n.append(int(size[i]))
         for c in scal:
             col = b.column(c)
             t = col.type
             if (pa.types.is_list(t) or pa.types.is_large_list(t)) and (
-                    pa.types.is_string(t.value_type) or pa.types.is_large_string(t.value_type)):
+                pa.types.is_string(t.value_type) or pa.types.is_large_string(t.value_type)
+            ):
                 vals[c].extend(col.to_pylist())  # (lists of strings: several captions per row)
             elif pa.types.is_list(t) or pa.types.is_large_list(t):
                 vals[c].extend(np.asarray([] if v is None else v) for v in col.to_pylist())
@@ -190,19 +225,41 @@ def index(lance_dir: str, blobs: Sequence[str] | None = None, columns: Sequence[
                 # (nulls in an integer or bool column: its values, masked there, not floats)
                 null = col.is_null().to_numpy(zero_copy_only=False)
                 fill = pa.scalar(False if pa.types.is_boolean(t) else 0, t)
-                vals[c].append(np.ma.MaskedArray(col.fill_null(fill).to_numpy(zero_copy_only=False), mask=null))
+                vals[c].append(
+                    np.ma.MaskedArray(col.fill_null(fill).to_numpy(zero_copy_only=False), mask=null)
+                )
             else:
                 vals[c].append(col.to_numpy(zero_copy_only=False))
     scalars: dict[str, Any] = {}
     for c in scal:
         v = vals[c]
-        scalars[c] = np.ma.concatenate(v) if v and any(isinstance(x, np.ma.MaskedArray) for x in v) else \
-            np.concatenate(v) if v and isinstance(v[0], np.ndarray) and v[0].ndim == 1 and not (
-            pa.types.is_list(schema.field(c).type) or pa.types.is_large_list(schema.field(c).type)) else v
+        scalars[c] = (
+            np.ma.concatenate(v)
+            if v and any(isinstance(x, np.ma.MaskedArray) for x in v)
+            else np.concatenate(v)
+            if v
+            and isinstance(v[0], np.ndarray)
+            and v[0].ndim == 1
+            and not (
+                pa.types.is_list(schema.field(c).type)
+                or pa.types.is_large_list(schema.field(c).type)
+            )
+            else v
+        )
     rows = len(loc[media[0]][0]) if media else ds.count_rows()
     names = [M.object_name(p) for p in objects]
-    return M.write_indexed(uri, {c: (v[0], v[1], v[2]) for c, v in loc.items()}, scalars, names,
-                           f"forebay.lance (pylance {lance.__version__})", out, endpoint, None, int(ds.version), rows)
+    return M.write_indexed(
+        uri,
+        {c: (v[0], v[1], v[2]) for c, v in loc.items()},
+        scalars,
+        names,
+        f"forebay.lance (pylance {lance.__version__})",
+        out,
+        endpoint,
+        None,
+        int(ds.version),
+        rows,
+    )
 
 
 def blob_path(data_dir: str, data_file_key: str, blob_id: int) -> str:
@@ -213,6 +270,7 @@ def blob_path(data_dir: str, data_file_key: str, blob_id: int) -> str:
 
 # ---------------------------------------------------------------------------------------------
 # legacy (0.x) data files
+
 
 def _varint(b: bytes, i: int) -> tuple[int, int]:
     x = shift = 0
@@ -259,8 +317,9 @@ def _metadata(msg: bytes) -> tuple[list[int], int]:
     return offsets, page_table
 
 
-def legacy_binary_ranges(data_file_path: str, field_id: int, fields: Sequence[int], endpoint: str | None = None
-                         ) -> list[tuple[int, int]]:
+def legacy_binary_ranges(
+    data_file_path: str, field_id: int, fields: Sequence[int], endpoint: str | None = None
+) -> list[tuple[int, int]]:
     """Every row's `(start, length)` in a legacy (0.x) Lance data file for the plain binary field `field_id`.
 
     The legacy format writes each batch of a binary column as its values, back to back, followed by `rows + 1`
@@ -280,7 +339,7 @@ def legacy_binary_ranges(data_file_path: str, field_id: int, fields: Sequence[in
         f.seek(meta_pos)
         raw = f.read(size - 16 - meta_pos)
         (n,) = struct.unpack("<I", raw[:4])
-        offsets, page_table = _metadata(raw[4:4 + n])
+        offsets, page_table = _metadata(raw[4 : 4 + n])
         if page_table < 0:
             raise ValueError(f"{path}: no page table in the legacy metadata")
         batches = len(offsets) - 1 if offsets and offsets[0] == 0 else len(offsets)
@@ -293,7 +352,9 @@ def legacy_binary_ranges(data_file_path: str, field_id: int, fields: Sequence[in
             p = np.frombuffer(f.read((int(rows) + 1) * 8), "<i8")
             ln = np.diff(p)
             if (p[:-1] < 0).any() or (ln < 0).any() or (ln >= 1 << 32).any():
-                raise ValueError(f"{path}: batch {b} of field {field_id} has an invalid value range")
+                raise ValueError(
+                    f"{path}: batch {b} of field {field_id} has an invalid value range"
+                )
             out.extend(zip(p[:-1].tolist(), ln.tolist()))
     return out
 

@@ -21,6 +21,7 @@ virtual object (`<zip>#deflate@<offset>+<length>`): sources inflate them on read
 InflateTransport), so they cost one inflate per read instead of none; `zip -0` avoids it. Other
 compression methods (bzip2, lzma) are refused.
 """
+
 from __future__ import annotations
 
 import argparse
@@ -53,7 +54,9 @@ def _split(name: str) -> tuple[str, str]:
     return (f"{d}/{base}" if d else base), ext.lower()
 
 
-def _tar_members(f: IO[bytes], keep: Callable[[str], bool] | None = None) -> Iterator[tuple[str, int, int, bytes | None]]:
+def _tar_members(
+    f: IO[bytes], keep: Callable[[str], bool] | None = None
+) -> Iterator[tuple[str, int, int, bytes | None]]:
     """The regular members of a tar file (seekable file object).
 
     Yields (member name, data offset, size, payload); payload: the bytes of members `keep(name)` selects (read while scanning, where they
@@ -77,11 +80,16 @@ def _zip_members(f: IO[bytes], name: str) -> Iterator[tuple[str, int, int, int |
     methods raise. The central directory comes from the end of the file, each member's data offset
     from its local header (whose extra field may differ from the central one)."""
     z = zipfile.ZipFile(f)
-    bad = [i.filename for i in z.infolist()
-           if not i.is_dir() and i.compress_type not in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED)]
+    bad = [
+        i.filename
+        for i in z.infolist()
+        if not i.is_dir() and i.compress_type not in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED)
+    ]
     if bad:
-        raise ValueError(f"{name}: {len(bad)} members compressed with another method than deflate "
-                         f"(e.g. {bad[0]!r}); store them (zip -0) or deflate them")
+        raise ValueError(
+            f"{name}: {len(bad)} members compressed with another method than deflate "
+            f"(e.g. {bad[0]!r}); store them (zip -0) or deflate them"
+        )
     for i in sorted((i for i in z.infolist() if not i.is_dir()), key=lambda i: i.header_offset):
         f.seek(i.header_offset)
         h = f.read(30)
@@ -92,21 +100,38 @@ def _zip_members(f: IO[bytes], name: str) -> Iterator[tuple[str, int, int, int |
         yield i.filename, i.header_offset + 30 + n + x, i.file_size, packed
 
 
-def _shards(root: str, pattern: str, shards: Sequence[str] | None, endpoint: str | None) -> list[str]:
+def _shards(
+    root: str, pattern: str, shards: Sequence[str] | None, endpoint: str | None
+) -> list[str]:
     if shards is not None:
         return [s if "://" in s or os.path.isabs(s) else root.rstrip("/") + "/" + s for s in shards]
     scheme = M.split(root)[0]
     if scheme == "file":
         r = M.split(root)[2]
-        return sorted(str(p) for p in Path(r).rglob(pattern) if p.is_file() and "_forebay" not in p.parts)
+        return sorted(
+            str(p) for p in Path(r).rglob(pattern) if p.is_file() and "_forebay" not in p.parts
+        )
     if scheme in ("http", "https"):
-        raise ValueError("an http(s) shards_dir cannot be listed: pass shard_paths=[...] (paths or URLs)")
-    return [u for u, _ in M.list_files(root.rstrip("/") + "/**/" + pattern, endpoint) if "/_forebay/" not in u]
+        raise ValueError(
+            "an http(s) shards_dir cannot be listed: pass shard_paths=[...] (paths or URLs)"
+        )
+    return [
+        u
+        for u, _ in M.list_files(root.rstrip("/") + "/**/" + pattern, endpoint)
+        if "/_forebay/" not in u
+    ]
 
 
-def index(shards_dir: str, pattern: str = "*.tar", image_ext: Collection[str] = IMAGE_EXT,
-          text_ext: Collection[str] = TEXT_EXT, manifest_dir: str | None = None, shard_paths: Sequence[str] | None = None,
-          endpoint: str | None = None, key: Template | None = None) -> Indexed:
+def index(
+    shards_dir: str,
+    pattern: str = "*.tar",
+    image_ext: Collection[str] = IMAGE_EXT,
+    text_ext: Collection[str] = TEXT_EXT,
+    manifest_dir: str | None = None,
+    shard_paths: Sequence[str] | None = None,
+    endpoint: str | None = None,
+    key: Template | None = None,
+) -> Indexed:
     """Scan the shards in `shards_dir` with ranged reads and write the manifest (to `manifest_dir`).
 
     `shards_dir`: the directory, `s3://` or `http(s)://` prefix the shards are in. `manifest_dir`: where the manifest
@@ -129,7 +154,9 @@ def index(shards_dir: str, pattern: str = "*.tar", image_ext: Collection[str] = 
     M.check_same_store(root, uris)
     # A sample is (shard, key): keys are a shard's own (WebDataset repeats them across shards).
     Sample = tuple[int, str]
-    samples: dict[Sample, dict[str, tuple[int, int, int]]] = {}  # (shard, key) -> {ext: (object, offset, size)}
+    samples: dict[
+        Sample, dict[str, tuple[int, int, int]]
+    ] = {}  # (shard, key) -> {ext: (object, offset, size)}
     order: list[Sample] = []
     texts: dict[Sample, dict[str, str]] = {}  # (shard, key) -> {ext: str}
     objects = [M.object_name(u) for u in uris]
@@ -139,8 +166,10 @@ def index(shards_dir: str, pattern: str = "*.tar", image_ext: Collection[str] = 
             if u.endswith(".zip"):
                 members = [(n, o, s, p, None) for n, o, s, p in _zip_members(f, u)]
             else:
-                members = [(n, o, s, None, d) for n, o, s, d in
-                           _tar_members(f, lambda n: _split(n)[1] in text_ext)]
+                members = [
+                    (n, o, s, None, d)
+                    for n, o, s, d in _tar_members(f, lambda n: _split(n)[1] in text_ext)
+                ]
             need_text: list[tuple[Sample, str, int, int, int | None]] = []
             for name, off, size, packed, payload in members:
                 k, ext = _split(name)
@@ -175,16 +204,21 @@ def index(shards_dir: str, pattern: str = "*.tar", image_ext: Collection[str] = 
     both = [(k, es) for k, es in both if len(es) > 1]
     if both:
         k, es = both[0]
-        raise ValueError(f"forebay.index.shards: {len(both)} sample(s) hold several image extensions, so the one "
-                         f"'image' column cannot choose; e.g. sample {k!r} has {es}. Pass image_ext=({es[0]!r},) "
-                         f"(the image; the others become columns of their own, as {es[1]!r})")
+        raise ValueError(
+            f"forebay.index.shards: {len(both)} sample(s) hold several image extensions, so the one "
+            f"'image' column cannot choose; e.g. sample {k!r} has {es}. Pass image_ext=({es[0]!r},) "
+            f"(the image; the others become columns of their own, as {es[1]!r})"
+        )
     blobs: dict[str, tuple[list[int], list[int], list[int]]] = {}
     for n in sorted(set(col.values())):
         exts = [e for e in blob_ext if col[e] == n]
         loc = [next((samples[k][e] for e in exts if e in samples[k]), (0, 0, 0)) for k in order]
         blobs[n] = ([x[0] for x in loc], [x[1] for x in loc], [x[2] for x in loc])
-    scalars: dict[str, list[Any]] = {"source": [f"{objects[oi]}#{k}" for oi, k in order],
-                                      "key": [k for _, k in order], "shard": [objects[oi] for oi, _ in order]}
+    scalars: dict[str, list[Any]] = {
+        "source": [f"{objects[oi]}#{k}" for oi, k in order],
+        "key": [k for _, k in order],
+        "shard": [objects[oi] for oi, _ in order],
+    }
     for e in sorted({e for k in texts for e in texts[k]}):
         vals = [texts.get(k, {}).get(e) for k in order]
         if e == "cls":
@@ -199,25 +233,47 @@ def index(shards_dir: str, pattern: str = "*.tar", image_ext: Collection[str] = 
     from forebay.kinds import infer
 
     kinds: dict[str, Kind] = {n: infer(next(e for e in blob_ext if col[e] == n)) for n in blobs}
-    return M.write_indexed(root if "://" in root else os.path.abspath(root), blobs, scalars,
-                            objects, "forebay.tools.index_shards", out, endpoint, kinds,
-                            categories=key.categories() if key is not None else ())
+    return M.write_indexed(
+        root if "://" in root else os.path.abspath(root),
+        blobs,
+        scalars,
+        objects,
+        "forebay.tools.index_shards",
+        out,
+        endpoint,
+        kinds,
+        categories=key.categories() if key is not None else (),
+    )
 
 
 def main(argv: Sequence[str] | None = None) -> None:
-    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap = argparse.ArgumentParser(
+        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
+    )
     ap.add_argument("shards_dir")
     ap.add_argument("--pattern", default="*.tar")
     ap.add_argument("--image-ext", default=",".join(IMAGE_EXT))
     ap.add_argument("--text-ext", default=",".join(TEXT_EXT))
-    ap.add_argument("--shard-paths", default=None, help="text file of shard paths / URLs (an http shards_dir)")
+    ap.add_argument(
+        "--shard-paths", default=None, help="text file of shard paths / URLs (an http shards_dir)"
+    )
     ap.add_argument("--manifest-dir", default=None)
     ap.add_argument("--endpoint", default=None)
     a = ap.parse_args(argv)
-    shards = ([x.strip() for x in pathlib.Path(a.shard_paths).read_text().splitlines() if x.strip()]
-              if a.shard_paths else None)
-    out = index(a.shards_dir, a.pattern, tuple(a.image_ext.split(",")), tuple(a.text_ext.split(",")),
-                a.manifest_dir, shards, a.endpoint)
+    shards = (
+        [x.strip() for x in pathlib.Path(a.shard_paths).read_text().splitlines() if x.strip()]
+        if a.shard_paths
+        else None
+    )
+    out = index(
+        a.shards_dir,
+        a.pattern,
+        tuple(a.image_ext.split(",")),
+        tuple(a.text_ext.split(",")),
+        a.manifest_dir,
+        shards,
+        a.endpoint,
+    )
     print(f"manifest: {out.manifest_path} ({out.rows} rows)")
 
 

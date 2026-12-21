@@ -6,6 +6,7 @@ fields that decide it (`where`, `rows`, `weights`, `epoch_size`) and the dataset
 (metadata, and the size and modification time of its row tables) and the versions of its annotation sets. Any
 change to those builds a new working set.
 """
+
 from __future__ import annotations
 
 import hashlib
@@ -45,7 +46,9 @@ def selection(rows: Any, n: int) -> np.ndarray:
         ValueError: A row is outside the dataset, or the table has no `_row` column."""
     r = selected_rows(rows)
     if len(r) and (r.min() < 0 or r.max() >= n):
-        raise ValueError(f"Plan(rows=): rows must be in [0, {n}) (got {int(r.min())}..{int(r.max())})")
+        raise ValueError(
+            f"Plan(rows=): rows must be in [0, {n}) (got {int(r.min())}..{int(r.max())})"
+        )
     m = np.zeros(n, bool)
     m[r] = True
     return m
@@ -74,8 +77,11 @@ def _dataset_stamp(ds: Any) -> str | None:
                 files.append((f, st.st_size, st.st_mtime_ns))
     else:
         try:
-            files = [(p, int(s), tag) for p, s, tag in _table.listing_stat(root, ep)
-                     if p == os.path.basename(current)]
+            files = [
+                (p, int(s), tag)
+                for p, s, tag in _table.listing_stat(root, ep)
+                if p == os.path.basename(current)
+            ]
         except (FileNotFoundError, OSError):
             return None
     anns = sorted((k, tuple(v)) for k, v in list_annotations(ds).items())

@@ -13,6 +13,7 @@ them ([`check_aligned`][forebay._declare.check_aligned] checks the counts per ro
 their columns by role: [`mosaic`][forebay._declare.mosaic] moves the image's `BOXES` follower and its companions, and
 [`heatmaps`][forebay._declare.heatmaps] draws the image's points with the coordinates their role says, and
 [`follow_crops`][forebay._declare.follow_crops] moves an image's followers with the plan's crop box and its jitter."""
+
 from __future__ import annotations
 
 from collections.abc import Iterable, Mapping
@@ -31,8 +32,17 @@ if TYPE_CHECKING:
     from forebay.mosaic import Mosaic, MosaicStage
 
 #: The roles that follow an image's geometry: each names the image it belongs to.
-FOLLOWING = frozenset({Role.MASK, Role.DEPTH, Role.VECTOR_FIELD, Role.POINTS, Role.POINTS_INDEX, Role.BOXES,
-                       Role.INTRINSICS})
+FOLLOWING = frozenset(
+    {
+        Role.MASK,
+        Role.DEPTH,
+        Role.VECTOR_FIELD,
+        Role.POINTS,
+        Role.POINTS_INDEX,
+        Role.BOXES,
+        Role.INTRINSICS,
+    }
+)
 
 
 @dataclass(frozen=True)
@@ -56,10 +66,14 @@ class Source:
     def __post_init__(self) -> None:
         check_option(self.role, (Role,), "Source(role=)")
         if self.role in FOLLOWING and not self.belongs_to:
-            raise ValueError(f"Source({self.column!r}, role={self.role}): a following role needs belongs_to= (the "
-                             "image it follows)")
+            raise ValueError(
+                f"Source({self.column!r}, role={self.role}): a following role needs belongs_to= (the "
+                "image it follows)"
+            )
         if self.role is Role.IMAGE and self.belongs_to is not None:
-            raise ValueError(f"Source({self.column!r}, role={self.role}): an image belongs to nothing")
+            raise ValueError(
+                f"Source({self.column!r}, role={self.role}): an image belongs to nothing"
+            )
         if self.belongs_to == self.column:
             raise ValueError(f"Source({self.column!r}): a column cannot follow itself")
 
@@ -96,12 +110,16 @@ def by_column(sources: Iterable[Source]) -> dict[str, Source]:
             continue
         to = out.get(s.belongs_to)
         if s.role in FOLLOWING and (to is None or to.role is not Role.IMAGE):
-            raise ValueError(f"sources: {s.column!r} belongs to {s.belongs_to!r}, which is not declared an image "
-                             f"(images: {sorted(c for c, x in out.items() if x.role is Role.IMAGE)})")
+            raise ValueError(
+                f"sources: {s.column!r} belongs to {s.belongs_to!r}, which is not declared an image "
+                f"(images: {sorted(c for c, x in out.items() if x.role is Role.IMAGE)})"
+            )
         if s.role not in FOLLOWING and (to is None or to.role not in FOLLOWING):
-            raise ValueError(f"sources: companion {s.column!r} belongs to {s.belongs_to!r}, which is not declared a "
-                             f"follower (followers: {sorted(c for c, x in out.items() if x.role in FOLLOWING)}); a "
-                             "companion belongs to a follower, never to another companion")
+            raise ValueError(
+                f"sources: companion {s.column!r} belongs to {s.belongs_to!r}, which is not declared a "
+                f"follower (followers: {sorted(c for c, x in out.items() if x.role in FOLLOWING)}); a "
+                "companion belongs to a follower, never to another companion"
+            )
     return out
 
 
@@ -134,11 +152,17 @@ def _row_lengths(ds: Dataset | Pack, column: str) -> np.ndarray:
         raise ValueError(f"companions: {column!r} holds one value per row, not one per element")
     k = _kinds_of(ds).get(column)
     if k is None or k.dtype is None or not k.shape:
-        raise ValueError(f"companions: {column!r} is neither a list column nor a tensor column with a recorded kind")
+        raise ValueError(
+            f"companions: {column!r} is neither a list column nor a tensor column with a recorded kind"
+        )
     endpoint = getattr(ds, "endpoint", None)
     version = M.manifest_path(ds._root.rstrip("/") + "/_forebay", endpoint)
-    rows = M.grouped_locations(version, [column], endpoint) or _table.read(version + "/rows.arrow", endpoint)
-    per = np.dtype(k.dtype.value).itemsize * int(np.prod([d for d in k.shape[1:] if d is not None], dtype=np.int64))
+    rows = M.grouped_locations(version, [column], endpoint) or _table.read(
+        version + "/rows.arrow", endpoint
+    )
+    per = np.dtype(k.dtype.value).itemsize * int(
+        np.prod([d for d in k.shape[1:] if d is not None], dtype=np.int64)
+    )
     return np.asarray(rows[f"{column}_len"], np.int64) // max(per, 1)
 
 
@@ -156,8 +180,10 @@ def check_aligned(ds: Dataset | Pack, sources: Iterable[Source]) -> None:
             bad = np.flatnonzero(n != m)
             if len(bad):
                 r = int(bad[0])
-                raise ValueError(f"companions: row {r} has {int(n[r])} elements of {follower!r} but {int(m[r])} of "
-                                 f"its companion {c!r} ({len(bad)} rows differ)")
+                raise ValueError(
+                    f"companions: row {r} has {int(n[r])} elements of {follower!r} but {int(m[r])} of "
+                    f"its companion {c!r} ({len(bad)} rows differ)"
+                )
 
 
 def _only(sources: Iterable[Source], image: str, roles: frozenset[Role], what: str) -> Source:
@@ -168,8 +194,10 @@ def _only(sources: Iterable[Source], image: str, roles: frozenset[Role], what: s
     found = [s for s in by_column(sources).values() if s.belongs_to == image and s.role in roles]
     if len(found) != 1:
         names = ", ".join(f"{s.column!r} ({s.role})" for s in found) or "none"
-        raise ValueError(f"{what}: needs one follower of {image!r} with role {' or '.join(sorted(str(r) for r in roles))}"
-                         f"; found {names}")
+        raise ValueError(
+            f"{what}: needs one follower of {image!r} with role {' or '.join(sorted(str(r) for r in roles))}"
+            f"; found {names}"
+        )
     return found[0]
 
 
@@ -188,7 +216,9 @@ def heatmaps(hm: Heatmaps, sources: Iterable[Source]) -> HeatmapStage:
     return HeatmapStage(hm, s.column, COORDS[s.role])
 
 
-def follow_crops(sources: Iterable[Source], image: str = "image", crop_key: str = "crop") -> FollowCrops:
+def follow_crops(
+    sources: Iterable[Source], image: str = "image", crop_key: str = "crop"
+) -> FollowCrops:
     """The stage that moves `image`'s followers with the crops its engine reports (`batch[crop_key]`).
 
     The crops are the plan's crop box with its jitter, then the decoder's resize; the followers move natively (the
@@ -198,7 +228,11 @@ def follow_crops(sources: Iterable[Source], image: str = "image", crop_key: str 
         ValueError: `image` has no followers."""
     from forebay.geometric import FollowCrops
 
-    follow = {c: s.role for c, s in by_column(sources).items() if s.role in FOLLOWING and s.belongs_to == image}
+    follow = {
+        c: s.role
+        for c, s in by_column(sources).items()
+        if s.role in FOLLOWING and s.belongs_to == image
+    }
     if not follow:
         raise ValueError(f"follow_crops: {image!r} has no followers")
     return FollowCrops(follow, image, crop_key)
@@ -218,8 +252,10 @@ def mosaic(m: Mosaic, sources: Iterable[Source], image: str = "image") -> Mosaic
     boxes = _only(srcs, image, frozenset({Role.BOXES}), "Mosaic").column
     comps = companions(srcs).get(boxes, ())
     if not comps:
-        raise ValueError(f"Mosaic: the boxes {boxes!r} have no companion (the classes): declare one with "
-                         f"companion('cls', belongs_to={boxes!r})")
+        raise ValueError(
+            f"Mosaic: the boxes {boxes!r} have no companion (the classes): declare one with "
+            f"companion('cls', belongs_to={boxes!r})"
+        )
     return MosaicStage(m, boxes, comps[0], companions=comps[1:], kept=kept_of(boxes), image=image)
 
 

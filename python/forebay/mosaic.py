@@ -14,6 +14,7 @@ Input: the engine's images resized with the long side `s`, top-left on the canva
 `batch["image_size"]` each `(h, w)`), `batch[boxes]`: per image a float tensor `[n, 4]`
 `(x1, y1, x2, y2)` in those pixels and `batch[cls]` `[n]`.
 """
+
 from __future__ import annotations
 
 import math
@@ -67,6 +68,7 @@ class Mosaic:
 
     `Pipeline.mosaic` finds the boxes and classes by role: the image's `BOXES` follower and its first companion.
     """
+
     imgsz: int = 640
     p: float = 1.0
     degrees: float = 0.0
@@ -83,9 +85,17 @@ def _native(m: Mosaic) -> _forebay.MosaicSpec:
     from forebay import _forebay as F
 
     hsv = None if not m.hsv else (float(m.hsv[0]), float(m.hsv[1]), float(m.hsv[2]))
-    return F.MosaicSpec(imgsz=int(m.imgsz), p=float(m.p), degrees=float(m.degrees), translate=float(m.translate),
-                        scale=float(m.scale), shear=float(m.shear), fill=int(m.fill),
-                        hsv=hsv, fliplr=float(m.fliplr))
+    return F.MosaicSpec(
+        imgsz=int(m.imgsz),
+        p=float(m.p),
+        degrees=float(m.degrees),
+        translate=float(m.translate),
+        scale=float(m.scale),
+        shear=float(m.shear),
+        fill=int(m.fill),
+        hsv=hsv,
+        fliplr=float(m.fliplr),
+    )
 
 
 def params(m: Mosaic, draw_keys: Sequence[int] | NDArray) -> Params:
@@ -124,7 +134,9 @@ def params_reference(m: Mosaic, draw_keys: Sequence[int] | NDArray) -> Params:
     u: Callable[[int], F64] = lambda k: uniform(pos, _OP, k)  # noqa: E731
     s = m.imgsz
     on = u(0) <= m.p
-    partners = np.stack([np.minimum((u(1 + j) * (B - 1)).astype(np.int64), B - 2) for j in range(3)], 1)
+    partners = np.stack(
+        [np.minimum((u(1 + j) * (B - 1)).astype(np.int64), B - 2) for j in range(3)], 1
+    )
     partners = partners + (partners >= np.arange(B)[:, None])  # skip itself
     yc = (s / 2 + u(4) * s).astype(np.int64)  # int(random.uniform(s / 2, 3 s / 2))
     xc = (s / 2 + u(5) * s).astype(np.int64)
@@ -138,7 +150,10 @@ def params_reference(m: Mosaic, draw_keys: Sequence[int] | NDArray) -> Params:
         sc = (1 - m.scale) + 2 * m.scale * u(7)[i]
         R = np.eye(3)
         ca, sa = math.cos(math.radians(a)) * sc, math.sin(math.radians(a)) * sc
-        R[:2, :2] = [[ca, sa], [-sa, ca]]  # cv2.getRotationMatrix2D(angle=a, center=(0, 0), scale=sc)
+        R[:2, :2] = [
+            [ca, sa],
+            [-sa, ca],
+        ]  # cv2.getRotationMatrix2D(angle=a, center=(0, 0), scale=sc)
         S = np.eye(3)
         S[0, 1] = math.tan(math.radians(-m.shear + 2 * m.shear * u(8)[i]))
         S[1, 0] = math.tan(math.radians(-m.shear + 2 * m.shear * u(9)[i]))
@@ -147,7 +162,9 @@ def params_reference(m: Mosaic, draw_keys: Sequence[int] | NDArray) -> Params:
         T[1, 2] = ((0.5 - m.translate) + 2 * m.translate * u(11)[i]) * s
         M[i] = T @ S @ R @ C
         scale[i] = sc
-    gains = np.stack([2 * u(12 + k) - 1 for k in range(3)], 1) * (np.asarray(m.hsv) if m.hsv else 0.0)
+    gains = np.stack([2 * u(12 + k) - 1 for k in range(3)], 1) * (
+        np.asarray(m.hsv) if m.hsv else 0.0
+    )
     flip = u(15) < m.fliplr
     return dict(on=on, partners=partners, yc=yc, xc=xc, M=M, scale=scale, gains=gains, flip=flip)
 
@@ -223,11 +240,15 @@ def hsv_jitter(x: torch.Tensor, gains: NDArray) -> torch.Tensor:
     lut = to_device(luts, x.device)
     h, sat, v = _rgb2hsv(x)
     B = x.shape[0]
-    g: Callable[[int, torch.Tensor], torch.Tensor] = lambda c, t: torch.gather(lut[:, c], 1, t.reshape(B, -1)).reshape(t.shape)  # noqa: E731
+    g: Callable[[int, torch.Tensor], torch.Tensor] = lambda c, t: torch.gather(
+        lut[:, c], 1, t.reshape(B, -1)
+    ).reshape(t.shape)  # noqa: E731
     return _hsv2rgb(g(0, h), g(1, sat), g(2, v))
 
 
-def layout(s: int, xc: int, yc: int, sizes: Sequence[tuple[int, int]]) -> list[tuple[int, int, int, int, int, int, int, int, int, int]]:
+def layout(
+    s: int, xc: int, yc: int, sizes: Sequence[tuple[int, int]]
+) -> list[tuple[int, int, int, int, int, int, int, int, int, int]]:
     """Return ultralytics `Mosaic._mosaic4`'s placement of four patches on the canvas.
 
     Args:
@@ -276,9 +297,14 @@ def inv3(m: npt.ArrayLike) -> F64:
     g, h, i = m[..., 2, 0], m[..., 2, 1], m[..., 2, 2]
     ca, cb, cc = e * i - f * h, f * g - d * i, d * h - e * g
     r = 1.0 / (a * ca + b * cb + c * cc)
-    return np.stack([np.stack([ca * r, (c * h - b * i) * r, (b * f - c * e) * r], -1),
-                     np.stack([cb * r, (a * i - c * g) * r, (c * d - a * f) * r], -1),
-                     np.stack([cc * r, (b * g - a * h) * r, (a * e - b * d) * r], -1)], -2)
+    return np.stack(
+        [
+            np.stack([ca * r, (c * h - b * i) * r, (b * f - c * e) * r], -1),
+            np.stack([cb * r, (a * i - c * g) * r, (c * d - a * f) * r], -1),
+            np.stack([cc * r, (b * g - a * h) * r, (a * e - b * d) * r], -1),
+        ],
+        -2,
+    )
 
 
 def warp(canvas: torch.Tensor, M: npt.ArrayLike, s: int, fill: float) -> torch.Tensor:
@@ -299,18 +325,28 @@ def warp(canvas: torch.Tensor, M: npt.ArrayLike, s: int, fill: float) -> torch.T
     dev = canvas.device
     # (float32 coordinates, as the kernel: the inverse matrix rounded to float32, then x, y)
     Minv = torch.as_tensor(inv3(M), dtype=torch.float32, device=dev)
-    yy, xx = torch.meshgrid(torch.arange(s, device=dev, dtype=torch.float32),
-                            torch.arange(s, device=dev, dtype=torch.float32), indexing="ij")
+    yy, xx = torch.meshgrid(
+        torch.arange(s, device=dev, dtype=torch.float32),
+        torch.arange(s, device=dev, dtype=torch.float32),
+        indexing="ij",
+    )
     sx = Minv[:, 0, 0, None, None] * xx + Minv[:, 0, 1, None, None] * yy + Minv[:, 0, 2, None, None]
     sy = Minv[:, 1, 0, None, None] * xx + Minv[:, 1, 1, None, None] * yy + Minv[:, 1, 2, None, None]
     grid = torch.stack([(2 * sx + 1) / W - 1, (2 * sy + 1) / H - 1], -1)
-    out = torch.nn.functional.grid_sample(canvas - fill, grid, mode="bilinear", padding_mode="zeros",
-                                          align_corners=False)
+    out = torch.nn.functional.grid_sample(
+        canvas - fill, grid, mode="bilinear", padding_mode="zeros", align_corners=False
+    )
     return out + fill
 
 
-def box_candidates(b1: F64, b2: F64, wh_thr: float = 2, ar_thr: float = 100, area_thr: float = 0.1,
-                   eps: float = 1e-16) -> npt.NDArray[np.bool_]:
+def box_candidates(
+    b1: F64,
+    b2: F64,
+    wh_thr: float = 2,
+    ar_thr: float = 100,
+    area_thr: float = 0.1,
+    eps: float = 1e-16,
+) -> npt.NDArray[np.bool_]:
     """Select the boxes that survive the warp (ultralytics `box_candidates`).
 
     Args:
@@ -351,13 +387,28 @@ def kernels(m: Mosaic, x: str = "x", key: str = "image") -> list[K.Kernel]:
     from forebay import kernel as K
 
     B, S = K.dim(x, 0), K.dim(x, -1)
-    return [K.Kernel(
-        "forebay.kernels.mosaic:mosaic_compose",
-        args={"img": K.In(x, DType.UINT8), "out": K.Out(key, DType.UINT8, K.like(x)), "prm": K.In("_prm", DType.FLOAT64),
-              "rect": K.In("_rect", DType.INT32), "lut": K.In("_lut", DType.UINT8), "tabs": K.In("_tabs", DType.INT32),
-              "flip": K.In("_flip", DType.INT32), "S": S, "CW": 2 * S, "fill": float(m.fill),
-              "HSV": int(m.hsv is not None)},
-        grid=(B, K.cdiv(S * S, BLOCK)), constexprs={"BLOCK": BLOCK}, name="mosaic_compose", variants=({x: DType.UINT8},))]
+    return [
+        K.Kernel(
+            "forebay.kernels.mosaic:mosaic_compose",
+            args={
+                "img": K.In(x, DType.UINT8),
+                "out": K.Out(key, DType.UINT8, K.like(x)),
+                "prm": K.In("_prm", DType.FLOAT64),
+                "rect": K.In("_rect", DType.INT32),
+                "lut": K.In("_lut", DType.UINT8),
+                "tabs": K.In("_tabs", DType.INT32),
+                "flip": K.In("_flip", DType.INT32),
+                "S": S,
+                "CW": 2 * S,
+                "fill": float(m.fill),
+                "HSV": int(m.hsv is not None),
+            },
+            grid=(B, K.cdiv(S * S, BLOCK)),
+            constexprs={"BLOCK": BLOCK},
+            name="mosaic_compose",
+            variants=({x: DType.UINT8},),
+        )
+    ]
 
 
 def declarations() -> list[K.Kernel]:
@@ -380,8 +431,14 @@ def _cpu_exec(m: Mosaic) -> _forebay.CpuMosaicExec | None:
     return once(_CPU_EXECS, m, lambda: _forebay.CpuMosaicExec(_native(m)))
 
 
-def apply(images: Array, sizes: npt.ArrayLike, boxes: Sequence[Array], cls: Sequence[Array], m: Mosaic,
-          draw_keys: Sequence[int] | NDArray) -> tuple[Array, list[Array], list[Array]]:
+def apply(
+    images: Array,
+    sizes: npt.ArrayLike,
+    boxes: Sequence[Array],
+    cls: Sequence[Array],
+    m: Mosaic,
+    draw_keys: Sequence[int] | NDArray,
+) -> tuple[Array, list[Array], list[Array]]:
     """Build the mosaics of a batch.
 
     On CUDA the draws and boxes are made on the host in Rust (`forebay_plan::augment::mosaic_tables`)
@@ -408,7 +465,9 @@ def apply(images: Array, sizes: npt.ArrayLike, boxes: Sequence[Array], cls: Sequ
     from forebay.arrays import cuda_device, dtype_name, host_input, is_host, wrap_like
     from forebay.host import stage_pool
 
-    def host(a: Array, dt: npt.DTypeLike) -> NDArray:  # (a flat contiguous array: read through its buffer)
+    def host(
+        a: Array, dt: npt.DTypeLike
+    ) -> NDArray:  # (a flat contiguous array: read through its buffer)
         return np.ascontiguousarray(np.asarray(a.cpu() if hasattr(a, "cpu") else a, dt).reshape(-1))
 
     pos = host(draw_keys, np.int64)
@@ -416,17 +475,26 @@ def apply(images: Array, sizes: npt.ArrayLike, boxes: Sequence[Array], cls: Sequ
     dev = cuda_device(images)
     cx = _cpu_exec(m) if dev is None and is_host(images) else None
     if cx is not None:
-        img, packed = cx.run(host_input(images), pos, hw, [host(b, np.float64) for b in boxes],
-                             [host(c, np.int64) for c in cls], pool=stage_pool())
+        img, packed = cx.run(
+            host_input(images),
+            pos,
+            hw,
+            [host(b, np.float64) for b in boxes],
+            [host(c, np.int64) for c in cls],
+            pool=stage_pool(),
+        )
         return (wrap_like(img, images), *_per_image(packed, images))
     if dev is None:
         return apply_reference(images, sizes, boxes, cls, m, draw_keys)
     s = int(m.imgsz)
     if dtype_name(images.dtype) != "uint8" or tuple(images.shape[1:]) != (3, s, s):
-        raise ValueError(f"mosaic: uint8 images [B, 3, {s}, {s}] on the GPU expected, got {dtype_name(images.dtype)} "
-                         f"{list(images.shape)}")
-    t, packed = _forebay.mosaic_tables(_native(m), pos, hw,
-                                       [host(b, np.float64) for b in boxes], [host(c, np.int64) for c in cls])
+        raise ValueError(
+            f"mosaic: uint8 images [B, 3, {s}, {s}] on the GPU expected, got {dtype_name(images.dtype)} "
+            f"{list(images.shape)}"
+        )
+    t, packed = _forebay.mosaic_tables(
+        _native(m), pos, hw, [host(b, np.float64) for b in boxes], [host(c, np.int64) for c in cls]
+    )
     from forebay.geometric import _from_native
 
     t = _from_native(t)
@@ -437,7 +505,9 @@ def apply(images: Array, sizes: npt.ArrayLike, boxes: Sequence[Array], cls: Sequ
     return (wrap_like(out, images), *_per_image(packed, images))
 
 
-def _per_image(packed: tuple[bytearray, bytearray, list[int]], like: Array) -> tuple[list[Array], list[Array]]:
+def _per_image(
+    packed: tuple[bytearray, bytearray, list[int]], like: Array
+) -> tuple[list[Array], list[Array]]:
     """Return the packed output boxes `[m, 4]` and classes `[m]` as per-image host arrays of `like`'s library.
 
     One array each is split into views (PyTorch, NumPy); other libraries get each piece wrapped."""
@@ -459,9 +529,15 @@ def _per_image(packed: tuple[bytearray, bytearray, list[int]], like: Array) -> t
     return [wrap_like(x, like) for x in bs], [wrap_like(x, like) for x in cs]
 
 
-def apply_reference(images: torch.Tensor, sizes: npt.ArrayLike, boxes: Sequence[npt.ArrayLike], cls: Sequence[npt.ArrayLike],
-                    m: Mosaic, draw_keys: Sequence[int] | NDArray, draws: Params | None = None
-                    ) -> tuple[torch.Tensor, list[torch.Tensor], list[torch.Tensor]]:
+def apply_reference(
+    images: torch.Tensor,
+    sizes: npt.ArrayLike,
+    boxes: Sequence[npt.ArrayLike],
+    cls: Sequence[npt.ArrayLike],
+    m: Mosaic,
+    draw_keys: Sequence[int] | NDArray,
+    draws: Params | None = None,
+) -> tuple[torch.Tensor, list[torch.Tensor], list[torch.Tensor]]:
     """Build the mosaics in torch (canvases, grid_sample, the HSV tables).
 
     Args:
@@ -553,9 +629,22 @@ class MosaicStage:
         image: The key of the images.
     """
 
-    def __init__(self, m: Mosaic, boxes: str, cls: str, companions: tuple[str, ...] = (), kept: str | None = None,
-                 image: str = "image") -> None:
-        self.m, self.boxes, self.cls, self.companions, self.kept = m, boxes, cls, tuple(companions), kept
+    def __init__(
+        self,
+        m: Mosaic,
+        boxes: str,
+        cls: str,
+        companions: tuple[str, ...] = (),
+        kept: str | None = None,
+        image: str = "image",
+    ) -> None:
+        self.m, self.boxes, self.cls, self.companions, self.kept = (
+            m,
+            boxes,
+            cls,
+            tuple(companions),
+            kept,
+        )
         self.image = image
 
     def writes(self) -> tuple[str, ...]:
@@ -579,11 +668,23 @@ class MosaicStage:
         cols = (self.boxes, self.cls, *self.companions)
         ragged = {c for c in cols if offsets_of(c) in batch}
         padded = {c for c in cols if c not in ragged and length_of(c) in batch}
-        per = {c: _split(batch[c], batch[offsets_of(c)]) if c in ragged else
-               _unpad(batch[c], batch[length_of(c)]) if c in padded else batch[c] for c in cols}
+        per = {
+            c: _split(batch[c], batch[offsets_of(c)])
+            if c in ragged
+            else _unpad(batch[c], batch[length_of(c)])
+            if c in padded
+            else batch[c]
+            for c in cols
+        }
         if not self.companions and self.kept is None:
-            img, bx, cl = apply(batch[self.image], np.asarray(batch["image_size"]), per[self.boxes], per[self.cls],
-                                self.m, batch_draws(batch))
+            img, bx, cl = apply(
+                batch[self.image],
+                np.asarray(batch["image_size"]),
+                per[self.boxes],
+                per[self.cls],
+                self.m,
+                batch_draws(batch),
+            )
             out[self.image], got = img, {self.boxes: bx, self.cls: cl}
         else:
             # (one selection for every companion: the boxes carry their batch-wide index through the mosaic in place
@@ -591,20 +692,30 @@ class MosaicStage:
             counts = [len(b) for b in per[self.boxes]]
             first = np.concatenate([[0], np.cumsum(counts)]).astype(np.int64)
             ids = [np.arange(first[i], first[i + 1], dtype=np.int64) for i in range(len(counts))]
-            img, bx, kept = apply(batch[self.image], np.asarray(batch["image_size"]), per[self.boxes], ids, self.m,
-                                  batch_draws(batch))
+            img, bx, kept = apply(
+                batch[self.image],
+                np.asarray(batch["image_size"]),
+                per[self.boxes],
+                ids,
+                self.m,
+                batch_draws(batch),
+            )
             out[self.image], got = img, {self.boxes: bx}
             at = [np.asarray(k, np.int64) for k in kept]
             for c in (self.cls, *self.companions):
                 col = per[c]
                 if len(col) != len(counts) or any(len(v) != n for v, n in zip(col, counts)):
-                    raise ValueError(f"Mosaic: companion {c!r} does not have one element per box of {self.boxes!r} "
-                                     "in every image")
+                    raise ValueError(
+                        f"Mosaic: companion {c!r} does not have one element per box of {self.boxes!r} "
+                        "in every image"
+                    )
                 flat = np.concatenate([_host(v) for v in col]) if counts else np.zeros(0)
                 got[c] = [_like(flat[k], col[0] if len(col) else None) for k in at]
             if self.kept is not None:
                 owner = np.repeat(np.arange(len(counts)), counts)
-                out[self.kept] = [np.stack([owner[k], k - first[owner[k]]], 1).astype(np.int64) for k in at]
+                out[self.kept] = [
+                    np.stack([owner[k], k - first[owner[k]]], 1).astype(np.int64) for k in at
+                ]
         for c, v in got.items():
             if c in padded:
                 out[c], out[length_of(c)] = _padded(v, batch[c], batch[length_of(c)])
@@ -627,13 +738,13 @@ def _host(v: Any) -> np.ndarray:
 def _split(values: Any, offsets: Any) -> list[Any]:
     """A ragged column's rows per image."""
     o = _host(offsets).astype(np.int64)
-    return [values[int(o[i]):int(o[i + 1])] for i in range(len(o) - 1)]
+    return [values[int(o[i]) : int(o[i + 1])] for i in range(len(o) - 1)]
 
 
 def _unpad(values: Any, lengths: Any) -> list[Any]:
     """A padded column's rows per image."""
     n = _host(lengths).astype(np.int64)
-    return [values[i, :int(n[i])] for i in range(len(n))]
+    return [values[i, : int(n[i])] for i in range(len(n))]
 
 
 def _padded(parts: list[Any], like: Any, like_lengths: Any) -> tuple[Any, Any]:
@@ -643,14 +754,17 @@ def _padded(parts: list[Any], like: Any, like_lengths: Any) -> tuple[Any, Any]:
     host = [_host(p) for p in parts]
     n = np.asarray([len(p) for p in host], np.int64)
     first = _host(like[:1])
-    out = np.zeros((len(host), max(first.shape[1], int(n.max(initial=0))), *first.shape[2:]), first.dtype)
+    out = np.zeros(
+        (len(host), max(first.shape[1], int(n.max(initial=0))), *first.shape[2:]), first.dtype
+    )
     for i, p in enumerate(host):
-        out[i, :len(p)] = p
+        out[i, : len(p)] = p
     if type(like).__module__.startswith("torch"):
         import torch
 
-        return torch.as_tensor(out, device=like.device), torch.as_tensor(n, device=like_lengths.device).to(
-            like_lengths.dtype)
+        return torch.as_tensor(out, device=like.device), torch.as_tensor(
+            n, device=like_lengths.device
+        ).to(like_lengths.dtype)
     return out, n.astype(np.asarray(like_lengths).dtype)
 
 
@@ -662,8 +776,10 @@ def _joined(parts: list[Any], like: Any, like_offsets: Any) -> tuple[Any, Any]:
     if type(like).__module__.startswith("torch"):
         import torch
 
-        return (torch.as_tensor(flat.astype(_host(like[:0]).dtype), device=like.device),
-                torch.as_tensor(o, device=like_offsets.device))
+        return (
+            torch.as_tensor(flat.astype(_host(like[:0]).dtype), device=like.device),
+            torch.as_tensor(o, device=like_offsets.device),
+        )
     return flat.astype(np.asarray(like).dtype), o.astype(np.asarray(like_offsets).dtype)
 
 

@@ -1,4 +1,5 @@
 """bench/gate/schedules.py: a captured schedule, its resume and the comparison of two captures."""
+
 from __future__ import annotations
 
 import importlib.util
@@ -32,7 +33,9 @@ def _capture(schedules: Any, name: str, root: Path) -> list[dict[str, Any]]:
     return lines
 
 
-def test_packed_training_epochs_draw_from_the_next_source_epoch(schedules: Any, tmp_path: Path) -> None:
+def test_packed_training_epochs_draw_from_the_next_source_epoch(
+    schedules: Any, tmp_path: Path
+) -> None:
     lines = _capture(schedules, "probe-packed-seed1", tmp_path)
     assert lines[0]["header"]["epoch_bounds"] == {"0": [0, 3], "1": [3, 6], "2": [6, 9]}
     steps = [ln for ln in lines if ln.get("phase") == "epoch1"]
@@ -54,8 +57,9 @@ def test_one_rank_resumes_onto_two_with_the_same_pixels(schedules: Any, tmp_path
     assert lines[-1]["footer"]["resume"] == {"at": 2, "steps": 2, "ranks": 2, "agrees": True}
 
 
-def test_compare_finds_a_changed_row_and_tolerates_moved_pixels(schedules: Any, tmp_path: Path,
-                                                                capsys: pytest.CaptureFixture[str]) -> None:
+def test_compare_finds_a_changed_row_and_tolerates_moved_pixels(
+    schedules: Any, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
     old, new = tmp_path / "old", tmp_path / "new"
     old.mkdir()
     lines = _capture(schedules, "probe-resume-ranks", old)
@@ -76,8 +80,10 @@ def test_compare_finds_a_changed_row_and_tolerates_moved_pixels(schedules: Any, 
         e["image"]["stats"]["mean"] += 0.1
 
     assert write(pixels) == 0
-    assert json.loads((old / "digest.json").read_text())["schedule"] == json.loads(
-        (new / "digest.json").read_text())["schedule"]
+    assert (
+        json.loads((old / "digest.json").read_text())["schedule"]
+        == json.loads((new / "digest.json").read_text())["schedule"]
+    )
 
     def row(e: dict[str, Any]) -> None:
         e["row"]["values"][0] += 1

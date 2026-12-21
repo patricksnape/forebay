@@ -1,4 +1,5 @@
 """FBZC blobs and forebay.trace (no GPU work: every build)."""
+
 import json
 import zlib
 import struct
@@ -8,15 +9,18 @@ import pytest
 import forebay._forebay as fb
 
 
-
 def _png(w, h, rgb):
-    raw = b"".join(b"\x00" + rgb[y * w * 3:(y + 1) * w * 3] for y in range(h))
+    raw = b"".join(b"\x00" + rgb[y * w * 3 : (y + 1) * w * 3] for y in range(h))
 
     def chunk(t, d):
         return struct.pack(">I", len(d)) + t + d + struct.pack(">I", zlib.crc32(t + d))
 
-    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 2, 0, 0, 0))
-            + chunk(b"IDAT", zlib.compress(raw)) + chunk(b"IEND", b""))
+    return (
+        b"\x89PNG\r\n\x1a\n"
+        + chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 2, 0, 0, 0))
+        + chunk(b"IDAT", zlib.compress(raw))
+        + chunk(b"IEND", b"")
+    )
 
 
 def test_fbzc_blobs_roundtrip_and_png_reencode():
@@ -34,7 +38,9 @@ def test_fbzc_blobs_roundtrip_and_png_reencode():
     flow = np.random.default_rng(0).standard_normal((9, 11, 2)).astype(np.float32)
     f = forebay.writer.encode_blob(flow, chunk=64)
     assert f[5] == 1 and f[6] == 4  # shuffle by float32
-    assert np.array_equal(np.frombuffer(forebay.writer.decode_blob(f), np.float32).reshape(flow.shape), flow)
+    assert np.array_equal(
+        np.frombuffer(forebay.writer.decode_blob(f), np.float32).reshape(flow.shape), flow
+    )
     p = _png(w, h, rgb)
     assert fb.decode_lossless(fb.png_to_fbzc(p), format="fbzc") == (h, w, rgb)
     with pytest.raises(ValueError):

@@ -99,7 +99,9 @@ class BatchSchema(Mapping[str, BatchField]):
         lines = [f"{'key':{w}}  {'kind':5}  {'type':9}  {'dtype':9}  {'shape':20}  device"]
         for k, f in self._fields.items():
             shape = "" if f.shape is None else str(f.shape)
-            lines.append(f"{k:{w}}  {f.kind:5}  {f.type:9}  {f.dtype or '':9}  {shape:20}  {f.device or ''}".rstrip())
+            lines.append(
+                f"{k:{w}}  {f.kind:5}  {f.type:9}  {f.dtype or '':9}  {shape:20}  {f.device or ''}".rstrip()
+            )
         return "\n".join(lines)
 
     def __repr__(self) -> str:

@@ -59,7 +59,8 @@ kernel. The numbers are then the same after a resume and on any number of GPUs.
 
 List the data types in `Kernel(variants=)`, build the kernels ahead of time with `forebay.kernels.bundle`, and ship
 the directory. On the other machines, `forebay.kernels.cache(dir, compile=False)` loads from it, and a kernel that
-is missing raises `KernelNotCached`. """
+is missing raises `KernelNotCached`."""
+
 from __future__ import annotations
 
 import hashlib
@@ -81,10 +82,30 @@ if TYPE_CHECKING:
     from forebay import _forebay as F
 
 #: Rust DType names -> Triton pointer element types / the short names kernel variants use.
-_TT: dict[str, str] = {"float32": "fp32", "float16": "fp16", "bfloat16": "bf16", "float64": "fp64", "uint8": "u8", "bool": "u8",
-       "int16": "i16", "uint16": "u16", "int32": "i32", "int64": "i64"}
-_SHORT: dict[str, str] = {"float32": "f32", "float16": "f16", "bfloat16": "bf16", "float64": "f64", "uint8": "u8", "bool": "u8",
-          "int16": "i16", "uint16": "u16", "int32": "i32", "int64": "i64"}
+_TT: dict[str, str] = {
+    "float32": "fp32",
+    "float16": "fp16",
+    "bfloat16": "bf16",
+    "float64": "fp64",
+    "uint8": "u8",
+    "bool": "u8",
+    "int16": "i16",
+    "uint16": "u16",
+    "int32": "i32",
+    "int64": "i64",
+}
+_SHORT: dict[str, str] = {
+    "float32": "f32",
+    "float16": "f16",
+    "bfloat16": "bf16",
+    "float64": "f64",
+    "uint8": "u8",
+    "bool": "u8",
+    "int16": "i16",
+    "uint16": "u16",
+    "int32": "i32",
+    "int64": "i64",
+}
 
 #: A compiled kernel (forebay.kernels.aot.compile_fn): the launch metadata (str / int values: name, arch,
 #: num_warps, shared, params, user_params, block, source_sha256, label, triton) plus "cubin" (bytes), "ptx" (str)
@@ -97,6 +118,7 @@ _Op: TypeAlias = tuple[str, str | None, int, int]
 
 # ---------------------------------------------------------------------------------------------
 # Expressions over the inputs' shapes (evaluated in Rust per batch).
+
 
 class Expr:
     """An integer expression over the shapes of a kernel's inputs, evaluated in Rust for every batch.
@@ -115,6 +137,7 @@ class Expr:
         ops: The expression's steps in postfix order, as `(kind, column, axis, value)`. Build expressions with the
             functions above rather than writing these.
     """
+
     __slots__ = ("ops",)
 
     ops: tuple[_Op, ...]
@@ -212,6 +235,7 @@ class i64:
     Args:
         expr: The expression or int.
     """
+
     expr: ExprLike
 
 
@@ -224,6 +248,7 @@ class Dims:
         start: The first dim; negative counts from the end.
         stop: One past the last dim; `None` goes to the end.
     """
+
     column: str
     start: int = 0
     stop: int | None = None
@@ -260,6 +285,7 @@ class DTypeLike:
     Args:
         column: An input batch column.
     """
+
     column: str
 
 
@@ -280,6 +306,7 @@ def _wire(d: DType | DTypeLike) -> str:
 # ---------------------------------------------------------------------------------------------
 # Bindings and the declaration.
 
+
 @dataclass(frozen=True, init=False)
 class In:
     """A batch column (or an earlier launch's output) as the kernel's pointer argument.
@@ -290,12 +317,17 @@ class In:
         dtype: The one dtype the kernel takes, checked per batch (a `TypeError` on a mismatch);
             prebuilt variants need not list it. `None` uses the column's dtype.
     """
+
     column: str
     dtype: DType | None = None
 
     def __init__(self, column: str, dtype: DTypeArg | None = None) -> None:
         object.__setattr__(self, "column", column)
-        object.__setattr__(self, "dtype", None if dtype is None else dtype_of(dtype, f"forebay.In({column!r}, dtype=)"))
+        object.__setattr__(
+            self,
+            "dtype",
+            None if dtype is None else dtype_of(dtype, f"forebay.In({column!r}, dtype=)"),
+        )
 
 
 @dataclass(frozen=True, init=False)
@@ -317,17 +349,29 @@ class Out:
         keep: Deliver the output. With `False`, the buffer is scratch space for the stage's later launches and is
             not delivered.
     """
+
     column: str
     dtype: DType | DTypeLike
     shape: tuple[ExprLike | Dims, ...]
     zero: bool = False
     keep: bool = True
 
-    def __init__(self, column: str, dtype: DTypeArg | DTypeLike, shape: tuple[ExprLike | Dims, ...], zero: bool = False,
-                 keep: bool = True) -> None:
+    def __init__(
+        self,
+        column: str,
+        dtype: DTypeArg | DTypeLike,
+        shape: tuple[ExprLike | Dims, ...],
+        zero: bool = False,
+        keep: bool = True,
+    ) -> None:
         object.__setattr__(self, "column", column)
-        object.__setattr__(self, "dtype", dtype if isinstance(dtype, DTypeLike)
-                           else dtype_of(dtype, f"forebay.Out({column!r}, dtype=)"))
+        object.__setattr__(
+            self,
+            "dtype",
+            dtype
+            if isinstance(dtype, DTypeLike)
+            else dtype_of(dtype, f"forebay.Out({column!r}, dtype=)"),
+        )
         object.__setattr__(self, "shape", shape)
         object.__setattr__(self, "zero", zero)
         object.__setattr__(self, "keep", keep)
@@ -344,6 +388,7 @@ class Name:
         base: The name's prefix.
         *by: The columns whose short dtype names (`u8`, `f32`, `bf16`, ...) are appended.
     """
+
     base: str
     by: tuple[str, ...] = ()
 
@@ -380,7 +425,9 @@ seed and the sample's use folded into one key (`batch["draw"]`), as `forebay.ran
 
 
 #: What a kernel argument can be bound to.
-Binding: TypeAlias = In | Out | NDArray | _Special | i64 | Expr | int | float | np.integer[Any] | np.floating[Any]
+Binding: TypeAlias = (
+    In | Out | NDArray | _Special | i64 | Expr | int | float | np.integer[Any] | np.floating[Any]
+)
 
 
 @dataclass(frozen=True, eq=False, init=False)
@@ -402,6 +449,7 @@ class Kernel:
 
     Raises:
         TypeError: `name` has the wrong type, or contains `{`."""
+
     fn: object  # a @triton.jit function (untyped: triton has no stubs) or "module:name"
     args: dict[str, Binding]
     grid: tuple[ExprLike, ...]
@@ -410,11 +458,20 @@ class Kernel:
     name: str | Name | None
     variants: tuple[dict[str, DType], ...]
 
-    def __init__(self, fn: object, args: dict[str, Binding], grid: tuple[ExprLike, ...],
-                 constexprs: Mapping[str, object] | None = None, num_warps: int = 4, name: str | Name | None = None,
-                 variants: Iterable[Mapping[str, DTypeArg]] = ()) -> None:
+    def __init__(
+        self,
+        fn: object,
+        args: dict[str, Binding],
+        grid: tuple[ExprLike, ...],
+        constexprs: Mapping[str, object] | None = None,
+        num_warps: int = 4,
+        name: str | Name | None = None,
+        variants: Iterable[Mapping[str, DTypeArg]] = (),
+    ) -> None:
         if isinstance(name, str) and "{" in name:
-            raise TypeError(f"Kernel(name={name!r}): placeholders are not accepted, pass forebay.kernel.Name(base, *columns)")
+            raise TypeError(
+                f"Kernel(name={name!r}): placeholders are not accepted, pass forebay.kernel.Name(base, *columns)"
+            )
         if name is not None and not isinstance(name, (str, Name)):
             raise TypeError(f"Kernel(name=): a str or forebay.kernel.Name (got {name!r})")
         object.__setattr__(self, "fn", fn)
@@ -423,8 +480,14 @@ class Kernel:
         object.__setattr__(self, "constexprs", {} if constexprs is None else constexprs)
         object.__setattr__(self, "num_warps", num_warps)
         object.__setattr__(self, "name", name)
-        object.__setattr__(self, "variants", tuple(
-            {c: dtype_of(d, f"Kernel(variants=[{{{c!r}: ...}}])") for c, d in v.items()} for v in variants))
+        object.__setattr__(
+            self,
+            "variants",
+            tuple(
+                {c: dtype_of(d, f"Kernel(variants=[{{{c!r}: ...}}])") for c, d in v.items()}
+                for v in variants
+            ),
+        )
 
     def variant_dtypes(self) -> list[dict[str, str]]:
         """`variants` as `{column: dtype name}` dicts (`[{}]` when there are none)."""
@@ -470,6 +533,7 @@ class Kernel:
         That is the source, each argument's binding type (output dtypes included), the constexprs and
         `num_warps`: two declarations of one function never share a registered name.
         """
+
         def tag(b: Binding) -> str:
             if isinstance(b, Out):
                 return f"out:{_wire(b.dtype)}"
@@ -477,9 +541,16 @@ class Kernel:
                 return f"table:{_dtype_name(b)}"
             if isinstance(b, (In, i64)) or b is SEED or b is DRAWS:
                 return type(b).__name__ if not isinstance(b, _Special) else b.name
-            return "f32" if isinstance(b, (float, np.floating)) and not isinstance(b, bool) else "i32"
-        d = [self.source_sha256(), [(p, tag(b)) for p, b in self.args.items()],
-             sorted((k, repr(v)) for k, v in self.constexprs.items()), self.num_warps]
+            return (
+                "f32" if isinstance(b, (float, np.floating)) and not isinstance(b, bool) else "i32"
+            )
+
+        d = [
+            self.source_sha256(),
+            [(p, tag(b)) for p, b in self.args.items()],
+            sorted((k, repr(v)) for k, v in self.constexprs.items()),
+            self.num_warps,
+        ]
         return hashlib.sha256(json.dumps(d).encode()).hexdigest()
 
     def variant(self, dtypes: Mapping[str, str]) -> str:
@@ -523,16 +594,28 @@ class Kernel:
             elif isinstance(b, (int, np.integer, Expr)):
                 sig[p] = "i32"
             else:
-                raise TypeError(f"kernel {self.registered()!r}: argument {p}: unsupported binding {b!r}")
+                raise TypeError(
+                    f"kernel {self.registered()!r}: argument {p}: unsupported binding {b!r}"
+                )
         for p in self.constexprs:
             sig[p] = "constexpr"
         return sig
 
     def fn_name(self) -> str:
         """The kernel function's name."""
-        return self.fn.split(":")[1] if isinstance(self.fn, str) else str(getattr(self.fn, "__name__", "kernel"))
+        return (
+            self.fn.split(":")[1]
+            if isinstance(self.fn, str)
+            else str(getattr(self.fn, "__name__", "kernel"))
+        )
 
-    def compile(self, dtypes: Mapping[str, str], arch: int, bundle_dir: str | None = None, ptx_only: bool = False) -> Compiled:
+    def compile(
+        self,
+        dtypes: Mapping[str, str],
+        arch: int,
+        bundle_dir: str | None = None,
+        ptx_only: bool = False,
+    ) -> Compiled:
         """Compile (or load) the variant for these column dtypes.
 
         The variant comes from the kernel cache, else it is compiled by Triton
@@ -559,10 +642,22 @@ class Kernel:
                 missing = [p for p in order if p not in sig]
                 extra = [p for p in sig if p not in order]
                 if missing or extra:
-                    raise ValueError(f"kernel {self.fn_name()}: bind every parameter by name "
-                                     f"(missing {missing}, unknown {extra})")
-        return compile_fn(self.function, self.fn_name(), sig, dict(self.constexprs), self.num_warps, int(arch),
-                          self.source_sha256(), self.variant(dtypes), bundle_dir, ptx_only)
+                    raise ValueError(
+                        f"kernel {self.fn_name()}: bind every parameter by name "
+                        f"(missing {missing}, unknown {extra})"
+                    )
+        return compile_fn(
+            self.function,
+            self.fn_name(),
+            sig,
+            dict(self.constexprs),
+            self.num_warps,
+            int(arch),
+            self.source_sha256(),
+            self.variant(dtypes),
+            bundle_dir,
+            ptx_only,
+        )
 
 
 def _out_dtype(o: Out, dtypes: Mapping[str, str]) -> str:
@@ -627,7 +722,9 @@ class KernelStage:
                 for c in self._columns_of(s):
                     self._column(c)
         self._specs: dict[tuple[tuple[str, str], ...], F.KernelSpec] = {}
-        self._ready: dict[tuple[tuple[str, ...], int], F.KernelExec] = {}  # (input dtypes, device) -> executor
+        self._ready: dict[
+            tuple[tuple[str, ...], int], F.KernelExec
+        ] = {}  # (input dtypes, device) -> executor
         self._kept = [o for o in self.outputs if o.keep]
 
     def writes(self) -> tuple[str, ...]:
@@ -647,7 +744,9 @@ class KernelStage:
 
     def _column(self, c: str) -> None:
         if c in self._out_index:
-            raise ValueError(f"kernel stage: {c!r} is an output of the stage; shapes and numbers read inputs only")
+            raise ValueError(
+                f"kernel stage: {c!r} is an output of the stage; shapes and numbers read inputs only"
+            )
         if c not in self._col_index:
             self._col_index[c] = len(self.inputs)
             self.inputs.append(("column", c))
@@ -656,8 +755,15 @@ class KernelStage:
         from forebay import _forebay as F
 
         e = _expr(e)
-        return [F.ExprOp(kind=getattr(F.ExprKind, kind), input=0 if c is None else self._col_index[c], axis=int(axis),
-                         value=int(value)) for kind, c, axis, value in e.ops]
+        return [
+            F.ExprOp(
+                kind=getattr(F.ExprKind, kind),
+                input=0 if c is None else self._col_index[c],
+                axis=int(axis),
+                value=int(value),
+            )
+            for kind, c, axis, value in e.ops
+        ]
 
     def _shape_item(self, s: ExprLike | Dims) -> F.ShapeItem:
         from forebay import _forebay as F
@@ -683,27 +789,71 @@ class KernelStage:
             for p, b in k.args.items():
                 if isinstance(b, In):
                     if b.column in self._out_index:
-                        args.append(F.Binding(kind=F.BindKind.Output, index=self._out_index[b.column], expr=[], value=0.0))
+                        args.append(
+                            F.Binding(
+                                kind=F.BindKind.Output,
+                                index=self._out_index[b.column],
+                                expr=[],
+                                value=0.0,
+                            )
+                        )
                     else:
-                        args.append(F.Binding(kind=F.BindKind.Input, index=self._col_index[b.column], expr=[], value=0.0))
+                        args.append(
+                            F.Binding(
+                                kind=F.BindKind.Input,
+                                index=self._col_index[b.column],
+                                expr=[],
+                                value=0.0,
+                            )
+                        )
                 elif isinstance(b, Out):
-                    args.append(F.Binding(kind=F.BindKind.Output, index=self._out_index[b.column], expr=[], value=0.0))
+                    args.append(
+                        F.Binding(
+                            kind=F.BindKind.Output,
+                            index=self._out_index[b.column],
+                            expr=[],
+                            value=0.0,
+                        )
+                    )
                 elif isinstance(b, np.ndarray):
-                    args.append(F.Binding(kind=F.BindKind.Input, index=next(tables), expr=[], value=0.0))
+                    args.append(
+                        F.Binding(kind=F.BindKind.Input, index=next(tables), expr=[], value=0.0)
+                    )
                 elif b is SEED:
                     args.append(F.Binding(kind=F.BindKind.Seed, index=0, expr=[], value=0.0))
                 elif b is DRAWS:
                     args.append(F.Binding(kind=F.BindKind.Positions, index=0, expr=[], value=0.0))
                 elif isinstance(b, i64):
-                    args.append(F.Binding(kind=F.BindKind.Int64, index=0, expr=self._lower(b.expr), value=0.0))
+                    args.append(
+                        F.Binding(
+                            kind=F.BindKind.Int64, index=0, expr=self._lower(b.expr), value=0.0
+                        )
+                    )
                 elif isinstance(b, (float, np.floating)) and not isinstance(b, bool):
-                    args.append(F.Binding(kind=F.BindKind.Float32, index=0, expr=[], value=float(b)))
+                    args.append(
+                        F.Binding(kind=F.BindKind.Float32, index=0, expr=[], value=float(b))
+                    )
                 else:
-                    args.append(F.Binding(kind=F.BindKind.Int32, index=0, expr=self._lower(int(b) if isinstance(b, bool) else b),
-                                          value=0.0))
-            launches.append(F.Launch(kernel=k.variant(dtypes), args=args, grid=[self._lower(g) for g in k.grid]))
-        outs = [F.OutputSpec(dtype=_out_dtype(o, dtypes), shape=[self._shape_item(s) for s in o.shape], zero=bool(o.zero),
-                             returned=bool(o.keep)) for o in self.outputs]
+                    args.append(
+                        F.Binding(
+                            kind=F.BindKind.Int32,
+                            index=0,
+                            expr=self._lower(int(b) if isinstance(b, bool) else b),
+                            value=0.0,
+                        )
+                    )
+            launches.append(
+                F.Launch(kernel=k.variant(dtypes), args=args, grid=[self._lower(g) for g in k.grid])
+            )
+        outs = [
+            F.OutputSpec(
+                dtype=_out_dtype(o, dtypes),
+                shape=[self._shape_item(s) for s in o.shape],
+                zero=bool(o.zero),
+                returned=bool(o.keep),
+            )
+            for o in self.outputs
+        ]
         spec = F.KernelSpec(outputs=outs, launches=launches)
         self._specs[key] = spec
         return spec
@@ -722,12 +872,17 @@ class KernelStage:
             if k.name is not None:
                 continue
             name = k.variant(dtypes)
-            with locked():  # (compiled and registered once, whichever thread builds the stage first)
+            with (
+                locked()
+            ):  # (compiled and registered once, whichever thread builds the stage first)
                 if (name, arch) in _REGISTERED:
                     continue
                 c = k.compile(dtypes, arch)
-                _forebay.register_triton_kernel(name, c["cubin"], json.dumps({x: v for x, v in c.items()
-                                                                              if x not in ("cubin", "ptx", "source")}))
+                _forebay.register_triton_kernel(
+                    name,
+                    c["cubin"],
+                    json.dumps({x: v for x, v in c.items() if x not in ("cubin", "ptx", "source")}),
+                )
                 _REGISTERED.add((name, arch))
 
     def __call__(self, batch: Batch) -> Batch:
@@ -765,8 +920,9 @@ class KernelStage:
         ex = self._ready.get((names, dev))
         if ex is None:
             ex = self._ready[(names, dev)] = self._prepare(names, dev)
-        pos = np.asarray(batch_draws(batch) if "draw" in batch else np.zeros(0),
-                         np.int64).reshape(-1)
+        pos = np.asarray(batch_draws(batch) if "draw" in batch else np.zeros(0), np.int64).reshape(
+            -1
+        )
         outs = ex.run(xs, pos)
         out = dict(batch)
         for o, t in zip(self._kept, outs):
@@ -783,13 +939,21 @@ class KernelStage:
             dtypes[o.column] = _out_dtype(o, dtypes)
         for k in self.kernels:
             for b in k.args.values():
-                if isinstance(b, In) and b.dtype is not None and dtypes.get(b.column) != b.dtype.value:
-                    raise TypeError(f"kernel {k.fn_name()}: column {b.column!r} must be {b.dtype!r}, got "
-                                    f"{dtypes.get(b.column)}")
+                if (
+                    isinstance(b, In)
+                    and b.dtype is not None
+                    and dtypes.get(b.column) != b.dtype.value
+                ):
+                    raise TypeError(
+                        f"kernel {k.fn_name()}: column {b.column!r} must be {b.dtype!r}, got "
+                        f"{dtypes.get(b.column)}"
+                    )
         # (inputs whose dtype only names a variant must exist in the Rust DType set)
         for c, d in dtypes.items():
             if d not in _TT:
-                raise TypeError(f"kernel stage: column {c!r} has dtype {d}, not one forebay kernels take")
+                raise TypeError(
+                    f"kernel stage: column {c!r} has dtype {d}, not one forebay kernels take"
+                )
         self._ensure(dtypes, dev)
         return _forebay.KernelExec(self._spec(dtypes), self.seed & 0xFFFFFFFFFFFFFFFF, device=dev)
 
@@ -805,8 +969,12 @@ def _arch(device: int) -> int:
     return 10 * major + minor
 
 
-def run(kernels: Kernel | Iterable[Kernel], arrays: Mapping[str, Array], seed: int = 0,
-        draws: npt.ArrayLike | None = None) -> dict[str, Array]:
+def run(
+    kernels: Kernel | Iterable[Kernel],
+    arrays: Mapping[str, Array],
+    seed: int = 0,
+    draws: npt.ArrayLike | None = None,
+) -> dict[str, Array]:
     """Run kernels on arrays outside a pipeline.
 
     Args:

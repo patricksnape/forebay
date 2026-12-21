@@ -8,6 +8,7 @@ clamped to the episode's rows, each decoded at its own time in the video, padded
 frame of the video shows its own number as its grey level, so the delivered pixels say which frame each is. The same
 clips through lerobot_pusht's hand-built unit table over a one-row index give identical batches, on the CPU and
 with NVDEC."""
+
 from __future__ import annotations
 
 import os
@@ -25,10 +26,15 @@ from forebay import _units
 FPS = 10
 LENGTHS = (6, 1, 9, 3, 12)
 OFFSETS = (-0.2, -0.1, 0.0, 0.1)
-gpu = pytest.mark.skipif(os.environ.get("FOREBAY_GPU_TESTS") != "1", reason="needs FOREBAY_GPU_TESTS=1")
+gpu = pytest.mark.skipif(
+    os.environ.get("FOREBAY_GPU_TESTS") != "1", reason="needs FOREBAY_GPU_TESTS=1"
+)
 #: How each case decodes and delivers: (decoder, output device).
-MODES = {"cpu": (forebay.VideoDecode.CPU, None), "cpu-to-cuda": (forebay.VideoDecode.CPU, "cuda:0"),
-         "nvdec": (forebay.VideoDecode.NVDEC, "cuda:0")}
+MODES = {
+    "cpu": (forebay.VideoDecode.CPU, None),
+    "cpu-to-cuda": (forebay.VideoDecode.CPU, "cuda:0"),
+    "nvdec": (forebay.VideoDecode.NVDEC, "cuda:0"),
+}
 #: Grey levels per frame number (the frame's luma is 16 + 4 * n).
 STEP = 4
 
@@ -39,9 +45,28 @@ def video(tmp_path_factory: pytest.TempPathFactory) -> str:
         pytest.skip("needs ffmpeg")
     n = sum(LENGTHS)
     p = str(tmp_path_factory.mktemp("anchored") / "episodes.mp4")
-    subprocess.run(["ffmpeg", "-loglevel", "error", "-y", "-f", "lavfi", "-i",
-                    f"color=c=black:s=64x64:r={FPS}:d={n / FPS},format=gray,geq=lum='16+{STEP}*N'",
-                    "-c:v", "libx264", "-qp", "4", "-g", "4", "-pix_fmt", "yuv420p", p], check=True)
+    subprocess.run(
+        [
+            "ffmpeg",
+            "-loglevel",
+            "error",
+            "-y",
+            "-f",
+            "lavfi",
+            "-i",
+            f"color=c=black:s=64x64:r={FPS}:d={n / FPS},format=gray,geq=lum='16+{STEP}*N'",
+            "-c:v",
+            "libx264",
+            "-qp",
+            "4",
+            "-g",
+            "4",
+            "-pix_fmt",
+            "yuv420p",
+            p,
+        ],
+        check=True,
+    )
     return p
 
 
@@ -71,40 +96,64 @@ def _lerobot(idx: int) -> tuple[list[int], list[bool]]:
 def _per_frame(video: str, tmp_path: Path) -> forebay.Dataset:
     ep, ts, from_ts = _episodes()
     out = str(tmp_path / "frames")
-    forebay.index.table(out, {"media": [video] * len(ep), "episode": ep.tolist(), "video_time": (from_ts + ts).tolist()},
-                        file_columns={"media": forebay.index.File()})
+    forebay.index.table(
+        out,
+        {"media": [video] * len(ep), "episode": ep.tolist(), "video_time": (from_ts + ts).tolist()},
+        file_columns={"media": forebay.index.File()},
+    )
     return forebay.Dataset(out)
 
 
 CLIPS = forebay.Clips(len(OFFSETS), offsets=OFFSETS, at="video_time", clamp="episode")
 
 
-def _batches(ds: forebay.Dataset, units: forebay._UnitTable | None = None, mode: str = "cpu") -> list[dict[str, Any]]:
+def _batches(
+    ds: forebay.Dataset, units: forebay._UnitTable | None = None, mode: str = "cpu"
+) -> list[dict[str, Any]]:
     """The batches of the public pipeline over CLIPS, or (`units`) of the video engine reading a hand-built table."""
     decode, device = MODES[mode]
-    plan = forebay.Plan(ds, global_batch_size=4, seed=5, last=forebay.Last.PARTIAL,
-                        units=CLIPS if units is None else forebay.Clips(len(OFFSETS), offsets=OFFSETS))
+    plan = forebay.Plan(
+        ds,
+        global_batch_size=4,
+        seed=5,
+        last=forebay.Last.PARTIAL,
+        units=CLIPS if units is None else forebay.Clips(len(OFFSETS), offsets=OFFSETS),
+    )
     if units is None:
         pipe = forebay.Pipeline(plan, forebay.Video(decode=decode))
     else:
-        pipe = forebay.Pipeline(plan, _units=units)._add_video(frames=len(OFFSETS), offsets=OFFSETS, decode=decode)
+        pipe = forebay.Pipeline(plan, _units=units)._add_video(
+            frames=len(OFFSETS), offsets=OFFSETS, decode=decode
+        )
     out = pipe.to_numpy() if device is None else pipe.to_torch(device)
-    return [{k: np.asarray(v.cpu() if hasattr(v, "cpu") else v) for k, v in b.items()
-             if k in ("video", "frame", "unit")} for _, b in out.epoch(0)]
+    return [
+        {
+            k: np.asarray(v.cpu() if hasattr(v, "cpu") else v)
+            for k, v in b.items()
+            if k in ("video", "frame", "unit")
+        }
+        for _, b in out.epoch(0)
+    ]
 
 
-@pytest.mark.parametrize("mode", ["cpu", pytest.param("cpu-to-cuda", marks=gpu), pytest.param("nvdec", marks=gpu)])
+@pytest.mark.parametrize(
+    "mode", ["cpu", pytest.param("cpu-to-cuda", marks=gpu), pytest.param("nvdec", marks=gpu)]
+)
 def test_anchored_clips_match_lerobot(video: str, tmp_path: Path, mode: str) -> None:
     ds = _per_frame(video, tmp_path)
     seen = 0
     for b in _batches(ds, mode=mode):
         for i, u in enumerate(b["unit"].tolist()):
             frames, pad = _lerobot(u)
-            luma = b["video"][i].reshape(len(OFFSETS), -1).astype(np.float64).mean(1)  # (T, ...) grey frames
+            luma = (
+                b["video"][i].reshape(len(OFFSETS), -1).astype(np.float64).mean(1)
+            )  # (T, ...) grey frames
             np.testing.assert_allclose((luma - 16) / STEP, frames, atol=0.4)
             got = b["frame"][i]
             np.testing.assert_array_equal(got < 0, pad)
-            np.testing.assert_array_equal(got[~np.asarray(pad)], np.asarray(frames)[~np.asarray(pad)])
+            np.testing.assert_array_equal(
+                got[~np.asarray(pad)], np.asarray(frames)[~np.asarray(pad)]
+            )
             seen += 1
     assert seen == sum(LENGTHS)
 
@@ -120,8 +169,12 @@ def test_anchored_clips_are_lerobot_pushts_unit_table(video: str, tmp_path: Path
     to_ts = np.asarray([from_ts[i] + n_of[int(ep[i])] * period for i in range(len(ep))])
     start = from_ts + ts + OFFSETS[0]
     end = start + (OFFSETS[-1] - OFFSETS[0]) + period * 1.001
-    ref = forebay._UnitTable(video=(0,) * len(ep), start=tuple(start), end=tuple(end),
-                            clamp=tuple(zip(from_ts.tolist(), to_ts.tolist())))
+    ref = forebay._UnitTable(
+        video=(0,) * len(ep),
+        start=tuple(start),
+        end=tuple(end),
+        clamp=tuple(zip(from_ts.tolist(), to_ts.tolist())),
+    )
     np.testing.assert_allclose(got.start, ref.start, atol=1e-9)
     np.testing.assert_allclose(got.end, ref.end, atol=1e-9)
     assert got.clamp is not None and ref.clamp is not None

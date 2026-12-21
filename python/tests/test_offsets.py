@@ -32,7 +32,9 @@ def test_stage_host_and_gpu_agree():
     anchors = np.array([0, 6, 7, 70, 139], np.int64)
     host = st({"unit": anchors})
     want_v, want_pad = gather(vals, anchors, [-2, 0, 1, 5], *bounds(groups))
-    assert np.array_equal(host["offsets"], want_v) and np.array_equal(host["offsets_is_pad"], want_pad)
+    assert np.array_equal(host["offsets"], want_v) and np.array_equal(
+        host["offsets_is_pad"], want_pad
+    )
     assert host["offsets"].shape == (5, 4, 3, 2) and host["offsets_is_pad"].dtype == np.bool_
     copy = pickle.loads(pickle.dumps(st))
     assert np.array_equal(copy({"unit": anchors})["offsets"], want_v)

@@ -1,4 +1,5 @@
 """Dataset.sql: the labels table of an indexed dataset (from its manifest) and of a primed one (Parquet)."""
+
 import io
 import os
 
@@ -19,8 +20,11 @@ def _dataset(tmp_path):
         paths.append(str(p))
     out = str(tmp_path / "ds")
     os.makedirs(out)
-    forebay.index.table(out, {"image": paths, "label": ["cat", "dog", "dog", "eel"] * 8,
-                              "score": np.linspace(0, 1, 32)}, file_columns={"image": forebay.index.File()})
+    forebay.index.table(
+        out,
+        {"image": paths, "label": ["cat", "dog", "dog", "eel"] * 8, "score": np.linspace(0, 1, 32)},
+        file_columns={"image": forebay.index.File()},
+    )
     return forebay.Dataset(out)
 
 
@@ -28,15 +32,21 @@ def test_dataset_sql_over_labels(tmp_path):
     ds = _dataset(tmp_path)
     got = ds.sql("SELECT label, COUNT(*) AS n FROM labels GROUP BY label ORDER BY label")
     assert got == [{"label": "cat", "n": 8}, {"label": "dog", "n": 16}, {"label": "eel", "n": 8}]
-    (row,) = ds.sql("SELECT _row FROM labels WHERE label = ? AND score > ? ORDER BY _row LIMIT 1", "eel", 0.5)
+    (row,) = ds.sql(
+        "SELECT _row FROM labels WHERE label = ? AND score > ? ORDER BY _row LIMIT 1", "eel", 0.5
+    )
     assert row["_row"] == 19
 
 
 def test_primed_dataset_sql_reads_its_parquet_labels(tmp_path):
     ds = _dataset(tmp_path)
-    pipe = forebay.Pipeline(forebay.Plan(ds, global_batch_size=8, seed=0), forebay.Image()).transform(forebay.RandomResizedCrop(16), forebay.HFlip())
+    pipe = forebay.Pipeline(
+        forebay.Plan(ds, global_batch_size=8, seed=0), forebay.Image()
+    ).transform(forebay.RandomResizedCrop(16), forebay.HFlip())
     out = str(tmp_path / "primed")
-    forebay.priming.prime_for(pipe, out, codec=forebay.Codec.JPEG, verify=0)  # (noise: under the 30 dB floor)
+    forebay.priming.prime_for(
+        pipe, out, codec=forebay.Codec.JPEG, verify=0
+    )  # (noise: under the 30 dB floor)
     assert [f for f in os.listdir(f"{out}/labels") if f.endswith("-part-00000.parquet")]
     primed = forebay.Dataset(out)
     got = primed.sql("SELECT label, COUNT(*) AS n FROM labels GROUP BY label ORDER BY label")
@@ -50,7 +60,9 @@ def test_primed_dataset_sql_reads_its_parquet_labels(tmp_path):
 def test_prime_for_dry_run_writes_nothing(tmp_path):
     # A dry run estimates the primed size and returns without opening the primed dataset (none was written).
     ds = _dataset(tmp_path)
-    pipe = forebay.Pipeline(forebay.Plan(ds, global_batch_size=8, seed=0), forebay.Image()).transform(forebay.RandomResizedCrop(16), forebay.HFlip())
+    pipe = forebay.Pipeline(
+        forebay.Plan(ds, global_batch_size=8, seed=0), forebay.Image()
+    ).transform(forebay.RandomResizedCrop(16), forebay.HFlip())
     out = str(tmp_path / "primed")
     rep = forebay.priming.prime_for(pipe, out, codec=forebay.Codec.JPEG, dry_run=True)
     assert rep.pipeline is None

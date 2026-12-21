@@ -26,8 +26,18 @@ def _tiff(path, a):
     def short_array(v):
         return struct.pack(f"<{len(v)}H", *v)
 
-    entries = [(256, 4, 1, w), (257, 4, 1, h), (258, 3, c, [bits] * c), (259, 3, 1, 1), (262, 3, 1, 1),
-               (273, 4, 1, None), (277, 3, 1, c), (278, 4, 1, h), (279, 4, 1, len(data)), (284, 3, 1, 1)]
+    entries = [
+        (256, 4, 1, w),
+        (257, 4, 1, h),
+        (258, 3, c, [bits] * c),
+        (259, 3, 1, 1),
+        (262, 3, 1, 1),
+        (273, 4, 1, None),
+        (277, 3, 1, c),
+        (278, 4, 1, h),
+        (279, 4, 1, len(data)),
+        (284, 3, 1, 1),
+    ]
     if c > 1:
         entries.append((338, 3, c - 1, [0] * (c - 1)))
     entries.append((339, 3, c, [fmt] * c))
@@ -46,7 +56,11 @@ def _tiff(path, a):
     for tag, typ, count, v in tags:
         if v is None:
             v = strip
-        val = v if isinstance(v, bytes) else (struct.pack("<HH", v, 0) if typ == 3 else struct.pack("<I", v))
+        val = (
+            v
+            if isinstance(v, bytes)
+            else (struct.pack("<HH", v, 0) if typ == 3 else struct.pack("<I", v))
+        )
         ifd += struct.pack("<HHI", tag, typ, count) + val
     ifd += struct.pack("<I", 0)
     with open(path, "wb") as f:
@@ -59,12 +73,16 @@ def _dataset(tmp_path, images, ext, write):
     for i, a in enumerate(images):
         write(d / f"{i:02d}.{ext}", a)
     root = str(tmp_path / "ds")
-    forebay.index.files(root, str(tmp_path / "img" / "**" / f"*.{ext}"), fields_from_path=forebay.index.IMAGE_FOLDER)
+    forebay.index.files(
+        root, str(tmp_path / "img" / "**" / f"*.{ext}"), fields_from_path=forebay.index.IMAGE_FOLDER
+    )
     return root
 
 
 def _batch(root, device, pixels, *ops, n=4):
-    plan = forebay.Plan(forebay.Dataset(root), global_batch_size=n, shuffle=forebay.Shuffle.NONE, seed=3)
+    plan = forebay.Plan(
+        forebay.Dataset(root), global_batch_size=n, shuffle=forebay.Shuffle.NONE, seed=3
+    )
     pipe = forebay.Pipeline(plan, forebay.Image(pixels=pixels)).transform(*ops)
     out = pipe.to_torch(device) if device != "cpu" else pipe.to_numpy()
     _, b = next(iter(out))
@@ -93,12 +111,22 @@ def test_sixteen_bit_grey_png_keeps_its_samples(tmp_path, device):
 def test_multiband_and_float_tiffs_keep_every_band(tmp_path, device):
     bands = [RNG.integers(0, 65536, (20, 28, 5), dtype=np.uint16) for _ in range(4)]
     root = _dataset(tmp_path / "u16", bands, "tif", _tiff)
-    x = _batch(root, device, forebay.Pixels(channels=None, dtype=forebay.DType.UINT16), forebay.Resize((20, 28)))
+    x = _batch(
+        root,
+        device,
+        forebay.Pixels(channels=None, dtype=forebay.DType.UINT16),
+        forebay.Resize((20, 28)),
+    )
     assert x.shape == (4, 5, 20, 28)
     assert np.array_equal(x.transpose(0, 2, 3, 1), np.stack(bands))
     floats = [RNG.normal(size=(20, 28)).astype(np.float32) for _ in range(4)]
     root = _dataset(tmp_path / "f32", floats, "tif", _tiff)
-    x = _batch(root, device, forebay.Pixels(channels=1, dtype=forebay.DType.FLOAT32), forebay.Resize((20, 28)))
+    x = _batch(
+        root,
+        device,
+        forebay.Pixels(channels=1, dtype=forebay.DType.FLOAT32),
+        forebay.Resize((20, 28)),
+    )
     assert x.dtype == np.float32 and np.array_equal(x[:, 0], np.stack(floats))
 
 
@@ -108,13 +136,27 @@ def test_alpha_is_kept_or_dropped_and_grey_repeats(tmp_path, device):
     root = _dataset(tmp_path, rgba, "png", _png)
     four = _batch(root, device, forebay.Pixels(channels=4), forebay.Resize((16, 16)))
     assert np.array_equal(four.transpose(0, 2, 3, 1), np.stack(rgba))
-    wide = _batch(root, device, forebay.Pixels(channels=3, dtype=forebay.DType.UINT16), forebay.Resize((16, 16)))
-    assert np.array_equal(wide.transpose(0, 2, 3, 1), np.stack(rgba)[..., :3].astype(np.uint16) * 257)
+    wide = _batch(
+        root,
+        device,
+        forebay.Pixels(channels=3, dtype=forebay.DType.UINT16),
+        forebay.Resize((16, 16)),
+    )
+    assert np.array_equal(
+        wide.transpose(0, 2, 3, 1), np.stack(rgba)[..., :3].astype(np.uint16) * 257
+    )
 
 
 @pytest.mark.skipif(not GPU, reason="GPU test")
-@pytest.mark.parametrize("interp", [forebay.Interpolation.BILINEAR, forebay.Interpolation.BICUBIC,
-                                    forebay.Interpolation.AREA, forebay.Interpolation.NEAREST])
+@pytest.mark.parametrize(
+    "interp",
+    [
+        forebay.Interpolation.BILINEAR,
+        forebay.Interpolation.BICUBIC,
+        forebay.Interpolation.AREA,
+        forebay.Interpolation.NEAREST,
+    ],
+)
 def test_cpu_and_gpu_crops_agree(tmp_path, interp):
     images = [RNG.integers(0, 65536, (40, 50, 2), dtype=np.uint16) for _ in range(4)]
     root = _dataset(tmp_path, images, "tif", _tiff)
@@ -129,7 +171,10 @@ def test_cpu_and_gpu_crops_agree(tmp_path, interp):
 def test_eight_bit_layouts_match_the_rgb_lane(tmp_path):
     images = [RNG.integers(0, 256, (30, 40, 3), dtype=np.uint8) for _ in range(4)]
     root = _dataset(tmp_path, images, "png", _png)
-    ops = (forebay.RandomResizedCrop(20, interpolation=forebay.Interpolation.BICUBIC), forebay.HFlip())
+    ops = (
+        forebay.RandomResizedCrop(20, interpolation=forebay.Interpolation.BICUBIC),
+        forebay.HFlip(),
+    )
     rgb = _batch(root, "cuda:0", None, *ops)
     four = _batch(root, "cuda:0", forebay.Pixels(channels=4), *ops)
     assert np.array_equal(four[:, :3], rgb) and (four[:, 3] == 255).all()
@@ -140,9 +185,12 @@ def test_normalize_scales_by_the_dtype_and_normalises_each_channel(tmp_path, dev
     bands = [RNG.integers(0, 65536, (12, 12, 2), dtype=np.uint16) for _ in range(4)]
     root = _dataset(tmp_path, bands, "tif", _tiff)
     px = forebay.Pixels(channels=2, dtype=forebay.DType.UINT16)
-    x = _batch(root, device, px, forebay.Resize((12, 12)), forebay.Normalize((0.5, 0.25), (0.2, 0.1)))
-    want = (np.stack(bands).transpose(0, 3, 1, 2) / 65535.0 - np.array([0.5, 0.25])[:, None, None]) \
-        / np.array([0.2, 0.1])[:, None, None]
+    x = _batch(
+        root, device, px, forebay.Resize((12, 12)), forebay.Normalize((0.5, 0.25), (0.2, 0.1))
+    )
+    want = (
+        np.stack(bands).transpose(0, 3, 1, 2) / 65535.0 - np.array([0.5, 0.25])[:, None, None]
+    ) / np.array([0.2, 0.1])[:, None, None]
     assert x.dtype == np.float32 and np.allclose(x, want, atol=1e-5)
 
 
@@ -151,9 +199,13 @@ def test_other_transforms_and_decoders_are_refused(tmp_path):
     plan = forebay.Plan(forebay.Dataset(root), global_batch_size=1)
     px = forebay.Pixels(channels=1)
     with pytest.raises(ValueError, match="ColorJitter"):
-        forebay.Pipeline(plan, forebay.Image(pixels=px)).transform(forebay.Resize((8, 8)), forebay.ColorJitter(0.2))
+        forebay.Pipeline(plan, forebay.Image(pixels=px)).transform(
+            forebay.Resize((8, 8)), forebay.ColorJitter(0.2)
+        )
     with pytest.raises(ValueError, match="1 means"):
-        forebay.Pipeline(plan, forebay.Image(pixels=px)).transform(forebay.Resize((8, 8)), forebay.Normalize())
+        forebay.Pipeline(plan, forebay.Image(pixels=px)).transform(
+            forebay.Resize((8, 8)), forebay.Normalize()
+        )
     with pytest.raises(ValueError, match="8-bit RGB only"):
         forebay.Pipeline(plan, forebay.Image(pixels=px, jpeg=forebay.Jpeg.GPU))
     with pytest.raises(ValueError, match="UINT8, UINT16 or FLOAT32"):
@@ -161,9 +213,13 @@ def test_other_transforms_and_decoders_are_refused(tmp_path):
 
 
 def test_a_colour_image_does_not_become_grey(tmp_path):
-    root = _dataset(tmp_path, [RNG.integers(0, 256, (8, 8, 3), dtype=np.uint8) for _ in range(2)], "png", _png)
+    root = _dataset(
+        tmp_path, [RNG.integers(0, 256, (8, 8, 3), dtype=np.uint8) for _ in range(2)], "png", _png
+    )
     plan = forebay.Plan(forebay.Dataset(root), global_batch_size=2)
-    pipe = forebay.Pipeline(plan, forebay.Image(pixels=forebay.Pixels(channels=1))).transform(forebay.Resize((8, 8)))
+    pipe = forebay.Pipeline(plan, forebay.Image(pixels=forebay.Pixels(channels=1))).transform(
+        forebay.Resize((8, 8))
+    )
     # (every image of the step fails, so none can replace them: the step fails)
     with pytest.raises(RuntimeError, match="every example of step 0 failed"):
         next(iter(pipe.to_numpy()))
@@ -186,8 +242,14 @@ def test_gpu_jpeg2000_matches_the_cpu_decoder(tmp_path, kind):
     root = _dataset(tmp_path, images, "jp2", _jp2)
 
     def run(j2k, *ops):
-        plan = forebay.Plan(forebay.Dataset(root), global_batch_size=6, shuffle=forebay.Shuffle.NONE, seed=3)
-        pipe = forebay.Pipeline(plan, forebay.Image(pixels=px, jpeg2000=j2k)).transform(*ops).to_torch("cuda:0")
+        plan = forebay.Plan(
+            forebay.Dataset(root), global_batch_size=6, shuffle=forebay.Shuffle.NONE, seed=3
+        )
+        pipe = (
+            forebay.Pipeline(plan, forebay.Image(pixels=px, jpeg2000=j2k))
+            .transform(*ops)
+            .to_torch("cuda:0")
+        )
         it = iter(pipe)
         _, b = next(it)
         gpu = sum(lane.counters().get("gpu_jpeg", 0) for lane in pipe._state["stats"]["lanes"])
@@ -210,8 +272,11 @@ def test_gpu_jpeg2000_leaves_other_layouts_to_the_cpu(tmp_path):
     grey = [RNG.integers(0, 256, (40, 40), dtype=np.uint8) for _ in range(4)]
     root = _dataset(tmp_path, grey, "jp2", _jp2)
     plan = forebay.Plan(forebay.Dataset(root), global_batch_size=4, shuffle=forebay.Shuffle.NONE)
-    pipe = (forebay.Pipeline(plan, forebay.Image(jpeg2000=forebay.Jpeg2000.GPU)).transform(forebay.Resize((40, 40)))
-            .to_torch("cuda:0"))  # (an RGB lane: grey JPEG 2000 is repeated into RGB on the CPU)
+    pipe = (
+        forebay.Pipeline(plan, forebay.Image(jpeg2000=forebay.Jpeg2000.GPU))
+        .transform(forebay.Resize((40, 40)))
+        .to_torch("cuda:0")
+    )  # (an RGB lane: grey JPEG 2000 is repeated into RGB on the CPU)
     _, b = next(iter(pipe))
     x = b["image"].cpu().numpy()
     assert np.array_equal(x, np.repeat(np.stack(grey)[:, None], 3, 1)) and int(b["failures"]) == 0
@@ -228,8 +293,14 @@ def test_gpu_tiff_matches_the_cpu_decoder(tmp_path, bands):
     px = forebay.Pixels(channels=None, dtype=forebay.DType.UINT16)
 
     def run(tiff, *ops):
-        plan = forebay.Plan(forebay.Dataset(root), global_batch_size=6, shuffle=forebay.Shuffle.NONE, seed=3)
-        pipe = forebay.Pipeline(plan, forebay.Image(pixels=px, tiff=tiff)).transform(*ops).to_torch("cuda:0")
+        plan = forebay.Plan(
+            forebay.Dataset(root), global_batch_size=6, shuffle=forebay.Shuffle.NONE, seed=3
+        )
+        pipe = (
+            forebay.Pipeline(plan, forebay.Image(pixels=px, tiff=tiff))
+            .transform(*ops)
+            .to_torch("cuda:0")
+        )
         _, b = next(iter(pipe))
         gpu = sum(lane.counters().get("gpu_jpeg", 0) for lane in pipe._state["stats"]["lanes"])
         return b["image"].cpu().numpy().astype(np.int64), gpu

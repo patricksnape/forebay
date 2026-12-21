@@ -7,6 +7,7 @@ A table is a dict of columns: NumPy arrays for numbers and booleans, lists of `s
 arrays of NumPy arrays for lists of numbers (tags). An integer or bool column with nulls is a NumPy masked array in
 its own dtype (masked: null, 0 beneath), so an int64 ID stays exact; a float column's nulls are NaN. A list of numbers
 with null items (a ragged axis of a kind's shape) is a masked array the same way, written and read."""
+
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
@@ -15,6 +16,7 @@ from typing import Any
 import numpy as np
 
 from forebay import _forebay
+
 
 class Table(dict[str, Any]):
     """Columns by name (a dict), with the row count."""
@@ -112,8 +114,12 @@ def from_tuple(c: tuple[Any, ...]) -> Any:
     nulls = np.frombuffer(c[6], np.uint8) == 0 if len(c) > 6 and c[6] is not None else None
     out = np.empty(len(offsets) - 1, dtype=object)
     for i in range(len(out)):
-        part = values[offsets[i]:offsets[i + 1]].copy()
-        out[i] = part if nulls is None else np.ma.MaskedArray(part, mask=nulls[offsets[i]:offsets[i + 1]])
+        part = values[offsets[i] : offsets[i + 1]].copy()
+        out[i] = (
+            part
+            if nulls is None
+            else np.ma.MaskedArray(part, mask=nulls[offsets[i] : offsets[i + 1]])
+        )
     return out
 
 
@@ -130,7 +136,9 @@ def read(uri: str, endpoint: str | None = None, columns: Sequence[str] | None = 
 
 
 def _encode_column(name: str, v: Any, nullable: bool) -> tuple[Any, ...]:
-    if isinstance(v, np.ma.MaskedArray):  # (nulls: the values, 0 beneath each null, and the validity)
+    if isinstance(
+        v, np.ma.MaskedArray
+    ):  # (nulls: the values, 0 beneath each null, and the validity)
         mask = np.ma.getmaskarray(v)
         if not mask.any():
             return _encode_column(name, np.ma.getdata(v), nullable)
@@ -153,35 +161,57 @@ def _encode_column(name: str, v: Any, nullable: bool) -> tuple[Any, ...]:
     seq = list(v)
     if not seq or all(x is None or isinstance(x, str) for x in seq):
         return ("str", seq, nullable)
-    if all(x is None or (isinstance(x, (list, tuple)) and all(y is None or isinstance(y, str) for y in x))
-           for x in seq) and any(isinstance(x, (list, tuple)) and x for x in seq):  # lists of strings
+    if all(
+        x is None
+        or (isinstance(x, (list, tuple)) and all(y is None or isinstance(y, str) for y in x))
+        for x in seq
+    ) and any(isinstance(x, (list, tuple)) and x for x in seq):  # lists of strings
         return ("strs", [None if x is None else list(x) for x in seq], nullable)
     if all(isinstance(x, (np.ndarray, list, tuple)) for x in seq):  # lists of numbers (tags)
         parts = [x if isinstance(x, np.ma.MaskedArray) else np.asarray(x) for x in seq]
         # (the dtype of the lists that hold values: an empty list, float64 to NumPy, widens no int64 list)
         held = [p.dtype for p in parts if p.size]
         dt = np.result_type(*held) if held else np.dtype(np.int32)
-        cat = np.ma.concatenate if any(isinstance(p, np.ma.MaskedArray) for p in parts) else np.concatenate
+        cat = (
+            np.ma.concatenate
+            if any(isinstance(p, np.ma.MaskedArray) for p in parts)
+            else np.concatenate
+        )
         values = cat([p.astype(dt, copy=False) for p in parts]) if parts else np.empty(0, dt)
         if values.dtype.kind not in "iuf":
             values = values.astype(np.int32)
         offsets = np.concatenate([[0], np.cumsum([len(p) for p in parts])]).astype(np.int64)
-        out = ("list", values.dtype.name, np.ascontiguousarray(np.ma.getdata(values)).tobytes(), offsets.tobytes(),
-               nullable)
+        out = (
+            "list",
+            values.dtype.name,
+            np.ascontiguousarray(np.ma.getdata(values)).tobytes(),
+            offsets.tobytes(),
+            nullable,
+        )
         if not isinstance(values, np.ma.MaskedArray) or not np.ma.getmaskarray(values).any():
             return out
         return (*out, None, (~np.ma.getmaskarray(values)).astype(np.uint8).tobytes())
     return _encode_column(name, np.asarray(seq), nullable)
 
 
-def encode(table: Mapping[str, Any], batch_rows: int = 65536, metadata: Mapping[str, str] | None = None,
-           required: Sequence[str] = ()) -> bytes:
+def encode(
+    table: Mapping[str, Any],
+    batch_rows: int = 65536,
+    metadata: Mapping[str, str] | None = None,
+    required: Sequence[str] = (),
+) -> bytes:
     """Encode a table as a zstd-compressed Arrow IPC file; columns in `required` are marked non-nullable."""
     cols = [(k, _encode_column(k, v, k not in required)) for k, v in table.items()]
     return _forebay.arrow_encode(cols, batch_rows, None if metadata is None else dict(metadata))
 
 
-def write(uri: str, table: Mapping[str, Any], endpoint: str | None = None, batch_rows: int = 65536,
-          metadata: Mapping[str, str] | None = None, required: Sequence[str] = ()) -> None:
+def write(
+    uri: str,
+    table: Mapping[str, Any],
+    endpoint: str | None = None,
+    batch_rows: int = 65536,
+    metadata: Mapping[str, str] | None = None,
+    required: Sequence[str] = (),
+) -> None:
     """Write a table as an Arrow IPC file at `uri`."""
     put(uri, encode(table, batch_rows, metadata, required), endpoint)

@@ -1,6 +1,7 @@
 """Plan(draws=): exact repeats, and the video GPU pool that keeps them. Under PER_EPOCH a repeated video's clips
 within an epoch are the same clip, keyed by its draw key, so the pool (modelled by Pipeline.view on the CPU, as the lane
 places it) serves them, evicting by the plan's next use."""
+
 import shutil
 import subprocess
 
@@ -18,22 +19,51 @@ def vds(tmp_path_factory):
     paths = []
     for i in range(6):
         p = str(d / f"{i}.mp4")
-        subprocess.run(["ffmpeg", "-hide_banner", "-loglevel", "error", "-y", "-f", "lavfi", "-i",
-                        "testsrc2=duration=6:size=64x48:rate=16", "-c:v", "libx264", "-g", "8", "-pix_fmt", "yuv420p",
-                        p], check=True)
+        subprocess.run(
+            [
+                "ffmpeg",
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                "-y",
+                "-f",
+                "lavfi",
+                "-i",
+                "testsrc2=duration=6:size=64x48:rate=16",
+                "-c:v",
+                "libx264",
+                "-g",
+                "8",
+                "-pix_fmt",
+                "yuv420p",
+                p,
+            ],
+            check=True,
+        )
         paths.append(p)
     out = str(d / "ds")
-    forebay.index.table(out, {"media": paths, "label": [0] * 6, "w": [4.0, 1.0, 1.0, 1.0, 1.0, 1.0]},
-                        file_columns={"media": forebay.index.File()})
+    forebay.index.table(
+        out,
+        {"media": paths, "label": [0] * 6, "w": [4.0, 1.0, 1.0, 1.0, 1.0, 1.0]},
+        file_columns={"media": forebay.index.File()},
+    )
     return out
 
 
 def _view(vds, draws):
-    plan = forebay.Plan(forebay.Dataset(vds), global_batch_size=3, seed=0, weights=forebay.Weight("w"), draws=draws,
-                        units=forebay.Clips(frames=4))
+    plan = forebay.Plan(
+        forebay.Dataset(vds),
+        global_batch_size=3,
+        seed=0,
+        weights=forebay.Weight("w"),
+        draws=draws,
+        units=forebay.Clips(frames=4),
+    )
     pipe = forebay.Pipeline(plan, forebay.Video()).transform(forebay.Resize((16, 16)))
     pipe = pipe.tuned(forebay.Tuning(video=forebay.tuning.Video(gpu_pool_mb=1)))
-    return pipe.view(steps=12, resolve=True).samples  # (as this pipeline reads it: its tuning sizes the pool)
+    return pipe.view(
+        steps=12, resolve=True
+    ).samples  # (as this pipeline reads it: its tuning sizes the pool)
 
 
 def test_exact_repeats_are_served_by_the_video_pool(vds):

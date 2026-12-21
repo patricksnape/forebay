@@ -4,6 +4,7 @@ slot by slot; a clip that fails to decode is replaced, whole, by another example
 
 Row r holds an image of grey level r, a 16 kHz tone of 0.2 + 0.05 * (r % 4) seconds, a tensor of value r and a label
 r. The clips of BAD rows of the `failed` dataset are garbage of the same length."""
+
 from __future__ import annotations
 
 import os
@@ -17,7 +18,9 @@ from PIL import Image
 
 import forebay
 
-gpu = pytest.mark.skipif(os.environ.get("FOREBAY_GPU_TESTS") != "1", reason="needs FOREBAY_GPU_TESTS=1")
+gpu = pytest.mark.skipif(
+    os.environ.get("FOREBAY_GPU_TESTS") != "1", reason="needs FOREBAY_GPU_TESTS=1"
+)
 DEVICES = ["cpu", pytest.param("cuda", marks=gpu)]
 pytestmark = pytest.mark.filterwarnings("ignore::RuntimeWarning", "ignore::UserWarning")
 
@@ -50,7 +53,11 @@ def media(tmp_path_factory: pytest.TempPathFactory) -> tuple[str, str]:
             table["audio"].append(str(snd))
             table["raw"].append(str(raw))
             table["duration"].append(0.2 + 0.05 * (r % 4))
-        forebay.index.table(str(d / "ds"), table, file_columns={c: forebay.index.File() for c in ("image", "audio", "raw")})
+        forebay.index.table(
+            str(d / "ds"),
+            table,
+            file_columns={c: forebay.index.File() for c in ("image", "audio", "raw")},
+        )
         if name == "failed":
             for r in BAD:
                 p = Path(table["audio"][r])
@@ -70,8 +77,11 @@ def _plan(ds: str, **kw: Any) -> forebay.Plan:
 
 def _steps(p: forebay.Pipeline, device: str, epochs: int = 2) -> list[tuple[int, dict[str, Any]]]:
     p = p.to_numpy() if device == "cpu" else p.to_torch("cuda:0")
-    return [(s, {k: _host(v) if hasattr(v, "shape") else v for k, v in b.items()})
-            for e in range(epochs) for s, b in p.epoch(e)]
+    return [
+        (s, {k: _host(v) if hasattr(v, "shape") else v for k, v in b.items()})
+        for e in range(epochs)
+        for s, b in p.epoch(e)
+    ]
 
 
 RAW = forebay.Tensor("raw", dtype=forebay.DType.INT32, shape=(1,))
@@ -89,7 +99,9 @@ def test_audio_joins_images_and_tensors_of_its_rows(media: tuple[str, str], devi
     ds = media[0]
     joined = _steps(_audio(ds, forebay.Image(), RAW).transform(forebay.Resize((12, 12))), device)
     audio = _steps(_audio(ds), device)
-    image = _steps(forebay.Pipeline(_plan(ds), forebay.Image()).transform(forebay.Resize((12, 12))), device)
+    image = _steps(
+        forebay.Pipeline(_plan(ds), forebay.Image()).transform(forebay.Resize((12, 12))), device
+    )
     assert [s for s, _ in joined] == [s for s, _ in audio] == [s for s, _ in image]
     for (_, j), (_, a), (_, i) in zip(joined, audio, image):
         for k in ("row", "position", "epoch"):
@@ -104,12 +116,19 @@ def test_audio_joins_images_and_tensors_of_its_rows(media: tuple[str, str], devi
 
 
 @pytest.mark.parametrize("device", DEVICES)
-def test_a_failed_clip_is_replaced_whole_in_every_source(media: tuple[str, str], device: str) -> None:
+def test_a_failed_clip_is_replaced_whole_in_every_source(
+    media: tuple[str, str], device: str
+) -> None:
     """A clip that fails to decode is replaced by another example of its step in the audio, the image and the
     tensor alike: the slot's every output is its donor's, as the clean run delivers the donor."""
+
     def run(ds: str) -> list[tuple[int, dict[str, Any]]]:
-        return _steps(_audio(ds, forebay.Image(), RAW, shuffle=forebay.Shuffle.NONE)
-                      .transform(forebay.Resize((12, 12))), device)
+        return _steps(
+            _audio(ds, forebay.Image(), RAW, shuffle=forebay.Shuffle.NONE).transform(
+                forebay.Resize((12, 12))
+            ),
+            device,
+        )
 
     clean, failed = run(media[0]), run(media[1])
     assert len(clean) == len(failed)
@@ -145,8 +164,13 @@ def test_audio_spans_join_their_rows_tensors(media: tuple[str, str], device: str
         np.testing.assert_array_equal(j["raw"].reshape(-1), j["row"])
 
 
-def test_audio_beside_other_sources_refuses_buckets_budgets_and_windows(media: tuple[str, str]) -> None:
+def test_audio_beside_other_sources_refuses_buckets_budgets_and_windows(
+    media: tuple[str, str],
+) -> None:
     ds = media[0]
-    for plan in ({"batching": forebay.Buckets(seconds=(0.3,))}, {"window": forebay.StorageWindow(reuse=1)}):
+    for plan in (
+        {"batching": forebay.Buckets(seconds=(0.3,))},
+        {"window": forebay.StorageWindow(reuse=1)},
+    ):
         with pytest.raises(ValueError, match="fixed number of clips per step"):
             next(iter(_audio(ds, RAW, **plan).to_numpy()))

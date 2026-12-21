@@ -9,13 +9,28 @@ get the pad value (image) and 0 (label). Grid (ceil(pw / BLOCK), ph, pd x B); im
 Descriptors (read as int64 / int32 views): SlotDesc (80 bytes: i64 start[3]; i32 dims[3],
 chunk[3], c0[3], tn[3], table, valid), ChunkDesc (40 bytes: u64 img, lab; i32 img_elem, lab_elem,
 cs[3], ok)."""
+
 import triton
 import triton.language as tl
 
 
 @triton.jit
-def patch_gather(dec, s64, s32, c64, c32, out_img, out_lab, pd, ph, pw, channels, esize, padv,
-                 BLOCK: tl.constexpr):
+def patch_gather(
+    dec,
+    s64,
+    s32,
+    c64,
+    c32,
+    out_img,
+    out_lab,
+    pd,
+    ph,
+    pw,
+    channels,
+    esize,
+    padv,
+    BLOCK: tl.constexpr,
+):
     x = tl.program_id(0) * BLOCK + tl.arange(0, BLOCK)
     live = x < pw
     y = tl.program_id(1)
@@ -37,7 +52,17 @@ def patch_gather(dec, s64, s32, c64, c32, out_img, out_lab, pd, ph, pw, channels
     tn2 = tl.load(sb + 17)
     table = tl.load(sb + 18)
     valid = tl.load(sb + 19)
-    inside = live & (valid != 0) & (tn0 > 0) & (g0 >= 0) & (g1 >= 0) & (g2 >= 0) & (g0 < d0) & (g1 < d1) & (g2 < d2)
+    inside = (
+        live
+        & (valid != 0)
+        & (tn0 > 0)
+        & (g0 >= 0)
+        & (g1 >= 0)
+        & (g2 >= 0)
+        & (g0 < d0)
+        & (g1 < d1)
+        & (g2 < d2)
+    )
     # (outside voxels may divide negative coordinates: masked below)
     gs0 = tl.where(inside, g0, 0)
     gs1 = tl.where(inside, g1, 0)

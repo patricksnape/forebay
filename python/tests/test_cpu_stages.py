@@ -3,6 +3,7 @@ PyTorch) give what the torch references give, with the same draws. With FOREBAY_
 with the GPU stages: bit-identical where the GPU path is integer or uint8-rounded (the geometric warp of images and
 masks, points, RandAugment, Mixup, Mosaic), float rounding elsewhere (the GPU's division and transcendentals are
 not IEEE-exact)."""
+
 import os
 import subprocess
 import sys
@@ -20,20 +21,28 @@ import forebay.geometric as G  # noqa: E402
 from forebay import _forebay  # noqa: E402
 from forebay.randaugment import NAMES  # noqa: E402
 
-pytestmark = pytest.mark.skipif(not hasattr(_forebay, "CpuAugmentExec"), reason="needs forebay's CPU stages")
-gpu = pytest.mark.skipif(os.environ.get("FOREBAY_GPU_TESTS") != "1" or not torch.cuda.is_available(),
-                         reason="needs FOREBAY_GPU_TESTS=1 and a GPU (compares with the GPU stages)")
+pytestmark = pytest.mark.skipif(
+    not hasattr(_forebay, "CpuAugmentExec"), reason="needs forebay's CPU stages"
+)
+gpu = pytest.mark.skipif(
+    os.environ.get("FOREBAY_GPU_TESTS") != "1" or not torch.cuda.is_available(),
+    reason="needs FOREBAY_GPU_TESTS=1 and a GPU (compares with the GPU stages)",
+)
 
 
 def images(n=12, h=67, w=91, seed=0):
     g = torch.Generator().manual_seed(seed)
     x = torch.randint(0, 256, (n, 3, h, w), generator=g, dtype=torch.uint8)
-    x[: n // 3] = x[: n // 3] // 4 * 4  # flat-ish regions: equal channels (hue's maxc == minc branch)
+    x[: n // 3] = (
+        x[: n // 3] // 4 * 4
+    )  # flat-ish regions: equal channels (hue's maxc == minc branch)
     x[0, :, :10] = 128
     return x
 
 
-_AFFINE = fb.RandomAffine(degrees=30, translate=(0.1, 0.1), scale=(0.8, 1.2), shear=10, fill=(124, 116, 104))
+_AFFINE = fb.RandomAffine(
+    degrees=30, translate=(0.1, 0.1), scale=(0.8, 1.2), shear=10, fill=(124, 116, 104)
+)
 CASES = {
     "brightness": [fb.ColorJitter(brightness=0.6)],
     "contrast": [fb.ColorJitter(contrast=0.6)],
@@ -43,8 +52,11 @@ CASES = {
     "jitter_fixed_order": [fb.ColorJitter(0.4, 0.4, 0.4, 0.1, random_order=False)],
     "grayscale": [fb.RandomGrayscale(0.5)],
     "gamma": [fb.RandomGamma((0.5, 2.0), p=0.7)],
-    "gamma_ranges_blur": [fb.RandomGamma(((0.25, 1.0), (1.0, 4.0)), p=0.9), fb.GaussianBlur(5, (0.5, 1.5), p=0.7),
-                          fb.Normalize()],
+    "gamma_ranges_blur": [
+        fb.RandomGamma(((0.25, 1.0), (1.0, 4.0)), p=0.9),
+        fb.GaussianBlur(5, (0.5, 1.5), p=0.7),
+        fb.Normalize(),
+    ],
     "blur": [fb.GaussianBlur(9, (0.1, 2.0), p=0.6)],
     "box_blur": [fb.BoxBlur((0, 12.8), p=0.8)],
     "noise_uniform": [fb.RandomNoise((0, 0.5), p=0.9)],
@@ -53,21 +65,56 @@ CASES = {
     "erasing": [fb.RandomErasing(0.9, value=(0.1, 0.2, 0.3))],
     "erasing_pixel": [fb.Normalize(), fb.RandomErasing(0.9, mode=fb.EraseMode.PIXEL)],
     "erasing_rand_bgr": [fb.Normalize(bgr=True), fb.RandomErasing(0.9, mode=fb.EraseMode.RAND)],
-    "occlude_mean": [fb.ColorJitter(0.4, 0.4, 0.4, 0.1), fb.Occlude(p=1.0, count=(1, 2), size=(10, 20))],
-    "occlude_fill": [fb.Normalize(), fb.Occlude(p=1.0, count=(1, 3), size=(0.1, 0.4), relative=True, centred=True, fill=0)],
+    "occlude_mean": [
+        fb.ColorJitter(0.4, 0.4, 0.4, 0.1),
+        fb.Occlude(p=1.0, count=(1, 2), size=(10, 20)),
+    ],
+    "occlude_fill": [
+        fb.Normalize(),
+        fb.Occlude(p=1.0, count=(1, 3), size=(0.1, 0.4), relative=True, centred=True, fill=0),
+    ],
     "geometric": [fb.RandomScaleCrop((48, 64), scale=(-0.2, 0.4)), fb.HFlip(0.5), fb.VFlip(0.3)],
-    "affine": [fb.RandomScaleCrop((48, 64), scale=(0.0, 0.3)), fb.HFlip(0.5), _AFFINE, fb.ColorJitter(0.3, 0.3, 0.3, 0.05)],
-    "randaugment": [fb.RandAugment(n=2, m=9, mstd=0.5), fb.ColorJitter(0.2, 0.2, 0.2), fb.Normalize()],
-    "simclr": [fb.RandomScaleCrop((48, 64), scale=(0.0, 0.5)), fb.HFlip(0.5), fb.ColorJitter(0.8, 0.8, 0.8, 0.2, p=0.8),
-               fb.RandomGrayscale(0.2), fb.GaussianBlur(7, (0.1, 2.0), p=0.5), fb.Normalize(), fb.RandomErasing(0.5)],
-    "all_no_blur": [fb.RandomScaleCrop((48, 64)), fb.HFlip(0.5), fb.ColorJitter(0.4, 0.4, 0.4, 0.1),
-                    fb.RandomGrayscale(0.2), fb.RandomGamma(), fb.Normalize(), fb.RandomErasing(0.5)],
+    "affine": [
+        fb.RandomScaleCrop((48, 64), scale=(0.0, 0.3)),
+        fb.HFlip(0.5),
+        _AFFINE,
+        fb.ColorJitter(0.3, 0.3, 0.3, 0.05),
+    ],
+    "randaugment": [
+        fb.RandAugment(n=2, m=9, mstd=0.5),
+        fb.ColorJitter(0.2, 0.2, 0.2),
+        fb.Normalize(),
+    ],
+    "simclr": [
+        fb.RandomScaleCrop((48, 64), scale=(0.0, 0.5)),
+        fb.HFlip(0.5),
+        fb.ColorJitter(0.8, 0.8, 0.8, 0.2, p=0.8),
+        fb.RandomGrayscale(0.2),
+        fb.GaussianBlur(7, (0.1, 2.0), p=0.5),
+        fb.Normalize(),
+        fb.RandomErasing(0.5),
+    ],
+    "all_no_blur": [
+        fb.RandomScaleCrop((48, 64)),
+        fb.HFlip(0.5),
+        fb.ColorJitter(0.4, 0.4, 0.4, 0.1),
+        fb.RandomGrayscale(0.2),
+        fb.RandomGamma(),
+        fb.Normalize(),
+        fb.RandomErasing(0.5),
+    ],
 }
 
 
 def _tol(name):
     # The GPU stage's tolerances against torchvision (test_augment): float rounding only.
-    return 2e-4 if name in ("simclr", "all_no_blur") else 5e-5 if name in ("geometric", "affine") else 5e-6
+    return (
+        2e-4
+        if name in ("simclr", "all_no_blur")
+        else 5e-5
+        if name in ("geometric", "affine")
+        else 5e-6
+    )
 
 
 @pytest.mark.parametrize("name", list(CASES))
@@ -116,7 +163,7 @@ def test_noise_draws_are_the_kernels():
         yy, xx = torch.meshgrid(torch.arange(y0, y0 + h), torch.arange(x0, x0 + w), indexing="ij")
         for c in range(3):
             want = A._noise_ref(int(pr["erase_key"][i]), c * P + yy * 52 + xx)
-            assert (out[i, c, y0:y0 + h, x0:x0 + w] - want).abs().max().item() < 1e-6
+            assert (out[i, c, y0 : y0 + h, x0 : x0 + w] - want).abs().max().item() < 1e-6
 
 
 def test_augment_dtypes_clips_strides_and_threads():
@@ -126,7 +173,9 @@ def test_augment_dtypes_clips_strides_and_threads():
     a = A.fused(x, ops, pos)
     for dt in (torch.bfloat16, torch.float16):
         h = A.fused(x, ops, pos, dtype=dt)
-        assert h.dtype == dt and torch.equal(h, a.to(dt))  # (the float32 values, rounded to nearest even)
+        assert h.dtype == dt and torch.equal(
+            h, a.to(dt)
+        )  # (the float32 values, rounded to nearest even)
     # Clips [B, T, 3, H, W] (one draw per clip), strided (channels last), equal their contiguous form.
     clip = x.reshape(4, 2, 3, 60, 80).permute(0, 1, 3, 4, 2).contiguous().permute(0, 1, 4, 2, 3)
     flat = A.fused(x, ops, pos[:4], 2)
@@ -154,7 +203,14 @@ def test_augment_dtypes_clips_strides_and_threads():
     assert stage_pool() is not p2
 
 
-_LUT_OPS = ("AutoContrast", "Equalize", "Invert", "PosterizeIncreasing", "SolarizeIncreasing", "SolarizeAdd")
+_LUT_OPS = (
+    "AutoContrast",
+    "Equalize",
+    "Invert",
+    "PosterizeIncreasing",
+    "SolarizeIncreasing",
+    "SolarizeAdd",
+)
 
 
 def _ra_images(n=24):
@@ -187,26 +243,60 @@ def test_randaugment_equals_gpu():
     from forebay.randaugment import RandAugment
 
     x = _ra_images(48)
-    for ra in [RandAugment(ops=(n,), n=1, m=10.0, mstd=sd, p=1.0) for n in NAMES for sd in (float("inf"), 0.0)] + [
-            RandAugment(m=9, n=3, mstd=0.5, p=0.9)]:
+    for ra in [
+        RandAugment(ops=(n,), n=1, m=10.0, mstd=sd, p=1.0)
+        for n in NAMES
+        for sd in (float("inf"), 0.0)
+    ] + [RandAugment(m=9, n=3, mstd=0.5, p=0.9)]:
         for seed in range(3):
             pos = np.arange(len(x)) * 11 + 1000 * seed
             got = (A.fused(x, (ra,), pos) * 255).round().int()
             want = (A.fused(x.cuda(), (ra,), pos) * 255).round().int().cpu()
             frac = (got != want).float().mean().item()
-            geo = len(ra.ops) > 1 or ra.ops[0] in ("Rotate", "ShearX", "ShearY", "TranslateXRel", "TranslateYRel")
+            geo = len(ra.ops) > 1 or ra.ops[0] in (
+                "Rotate",
+                "ShearX",
+                "ShearY",
+                "TranslateXRel",
+                "TranslateYRel",
+            )
             assert frac == 0 or (geo and frac < 1e-3), (ra.ops, seed, frac)
 
 
 GEO_OPS = [
-    (G.RandomScaleCrop((200, 300), scale=(-0.2, 0.6)), G.HFlip(0.5, pairs=((0, 1), (2, 4))), G.VFlip(0.3)),
-    (G.RandomAffine(degrees=20, translate=(0.1, 0.1), scale=(0.8, 1.2), shear=(-5, 5, -3, 3), p=0.8,
-                    fill=(124, 116, 104)), G.HFlip(0.5)),
-    (G.RandomScaleCrop((180, 260)), G.RandomAffine(degrees=10, dist=fb.Dist.NORMAL, translate=(0.05, 0.05), scale=0.1)),
+    (
+        G.RandomScaleCrop((200, 300), scale=(-0.2, 0.6)),
+        G.HFlip(0.5, pairs=((0, 1), (2, 4))),
+        G.VFlip(0.3),
+    ),
+    (
+        G.RandomAffine(
+            degrees=20,
+            translate=(0.1, 0.1),
+            scale=(0.8, 1.2),
+            shear=(-5, 5, -3, 3),
+            p=0.8,
+            fill=(124, 116, 104),
+        ),
+        G.HFlip(0.5),
+    ),
+    (
+        G.RandomScaleCrop((180, 260)),
+        G.RandomAffine(degrees=10, dist=fb.Dist.NORMAL, translate=(0.05, 0.05), scale=0.1),
+    ),
 ]
-ROLES = {"img": fb.Role.IMAGE, "flow": fb.Role.VECTOR_FIELD, "mask": fb.Role.MASK, "valid": fb.Role.MASK,
-         "depth": fb.Role.DEPTH, "clip": fb.Role.IMAGE, "pts": fb.Role.POINTS, "lmk": fb.Role.POINTS_INDEX,
-         "boxes": fb.Role.BOXES, "K": fb.Role.INTRINSICS}
+ROLES = {
+    "img": fb.Role.IMAGE,
+    "flow": fb.Role.VECTOR_FIELD,
+    "mask": fb.Role.MASK,
+    "valid": fb.Role.MASK,
+    "depth": fb.Role.DEPTH,
+    "clip": fb.Role.IMAGE,
+    "pts": fb.Role.POINTS,
+    "lmk": fb.Role.POINTS_INDEX,
+    "boxes": fb.Role.BOXES,
+    "K": fb.Role.INTRINSICS,
+}
 
 
 def _geo_batch(layout, B=6, H=240, W=320, seed=0):
@@ -216,14 +306,19 @@ def _geo_batch(layout, B=6, H=240, W=320, seed=0):
         img = img.permute(0, 2, 3, 1).contiguous()
     boxes = torch.rand((B, 4, 5), generator=g) * 100
     boxes[..., 2:4] += boxes[..., 0:2]
-    return {"img": img, "flow": torch.randn((B, H, W, 3), generator=g) * 10,
-            "mask": torch.randint(0, 5, (B, H, W), dtype=torch.int64, generator=g),
-            "valid": torch.rand((B, H, W), generator=g) > 0.5, "depth": torch.rand((B, 1, H, W), generator=g).half(),
-            "clip": torch.rand((B, 2, 3, H, W), generator=g),
-            "pts": torch.rand((B, 6, 3), generator=g) * torch.tensor([W, H, 1.0]),
-            "lmk": torch.rand((B, 6, 2), generator=g) * torch.tensor([W, H]),
-            "boxes": boxes, "K": torch.tensor([[300.0, 0, W / 2], [0, 310.0, H / 2], [0, 0, 1]]).repeat(B, 1, 1),
-            "draw": np.arange(B) * 7 + 3}
+    return {
+        "img": img,
+        "flow": torch.randn((B, H, W, 3), generator=g) * 10,
+        "mask": torch.randint(0, 5, (B, H, W), dtype=torch.int64, generator=g),
+        "valid": torch.rand((B, H, W), generator=g) > 0.5,
+        "depth": torch.rand((B, 1, H, W), generator=g).half(),
+        "clip": torch.rand((B, 2, 3, H, W), generator=g),
+        "pts": torch.rand((B, 6, 3), generator=g) * torch.tensor([W, H, 1.0]),
+        "lmk": torch.rand((B, 6, 2), generator=g) * torch.tensor([W, H]),
+        "boxes": boxes,
+        "K": torch.tensor([[300.0, 0, W / 2], [0, 310.0, H / 2], [0, 0, 1]]).repeat(B, 1, 1),
+        "draw": np.arange(B) * 7 + 3,
+    }
 
 
 @pytest.mark.parametrize("ops", GEO_OPS)
@@ -243,8 +338,12 @@ def test_geometric_matches_reference(ops, layout):
             assert (d > 0).float().mean() < 1e-4, c  # (nearest: a tie can round either way)
         else:
             assert d.max() < 2e-3 * max(1.0, a.float().abs().max().item()), (c, d.max().item())
-    np_out = G.apply({"img": batch["img"].numpy(), "draw": batch["draw"]}, ops, {"img": ROLES["img"]})
-    assert isinstance(np_out["img"], np.ndarray) and np.array_equal(np_out["img"], got["img"].numpy())
+    np_out = G.apply(
+        {"img": batch["img"].numpy(), "draw": batch["draw"]}, ops, {"img": ROLES["img"]}
+    )
+    assert isinstance(np_out["img"], np.ndarray) and np.array_equal(
+        np_out["img"], got["img"].numpy()
+    )
 
 
 @gpu
@@ -254,7 +353,9 @@ def test_geometric_equals_gpu(ops):
     float targets to rounding (the GPU's FMA contraction of the vector field's linear map differs per lane)."""
     batch = _geo_batch("nchw", B=16, seed=1)
     got = G.apply(dict(batch), ops, ROLES)
-    want = G.apply({k: v.cuda() if isinstance(v, torch.Tensor) else v for k, v in batch.items()}, ops, ROLES)
+    want = G.apply(
+        {k: v.cuda() if isinstance(v, torch.Tensor) else v for k, v in batch.items()}, ops, ROLES
+    )
     for c in ROLES:
         a, b = got[c], want[c].cpu()
         if c in ("img", "mask", "valid", "pts", "lmk", "boxes", "K", "depth", "clip"):
@@ -297,7 +398,15 @@ def _mosaic_batch(S, n=8, seed=0):
         images[i, :, :h, :w] = torch.as_tensor(rng.integers(0, 256, (3, h, w)), dtype=torch.uint8)
         k = int(rng.integers(0, 6))
         x1, y1 = rng.uniform(0, w * 0.7, k), rng.uniform(0, h * 0.7, k)
-        b = np.stack([x1, y1, np.minimum(x1 + rng.uniform(4, w * 0.5, k), w), np.minimum(y1 + rng.uniform(4, h * 0.5, k), h)], 1)
+        b = np.stack(
+            [
+                x1,
+                y1,
+                np.minimum(x1 + rng.uniform(4, w * 0.5, k), w),
+                np.minimum(y1 + rng.uniform(4, h * 0.5, k), h),
+            ],
+            1,
+        )
         boxes.append(b.astype(np.float32))
         cls.append(rng.integers(0, 80, k).astype(np.int64))
     return images, sizes, boxes, cls
@@ -313,7 +422,9 @@ def test_mosaic_matches_reference(hsv):
         images, sizes, boxes, cls = _mosaic_batch(S, seed=seed)
         pos = np.arange(8) * 5 + seed
         img, bx, cl = MO.apply(images, sizes, boxes, cls, m, pos)
-        rimg, rbx, rcl = MO.apply_reference(images, sizes, boxes, cls, m, pos, draws=MO.params(m, pos))
+        rimg, rbx, rcl = MO.apply_reference(
+            images, sizes, boxes, cls, m, pos, draws=MO.params(m, pos)
+        )
         d = (img.int() - rimg.int()).abs()
         assert (d > 1).float().mean().item() < 1e-3 and d.max().item() <= (8 if hsv else 1), seed
         for p, q in zip(cl, rcl):
@@ -324,18 +435,31 @@ def test_mosaic_matches_reference(hsv):
             gimg, gbx, _ = MO.apply(images.cuda(), sizes, boxes, cls, m, pos)
             # (the GPU's float32 composition rounds a rare value on a boundary the other way, as above)
             gd = (gimg.cpu().int() - img.int()).abs()
-            assert (gd > 0).float().mean().item() < 1e-4 and gd.max().item() <= (16 if hsv else 1), seed
+            assert (gd > 0).float().mean().item() < 1e-4 and gd.max().item() <= (
+                16 if hsv else 1
+            ), seed
             assert all(torch.equal(p, q.cpu()) for p, q in zip(bx, gbx))
 
 
-@pytest.mark.parametrize(("hm", "coords"), [
-    (fb.Heatmaps(sigma=1.5, stride=4), fb.Coords.INDEX),
-    (fb.Heatmaps(sigma=2.0, stride=2, along=1.0, contours=((False, (0, 1, 2, 3)), (True, (4, 5, 6)))), fb.Coords.INDEX),
-    (fb.Heatmaps(sigma=1.5, stride=4, snap=True), fb.Coords.CONTINUOUS)])
+@pytest.mark.parametrize(
+    ("hm", "coords"),
+    [
+        (fb.Heatmaps(sigma=1.5, stride=4), fb.Coords.INDEX),
+        (
+            fb.Heatmaps(
+                sigma=2.0, stride=2, along=1.0, contours=((False, (0, 1, 2, 3)), (True, (4, 5, 6)))
+            ),
+            fb.Coords.INDEX,
+        ),
+        (fb.Heatmaps(sigma=1.5, stride=4, snap=True), fb.Coords.CONTINUOUS),
+    ],
+)
 def test_heatmaps_match_reference(hm, coords):
     from forebay.heatmap import apply, apply_reference
 
-    pts = torch.rand(2, 8, 7, 2, generator=torch.Generator().manual_seed(1)) * torch.tensor([255.0, 191.0])
+    pts = torch.rand(2, 8, 7, 2, generator=torch.Generator().manual_seed(1)) * torch.tensor(
+        [255.0, 191.0]
+    )
     got = apply(pts, hm, 192, 256, coords)
     want = apply_reference(pts, hm, 192, 256, coords)
     assert got.shape == want.shape == (2, 8, 7, 192 // hm.stride, 256 // hm.stride)
@@ -350,7 +474,6 @@ def test_heatmaps_match_reference(hm, coords):
 def root(tmp_path_factory):
     from PIL import Image
 
-
     tmp = tmp_path_factory.mktemp("cpu_stages")
     rng = np.random.default_rng(0)
     for c in ("a", "b"):
@@ -359,7 +482,9 @@ def root(tmp_path_factory):
         for i in range(16):
             h, w = (int(v) for v in rng.integers(80, 200, 2))
             y, x = np.mgrid[0:h, 0:w]
-            a = np.stack([(x * 255 // w), (y * 255 // h), ((x * y + 37 * i) % 256)], -1).astype(np.uint8)
+            a = np.stack([(x * 255 // w), (y * 255 // h), ((x * y + 37 * i) % 256)], -1).astype(
+                np.uint8
+            )
             Image.fromarray(a).save(d / f"{i:03d}.jpg", quality=90)
     out = str(tmp / "ds")
     os.makedirs(out)
@@ -367,7 +492,12 @@ def root(tmp_path_factory):
     return out
 
 
-_PIPE_OPS = [fb.RandomScaleCrop((40, 40)), fb.HFlip(0.5), fb.ColorJitter(0.4, 0.4, 0.4, 0.1), fb.Normalize()]
+_PIPE_OPS = [
+    fb.RandomScaleCrop((40, 40)),
+    fb.HFlip(0.5),
+    fb.ColorJitter(0.4, 0.4, 0.4, 0.1),
+    fb.Normalize(),
+]
 
 
 def _first(p):
@@ -380,23 +510,35 @@ def _first(p):
 def test_cpu_pipeline_runs_the_stages(root):
     """A CPU pipeline (no to_*(): NumPy) runs augment / geometric / mixup natively; the batch equals the reference
     ops applied to the plain uint8 batch."""
-    base = fb.Pipeline(fb.Plan(fb.Dataset(root), global_batch_size=8, seed=3), fb.Image()).transform(fb.RandomResizedCrop(48), fb.HFlip())
+    base = fb.Pipeline(
+        fb.Plan(fb.Dataset(root), global_batch_size=8, seed=3), fb.Image()
+    ).transform(fb.RandomResizedCrop(48), fb.HFlip())
     x = _first(base)
     b = _first(base.transform(*_PIPE_OPS))
-    assert isinstance(b["image"], np.ndarray) and b["image"].dtype == np.float32 and b["image"].shape == (8, 3, 40, 40)
+    assert (
+        isinstance(b["image"], np.ndarray)
+        and b["image"].dtype == np.float32
+        and b["image"].shape == (8, 3, 40, 40)
+    )
     ref = A.reference(torch.from_numpy(x["image"]), _PIPE_OPS, x["draw"])
     assert np.abs(b["image"] - ref.numpy()).max() < 2e-4
     g = _first(base.transform(fb.RandomAffine(degrees=10)))
     assert g["image"].dtype == np.uint8 and g["image"].shape == (8, 3, 48, 48)
     t = _first(base.transform(fb.Normalize()).mixup(fb.Mixup(num_classes=2)).to_torch("cpu"))
-    assert t["image"].dtype == torch.float32 and t["target"].shape == (8, 2) and t["target"].dtype == torch.float32
+    assert (
+        t["image"].dtype == torch.float32
+        and t["target"].shape == (8, 2)
+        and t["target"].dtype == torch.float32
+    )
 
 
 @gpu
 def test_cpu_pipeline_equals_gpu_pipeline(root):
     """The same pipeline on the CPU and on the GPU (resize=CPU: identical uint8 batches) gives the same augmented
     batches, to float rounding."""
-    p = fb.Pipeline(fb.Plan(fb.Dataset(root), global_batch_size=8, seed=3), fb.Image(resize_on=fb.ResizeOn.CPU)).transform(fb.RandomResizedCrop(48), fb.HFlip(), *_PIPE_OPS)
+    p = fb.Pipeline(
+        fb.Plan(fb.Dataset(root), global_batch_size=8, seed=3), fb.Image(resize_on=fb.ResizeOn.CPU)
+    ).transform(fb.RandomResizedCrop(48), fb.HFlip(), *_PIPE_OPS)
     a = _first(p)["image"]
     b = _first(p.to_torch("cuda:0"))["image"].cpu().numpy()
     assert np.abs(a - b).max() < 1e-5
@@ -417,8 +559,13 @@ def test_cpu_stages_need_neither_torch_nor_cuda(root):
         assert "libcuda" not in (open("/proc/self/maps").read() if sys.platform == "linux" else "")
         print("ok")
     """
-    r = subprocess.run([sys.executable, "-c", textwrap.dedent(code)], capture_output=True, text=True, timeout=300,
-                       env={**os.environ, "CUDA_VISIBLE_DEVICES": ""})
+    r = subprocess.run(
+        [sys.executable, "-c", textwrap.dedent(code)],
+        capture_output=True,
+        text=True,
+        timeout=300,
+        env={**os.environ, "CUDA_VISIBLE_DEVICES": ""},
+    )
     assert r.returncode == 0 and "ok" in r.stdout, r.stdout[-2000:] + r.stderr[-4000:]
 
 

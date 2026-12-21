@@ -1,4 +1,5 @@
 """Spec checks of Pipeline.check() on a stub pipeline (no dataset)."""
+
 from dataclasses import dataclass, field
 
 import numpy as np
@@ -46,20 +47,33 @@ def test_spec_checks():
     assert not [i for i in _spec_checks(ok) if i.severity != "info"]
     # Distinct with a dominant value: more uses than steps.
     g2 = [0] * 200 + groups[200:]
-    assert "Distinct cannot hold" in titles(_spec_checks(_Pipe(_Plan(rule=Distinct("g")), [1.0] * n, g2)))
+    assert "Distinct cannot hold" in titles(
+        _spec_checks(_Pipe(_Plan(rule=Distinct("g")), [1.0] * n, g2))
+    )
     # Homogeneous groups smaller than a batch; PerBatch groups below k.
     small = [i // 4 for i in range(n)]
-    assert "Homogeneous leftovers" in titles(_spec_checks(_Pipe(_Plan(rule=Homogeneous("g")), [1.0] * n, small)))
+    assert "Homogeneous leftovers" in titles(
+        _spec_checks(_Pipe(_Plan(rule=Homogeneous("g")), [1.0] * n, small))
+    )
     one = list(range(n))
-    assert "PerBatch groups below k" in titles(_spec_checks(_Pipe(_Plan(rule=PerBatch("g", k=4)), [1.0] * n, one)))
+    assert "PerBatch groups below k" in titles(
+        _spec_checks(_Pipe(_Plan(rule=PerBatch("g", k=4)), [1.0] * n, one))
+    )
     assert "PerBatch k does not divide the batch" in titles(
-        _spec_checks(_Pipe(_Plan(global_batch_size=6, rule=PerBatch("g", k=4)), [1.0] * n, groups)))
+        _spec_checks(_Pipe(_Plan(global_batch_size=6, rule=PerBatch("g", k=4)), [1.0] * n, groups))
+    )
     # Oversampling without a window; weights above the reuse budget with one.
     w = [1.0] * (n - 1) + [8.0]
     assert "oversampling costs reads" in titles(_spec_checks(_Pipe(_Plan(), w)))
-    assert "weights above the reuse budget" in titles(_spec_checks(_Pipe(_Plan(window=StorageWindow(reuse=4)), w)))
-    assert "window holds few blocks" in titles(_spec_checks(_Pipe(_Plan(window=StorageWindow(pool_mb=32, block_mb=32)))))
-    assert "batch not divisible" in titles(_spec_checks(_Pipe(_Plan(global_batch_size=10, world_size=4, rank=0))))
+    assert "weights above the reuse budget" in titles(
+        _spec_checks(_Pipe(_Plan(window=StorageWindow(reuse=4)), w))
+    )
+    assert "window holds few blocks" in titles(
+        _spec_checks(_Pipe(_Plan(window=StorageWindow(pool_mb=32, block_mb=32))))
+    )
+    assert "batch not divisible" in titles(
+        _spec_checks(_Pipe(_Plan(global_batch_size=10, world_size=4, rank=0)))
+    )
 
 
 def test_rule_share():
@@ -73,10 +87,12 @@ def test_rule_share():
 def test_pareto():
     from forebay.tradeoffs import _pareto
 
-    rows = [{"samples_per_s": 100.0, "gets_per_sample": 1.0, "diversity": 1.0},   # most diverse
-            {"samples_per_s": 500.0, "gets_per_sample": 0.1, "diversity": 0.5},   # fastest, cheapest
-            {"samples_per_s": 400.0, "gets_per_sample": 0.2, "diversity": 0.4},   # dominated by row 1
-            {"samples_per_s": 500.0, "gets_per_sample": 0.1, "diversity": None}]  # dominated by row 1
+    rows = [
+        {"samples_per_s": 100.0, "gets_per_sample": 1.0, "diversity": 1.0},  # most diverse
+        {"samples_per_s": 500.0, "gets_per_sample": 0.1, "diversity": 0.5},  # fastest, cheapest
+        {"samples_per_s": 400.0, "gets_per_sample": 0.2, "diversity": 0.4},  # dominated by row 1
+        {"samples_per_s": 500.0, "gets_per_sample": 0.1, "diversity": None},
+    ]  # dominated by row 1
     _pareto(rows)
     assert [r["pareto"] for r in rows] == [True, True, False, False]
 
@@ -87,7 +103,9 @@ def test_check_raises_on_errors_unless_told_not_to():
     from forebay.check import CheckFailed, check
     from forebay.options import Severity
 
-    bad = _Pipe(_Plan(global_batch_size=10, world_size=4, rank=0))  # (batch not divisible: an error)
+    bad = _Pipe(
+        _Plan(global_batch_size=10, world_size=4, rank=0)
+    )  # (batch not divisible: an error)
     with pytest.raises(CheckFailed) as e:
         check(bad, plan=False, print_report=False)
     assert "batch not divisible" in str(e.value) and e.value.report.errors
@@ -116,15 +134,27 @@ def test_rule_min_share(tmp_path):
         PI.fromarray(rng.integers(0, 255, (8, 8, 3), np.uint8)).save(p)
         paths.append(str(p))
     os.makedirs(tmp_path / "ds")
-    forebay.index.table(str(tmp_path / "ds"), {"image": paths, "label": [i % 4 for i in range(64)]},
-                        file_columns={"image": forebay.index.File()})
+    forebay.index.table(
+        str(tmp_path / "ds"),
+        {"image": paths, "label": [i % 4 for i in range(64)]},
+        file_columns={"image": forebay.index.File()},
+    )
 
     def pipe(rule):
-        plan = forebay.Plan(forebay.Dataset(str(tmp_path / "ds")), global_batch_size=8, seed=0, rule=rule,
-                            window=forebay.StorageWindow(reuse=1, pool_mb=8, block_mb=1))
-        return forebay.Pipeline(plan, forebay.Image()).transform(forebay.RandomResizedCrop(8), forebay.HFlip())
+        plan = forebay.Plan(
+            forebay.Dataset(str(tmp_path / "ds")),
+            global_batch_size=8,
+            seed=0,
+            rule=rule,
+            window=forebay.StorageWindow(reuse=1, pool_mb=8, block_mb=1),
+        )
+        return forebay.Pipeline(plan, forebay.Image()).transform(
+            forebay.RandomResizedCrop(8), forebay.HFlip()
+        )
 
-    with pytest.raises(CheckFailed, match="Distinct rule met in"):  # (8 distinct labels of 4: never met)
+    with pytest.raises(
+        CheckFailed, match="Distinct rule met in"
+    ):  # (8 distinct labels of 4: never met)
         pipe(Distinct()).check(print_report=False)
     pipe(Distinct(min_share=0.0)).check(print_report=False)  # (accepted)
 
@@ -143,8 +173,13 @@ def test_tuning_for_a_missing_lane_is_reported(tmp_path):
         PI.fromarray(rng.integers(0, 255, (8, 8, 3), np.uint8)).save(p)
         paths.append(str(p))
     os.makedirs(tmp_path / "ds")
-    forebay.index.table(str(tmp_path / "ds"), {"image": paths}, file_columns={"image": forebay.index.File()})
-    pipe = forebay.Pipeline(forebay.Plan(forebay.Dataset(str(tmp_path / "ds")), global_batch_size=4, seed=0), forebay.Image()).transform(forebay.RandomResizedCrop(8), forebay.HFlip())
+    forebay.index.table(
+        str(tmp_path / "ds"), {"image": paths}, file_columns={"image": forebay.index.File()}
+    )
+    pipe = forebay.Pipeline(
+        forebay.Plan(forebay.Dataset(str(tmp_path / "ds")), global_batch_size=4, seed=0),
+        forebay.Image(),
+    ).transform(forebay.RandomResizedCrop(8), forebay.HFlip())
     wrong = pipe.tuned(forebay.Tuning(video=forebay.tuning.Video(gpu_pool_mb=64)))
     rep = wrong.check(plan=False, print_report=False, raise_on=None)
     assert [i.title for i in rep] == ["tuning.video is ignored"]

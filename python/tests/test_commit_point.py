@@ -4,6 +4,7 @@ Its progress (the step and stream position `state_dict()` saves) and the deliver
 together, right before the batch is yielded, after its maps, conversion and failure checks. A batch that fails on
 the way (a `.map` that raises, a failure limit exceeded) leaves the checkpoint naming its step, so a pipeline
 resumed from it delivers that step next, with the same samples and draws."""
+
 from __future__ import annotations
 
 from pathlib import Path
@@ -32,20 +33,33 @@ def data(tmp_path_factory: pytest.TempPathFactory) -> tuple[str, str]:
         f = root / f"{i}.png"
         Image.new("RGB", (16, 16), (i, i, i)).save(f)
         images.append(str(f))
-    forebay.index.table(str(root / "images"), {"image": images, "label": list(range(12))},
-                        file_columns={"image": forebay.index.File()})
+    forebay.index.table(
+        str(root / "images"),
+        {"image": images, "label": list(range(12))},
+        file_columns={"image": forebay.index.File()},
+    )
     bad = Path(images[5])
     bad.write_bytes(b"!" * bad.stat().st_size)
     return text.dataset.dataset_dir, str(root / "images")
 
 
 def _tokens(uri: str) -> forebay.Pipeline:
-    return forebay.Pipeline(forebay.Plan(forebay.Dataset(uri), global_batch_size=8, shuffle=forebay.Shuffle.NONE,
-                                         units=forebay.TokenWindows(64)), forebay.Tokens())
+    return forebay.Pipeline(
+        forebay.Plan(
+            forebay.Dataset(uri),
+            global_batch_size=8,
+            shuffle=forebay.Shuffle.NONE,
+            units=forebay.TokenWindows(64),
+        ),
+        forebay.Tokens(),
+    )
 
 
 def _images(ds: str) -> forebay.Pipeline:
-    return forebay.Pipeline(forebay.Plan(forebay.Dataset(ds), global_batch_size=4, shuffle=forebay.Shuffle.NONE), forebay.Image()).transform(forebay.Resize((12, 12)))
+    return forebay.Pipeline(
+        forebay.Plan(forebay.Dataset(ds), global_batch_size=4, shuffle=forebay.Shuffle.NONE),
+        forebay.Image(),
+    ).transform(forebay.Resize((12, 12)))
 
 
 def _raise_on_step_1(batch: dict[str, Any]) -> dict[str, Any]:
@@ -67,7 +81,9 @@ def _fail_on_step_1(pipe: forebay.Pipeline, mode: str, match: str) -> forebay.Re
     return pipe.state_dict()
 
 
-def _first(pipe: forebay.Pipeline, state: forebay.ResumeState | None = None) -> tuple[int, dict[str, Any]]:
+def _first(
+    pipe: forebay.Pipeline, state: forebay.ResumeState | None = None
+) -> tuple[int, dict[str, Any]]:
     if state is not None:
         pipe.load_state_dict(state)
     it = pipe.steps()
@@ -80,7 +96,9 @@ def _first(pipe: forebay.Pipeline, state: forebay.ResumeState | None = None) -> 
     return step, b
 
 
-def _check_resume(fresh: forebay.Pipeline, straight: forebay.Pipeline, state: forebay.ResumeState) -> None:
+def _check_resume(
+    fresh: forebay.Pipeline, straight: forebay.Pipeline, state: forebay.ResumeState
+) -> None:
     step, b = _first(fresh, state)
     want_step, want = _first(straight)
     assert step == want_step == 1
@@ -89,7 +107,9 @@ def _check_resume(fresh: forebay.Pipeline, straight: forebay.Pipeline, state: fo
 
 
 @pytest.mark.parametrize(("mode", "prefetch"), MODES)
-def test_a_map_that_raises_leaves_the_checkpoint_at_its_step(data: tuple[str, str], mode: str, prefetch: int) -> None:
+def test_a_map_that_raises_leaves_the_checkpoint_at_its_step(
+    data: tuple[str, str], mode: str, prefetch: int
+) -> None:
     uri, _ = data
     tuning = forebay.Tuning(loader=Loader(prefetch=prefetch))
     pipe = _tokens(uri).map(_raise_on_step_1).to_numpy(tuning=tuning)
@@ -100,8 +120,9 @@ def test_a_map_that_raises_leaves_the_checkpoint_at_its_step(data: tuple[str, st
 
 
 @pytest.mark.parametrize(("mode", "prefetch"), MODES)
-def test_an_exceeded_failure_limit_leaves_the_checkpoint_at_its_step(data: tuple[str, str], mode: str,
-                                                                     prefetch: int) -> None:
+def test_an_exceeded_failure_limit_leaves_the_checkpoint_at_its_step(
+    data: tuple[str, str], mode: str, prefetch: int
+) -> None:
     _, ds = data
     tuning = forebay.Tuning(loader=Loader(prefetch=prefetch))
     pipe = _images(ds).to_numpy(tuning=tuning, max_failures=0)

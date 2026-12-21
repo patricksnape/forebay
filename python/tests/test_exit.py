@@ -1,5 +1,6 @@
 """A script that exits with a pipeline's iterator still open exits cleanly: the iterators are closed at
 interpreter exit (their lanes stop and native threads are joined before teardown)."""
+
 import os
 import subprocess
 import sys
@@ -22,8 +23,13 @@ print("left open")
 
 
 def _run(root, out):
-    return subprocess.run([sys.executable, "-c", CODE.format(out=out), root], capture_output=True, text=True,
-                          timeout=300, cwd=tempfile.gettempdir())
+    return subprocess.run(
+        [sys.executable, "-c", CODE.format(out=out), root],
+        capture_output=True,
+        text=True,
+        timeout=300,
+        cwd=tempfile.gettempdir(),
+    )
 
 
 def test_open_iterator_at_exit_cpu(tmp_path):
@@ -31,9 +37,14 @@ def test_open_iterator_at_exit_cpu(tmp_path):
     assert r.returncode == 0 and "left open" in r.stdout, r.stderr[-2000:]
 
 
-@pytest.mark.skipif(os.environ.get("FOREBAY_GPU_TESTS") != "1" or not _forebay.HAS_CUDA,
-                    reason="needs FOREBAY_GPU_TESTS=1 and an NVIDIA platform (not macOS)")
+@pytest.mark.skipif(
+    os.environ.get("FOREBAY_GPU_TESTS") != "1" or not _forebay.HAS_CUDA,
+    reason="needs FOREBAY_GPU_TESTS=1 and an NVIDIA platform (not macOS)",
+)
 def test_open_iterator_at_exit_gpu(tmp_path):
     pytest.importorskip("torch")
-    r = _run(_folder(tmp_path), '.to_torch("cuda:0", tuning=fb.Tuning(loader=fb.tuning.Loader(threads=2)))')
+    r = _run(
+        _folder(tmp_path),
+        '.to_torch("cuda:0", tuning=fb.Tuning(loader=fb.tuning.Loader(threads=2)))',
+    )
     assert r.returncode == 0 and "left open" in r.stdout, r.stderr[-2000:]

@@ -7,6 +7,7 @@ pass (augment_main; MODE 0: the contrast means' partial sums, MODE 1: the output
 8 grayscale, 16 gamma, 32 Normalize, 64 RandomErasing, 128 pixel-noise erasing, 256 RandomNoise,
 512 BGR output), so each kernel
 compiles to a few variants (MODE, output dtype) that can be prebuilt and launched from Rust."""
+
 import triton
 import triton.language as tl
 
@@ -29,6 +30,7 @@ F_BGR = tl.constexpr(int(AugFlag.Bgr))
 @triton.jit
 def _clamp01(v):
     return tl.minimum(tl.maximum(v, 0.0), 1.0)
+
 
 @triton.jit
 def _hue(r, g, b, hf):
@@ -61,13 +63,23 @@ def _hue(r, g, b, hf):
     q = _clamp01((1.0 - sxf) * v)
     t = _clamp01((sxf + (1.0 - s)) * v)
     p = _clamp01((1.0 - s) * v)
-    ro = tl.where(ii == 0, v, tl.where(ii == 1, q, tl.where(ii == 2, p, tl.where(ii == 3, p,
-                  tl.where(ii == 4, t, v)))))
-    go = tl.where(ii == 0, t, tl.where(ii == 1, v, tl.where(ii == 2, v, tl.where(ii == 3, q,
-                  tl.where(ii == 4, p, p)))))
-    bo = tl.where(ii == 0, p, tl.where(ii == 1, p, tl.where(ii == 2, t, tl.where(ii == 3, v,
-                  tl.where(ii == 4, v, q)))))
+    ro = tl.where(
+        ii == 0,
+        v,
+        tl.where(ii == 1, q, tl.where(ii == 2, p, tl.where(ii == 3, p, tl.where(ii == 4, t, v)))),
+    )
+    go = tl.where(
+        ii == 0,
+        t,
+        tl.where(ii == 1, v, tl.where(ii == 2, v, tl.where(ii == 3, q, tl.where(ii == 4, p, p)))),
+    )
+    bo = tl.where(
+        ii == 0,
+        p,
+        tl.where(ii == 1, p, tl.where(ii == 2, t, tl.where(ii == 3, v, tl.where(ii == 4, v, q)))),
+    )
     return ro, go, bo
+
 
 @triton.jit
 def _h32(x):  # uint32 values held in uint64
@@ -77,6 +89,7 @@ def _h32(x):  # uint32 values held in uint64
     x = (x * 0x846CA68B) & 0xFFFFFFFF
     return x ^ (x >> 16)
 
+
 @triton.jit
 def _normal(key, idx):
     i = idx.to(tl.uint64) * 2
@@ -85,6 +98,7 @@ def _normal(key, idx):
     u1 = ((a >> 8).to(tl.float32) + 0.5) * (1.0 / 16777216.0)
     u2 = (b >> 8).to(tl.float32) * (1.0 / 16777216.0)
     return tl.sqrt(-2.0 * tl.log(u1)) * tl.cos(6.283185307179586 * u2)
+
 
 @triton.jit
 def _noisy(v, key, idx, alpha, NDIST):
@@ -130,16 +144,42 @@ def _erase(r, g, b, s, img, T, oy, ox, offs, CH, CW, box_ptr, ev_ptr, key_ptr, E
         b = tl.where(inside, tl.load(ev_ptr + s * 3 + 2), b)
     return r, g, b
 
+
 @triton.jit
 def _tap(base, plane, H, W, xi, yi, m):
     ok = m & (xi >= 0) & (xi < W) & (yi >= 0) & (yi < H)
     v = tl.load(base + plane + yi.to(tl.int64) * W + xi, mask=ok, other=0)
     return v.to(tl.float32) / 255.0
 
+
 @triton.jit
-def augment_main(x_ptr, out_ptr, part_ptr, mean_ptr, geo_ptr, fac_ptr, ord_ptr, gray_ptr, gam_ptr, box_ptr,
-                 norm_ptr, ev_ptr, key_ptr, na_ptr, nk_ptr, H, W, CH, CW, T, NB, FLAGS, NDIST,
-                 MODE: tl.constexpr, BLOCK: tl.constexpr):
+def augment_main(
+    x_ptr,
+    out_ptr,
+    part_ptr,
+    mean_ptr,
+    geo_ptr,
+    fac_ptr,
+    ord_ptr,
+    gray_ptr,
+    gam_ptr,
+    box_ptr,
+    norm_ptr,
+    ev_ptr,
+    key_ptr,
+    na_ptr,
+    nk_ptr,
+    H,
+    W,
+    CH,
+    CW,
+    T,
+    NB,
+    FLAGS,
+    NDIST,
+    MODE: tl.constexpr,
+    BLOCK: tl.constexpr,
+):
     GEOM = (FLAGS & F_GEOM) != 0
     AFFINE = (FLAGS & F_AFFINE) != 0
     CJ = (FLAGS & F_CJ) != 0
@@ -178,12 +218,24 @@ def augment_main(x_ptr, out_ptr, part_ptr, mean_ptr, geo_ptr, fac_ptr, ord_ptr, 
         wne = (ix - ix0f) * (iy1.to(tl.float32) - iy)
         wsw = (ix1.to(tl.float32) - ix) * (iy - iy0f)
         wse = (ix - ix0f) * (iy - iy0f)
-        r = (_tap(base, 0, H, W, ix0, iy0, m) * wnw + _tap(base, 0, H, W, ix1, iy0, m) * wne
-             + _tap(base, 0, H, W, ix0, iy1, m) * wsw + _tap(base, 0, H, W, ix1, iy1, m) * wse)
-        g = (_tap(base, HW, H, W, ix0, iy0, m) * wnw + _tap(base, HW, H, W, ix1, iy0, m) * wne
-             + _tap(base, HW, H, W, ix0, iy1, m) * wsw + _tap(base, HW, H, W, ix1, iy1, m) * wse)
-        b = (_tap(base, 2 * HW, H, W, ix0, iy0, m) * wnw + _tap(base, 2 * HW, H, W, ix1, iy0, m) * wne
-             + _tap(base, 2 * HW, H, W, ix0, iy1, m) * wsw + _tap(base, 2 * HW, H, W, ix1, iy1, m) * wse)
+        r = (
+            _tap(base, 0, H, W, ix0, iy0, m) * wnw
+            + _tap(base, 0, H, W, ix1, iy0, m) * wne
+            + _tap(base, 0, H, W, ix0, iy1, m) * wsw
+            + _tap(base, 0, H, W, ix1, iy1, m) * wse
+        )
+        g = (
+            _tap(base, HW, H, W, ix0, iy0, m) * wnw
+            + _tap(base, HW, H, W, ix1, iy0, m) * wne
+            + _tap(base, HW, H, W, ix0, iy1, m) * wsw
+            + _tap(base, HW, H, W, ix1, iy1, m) * wse
+        )
+        b = (
+            _tap(base, 2 * HW, H, W, ix0, iy0, m) * wnw
+            + _tap(base, 2 * HW, H, W, ix1, iy0, m) * wne
+            + _tap(base, 2 * HW, H, W, ix0, iy1, m) * wsw
+            + _tap(base, 2 * HW, H, W, ix1, iy1, m) * wse
+        )
         if AFFINE:
             # Outside the pre-affine image (affine_inv, 2 x 3): the fill colour.
             ax = tl.load(g0 + 6) * qx + tl.load(g0 + 7) * qy + tl.load(g0 + 8)
@@ -247,11 +299,14 @@ def augment_main(x_ptr, out_ptr, part_ptr, mean_ptr, geo_ptr, fac_ptr, ord_ptr, 
             r = b
             b = t
         if ERASE:
-            r, g, b = _erase(r, g, b, s, img, T, oy, ox, offs, CH, CW, box_ptr, ev_ptr, key_ptr, EPIX)
+            r, g, b = _erase(
+                r, g, b, s, img, T, oy, ox, offs, CH, CW, box_ptr, ev_ptr, key_ptr, EPIX
+            )
         ob = out_ptr + img * 3 * CH * CW
         tl.store(ob + offs, r, mask=m)
         tl.store(ob + CH * CW + offs, g, mask=m)
         tl.store(ob + 2 * CH * CW + offs, b, mask=m)
+
 
 @triton.jit
 def augment_blur(x_ptr, y_ptr, on_ptr, sig_ptr, ks_ptr, H, W, T, AXIS, K, BOX, BLOCK: tl.constexpr):
@@ -295,9 +350,24 @@ def augment_blur(x_ptr, y_ptr, on_ptr, sig_ptr, ks_ptr, H, W, T, AXIS, K, BOX, B
         out = tl.load(src + offs, mask=m, other=0.0)
     tl.store(y_ptr + plane * H * W + offs, out, mask=m)
 
+
 @triton.jit
-def augment_post(x_ptr, out_ptr, box_ptr, norm_ptr, ev_ptr, key_ptr, na_ptr, nk_ptr, CH, CW, T, FLAGS, NDIST,
-                 BLOCK: tl.constexpr):
+def augment_post(
+    x_ptr,
+    out_ptr,
+    box_ptr,
+    norm_ptr,
+    ev_ptr,
+    key_ptr,
+    na_ptr,
+    nk_ptr,
+    CH,
+    CW,
+    T,
+    FLAGS,
+    NDIST,
+    BLOCK: tl.constexpr,
+):
     NORM = (FLAGS & F_NORM) != 0
     ERASE = (FLAGS & F_ERASE) != 0
     EPIX = (FLAGS & F_EPIX) != 0

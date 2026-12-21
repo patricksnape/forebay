@@ -20,7 +20,8 @@ int64 and uint64 make int64 when every value fits, and a type that cannot hold e
 2**53 as a float) is refused. A dataset that lacks a number or bool column has nulls there (NaN in a float column).
 Declared categories stay categories, and a column that is text in every dataset that has it stays text. Mixtures,
 `where=`, rules, resume and `plan_view` then work across datasets like within one. All datasets live in one store
-(filesystem / bucket / host). """
+(filesystem / bucket / host)."""
+
 from __future__ import annotations
 
 import os
@@ -55,8 +56,8 @@ def _objects_at(objects: Iterable[str], built_from: str, now: str) -> list[str]:
         return list(objects)
     out: list[str] = []
     for o in objects:
-        if o.startswith(old) and (not old or o[len(old):] == "" or o[len(old):].startswith("/")):
-            rest = o[len(old):] if old else "/" + o
+        if o.startswith(old) and (not old or o[len(old) :] == "" or o[len(old) :].startswith("/")):
+            rest = o[len(old) :] if old else "/" + o
             out.append((new + rest).lstrip("/"))
         else:
             out.append(o)
@@ -76,15 +77,23 @@ def _common_dtype(column: str, arrays: Sequence[np.ndarray]) -> np.dtype[Any]:
     if dt.kind == "f" and ints and all(a.dtype.kind in "iu" for a in arrays):  # (int64 and uint64)
         if all(not len(a) or int(a.max()) <= np.iinfo(np.int64).max for a in ints):
             return np.dtype(np.int64)
-        raise ValueError(f"union: column {column!r} holds int64 and uint64 values past int64; no dtype holds both")
+        raise ValueError(
+            f"union: column {column!r} holds int64 and uint64 values past int64; no dtype holds both"
+        )
     if dt.kind == "f" and any(len(a) and max(-int(a.min()), int(a.max())) > 2**53 for a in ints):
-        raise ValueError(f"union: column {column!r} is a float in one dataset and an integer past 2**53 in another, "
-                         "which a float cannot hold exactly; write it with one type")
+        raise ValueError(
+            f"union: column {column!r} is a float in one dataset and an integer past 2**53 in another, "
+            "which a float cannot hold exactly; write it with one type"
+        )
     return np.dtype(dt)
 
 
-def union(manifest_dir: str, datasets: Sequence["Dataset"], names: Sequence[str] | None = None,
-          endpoint: str | None = None) -> str:
+def union(
+    manifest_dir: str,
+    datasets: Sequence["Dataset"],
+    names: Sequence[str] | None = None,
+    endpoint: str | None = None,
+) -> str:
     """Write the union manifest of several datasets.
 
     Args:
@@ -107,16 +116,26 @@ def union(manifest_dir: str, datasets: Sequence["Dataset"], names: Sequence[str]
     out = location(manifest_dir)
     for d in datasets:
         if not isinstance(d, Dataset):
-            raise TypeError(f"union(datasets=): forebay.Dataset values, not {type(d).__name__} (open a directory as "
-                            "forebay.Dataset(dataset_dir))")
+            raise TypeError(
+                f"union(datasets=): forebay.Dataset values, not {type(d).__name__} (open a directory as "
+                "forebay.Dataset(dataset_dir))"
+            )
     uris = [d.dataset_dir for d in datasets]
-    names = list(names) if names else [os.path.basename(u.rstrip("/")) or f"d{i}" for i, u in enumerate(uris)]
+    names = (
+        list(names)
+        if names
+        else [os.path.basename(u.rstrip("/")) or f"d{i}" for i, u in enumerate(uris)]
+    )
     if len(set(names)) != len(names):
         raise ValueError(f"dataset names must differ: {names}")
     M.check_same_store(out, uris)
     parts = [_read_manifest(u, endpoint) for u in uris]
     blob_cols = sorted({c for _, _, m in parts for c in m["blob_columns"]})
-    scalar_cols = [c for c in dict.fromkeys(c for _, _, m in parts for c in m["scalar_columns"]) if c != "dataset"]
+    scalar_cols = [
+        c
+        for c in dict.fromkeys(c for _, _, m in parts for c in m["scalar_columns"])
+        if c != "dataset"
+    ]
     blobs: dict[str, tuple[list[int], list[int], list[int]]] = {c: ([], [], []) for c in blob_cols}
     scalars: dict[str, Any] = {c: [] for c in scalar_cols}
     scalars["dataset"] = []
@@ -137,23 +156,47 @@ def union(manifest_dir: str, datasets: Sequence["Dataset"], names: Sequence[str]
         for c in scalar_cols:
             scalars[c].extend(_pylist(rows[c]) if c in cols else [None] * n)
         scalars["dataset"].extend([name] * n)
-    for c in scalar_cols:  # (a number or bool column keeps its written dtype; a dataset without it: nulls)
+    for c in (
+        scalar_cols
+    ):  # (a number or bool column keeps its written dtype; a dataset without it: nulls)
         vs = [rows.get(c) for rows, _, _ in parts]
         arrays = [v for v in vs if isinstance(v, np.ndarray) and v.dtype.kind in "biuf"]
         if arrays and len(arrays) == sum(v is not None for v in vs):
             dt = _common_dtype(c, arrays)
             if dt.kind == "f":
                 filled = [np.ma.filled(v.astype(dt), np.nan) for v in arrays]
-                scalars[c] = np.concatenate([np.full(rows.num_rows, np.nan, dt) if v is None else filled.pop(0)
-                                             for v, (rows, _, _) in zip(vs, parts)])
+                scalars[c] = np.concatenate(
+                    [
+                        np.full(rows.num_rows, np.nan, dt) if v is None else filled.pop(0)
+                        for v, (rows, _, _) in zip(vs, parts)
+                    ]
+                )
             else:
-                scalars[c] = np.ma.concatenate([
-                    np.ma.masked_all(rows.num_rows, dt) if v is None else np.ma.asarray(v).astype(dt)
-                    for v, (rows, _, _) in zip(vs, parts)])
+                scalars[c] = np.ma.concatenate(
+                    [
+                        np.ma.masked_all(rows.num_rows, dt)
+                        if v is None
+                        else np.ma.asarray(v).astype(dt)
+                        for v, (rows, _, _) in zip(vs, parts)
+                    ]
+                )
     # (the parts' declared categories, and `dataset`: a category however many rows each dataset has; a column
     # that is text in every dataset that has it stays text)
     cats = ["dataset", *dict.fromkeys(c for _, _, m in parts for c in m["category_columns"])]
-    texts = [c for c in scalar_cols if c not in cats
-             and all(c in m["text_columns"] for _, _, m in parts if c in m["scalar_columns"])]
-    return M.write_manifest(out, blobs, scalars, objects, "forebay.tools.union", None, endpoint, categories=cats,
-                            texts=texts)
+    texts = [
+        c
+        for c in scalar_cols
+        if c not in cats
+        and all(c in m["text_columns"] for _, _, m in parts if c in m["scalar_columns"])
+    ]
+    return M.write_manifest(
+        out,
+        blobs,
+        scalars,
+        objects,
+        "forebay.tools.union",
+        None,
+        endpoint,
+        categories=cats,
+        texts=texts,
+    )

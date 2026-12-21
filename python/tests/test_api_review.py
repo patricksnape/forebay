@@ -2,6 +2,7 @@
 
 From the API review of 2026-12-08: decoder-side sizing with targets that would not follow, inputs a lane set would
 drop, a callback before a fused sizing transform, epoch-loop checkpoints and Arrow row selections."""
+
 import io
 import itertools
 import wave
@@ -41,7 +42,9 @@ def ds(tmp_path_factory):
         cols["mask"].append(str(m))
         cols["audio"].append(str(a))
     out = str(d / "ds")
-    fb.index.table(out, {**cols, "label": list(range(16))}, file_columns={k: fb.index.File() for k in cols})
+    fb.index.table(
+        out, {**cols, "label": list(range(16))}, file_columns={k: fb.index.File() for k in cols}
+    )
     return fb.Dataset(out)
 
 
@@ -50,15 +53,24 @@ def _plan(ds, **kw):
 
 
 def test_decoder_sizing_moves_targets_with_the_images(ds):
-    p = fb.Pipeline(_plan(ds), fb.Image(),
-                    fb.Tensor("mask", dtype=fb.DType.UINT8, shape=(16, 16), role=fb.Role.MASK, belongs_to="image"))
+    p = fb.Pipeline(
+        _plan(ds),
+        fb.Image(),
+        fb.Tensor(
+            "mask", dtype=fb.DType.UINT8, shape=(16, 16), role=fb.Role.MASK, belongs_to="image"
+        ),
+    )
     _, b = next(iter(p.transform(fb.Resize((8, 8))).to_numpy()))
     assert b["image"].shape[-2:] == (8, 8) and b["mask"].shape[-2:] == (8, 8)
-    assert np.array_equal(b["mask"], np.broadcast_to(b["row"][:, None, None], b["mask"].shape))  # (labels intact)
+    assert np.array_equal(
+        b["mask"], np.broadcast_to(b["row"][:, None, None], b["mask"].shape)
+    )  # (labels intact)
 
 
 def test_sources_whose_engines_do_not_join_are_refused(ds):
-    with pytest.raises(ValueError, match="image 'image' \\+ python.* the rows engine has no join adapter"):
+    with pytest.raises(
+        ValueError, match="image 'image' \\+ python.* the rows engine has no join adapter"
+    ):
         fb.Pipeline(_plan(ds), fb.Image(), fb.Python(lambda row: row))
 
 
@@ -95,26 +107,41 @@ def test_row_selections_checkpoint_by_membership(ds):
         p = fb.Pipeline(_plan(ds, rows=rows), fb.Image()).to_numpy()
         next(iter(p))
         states.append(p.state_dict())
-    assert len({s["plan"] for s in states}) == 1  # (Arrow, NumPy and a list of the same rows: one fingerprint)
+    assert (
+        len({s["plan"] for s in states}) == 1
+    )  # (Arrow, NumPy and a list of the same rows: one fingerprint)
     other = fb.Pipeline(_plan(ds, rows=[2, 3, 4, 6]), fb.Image()).to_numpy()
     with pytest.raises(ValueError):
         other.load_state_dict(states[0])
 
 
 def test_batch_schema_describes_the_next_batch_and_changes_nothing(ds):
-    p = fb.Pipeline(_plan(ds), fb.Image(), fb.Tensor("mask", dtype=fb.DType.UINT8, shape=(16, 16))).to_numpy()
+    p = fb.Pipeline(
+        _plan(ds), fb.Image(), fb.Tensor("mask", dtype=fb.DType.UINT8, shape=(16, 16))
+    ).to_numpy()
     s = p.batch_schema()
-    assert s.step == 0 and {"image", "mask", "label", "row", "position", "epoch", "failures"} <= set(s)
+    assert s.step == 0 and {
+        "image",
+        "mask",
+        "label",
+        "row",
+        "position",
+        "epoch",
+        "failures",
+    } <= set(s)
     assert s["image"] == fb.schema.BatchField("array", "ndarray", "uint8", (2, 3, 16, 16), "cpu")
     assert s["mask"].shape == (2, 16, 16) and s["failures"].kind == "count"
     assert "image" in str(s) and "uint8" in str(s)
-    assert p.state_dict()["step"] == 0 and next(iter(p))[0] == 0  # (the pipeline's position is unchanged)
+    assert (
+        p.state_dict()["step"] == 0 and next(iter(p))[0] == 0
+    )  # (the pipeline's position is unchanged)
 
 
 def test_a_mask_image_column_is_resized_by_nearest_neighbour(ds):
     # A mask read as an image column: a photo's filter would blend its labels (0 and 8 into 4).
-    p = (fb.Pipeline(_plan(ds), fb.Image(), fb.Image("mask_png", role=fb.Role.MASK, belongs_to="image"))
-         .transform(fb.Resize((8, 8))))
+    p = fb.Pipeline(
+        _plan(ds), fb.Image(), fb.Image("mask_png", role=fb.Role.MASK, belongs_to="image")
+    ).transform(fb.Resize((8, 8)))
     _, b = next(iter(p.to_numpy()))
     assert set(np.unique(b["mask_png"])) <= {0, 8}
 
@@ -129,14 +156,24 @@ def test_a_mask_declared_on_its_source_follows_decoder_sizing(tmp_path):
         paths.append(str(tmp_path / f"{i}.png"))
         masks.append(str(tmp_path / f"{i}.mask"))
     root = str(tmp_path / "ds")
-    fb.index.table(root, {"image": paths, "mask": masks}, file_columns={"image": fb.index.File(), "mask": fb.index.File()})
+    fb.index.table(
+        root,
+        {"image": paths, "mask": masks},
+        file_columns={"image": fb.index.File(), "mask": fb.index.File()},
+    )
     # The mask's source says MASK: read as a raw tensor, it follows the decoder-side resize.
-    p = (fb.Pipeline(fb.Plan(fb.Dataset(root), global_batch_size=2, seed=0), fb.Image(),
-                     fb.Tensor("mask", dtype=fb.DType.UINT8, shape=(16, 16), role=fb.Role.MASK, belongs_to="image"))
-         .transform(fb.Resize((8, 8))))
+    p = fb.Pipeline(
+        fb.Plan(fb.Dataset(root), global_batch_size=2, seed=0),
+        fb.Image(),
+        fb.Tensor(
+            "mask", dtype=fb.DType.UINT8, shape=(16, 16), role=fb.Role.MASK, belongs_to="image"
+        ),
+    ).transform(fb.Resize((8, 8)))
     _, b = next(iter(p.to_numpy()))
     assert b["image"].shape[-2:] == (8, 8) and b["mask"].shape[-2:] == (8, 8)
-    assert np.array_equal(b["mask"], np.broadcast_to(b["row"][:, None, None], b["mask"].shape))  # (labels intact)
+    assert np.array_equal(
+        b["mask"], np.broadcast_to(b["row"][:, None, None], b["mask"].shape)
+    )  # (labels intact)
 
 
 def test_restoring_at_an_epoch_start_keeps_the_stream_position(tmp_path):
@@ -147,14 +184,20 @@ def test_restoring_at_an_epoch_start_keeps_the_stream_position(tmp_path):
         Image.fromarray(np.full((8, 8, 3), i * 20, np.uint8)).save(tmp_path / f"{i}.png")
         paths.append(str(tmp_path / f"{i}.png"))
     root = str(tmp_path / "ds")
-    fb.index.table(root, {"image": paths, "label": list(range(8))}, file_columns={"image": fb.index.File()})
+    fb.index.table(
+        root, {"image": paths, "label": list(range(8))}, file_columns={"image": fb.index.File()}
+    )
     import os
 
-    os.remove(paths[5])  # (an unreadable item: the stream skips it, so positions run ahead of step x batch)
+    os.remove(
+        paths[5]
+    )  # (an unreadable item: the stream skips it, so positions run ahead of step x batch)
 
     def pipe():
-        return fb.Pipeline(fb.Plan(fb.Dataset(root), global_batch_size=2, seed=0, shuffle=fb.Shuffle.NONE),
-                           fb.Image()).to_numpy()
+        return fb.Pipeline(
+            fb.Plan(fb.Dataset(root), global_batch_size=2, seed=0, shuffle=fb.Shuffle.NONE),
+            fb.Image(),
+        ).to_numpy()
 
     p = pipe()
     full = [(s, b["row"].tolist()) for s, b in itertools.islice(p, 6)]
@@ -167,7 +210,7 @@ def test_restoring_at_an_epoch_start_keeps_the_stream_position(tmp_path):
     r = pipe()
     r.load_state_dict(state)
     resumed = [(s, b["row"].tolist()) for s, b in itertools.islice(r.epoch(1), 2)]
-    assert resumed == full[a:a + 2]
+    assert resumed == full[a : a + 2]
 
 
 def test_a_derived_pipeline_keeps_the_loaded_resume_point(ds):
@@ -205,14 +248,18 @@ def test_consecutive_epochs_carry_the_stream_position(tmp_path):
         Image.fromarray(np.full((8, 8, 3), i * 20, np.uint8)).save(tmp_path / f"{i}.png")
         paths.append(str(tmp_path / f"{i}.png"))
     root = str(tmp_path / "ds")
-    fb.index.table(root, {"image": paths, "label": list(range(8))}, file_columns={"image": fb.index.File()})
+    fb.index.table(
+        root, {"image": paths, "label": list(range(8))}, file_columns={"image": fb.index.File()}
+    )
     import os
 
     os.remove(paths[2])  # (a skip shifts every later position by one)
 
     def pipe():
-        return fb.Pipeline(fb.Plan(fb.Dataset(root), global_batch_size=2, seed=0, shuffle=fb.Shuffle.NONE),
-                           fb.Image()).to_numpy()
+        return fb.Pipeline(
+            fb.Plan(fb.Dataset(root), global_batch_size=2, seed=0, shuffle=fb.Shuffle.NONE),
+            fb.Image(),
+        ).to_numpy()
 
     p = pipe()
     a, b = p.plan.epoch_bounds(1)
@@ -240,20 +287,28 @@ def test_a_checkpoint_needs_the_attributes_it_sampled_by(tmp_path):
 
     def dataset(name, labels):
         root = str(tmp_path / name)
-        fb.index.table(root, {"image": paths, "label": labels}, file_columns={"image": fb.index.File()})
+        fb.index.table(
+            root, {"image": paths, "label": labels}, file_columns={"image": fb.index.File()}
+        )
         return fb.Dataset(root)
 
     def pipe(ds):
-        return fb.Pipeline(fb.Plan(ds, global_batch_size=4, seed=0, where="label == 1"), fb.Image()).to_numpy()
+        return fb.Pipeline(
+            fb.Plan(ds, global_batch_size=4, seed=0, where="label == 1"), fb.Image()
+        ).to_numpy()
 
     a = dataset("a", [i % 2 for i in range(32)])
-    b = dataset("b", [1 - i % 2 for i in range(32)])  # (the same rows and keys, the labels inverted)
+    b = dataset(
+        "b", [1 - i % 2 for i in range(32)]
+    )  # (the same rows and keys, the labels inverted)
     p = pipe(a)
     next(iter(p))
     state = p.state_dict()
     with pytest.raises(ValueError, match="sampled_by"):
         pipe(b).load_state_dict(state)
-    shutil.copytree(tmp_path / "a", tmp_path / "moved")  # (a moved copy samples the same rows: it resumes)
+    shutil.copytree(
+        tmp_path / "a", tmp_path / "moved"
+    )  # (a moved copy samples the same rows: it resumes)
     q = pipe(fb.Dataset(str(tmp_path / "moved")))
     q.load_state_dict(state)
     assert next(iter(q))[0] == 1
@@ -269,15 +324,26 @@ def test_the_plan_view_reads_every_lane(tmp_path):
         paths.append(str(tmp_path / f"{i}.png"))
         extra.append(str(tmp_path / f"{i}.t"))
     root = str(tmp_path / "ds")
-    fb.index.table(root, {"image": paths, "t": extra}, file_columns={"image": fb.index.File(), "t": fb.index.File()})
+    fb.index.table(
+        root,
+        {"image": paths, "t": extra},
+        file_columns={"image": fb.index.File(), "t": fb.index.File()},
+    )
     plan = fb.Plan(fb.Dataset(root), global_batch_size=4, seed=0, shuffle=fb.Shuffle.NONE)
     images = plan.view(steps=1)
     # (the pipeline's own view: the plan's view reads the column its units address alone)
-    both = fb.Pipeline(plan, fb.Image(), fb.Tensor("t", dtype=fb.DType.UINT8, shape=(1,))).view(steps=1)
+    both = fb.Pipeline(plan, fb.Image(), fb.Tensor("t", dtype=fb.DType.UINT8, shape=(1,))).view(
+        steps=1
+    )
     png = int(images.samples["bytes"].sum())
-    assert int(both.samples["bytes_image"].sum()) == png and int(both.samples["bytes_tensors"].sum()) == 4
+    assert (
+        int(both.samples["bytes_image"].sum()) == png
+        and int(both.samples["bytes_tensors"].sum()) == 4
+    )
     assert int(both.samples["bytes"].sum()) == png + 4
-    assert int(both.steps["gets"][0]) == int(both.steps["gets_image"][0]) + int(both.steps["gets_tensors"][0])
+    assert int(both.steps["gets"][0]) == int(both.steps["gets_image"][0]) + int(
+        both.steps["gets_tensors"][0]
+    )
 
 
 def test_the_prime_order_is_the_global_plans_on_every_rank(ds):
@@ -302,8 +368,14 @@ def test_diversity_is_measured_against_the_plans_label_distribution(tmp_path):
         Image.fromarray(np.full((8, 8, 3), i, np.uint8)).save(tmp_path / f"{i}.png")
         paths.append(str(tmp_path / f"{i}.png"))
     root = str(tmp_path / "ds")
-    fb.index.table(root, {"image": paths, "label": [i // 16 for i in range(64)]}, file_columns={"image": fb.index.File()})
-    pipe = fb.Pipeline(fb.Plan(fb.Dataset(root), global_batch_size=4, seed=0, shuffle=fb.Shuffle.NONE), fb.Image())
+    fb.index.table(
+        root,
+        {"image": paths, "label": [i // 16 for i in range(64)]},
+        file_columns={"image": fb.index.File()},
+    )
+    pipe = fb.Pipeline(
+        fb.Plan(fb.Dataset(root), global_batch_size=4, seed=0, shuffle=fb.Shuffle.NONE), fb.Image()
+    )
     view = pipe.plan.view(steps=8)  # (storage order: classes 0 and 1 only)
     window = diversity(view)
     planned = diversity(view, pipe._label_distribution())
@@ -326,8 +398,10 @@ def test_the_planners_first_use_order_matches_the_plan_view(ds):
 
     for shuffle in (fb.Shuffle.GLOBAL, fb.Shuffle.NONE, fb.Runs(4)):
         plan = fb.Plan(ds, global_batch_size=4, seed=1, shuffle=shuffle)
-        for p in (fb.Pipeline(plan, fb.Image()),
-                  fb.Pipeline(plan, fb.Image(), fb.Tensor("mask", dtype=fb.DType.UINT8, shape=(16, 16)))):
+        for p in (
+            fb.Pipeline(plan, fb.Image()),
+            fb.Pipeline(plan, fb.Image(), fb.Tensor("mask", dtype=fb.DType.UINT8, shape=(16, 16))),
+        ):
             a, b = p.plan.epoch_bounds(0)
             rows = p.plan.view(steps=b - a, start=a).samples["row"].tolist()
             want = list(dict.fromkeys(rows)) + [r for r in range(16) if r not in set(rows)]
@@ -345,24 +419,40 @@ def sorted_ds(tmp_path_factory):
         Image.fromarray(np.full((8, 8, 3), i, np.uint8)).save(d / f"{i}.png")
         paths.append(str(d / f"{i}.png"))
     root = str(d / "ds")
-    fb.index.table(root, {"image": paths, "label": [i // 16 for i in range(64)], "camera": [i % 4 for i in range(64)]},
-                   file_columns={"image": fb.index.File()})
+    fb.index.table(
+        root,
+        {
+            "image": paths,
+            "label": [i // 16 for i in range(64)],
+            "camera": [i % 4 for i in range(64)],
+        },
+        file_columns={"image": fb.index.File()},
+    )
     return fb.Dataset(root)
 
 
 def test_diversity_across_windows_epochs_and_attributes(sorted_ds):
     from forebay.tools.plan_metrics import diversity_across
 
-    stored = fb.Pipeline(fb.Plan(sorted_ds, global_batch_size=8, seed=0, shuffle=fb.Shuffle.NONE), fb.Image())
+    stored = fb.Pipeline(
+        fb.Plan(sorted_ds, global_batch_size=8, seed=0, shuffle=fb.Shuffle.NONE), fb.Image()
+    )
     a = diversity_across(stored, windows=4, steps=2, epochs=2)
-    assert a["by"] == "label" and a["baseline"] == "plan" and len(a["windows"]) == 5  # (+1 across the boundary)
-    assert {w["epoch"] for w in a["windows"]} == {0, 1} and a["missing_max"] == 3  # (2 steps of one class)
+    assert (
+        a["by"] == "label" and a["baseline"] == "plan" and len(a["windows"]) == 5
+    )  # (+1 across the boundary)
+    assert {w["epoch"] for w in a["windows"]} == {0, 1} and a[
+        "missing_max"
+    ] == 3  # (2 steps of one class)
     assert a["diversity_min"] < 0.4
     # Storage order cycles cameras every row: by camera, the same plan mixes as well as i.i.d.
     cam = diversity_across(stored, windows=4, steps=2, epochs=2, by="camera")
     assert cam["by"] == "camera" and cam["missing_max"] == 0 and cam["diversity_min"] > 0.9
     shuffled = fb.Pipeline(fb.Plan(sorted_ds, global_batch_size=8, seed=0), fb.Image())
-    assert diversity_across(shuffled, windows=4, steps=2, epochs=2)["diversity_min"] > a["diversity_min"]
+    assert (
+        diversity_across(shuffled, windows=4, steps=2, epochs=2)["diversity_min"]
+        > a["diversity_min"]
+    )
     # A window longer than an epoch sees each row again an epoch of steps later.
     long = diversity_across(stored, windows=1, steps=12, epochs=1)
     assert long["repeat_steps_min"] == 8

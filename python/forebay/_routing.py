@@ -8,6 +8,7 @@ camera's video), and otherwise each has an engine of its own (each camera, each 
 over one plan run as one native join, which needs every engine to have a join adapter and to read the same unit.
 Nothing here reads data: a route is a function of the pipeline's sources and the plan.
 """
+
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -67,7 +68,10 @@ ROUTES: dict[tuple[Content, Unit], Engine] = {
     (Content.IMAGE, Unit.ROWS): Engine.IMAGE,
     (Content.IMAGE, Unit.CLIPS): Engine.IMAGE,
     (Content.TENSOR, Unit.ROWS): Engine.TENSOR,
-    (Content.TENSOR, Unit.CLIPS): Engine.VIDEO,  # (a clip's tensors: the video engine cuts them to the clip)
+    (
+        Content.TENSOR,
+        Unit.CLIPS,
+    ): Engine.VIDEO,  # (a clip's tensors: the video engine cuts them to the clip)
     (Content.TENSOR, Unit.BOXES): Engine.TENSOR,  # (each box's row's tensors)
     (Content.TENSOR, Unit.GRID): Engine.TENSOR,  # (each window's row's tensors)
     (Content.DECODED, Unit.ROWS): Engine.DECODE,
@@ -80,11 +84,17 @@ ROUTES: dict[tuple[Content, Unit], Engine] = {
     (Content.BYTES, Unit.GRID): Engine.DECODE,
     (Content.AUDIO, Unit.ROWS): Engine.AUDIO,
     (Content.AUDIO, Unit.SPANS): Engine.AUDIO,
-    (Content.AUDIO, Unit.CLIPS): Engine.VIDEO,  # (a clip's sound: the video engine reads it with the clip)
+    (
+        Content.AUDIO,
+        Unit.CLIPS,
+    ): Engine.VIDEO,  # (a clip's sound: the video engine reads it with the clip)
     (Content.VIDEO, Unit.CLIPS): Engine.VIDEO,
     (Content.IMAGE, Unit.MEDIA): Engine.IMAGE,  # (a media plan's image steps)
     (Content.VIDEO, Unit.MEDIA): Engine.VIDEO,  # (a media plan's clip steps)
-    (Content.TENSOR, Unit.MEDIA): Engine.TENSOR,  # (a media plan's steps of cached tensors, either medium)
+    (
+        Content.TENSOR,
+        Unit.MEDIA,
+    ): Engine.TENSOR,  # (a media plan's steps of cached tensors, either medium)
     (Content.TOKENS, Unit.TOKEN_WINDOWS): Engine.TOKENS,
     (Content.VOLUME, Unit.BOXES): Engine.BOXES,
     (Content.ARRAY, Unit.GRID): Engine.BOXES,
@@ -212,8 +222,14 @@ def sources(pipe: Pipeline) -> list[Source]:
         out.append(Source(Content.ARRAY, (), Unit.GRID))  # (its array is not a dataset column)
     for vd in ([pipe._video] if pipe._video is not None else []) + list(pipe._more_videos):
         out.append(Source(Content.VIDEO, (vd.column,), unit if unit is Unit.MEDIA else Unit.CLIPS))
-    out.extend(Source(Content.IMAGE, (im.column,), unit if unit is Unit.MEDIA else
-                      Unit.CLIPS if im.clips is not None else Unit.ROWS) for im in images)
+    out.extend(
+        Source(
+            Content.IMAGE,
+            (im.column,),
+            unit if unit is Unit.MEDIA else Unit.CLIPS if im.clips is not None else Unit.ROWS,
+        )
+        for im in images
+    )
     if pipe._tensors:
         chunked = _chunked(pipe, unit, fn)
         out.extend(Source(content, (c,), unit) for c, content in chunked.items())
@@ -222,8 +238,13 @@ def sources(pipe: Pipeline) -> list[Source]:
             out.append(Source(Content.TENSOR, rows, unit))
     if pipe._audio is not None:
         au = pipe._audio
-        out.append(Source(Content.AUDIO, (au.blob,), unit if unit is Unit.CLIPS else
-                          Unit.SPANS if au.window is not None else Unit.ROWS))
+        out.append(
+            Source(
+                Content.AUDIO,
+                (au.blob,),
+                unit if unit is Unit.CLIPS else Unit.SPANS if au.window is not None else Unit.ROWS,
+            )
+        )
     if pipe._tokens is not None:
         out.append(Source(Content.TOKENS, (pipe._tokens.column,), Unit.TOKEN_WINDOWS))
     out.extend(Source(Content.DECODED, (d.decoder.column,), unit) for d in pipe._decoders)
@@ -252,12 +273,18 @@ def _chunked(pipe: Pipeline, unit: Unit, fn: object) -> dict[str, Content]:
     if unit not in (Unit.BOXES, Unit.GRID):
         return {}
     ks = _kinds_of(pipe.plan.dataset)
-    out = {t[0]: CHUNKED[k.codec] for t in pipe._tensors if (k := ks.get(t[0])) is not None and k.codec in CHUNKED}
+    out = {
+        t[0]: CHUNKED[k.codec]
+        for t in pipe._tensors
+        if (k := ks.get(t[0])) is not None and k.codec in CHUNKED
+    }
     if unit is Unit.GRID and isinstance(fn, Windowed):
         other = [c for c in out if c != fn.name]
         if other:
-            raise ValueError(f"forebay: tensor {other[0]!r} is a chunked array, but the grid cuts {fn.name!r}: a grid "
-                             "reads windows of its own array")
+            raise ValueError(
+                f"forebay: tensor {other[0]!r} is a chunked array, but the grid cuts {fn.name!r}: a grid "
+                "reads windows of its own array"
+            )
     return out
 
 
@@ -273,9 +300,11 @@ def route(pipe: Pipeline) -> Route:
     units = {s.unit for s in srcs}
     if len(units) > 1:
         by = "; ".join(f"{_what(s)} reads {s.unit.value}" for s in srcs)
-        raise ValueError(f"forebay: this pipeline's sources read different units ({by}): sources combine when they "
-                         "read the same unit (a video's clips with their audio and tensor columns, or rows of "
-                         "images, tensors, decoded and raw byte columns)")
+        raise ValueError(
+            f"forebay: this pipeline's sources read different units ({by}): sources combine when they "
+            "read the same unit (a video's clips with their audio and tensor columns, or rows of "
+            "images, tensors, decoded and raw byte columns)"
+        )
     unit = units.pop()
     branches: list[Branch] = []
     for s in srcs:
@@ -283,33 +312,44 @@ def route(pipe: Pipeline) -> Route:
         if engine is None:
             raise ValueError(f"forebay: {_what(s)} cannot be read on {s.unit.value}")
         own = COMPANIONS.get(engine)
-        shared = next((i for i, b in enumerate(branches) if b.engine is engine), None) \
-            if engine in SHARED or (own is not None and s.content is not own) else None
+        shared = (
+            next((i for i, b in enumerate(branches) if b.engine is engine), None)
+            if engine in SHARED or (own is not None and s.content is not own)
+            else None
+        )
         if shared is None:
             branches.append(Branch(engine, (s,)))
         else:
             branches[shared] = Branch(engine, branches[shared].sources + (s,))
-    if Engine.VIDEO in {b.engine for b in branches} and not any(s.content is Content.VIDEO for s in srcs):
-        raise ValueError("forebay: a clip's audio and tensor columns are read with its video: add forebay.Video(...) "
-                         "first, or read the image clips alone")
+    if Engine.VIDEO in {b.engine for b in branches} and not any(
+        s.content is Content.VIDEO for s in srcs
+    ):
+        raise ValueError(
+            "forebay: a clip's audio and tensor columns are read with its video: add forebay.Video(...) "
+            "first, or read the image clips alone"
+        )
     if unit in STEPPED:
         engines = {b.engine for b in branches}
         one = all(len(b.sources) == 1 for b in branches if b.engine not in SHARED)
         if not one or not any(engines <= ok for ok in STEPPED[unit]):
-            raise ValueError(f"forebay: a media plan's steps are read by one image and one video source, or by "
-                             f"tensor columns alone; {' + '.join(_what(s) for b in branches for s in b.sources)} "
-                             "cannot take them")
+            raise ValueError(
+                f"forebay: a media plan's steps are read by one image and one video source, or by "
+                f"tensor columns alone; {' + '.join(_what(s) for b in branches for s in b.sources)} "
+                "cannot take them"
+            )
         return Route(unit, tuple(branches))
     if len(branches) > 1:
         joinable = JOINS.get(unit, frozenset())
         missing = [b for b in branches if b.engine not in joinable]
         if missing:
             names = " + ".join(_what(s) for b in branches for s in b.sources)
-            raise ValueError(f"forebay: this pipeline reads {names}, and the {missing[0].engine.value} engine has no "
-                             f"join adapter on {unit.value}: rows of images, audio, tensors, decoded and raw byte "
-                             "columns join, as do audio spans with their rows' tensors, decoded and raw byte columns, "
-                             "the clips of several cameras with their audio and tensor columns, and boxes or windows "
-                             "with their rows' tensors, decoded and raw byte columns")
+            raise ValueError(
+                f"forebay: this pipeline reads {names}, and the {missing[0].engine.value} engine has no "
+                f"join adapter on {unit.value}: rows of images, audio, tensors, decoded and raw byte "
+                "columns join, as do audio spans with their rows' tensors, decoded and raw byte columns, "
+                "the clips of several cameras with their audio and tensor columns, and boxes or windows "
+                "with their rows' tensors, decoded and raw byte columns"
+            )
     return Route(unit, tuple(branches))
 
 

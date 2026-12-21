@@ -26,6 +26,7 @@ Ops run in order, each use drawing from (the sample's draw key, op), like
 resume. kohya sd-scripts semantics for the tag ops (`shuffle_caption`, `keep_tokens`,
 `caption_tag_dropout_rate`, `caption_dropout_rate`).
 """
+
 from __future__ import annotations
 
 import os
@@ -46,7 +47,6 @@ if TYPE_CHECKING:
     from forebay import Dataset, Pack
 
 
-
 @dataclass(frozen=True)
 class Choice:
     """Choose one of the alternative captions for an image with equal probability.
@@ -54,6 +54,7 @@ class Choice:
     Args:
         sep: The separator between alternatives.
     """
+
     sep: str = "\n"
 
 
@@ -64,6 +65,7 @@ class Longest:
     Args:
         sep: The separator between alternatives.
     """
+
     sep: str = "\n"
 
 
@@ -75,6 +77,7 @@ class TagShuffle:
         sep: The separator between tags.
         keep: Number of leading tags that stay in place.
     """
+
     sep: str = ","
     keep: int = 0
 
@@ -88,6 +91,7 @@ class TagDropout:
         sep: The separator between tags.
         keep: Number of leading tags that are never dropped.
     """
+
     p: float = 0.1
     sep: str = ","
     keep: int = 0
@@ -101,6 +105,7 @@ class CaptionDropout:
         p: Probability of replacing the caption.
         replacement: The text that replaces it.
     """
+
     p: float = 0.1
     replacement: str = ""
 
@@ -188,7 +193,11 @@ def column_array(ds: Dataset | Pack, column: str, cache_dir: str | None = None) 
     from forebay.tools import _manifest as M
 
     endpoint = getattr(ds, "endpoint", None)
-    src = M.manifest_path(ds._root.rstrip("/") + "/_forebay", getattr(ds, "endpoint", None)) + "/" + M.TEXT_FILE
+    src = (
+        M.manifest_path(ds._root.rstrip("/") + "/_forebay", getattr(ds, "endpoint", None))
+        + "/"
+        + M.TEXT_FILE
+    )
     size = None
     if not ds._root.startswith(("http://", "https://")):
         try:
@@ -249,9 +258,16 @@ class StringColumn:
         Args:
             base: The files' common prefix."""
         offs = np.memmap(base + ".offsets", np.int64, mode="r")
-        data = (np.memmap(base + ".data", np.uint8, mode="r") if os.path.getsize(base + ".data")
-                else np.zeros(0, np.uint8))
-        valid = np.memmap(base + ".valid", np.uint8, mode="r") if os.path.exists(base + ".valid") else None
+        data = (
+            np.memmap(base + ".data", np.uint8, mode="r")
+            if os.path.getsize(base + ".data")
+            else np.zeros(0, np.uint8)
+        )
+        valid = (
+            np.memmap(base + ".valid", np.uint8, mode="r")
+            if os.path.exists(base + ".valid")
+            else None
+        )
         return cls(offs, data, valid)
 
     @classmethod
@@ -260,6 +276,7 @@ class StringColumn:
 
         Args:
             values: The strings, or lists of strings."""
+
         def text(v: str | Sequence[str | None]) -> str:
             if isinstance(v, (list, tuple)):
                 return "\n".join(x for x in v if x is not None)
@@ -268,7 +285,11 @@ class StringColumn:
         enc = [b"" if v is None else text(v).encode() for v in values]
         offs = np.zeros(len(enc) + 1, np.int64)
         np.cumsum([len(b) for b in enc], out=offs[1:])
-        valid = None if all(v is not None for v in values) else np.asarray([v is not None for v in values], np.uint8)
+        valid = (
+            None
+            if all(v is not None for v in values)
+            else np.asarray([v is not None for v in values], np.uint8)
+        )
         return cls(offs, np.frombuffer(b"".join(enc), np.uint8), valid)
 
     def __len__(self) -> int:
@@ -282,8 +303,13 @@ class StringColumn:
             draw_keys: int64 draw keys (`batch["draw"]`), one per row.
             ops: The ops.
         """
-        return ops.take(self._offs, self._data, self._valid, np.ascontiguousarray(rows, np.int64),
-                        np.ascontiguousarray(draw_keys, np.int64))
+        return ops.take(
+            self._offs,
+            self._data,
+            self._valid,
+            np.ascontiguousarray(rows, np.int64),
+            np.ascontiguousarray(draw_keys, np.int64),
+        )
 
     def take(self, rows: Sequence[int] | NDArray) -> list[str]:
         """The strings of `rows`, in that order (`""` for missing values).
@@ -297,7 +323,7 @@ class StringColumn:
             if valid is not None and not valid[i]:
                 out.append("")
                 continue
-            out.append(data[offs[i]:offs[i + 1]].tobytes().decode())
+            out.append(data[offs[i] : offs[i + 1]].tobytes().decode())
         return out
 
 
@@ -317,7 +343,9 @@ def _tokenizer_json(source: object) -> str:
     if to_str is not None:
         return str(to_str())
     if not isinstance(source, (str, os.PathLike)):
-        raise TypeError(f"forebay.text.Tokenizer: a tokenizer, a tokenizer.json path or a hub id, got {source!r}")
+        raise TypeError(
+            f"forebay.text.Tokenizer: a tokenizer, a tokenizer.json path or a hub id, got {source!r}"
+        )
     path = os.fspath(source)
     if os.path.isdir(path):
         path = os.path.join(path, "tokenizer.json")
@@ -325,8 +353,10 @@ def _tokenizer_json(source: object) -> str:
         try:
             from huggingface_hub import hf_hub_download
         except ImportError as e:
-            raise ValueError(f"forebay.text.Tokenizer: {source!r} is no local file; install huggingface_hub to fetch it "
-                             "from the Hub, or pass a tokenizer.json path") from e
+            raise ValueError(
+                f"forebay.text.Tokenizer: {source!r} is no local file; install huggingface_hub to fetch it "
+                "from the Hub, or pass a tokenizer.json path"
+            ) from e
         path = hf_hub_download(str(source), "tokenizer.json")
     with open(path, encoding="utf-8") as f:
         return f.read()
@@ -360,9 +390,15 @@ class Tokenizer:
     def __init__(self, source: object, max_length: int, pad_id: int = 0, threads: int = 1) -> None:
         from forebay import _forebay
 
-        self._json, self.max_length, self.pad_id = _tokenizer_json(source), int(max_length), int(pad_id)
+        self._json, self.max_length, self.pad_id = (
+            _tokenizer_json(source),
+            int(max_length),
+            int(pad_id),
+        )
         self.threads = int(threads)
-        self._t = _forebay.Tokenizer(self._json, max_length=self.max_length, pad_id=self.pad_id, threads=self.threads)
+        self._t = _forebay.Tokenizer(
+            self._json, max_length=self.max_length, pad_id=self.pad_id, threads=self.threads
+        )
 
     @classmethod
     def clip(cls, context_length: int = 77, threads: int = 1) -> Tokenizer:
@@ -391,7 +427,11 @@ class Tokenizer:
         b, dt, shape = self._t.encode([str(t) for t in texts])
         return np.frombuffer(b, dt).reshape(shape)
 
-    def __reduce__(self) -> tuple[Callable[..., Tokenizer], tuple[str, int, int, int]]:  # (rebuilt from its tokenizer.json: e.g. for worker processes)
+    def __reduce__(
+        self,
+    ) -> tuple[
+        Callable[..., Tokenizer], tuple[str, int, int, int]
+    ]:  # (rebuilt from its tokenizer.json: e.g. for worker processes)
         return (_from_json, (self._json, self.max_length, self.pad_id, self.threads))
 
 
@@ -437,9 +477,15 @@ class Text:
         TypeError: An op is not a text op.
     """
 
-    def __init__(self, column: str, ops: Iterable[TextOp], source: Dataset | Pack,
-                 tokenizer: Callable[[Sequence[str]], Array] | Tokenizer | None = None, key: str | None = None,
-                 workers: int = 0) -> None:
+    def __init__(
+        self,
+        column: str,
+        ops: Iterable[TextOp],
+        source: Dataset | Pack,
+        tokenizer: Callable[[Sequence[str]], Array] | Tokenizer | None = None,
+        key: str | None = None,
+        workers: int = 0,
+    ) -> None:
         from forebay.keys import tokens_of
 
         for o in ops:
@@ -452,7 +498,9 @@ class Text:
         self.host_work = isinstance(tokenizer, Tokenizer)
         self.workers = int(workers)
         self._strings: StringColumn | None = None
-        self._native: _forebay.TextOps | None = None  # (built on first use: a Rust object does not pickle)
+        self._native: _forebay.TextOps | None = (
+            None  # (built on first use: a Rust object does not pickle)
+        )
         self._pool: Pool | None = None
 
     def __getstate__(self) -> dict[str, Any]:
@@ -491,12 +539,15 @@ class Text:
             main = sys.modules["__main__"]
             sys.modules["__main__"] = types.ModuleType("__main__")
             try:
-                self._pool = mp.get_context("spawn").Pool(self.workers, initializer=_worker_init,
-                                                          initargs=(self.tokenizer,))
+                self._pool = mp.get_context("spawn").Pool(
+                    self.workers, initializer=_worker_init, initargs=(self.tokenizer,)
+                )
             finally:
                 sys.modules["__main__"] = main
         k = -(-len(texts) // self.workers)
-        parts = self._pool.map(_worker_tokenize, [texts[i:i + k] for i in range(0, len(texts), k)])
+        parts = self._pool.map(
+            _worker_tokenize, [texts[i : i + k] for i in range(0, len(texts), k)]
+        )
         arr = np.concatenate([a for _, a in parts])
         if parts[0][0] == "torch":
             import torch
@@ -529,8 +580,17 @@ class Text:
         out[self.key] = texts
         if self.tokenizer is not None:
             toks = self._tokenize(texts)
-            like = next((v for v in batch.values() if hasattr(v, "__dlpack__") and not isinstance(v, np.ndarray)), None)
-            if isinstance(toks, np.ndarray) and like is not None:  # (as an array of the batch's library)
+            like = next(
+                (
+                    v
+                    for v in batch.values()
+                    if hasattr(v, "__dlpack__") and not isinstance(v, np.ndarray)
+                ),
+                None,
+            )
+            if (
+                isinstance(toks, np.ndarray) and like is not None
+            ):  # (as an array of the batch's library)
                 from forebay.arrays import wrap_like
 
                 toks = wrap_like(np.ascontiguousarray(toks), like)

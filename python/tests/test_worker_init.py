@@ -33,10 +33,17 @@ def test_worker_init_runs_once_per_thread_and_feeds_fn(tmp_path: Path) -> None:
             return v * 2
 
     def fn(sample: dict, scale: Scale) -> dict:
-        return {"y": np.float32(scale(np.frombuffer(sample["x"], np.float32)[0])), "w": scale.worker.id}
+        return {
+            "y": np.float32(scale(np.frombuffer(sample["x"], np.float32)[0])),
+            "w": scale.worker.id,
+        }
 
     tuning = forebay.Tuning(python=forebay.tuning.Python(threads=4))
-    pipe = forebay.Pipeline(_plan(tmp_path), forebay.Python(fn, worker_init=Scale, columns=["x"])).tuned(tuning).to_numpy()
+    pipe = (
+        forebay.Pipeline(_plan(tmp_path), forebay.Python(fn, worker_init=Scale, columns=["x"]))
+        .tuned(tuning)
+        .to_numpy()
+    )
     seen = []
     for step, b in pipe.epoch(0):
         np.testing.assert_array_equal(b["y"], b["row"].astype(np.float32) * 2)
@@ -54,14 +61,20 @@ def test_reseeded_worker_state_draws_per_sample(tmp_path: Path) -> None:
         return np.random.default_rng(0)
 
     def fn(sample: dict, g: np.random.Generator) -> dict:
-        g.bit_generator.state = np.random.default_rng(forebay.random.Random(sample["draw"]).seed()).bit_generator.state
+        g.bit_generator.state = np.random.default_rng(
+            forebay.random.Random(sample["draw"]).seed()
+        ).bit_generator.state
         return {"u": np.float64(g.random())}
 
     plan = _plan(tmp_path)
 
     def run(threads: int) -> np.ndarray:
         tuning = forebay.Tuning(python=forebay.tuning.Python(threads=threads))
-        pipe = forebay.Pipeline(plan, forebay.Python(fn, worker_init=make, columns=["x"])).tuned(tuning).to_numpy()
+        pipe = (
+            forebay.Pipeline(plan, forebay.Python(fn, worker_init=make, columns=["x"]))
+            .tuned(tuning)
+            .to_numpy()
+        )
         return np.concatenate([b["u"] for _, b in pipe.epoch(0)])
 
     np.testing.assert_array_equal(run(1), run(4))

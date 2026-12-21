@@ -1,5 +1,6 @@
 """Annotations on datasets that are not Lance (index_files / index_shards manifests): annotate,
 commit, attributes, a plan filtered by them; http datasets refuse to annotate."""
+
 import io
 import os
 import tarfile
@@ -44,21 +45,35 @@ def test_annotate_manifest_dataset(tmp_path, make):
     ds = make(tmp_path)
     key, keys = fb.annotations.row_keys(ds)
     ann = fb.annotations.annotate(ds, "meta")
-    ann.from_table({key: keys, "quality": [float(i) / len(keys) for i in range(len(keys))],
-                    "split": ["train" if i % 3 else "held" for i in range(len(keys))]},
-                   on=key, columns={"quality": fb.annotations.Numeric(), "split": fb.annotations.Category()})
+    ann.from_table(
+        {
+            key: keys,
+            "quality": [float(i) / len(keys) for i in range(len(keys))],
+            "split": ["train" if i % 3 else "held" for i in range(len(keys))],
+        },
+        on=key,
+        columns={"quality": fb.annotations.Numeric(), "split": fb.annotations.Category()},
+    )
     out = ann.commit()
     assert out.endswith("/_forebay/v00000002.penstock/annotations/meta/v1")
     a = fb.attributes(ds)
     assert "quality" in a and "split" in a
     assert np.allclose(a["quality"], [i / len(keys) for i in range(len(keys))])
     plan = fb.Plan(ds, global_batch_size=2, where="split == 'train' and quality > 0.2")
-    view = fb.Pipeline(plan, fb.Image()).transform(fb.RandomResizedCrop(32), fb.HFlip()).view(steps=4, columns=("split", "quality"))
+    view = (
+        fb.Pipeline(plan, fb.Image())
+        .transform(fb.RandomResizedCrop(32), fb.HFlip())
+        .view(steps=4, columns=("split", "quality"))
+    )
     train = a.names["split"].index("train")
     assert (view.samples["split"] == train).all() and (view.samples["quality"] > 0.2).all()
     # A second version.
     ann2 = fb.annotations.annotate(ds, "meta")
-    ann2.from_table({key: keys, "quality": [0.5] * len(keys)}, on=key, columns={"quality": fb.annotations.Numeric()})
+    ann2.from_table(
+        {key: keys, "quality": [0.5] * len(keys)},
+        on=key,
+        columns={"quality": fb.annotations.Numeric()},
+    )
     ann2.commit()
     assert fb.annotations.list_annotations(ds)["meta"] == [1, 2]
     assert np.allclose(fb.attributes(ds)["quality"], 0.5)

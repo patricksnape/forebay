@@ -38,13 +38,17 @@ def _processor(source: object) -> Any:
             # (an optional dependency, untyped where it is not installed)
             transformers: Any = importlib.import_module("transformers")
         except ImportError as e:
-            raise ValueError("forebay.index.tokenize(column=forebay.index.Chat(images=...)) needs transformers: "
-                             "pip install transformers") from e
+            raise ValueError(
+                "forebay.index.tokenize(column=forebay.index.Chat(images=...)) needs transformers: "
+                "pip install transformers"
+            ) from e
         p = transformers.AutoProcessor.from_pretrained(os.fspath(source))
         if hasattr(p, "image_processor"):
             return p
-    raise TypeError("forebay.index.tokenize: forebay.index.Chat(images=) takes a vision-language model's "
-                    f"processor (transformers AutoProcessor) or its hub id or directory as the tokenizer, got {source!r}")
+    raise TypeError(
+        "forebay.index.tokenize: forebay.index.Chat(images=) takes a vision-language model's "
+        f"processor (transformers AutoProcessor) or its hub id or directory as the tokenizer, got {source!r}"
+    )
 
 
 class _Rule:
@@ -54,11 +58,18 @@ class _Rule:
         kind = type(ip).__name__
         size = getattr(ip, "size", None)
         tile = getattr(ip, "max_image_size", None)
-        if not (isinstance(size, Mapping) and "longest_edge" in size and isinstance(tile, Mapping)
-                and "longest_edge" in tile and hasattr(ip, "do_image_splitting")):
-            raise ValueError(f"forebay.index.Chat(images=): the image processor {kind} is not one forebay delivers "
-                             "pixels for: those that resize to a longest edge and split into square tiles "
-                             "(Idefics3ImageProcessor: SmolVLM, Idefics3)")
+        if not (
+            isinstance(size, Mapping)
+            and "longest_edge" in size
+            and isinstance(tile, Mapping)
+            and "longest_edge" in tile
+            and hasattr(ip, "do_image_splitting")
+        ):
+            raise ValueError(
+                f"forebay.index.Chat(images=): the image processor {kind} is not one forebay delivers "
+                "pixels for: those that resize to a longest edge and split into square tiles "
+                "(Idefics3ImageProcessor: SmolVLM, Idefics3)"
+            )
         self.resize = bool(getattr(ip, "do_resize", True))
         self.longest = int(size["longest_edge"])
         self.tile = int(tile["longest_edge"])
@@ -104,8 +115,10 @@ class _Expansion:
         self.seq_len = getattr(proc, "image_seq_len", None)
         bare = list(tok(self.token, add_special_tokens=False)["input_ids"])
         if bare.count(self.id) != 1:
-            raise ValueError(f"forebay.index.Chat(images=): the image placeholder {self.token!r} is not one token")
-        self.prefix, self.suffix = bare[:bare.index(self.id)], bare[bare.index(self.id) + 1:]
+            raise ValueError(
+                f"forebay.index.Chat(images=): the image placeholder {self.token!r} is not one token"
+            )
+        self.prefix, self.suffix = bare[: bare.index(self.id)], bare[bare.index(self.id) + 1 :]
         self.cache: dict[tuple[int, int], list[int]] = {}
 
     def __call__(self, w: int, h: int) -> list[int]:
@@ -114,18 +127,25 @@ class _Expansion:
             return got
         from PIL import Image
 
-        ids = list(self.proc(text=[self.token], images=[[Image.new("RGB", (w, h))]],
-                             add_special_tokens=False)["input_ids"][0])
+        ids = list(
+            self.proc(
+                text=[self.token], images=[[Image.new("RGB", (w, h))]], add_special_tokens=False
+            )["input_ids"][0]
+        )
         p, s = len(self.prefix), len(self.suffix)
         if ids[:p] != self.prefix or (s and ids[-s:] != self.suffix):
-            raise ValueError("forebay.index.Chat(images=): the processor changes the text around an image")
-        e = ids[p:len(ids) - s]
+            raise ValueError(
+                "forebay.index.Chat(images=): the processor changes the text around an image"
+            )
+        e = ids[p : len(ids) - s]
         _, _, (rows, cols) = self.rule.sizes(w, h)
         frames = rows * cols + 1 if rows else 1
         if self.seq_len is not None and e.count(self.id) != int(self.seq_len) * frames:
-            raise ValueError(f"forebay.index.Chat(images=): the processor gives a {w}x{h} image "
-                             f"{e.count(self.id)} image tokens, not {int(self.seq_len) * frames} ({frames} tiles of "
-                             f"{self.seq_len}): its resize rule is not the one forebay delivers pixels for")
+            raise ValueError(
+                f"forebay.index.Chat(images=): the processor gives a {w}x{h} image "
+                f"{e.count(self.id)} image tokens, not {int(self.seq_len) * frames} ({frames} tiles of "
+                f"{self.seq_len}): its resize rule is not the one forebay delivers pixels for"
+            )
         self.cache[(w, h)] = e
         return e
 
@@ -142,12 +162,18 @@ def _image_bytes(path: str, column: str, v: Any) -> bytes:
             p = os.path.join(os.path.dirname(os.path.abspath(path)), p)
         with open(p, "rb") as f:
             return f.read()
-    raise ValueError(f"{path}: column {column!r} holds {type(v).__name__}: images are paths, bytes or "
-                     "{'bytes': ..., 'path': ...} dicts")
+    raise ValueError(
+        f"{path}: column {column!r} holds {type(v).__name__}: images are paths, bytes or "
+        "{'bytes': ..., 'path': ...} dicts"
+    )
 
 
-def _container(tile: int, images: Sequence[tuple[bytes, tuple[int, int], tuple[tuple[int, int], tuple[int, int],
-                                                                                 tuple[int, int]]]]) -> bytes:
+def _container(
+    tile: int,
+    images: Sequence[
+        tuple[bytes, tuple[int, int], tuple[tuple[int, int], tuple[int, int], tuple[int, int]]]
+    ],
+) -> bytes:
     """A row's images as the `image_tiles` decoder reads them."""
     head = [_MAGIC, struct.pack("<III", 1, tile, len(images))]
     for b, (w, h), ((w1, h1), (w2, h2), (r, c)) in images:
@@ -155,7 +181,9 @@ def _container(tile: int, images: Sequence[tuple[bytes, tuple[int, int], tuple[t
     return b"".join(head + [b for b, _, _ in images])
 
 
-def tokenize_vision(dataset_dir: str, chat_paths: Sequence[str], tokenizer: object, chat: Chat) -> Indexed:
+def tokenize_vision(
+    dataset_dir: str, chat_paths: Sequence[str], tokenizer: object, chat: Chat
+) -> Indexed:
     """Write the conversations with images of `chat_paths` as a table of ids, masks and images, and index it."""
     from PIL import Image
 
@@ -168,8 +196,10 @@ def tokenize_vision(dataset_dir: str, chat_paths: Sequence[str], tokenizer: obje
     proc = _processor(tokenizer)
     rule = _Rule(proc.image_processor)
     expand = _Expansion(proc, rule)
-    render = _ChatRenderer(proc.tokenizer, chat.template if chat.template is not None
-                           else getattr(proc, "chat_template", None))
+    render = _ChatRenderer(
+        proc.tokenizer,
+        chat.template if chat.template is not None else getattr(proc, "chat_template", None),
+    )
     cols: dict[str, list[Any]] = {c: [] for c in chat.COLUMNS}
     cols[chat.IMAGES] = []
     blob = os.path.join(dataset_dir, "images.bin")
@@ -182,10 +212,12 @@ def tokenize_vision(dataset_dir: str, chat_paths: Sequence[str], tokenizer: obje
             for msgs, imgs in _rows(path, [chat.column, chat.images]):
                 msgs = _messages(path, chat.column, msgs)
                 imgs = [] if imgs is None else list(imgs)
-                (ids, mask), = render.docs(path, [msgs])
+                ((ids, mask),) = render.docs(path, [msgs])
                 if ids.count(expand.id) != len(imgs):
-                    raise ValueError(f"{path}: a conversation has {ids.count(expand.id)} image placeholders "
-                                     f"({expand.token!r}) and {len(imgs)} images")
+                    raise ValueError(
+                        f"{path}: a conversation has {ids.count(expand.id)} image placeholders "
+                        f"({expand.token!r}) and {len(imgs)} images"
+                    )
                 data = [_image_bytes(path, chat.images, v) for v in imgs]
                 sizes = [Image.open(io.BytesIO(b)).size for b in data]
                 full: list[int] = []
@@ -203,11 +235,16 @@ def tokenize_vision(dataset_dir: str, chat_paths: Sequence[str], tokenizer: obje
                         full.append(t)
                         full_mask.append(int(m))
                 cut = len(full) if chat.max_length is None else min(len(full), chat.max_length)
-                for s, e_ in spans:  # (an image cut through is dropped whole: the cut moves to its start)
+                for (
+                    s,
+                    e_,
+                ) in spans:  # (an image cut through is dropped whole: the cut moves to its start)
                     if s < cut < e_:
                         cut = s
                 kept = [i for i, (_, e_) in enumerate(spans) if e_ <= cut]
-                row = _container(rule.tile, [(data[i], sizes[i], rule.sizes(*sizes[i])) for i in kept])
+                row = _container(
+                    rule.tile, [(data[i], sizes[i], rule.sizes(*sizes[i])) for i in kept]
+                )
                 out.write(row)
                 cols[chat.IMAGES].append(("images.bin", at, len(row)))
                 at += len(row)
@@ -215,7 +252,9 @@ def tokenize_vision(dataset_dir: str, chat_paths: Sequence[str], tokenizer: obje
                 cols["input_ids"].append(np.asarray(full[:cut], np.int64))
                 cols["loss_mask"].append(np.asarray(full_mask[:cut], np.uint8))
                 cols["image_starts"].append(np.asarray([spans[i][0] for i in kept], np.int64))
-                cols["image_tiles"].append(np.asarray([r * c + 1 if r else 1 for r, c in grids], np.int64))
+                cols["image_tiles"].append(
+                    np.asarray([r * c + 1 if r else 1 for r, c in grids], np.int64)
+                )
                 cols["image_index"].append(np.asarray(kept, np.int64))
     if not cols["input_ids"]:
         raise ValueError("forebay.index.tokenize: no conversations")

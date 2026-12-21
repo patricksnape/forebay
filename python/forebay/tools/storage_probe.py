@@ -31,12 +31,28 @@ IMG = (".png", ".jpg", ".jpeg", ".ppm", ".bmp", ".tif", ".tiff", ".webp")
 
 
 def _rgb(args: Sequence[str], w: int, h: int) -> U8:
-    out = subprocess.run(["ffmpeg", "-hide_banner", "-loglevel", "error", *args, "-f", "rawvideo",
-                          "-pix_fmt", "rgb24", "-"], capture_output=True, check=True).stdout
+    out = subprocess.run(
+        [
+            "ffmpeg",
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            *args,
+            "-f",
+            "rawvideo",
+            "-pix_fmt",
+            "rgb24",
+            "-",
+        ],
+        capture_output=True,
+        check=True,
+    ).stdout
     return np.frombuffer(out, np.uint8).reshape(-1, h, w, 3)
 
 
-def probe(d: str, n: int, crf: int) -> tuple[int, int, dict[str, tuple[float, float, float, float]]] | None:
+def probe(
+    d: str, n: int, crf: int
+) -> tuple[int, int, dict[str, tuple[float, float, float, float]]] | None:
     files = sorted(f for f in os.listdir(d) if f.lower().endswith(IMG))[:n]
     if len(files) < 2:
         return None
@@ -48,33 +64,88 @@ def probe(d: str, n: int, crf: int) -> tuple[int, int, dict[str, tuple[float, fl
         ref = None
         w = h = 0
         res: dict[str, tuple[float, float, float, float]] = {}
-        for name, enc in [("hevc444-crf%d" % crf, ["-c:v", "libx265", "-pix_fmt", "yuv444p", "-x265-params",
-                                                   f"crf={crf}:keyint=8:log-level=error"]),
-                          ("h264-420-crf18", ["-c:v", "libx264", "-pix_fmt", "yuv420p", "-crf", "18", "-g", "8"])]:
+        for name, enc in [
+            (
+                "hevc444-crf%d" % crf,
+                [
+                    "-c:v",
+                    "libx265",
+                    "-pix_fmt",
+                    "yuv444p",
+                    "-x265-params",
+                    f"crf={crf}:keyint=8:log-level=error",
+                ],
+            ),
+            ("h264-420-crf18", ["-c:v", "libx264", "-pix_fmt", "yuv420p", "-crf", "18", "-g", "8"]),
+        ]:
             out = os.path.join(t, name + ".mkv")
-            subprocess.run(["ffmpeg", "-hide_banner", "-loglevel", "error", "-f", "concat", "-safe", "0", "-i", lst,
-                            "-fps_mode", "passthrough", *enc, out], check=True)
+            subprocess.run(
+                [
+                    "ffmpeg",
+                    "-hide_banner",
+                    "-loglevel",
+                    "error",
+                    "-f",
+                    "concat",
+                    "-safe",
+                    "0",
+                    "-i",
+                    lst,
+                    "-fps_mode",
+                    "passthrough",
+                    *enc,
+                    out,
+                ],
+                check=True,
+            )
             if ref is None:
-                probe_wh = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries",
-                                           "stream=width,height", "-of", "csv=p=0", out], capture_output=True,
-                                          text=True).stdout.strip().split(",")
+                probe_wh = (
+                    subprocess.run(
+                        [
+                            "ffprobe",
+                            "-v",
+                            "error",
+                            "-select_streams",
+                            "v:0",
+                            "-show_entries",
+                            "stream=width,height",
+                            "-of",
+                            "csv=p=0",
+                            out,
+                        ],
+                        capture_output=True,
+                        text=True,
+                    )
+                    .stdout.strip()
+                    .split(",")
+                )
                 w, h = int(probe_wh[0]), int(probe_wh[1])
-                ref = np.stack([_rgb(["-i", os.path.join(d, x)], w, h)[0] for x in files]).astype(np.float64)
+                ref = np.stack([_rgb(["-i", os.path.join(d, x)], w, h)[0] for x in files]).astype(
+                    np.float64
+                )
             got = _rgb(["-i", out], w, h)[: len(ref)].astype(np.float64)
             err = np.abs(got - ref)
-            mse = (err ** 2).mean()
-            res[name] = (src_bytes / os.path.getsize(out), 10 * np.log10(255 ** 2 / max(mse, 1e-12)), err.mean(),
-                         np.percentile(err, 99.9))
+            mse = (err**2).mean()
+            res[name] = (
+                src_bytes / os.path.getsize(out),
+                10 * np.log10(255**2 / max(mse, 1e-12)),
+                err.mean(),
+                np.percentile(err, 99.9),
+            )
     return len(files), src_bytes, res
 
 
 def main(argv: Sequence[str] | None = None) -> None:
-    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap = argparse.ArgumentParser(
+        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
+    )
     ap.add_argument("dirs", nargs="+")
     ap.add_argument("--frames", type=int, default=48)
     ap.add_argument("--crf", type=int, default=10)
     a = ap.parse_args(argv)
-    print("| sequence | frames | codec | smaller than source | PSNR | mean |err| | p99.9 |err| (0-255) |")
+    print(
+        "| sequence | frames | codec | smaller than source | PSNR | mean |err| | p99.9 |err| (0-255) |"
+    )
     print("|---|---|---|---|---|---|---|")
     for d in a.dirs:
         r = probe(d, a.frames, a.crf)
@@ -83,7 +154,9 @@ def main(argv: Sequence[str] | None = None) -> None:
             continue
         n, _, res = r
         for name, (ratio, psnr, mean, p999) in res.items():
-            print(f"| {os.path.basename(d.rstrip('/'))} | {n} | {name} | {ratio:.1f}x | {psnr:.1f} dB | {mean:.2f} | {p999:.0f} |")
+            print(
+                f"| {os.path.basename(d.rstrip('/'))} | {n} | {name} | {ratio:.1f}x | {psnr:.1f} dB | {mean:.2f} | {p999:.0f} |"
+            )
 
 
 if __name__ == "__main__":

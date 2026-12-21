@@ -12,6 +12,7 @@ thread count is its process's share of `cores()` (see `Pipeline.to_torch`).
 The built-in stages on the CPU run on a worker pool: a pipeline's own (`forebay.tuning.Stages(threads=)`,
 default the process's share of the cores), or, for direct calls outside a pipeline, one of `cores()`
 workers shared by the process (`stage_pool`)."""
+
 from __future__ import annotations
 
 import os
@@ -66,7 +67,9 @@ def _cgroup_dirs() -> list[str]:
     except OSError:
         return out
     for _, ctrl, rel in lines:
-        bases = ["/sys/fs/cgroup"] if ctrl == "" else [f"/sys/fs/cgroup/{c}" for c in ctrl.split(",")]
+        bases = (
+            ["/sys/fs/cgroup"] if ctrl == "" else [f"/sys/fs/cgroup/{c}" for c in ctrl.split(",")]
+        )
         for base in bases:
             d = base + rel
             while True:
@@ -93,7 +96,10 @@ def _cgroup_cpu_limit() -> float | None:
             q, _, p = v2.partition(" ")
             if q != "max" and p:
                 best = min(best or 1e9, int(q) / int(p))
-        q1, p1 = _read(os.path.join(d, "cpu.cfs_quota_us")), _read(os.path.join(d, "cpu.cfs_period_us"))
+        q1, p1 = (
+            _read(os.path.join(d, "cpu.cfs_quota_us")),
+            _read(os.path.join(d, "cpu.cfs_period_us")),
+        )
         if q1 and p1 and int(q1) > 0 and int(p1) > 0:
             best = min(best or 1e9, int(q1) / int(p1))
     return best
@@ -132,9 +138,14 @@ def available_ram_bytes() -> int:
     """
     avail = _meminfo("MemAvailable") or _native_memory()[0] or 0
     for d in _cgroup_dirs():
-        for lim_f, use_f in (("memory.max", "memory.current"), ("memory.limit_in_bytes", "memory.usage_in_bytes")):
+        for lim_f, use_f in (
+            ("memory.max", "memory.current"),
+            ("memory.limit_in_bytes", "memory.usage_in_bytes"),
+        ):
             lim = _read(os.path.join(d, lim_f))
-            if lim and lim != "max" and lim.isdigit() and int(lim) < (1 << 60):   # (v1 "unlimited" is ~2^63)
+            if (
+                lim and lim != "max" and lim.isdigit() and int(lim) < (1 << 60)
+            ):  # (v1 "unlimited" is ~2^63)
                 used = _read(os.path.join(d, use_f))
                 avail = min(avail, int(lim) - int(used or 0))
     if _LIMITS["ram_bytes"] is not None:

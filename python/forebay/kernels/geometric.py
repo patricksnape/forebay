@@ -7,6 +7,7 @@ grid_sample's unnormalisation (align_corners False), bilinear with zero padding 
 PyTorch's order) or nearest (the pixel under the sample point, floor, as the image decoder's nearest resize);
 vector fields through the forward linear map;
 pixels outside the pre-affine image take the fill; uint8 rounds half to even and clamps."""
+
 import triton
 import triton.language as tl
 from triton.language.extra import libdevice
@@ -20,8 +21,26 @@ F_AFFINE = tl.constexpr(int(WarpFlag.Affine))
 
 
 @triton.jit
-def geometric_warp(src, dst, prm, n_c, H, W, ch, cw, s_b, s_c, s_h, s_w, d_b, d_c, d_h, d_w, FLAGS,
-                   BLOCK: tl.constexpr):
+def geometric_warp(
+    src,
+    dst,
+    prm,
+    n_c,
+    H,
+    W,
+    ch,
+    cw,
+    s_b,
+    s_c,
+    s_h,
+    s_w,
+    d_b,
+    d_c,
+    d_h,
+    d_w,
+    FLAGS,
+    BLOCK: tl.constexpr,
+):
     """Resample src [B, C, H, W] into dst [B, C, ch, cw] (element strides).
 
     Src and dst of one dtype, the
@@ -80,13 +99,21 @@ def geometric_warp(src, dst, prm, n_c, H, W, ch, cw, s_b, s_c, s_h, s_w, d_b, d_
         else:
             v = tl.zeros([BLOCK], tl.float32)
             m = live & in_y0 & in_x0
-            v += tl.where(m, tl.load(cb + y0 * s_h + x0 * s_w, mask=m, other=0).to(tl.float32) * w_nw, 0.0)
+            v += tl.where(
+                m, tl.load(cb + y0 * s_h + x0 * s_w, mask=m, other=0).to(tl.float32) * w_nw, 0.0
+            )
             m = live & in_y0 & in_x1
-            v += tl.where(m, tl.load(cb + y0 * s_h + x1 * s_w, mask=m, other=0).to(tl.float32) * w_ne, 0.0)
+            v += tl.where(
+                m, tl.load(cb + y0 * s_h + x1 * s_w, mask=m, other=0).to(tl.float32) * w_ne, 0.0
+            )
             m = live & in_y1 & in_x0
-            v += tl.where(m, tl.load(cb + y1 * s_h + x0 * s_w, mask=m, other=0).to(tl.float32) * w_sw, 0.0)
+            v += tl.where(
+                m, tl.load(cb + y1 * s_h + x0 * s_w, mask=m, other=0).to(tl.float32) * w_sw, 0.0
+            )
             m = live & in_y1 & in_x1
-            v += tl.where(m, tl.load(cb + y1 * s_h + x1 * s_w, mask=m, other=0).to(tl.float32) * w_se, 0.0)
+            v += tl.where(
+                m, tl.load(cb + y1 * s_h + x1 * s_w, mask=m, other=0).to(tl.float32) * w_se, 0.0
+            )
         if VECTOR and c < 2:  # (the vector: kept until both components are sampled)
             if c == 0:
                 v0 = v
@@ -97,7 +124,11 @@ def geometric_warp(src, dst, prm, n_c, H, W, ch, cw, s_b, s_c, s_h, s_w, d_b, d_
                 v = tl.where(inside, v, tl.load(p + 16 + tl.minimum(c, 2)).to(tl.float32))
             out = dst + b * d_b + c * d_c + oyi * d_h + oxi * d_w
             if OUT_U8:
-                tl.store(out, tl.minimum(tl.maximum(libdevice.rint(v), 0.0), 255.0).to(tl.uint8), mask=live)
+                tl.store(
+                    out,
+                    tl.minimum(tl.maximum(libdevice.rint(v), 0.0), 255.0).to(tl.uint8),
+                    mask=live,
+                )
             else:
                 tl.store(out, v.to(dst.dtype.element_ty), mask=live)
     if VECTOR:
@@ -118,10 +149,18 @@ def geometric_warp(src, dst, prm, n_c, H, W, ch, cw, s_b, s_c, s_h, s_w, d_b, d_
 @triton.jit
 def _fwd_rows(f, px, py):
     """The forward maps f (float32 [3, 3] per engine) of points, in torch's float32 operation order."""
-    ox = libdevice.add_rn(libdevice.add_rn(libdevice.mul_rn(tl.load(f + 0), px), libdevice.mul_rn(tl.load(f + 1), py)),
-                          tl.load(f + 2))
-    oy = libdevice.add_rn(libdevice.add_rn(libdevice.mul_rn(tl.load(f + 3), px), libdevice.mul_rn(tl.load(f + 4), py)),
-                          tl.load(f + 5))
+    ox = libdevice.add_rn(
+        libdevice.add_rn(
+            libdevice.mul_rn(tl.load(f + 0), px), libdevice.mul_rn(tl.load(f + 1), py)
+        ),
+        tl.load(f + 2),
+    )
+    oy = libdevice.add_rn(
+        libdevice.add_rn(
+            libdevice.mul_rn(tl.load(f + 3), px), libdevice.mul_rn(tl.load(f + 4), py)
+        ),
+        tl.load(f + 5),
+    )
     return ox, oy
 
 
@@ -133,7 +172,9 @@ def geometric_points(src, dst, fwd, flip, perm, per_sample, K, D, n_rows, BLOCK:
     K points per row group; a flipped sample's point k is its point perm[k] (HFlip's pairs)."""
     r = (tl.program_id(0) * BLOCK + tl.arange(0, BLOCK)).to(tl.int64)
     live = r < n_rows
-    b = tl.where(live, r // per_sample, 0)  # (dead lanes read sample 0's map: _fwd_rows loads unmasked)
+    b = tl.where(
+        live, r // per_sample, 0
+    )  # (dead lanes read sample 0's map: _fwd_rows loads unmasked)
     k = r % K
     fl = tl.load(flip + b, mask=live, other=0)
     sr = r - k + tl.where(fl != 0, tl.load(perm + k, mask=live, other=0).to(tl.int64), k)
@@ -154,7 +195,9 @@ def geometric_boxes(src, dst, fwd, per_sample, D, n_rows, BLOCK: tl.constexpr):
     the four mapped corners."""
     r = (tl.program_id(0) * BLOCK + tl.arange(0, BLOCK)).to(tl.int64)
     live = r < n_rows
-    f = fwd + tl.where(live, r // per_sample, 0) * 9  # (dead lanes read sample 0's map: _fwd_rows loads unmasked)
+    f = (
+        fwd + tl.where(live, r // per_sample, 0) * 9
+    )  # (dead lanes read sample 0's map: _fwd_rows loads unmasked)
     q = src + r * D
     x0 = tl.load(q, mask=live, other=0.0)
     y0 = tl.load(q + 1, mask=live, other=0.0)

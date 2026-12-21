@@ -6,6 +6,7 @@ and resumes windows as it does rows, and another window size is another plan, no
 each step's chunks once, keeps decoded chunks for later steps in a pool (`forebay.tuning.Pools(decoded_pool_mb=)`),
 and cuts every window from them on its threads.
 """
+
 from __future__ import annotations
 
 import json
@@ -32,9 +33,20 @@ SIDECAR = "_forebay_zarr.json"
 #: Each chunk's stored bytes (-1: not stored), C order over the chunk grid.
 CHUNKS = "_forebay_zarr_chunks.npy"
 #: The Zarr data types a window lane delivers, by name.
-_DTYPES = {"bool": "bool", "int8": "int8", "uint8": "uint8", "int16": "int16", "uint16": "uint16",
-           "int32": "int32", "uint32": "uint32", "int64": "int64", "uint64": "uint64", "float16": "float16",
-           "float32": "float32", "float64": "float64"}
+_DTYPES = {
+    "bool": "bool",
+    "int8": "int8",
+    "uint8": "uint8",
+    "int16": "int16",
+    "uint16": "uint16",
+    "int32": "int32",
+    "uint32": "uint32",
+    "int64": "int64",
+    "uint64": "uint64",
+    "float16": "float16",
+    "float32": "float32",
+    "float64": "float64",
+}
 #: The Blosc compressors and shuffles the lane decodes.
 _BLOSC_CNAMES = ("lz4", "lz4hc", "zstd")
 _BLOSC_SHUFFLES = ("noshuffle", "shuffle")
@@ -44,7 +56,9 @@ def _zarr_meta(path: str) -> dict[str, Any]:
     with open(os.path.join(path, "zarr.json")) as f:
         meta: dict[str, Any] = json.load(f)
     if meta.get("zarr_format") != 3 or meta.get("node_type") != "array":
-        raise ValueError(f"{path}: not a Zarr v3 array (zarr.json with zarr_format 3 and node_type array)")
+        raise ValueError(
+            f"{path}: not a Zarr v3 array (zarr.json with zarr_format 3 and node_type array)"
+        )
     return meta
 
 
@@ -54,26 +68,36 @@ def _codecs(path: str, meta: dict[str, Any], item: int) -> tuple[bool, list[str]
     codecs = meta.get("codecs") or []
     if not codecs or codecs[0].get("name") != "bytes":
         names = [c.get("name") for c in codecs]
-        raise ValueError(f"{path}: codecs {names}: forebay reads arrays whose first codec is 'bytes' (no "
-                         "'transpose' or 'sharding_indexed'), followed by 'zstd' or 'blosc'")
+        raise ValueError(
+            f"{path}: codecs {names}: forebay reads arrays whose first codec is 'bytes' (no "
+            "'transpose' or 'sharding_indexed'), followed by 'zstd' or 'blosc'"
+        )
     big = (codecs[0].get("configuration") or {}).get("endian", "little") == "big" and item > 1
     for c in codecs[1:]:
         name, conf = c.get("name"), c.get("configuration") or {}
         if name == "zstd":
             if conf.get("checksum"):
-                raise ValueError(f"{path}: zstd with checksums is not supported (checksum=False is)")
+                raise ValueError(
+                    f"{path}: zstd with checksums is not supported (checksum=False is)"
+                )
             chain.append("zstd")
         elif name == "blosc":
             if conf.get("cname") not in _BLOSC_CNAMES:
-                raise ValueError(f"{path}: blosc with cname {conf.get('cname')!r} is not supported (one of "
-                                 f"{list(_BLOSC_CNAMES)} is)")
+                raise ValueError(
+                    f"{path}: blosc with cname {conf.get('cname')!r} is not supported (one of "
+                    f"{list(_BLOSC_CNAMES)} is)"
+                )
             if conf.get("shuffle", "noshuffle") not in _BLOSC_SHUFFLES:
-                raise ValueError(f"{path}: blosc with shuffle {conf.get('shuffle')!r} is not supported (one of "
-                                 f"{list(_BLOSC_SHUFFLES)} is)")
+                raise ValueError(
+                    f"{path}: blosc with shuffle {conf.get('shuffle')!r} is not supported (one of "
+                    f"{list(_BLOSC_SHUFFLES)} is)"
+                )
             chain.append("blosc")
         else:
-            raise ValueError(f"{path}: the codec {name!r} is not supported: forebay decodes 'zstd' and 'blosc' "
-                             "on the CPU")
+            raise ValueError(
+                f"{path}: the codec {name!r} is not supported: forebay decodes 'zstd' and 'blosc' "
+                "on the CPU"
+            )
     return big, chain
 
 
@@ -84,7 +108,9 @@ def _fill(meta: dict[str, Any], dtype: np.dtype[Any]) -> bytes:
     if v is None:
         v = 0
     names = {"NaN": math.nan, "Infinity": math.inf, "-Infinity": -math.inf}
-    return np.asarray(names.get(v, v) if isinstance(v, str) else v, dtype.newbyteorder("<")).tobytes()
+    return np.asarray(
+        names.get(v, v) if isinstance(v, str) else v, dtype.newbyteorder("<")
+    ).tobytes()
 
 
 def index_zarr(manifest_dir: str, store_dir: str, array: str) -> Indexed:
@@ -134,11 +160,15 @@ def index_zarr(manifest_dir: str, store_dir: str, array: str) -> Indexed:
     chunks = [int(n) for n in grid["configuration"]["chunk_shape"]]
     big, codecs = _codecs(path, meta, dtype.itemsize)
     enc: dict[str, Any] = meta.get("chunk_key_encoding") or {"name": "default"}
-    sep = (enc.get("configuration") or {}).get("separator", "/" if enc.get("name") == "default" else ".")
+    sep = (enc.get("configuration") or {}).get(
+        "separator", "/" if enc.get("name") == "default" else "."
+    )
     if enc.get("name") not in ("default", "v2"):
         raise ValueError(f"{path}: chunk key encoding {enc.get('name')!r} is not supported")
-    names = [str(n) if n is not None else f"dim_{i}" for i, n in enumerate(meta.get("dimension_names")
-                                                                            or [None] * len(shape))]
+    names = [
+        str(n) if n is not None else f"dim_{i}"
+        for i, n in enumerate(meta.get("dimension_names") or [None] * len(shape))
+    ]
     grid_n = [math.ceil(s / c) for s, c in zip(shape, chunks)]
     lens = np.full(int(np.prod(grid_n)), -1, np.int64)
     for i, coords in enumerate(np.ndindex(*grid_n)):
@@ -152,12 +182,25 @@ def index_zarr(manifest_dir: str, store_dir: str, array: str) -> Indexed:
     name = os.path.basename(path.rstrip("/")) or "array"
     ix = index_table(dest, {"source": [path]})
     # (the array is the dataset's chunked column: its kind routes a Tensor of it under a Grid to the box engine)
-    set_kinds(Dataset(dest), {name: Kind(Codec.ZARR, dtype=dtype_of(dtype, "index.zarr"), shape=tuple(shape))})
+    set_kinds(
+        Dataset(dest),
+        {name: Kind(Codec.ZARR, dtype=dtype_of(dtype, "index.zarr"), shape=tuple(shape))},
+    )
     ix = replace(ix, manifest_path=M.current(os.path.join(dest, "_forebay")))
     np.save(os.path.join(dest, CHUNKS), lens)
-    side = {"array": path, "name": name, "dims": names, "shape": shape,
-            "chunks": chunks, "dtype": dtype.name, "big_endian": big, "codecs": codecs,
-            "fill": _fill(meta, dtype).hex(), "key_encoding": enc.get("name"), "separator": sep}
+    side = {
+        "array": path,
+        "name": name,
+        "dims": names,
+        "shape": shape,
+        "chunks": chunks,
+        "dtype": dtype.name,
+        "big_endian": big,
+        "codecs": codecs,
+        "fill": _fill(meta, dtype).hex(),
+        "key_encoding": enc.get("name"),
+        "separator": sep,
+    }
     with open(os.path.join(dest, SIDECAR), "w") as f:
         json.dump(side, f)
     return ix
@@ -172,9 +215,13 @@ def grid_windows(side: Mapping[str, Any], grid: Grid) -> tuple[list[int], list[i
     names, shape, name = list(side["dims"]), [int(n) for n in side["shape"]], side["name"]
     axes = f"{len(shape)} axes ({', '.join(names)})"
     if len(grid.size) != len(shape):
-        raise ValueError(f"Grid({grid.column!r}): size has {len(grid.size)} entries but {name} has {axes}")
+        raise ValueError(
+            f"Grid({grid.column!r}): size has {len(grid.size)} entries but {name} has {axes}"
+        )
     if grid.stride is not None and len(grid.stride) != len(shape):
-        raise ValueError(f"Grid({grid.column!r}): stride has {len(grid.stride)} entries but {name} has {axes}")
+        raise ValueError(
+            f"Grid({grid.column!r}): stride has {len(grid.stride)} entries but {name} has {axes}"
+        )
     size, stride, counts = [], [], []
     for k, (d, n) in enumerate(zip(names, shape)):
         want = grid.size[k]
@@ -182,9 +229,13 @@ def grid_windows(side: Mapping[str, Any], grid: Grid) -> tuple[list[int], list[i
         step = None if grid.stride is None else grid.stride[k]
         st = s if step is None else int(step)
         if s <= 0 or st <= 0:
-            raise ValueError(f"Grid({grid.column!r}): axis {d!r} has size {s} and stride {st}: both must be positive")
+            raise ValueError(
+                f"Grid({grid.column!r}): axis {d!r} has size {s} and stride {st}: both must be positive"
+            )
         if s > n:
-            raise ValueError(f"Grid({grid.column!r}): a window of {s} along {d!r} does not fit the array's {n}")
+            raise ValueError(
+                f"Grid({grid.column!r}): a window of {s} along {d!r} does not fit the array's {n}"
+            )
         size.append(s)
         stride.append(st)
         counts.append((n - s) // st + 1)
@@ -213,10 +264,14 @@ def grid_index(dataset: Any, grid: Grid) -> Any:
         with open(os.path.join(uri, SIDECAR)) as f:
             side: dict[str, Any] = json.load(f)
     except FileNotFoundError:
-        raise ValueError(f"forebay.Grid({grid.column!r}) cuts an array indexed by forebay.index.zarr ({uri} has no "
-                         f"{SIDECAR})") from None
+        raise ValueError(
+            f"forebay.Grid({grid.column!r}) cuts an array indexed by forebay.index.zarr ({uri} has no "
+            f"{SIDECAR})"
+        ) from None
     if side["name"] != grid.column:
-        raise ValueError(f"forebay.Grid({grid.column!r}): the dataset indexes the array {side['name']!r}")
+        raise ValueError(
+            f"forebay.Grid({grid.column!r}): the dataset indexes the array {side['name']!r}"
+        )
     size, stride, counts = grid_windows(side, grid)
     key = hashlib.sha1(json.dumps([side["array"], size, stride]).encode()).hexdigest()[:16]
     dest = os.path.join(uri, "_grid", key)
@@ -224,12 +279,23 @@ def grid_index(dataset: Any, grid: Grid) -> Any:
         os.makedirs(os.path.join(uri, "_grid"), exist_ok=True)
         tmp = tempfile.mkdtemp(prefix=f".{key}-", dir=os.path.join(uri, "_grid"))
         n = int(np.prod(counts))
-        origins = (np.indices(counts).reshape(len(counts), -1) * np.asarray(stride)[:, None] if n
-                   else np.zeros((len(counts), 0), np.int64))
+        origins = (
+            np.indices(counts).reshape(len(counts), -1) * np.asarray(stride)[:, None]
+            if n
+            else np.zeros((len(counts), 0), np.int64)
+        )
         cols = {f"origin_{d}": origins[k].astype(np.int64) for k, d in enumerate(side["dims"])}
         index_table(tmp, cols)
-        set_kinds(forebay.Dataset(tmp), {side["name"]: Kind(Codec.ZARR, dtype=dtype_of(np.dtype(side["dtype"]), "Grid"),
-                                           shape=tuple(int(x) for x in side["shape"]))})
+        set_kinds(
+            forebay.Dataset(tmp),
+            {
+                side["name"]: Kind(
+                    Codec.ZARR,
+                    dtype=dtype_of(np.dtype(side["dtype"]), "Grid"),
+                    shape=tuple(int(x) for x in side["shape"]),
+                )
+            },
+        )
         shutil.copyfile(os.path.join(uri, CHUNKS), os.path.join(tmp, CHUNKS))
         with open(os.path.join(tmp, SIDECAR), "w") as f:
             json.dump({**side, "size": size, "stride": stride, "counts": counts}, f)
@@ -250,8 +316,10 @@ def sidecar(pipe: Pipeline) -> dict[str, Any]:
         with open(os.path.join(uri, SIDECAR)) as f:
             side: dict[str, Any] = json.load(f)
     except FileNotFoundError:
-        raise ValueError(f"forebay: forebay.Tensor of a Zarr array reads a dataset indexed by forebay.index.zarr ({uri} has no "
-                         f"{SIDECAR})") from None
+        raise ValueError(
+            f"forebay: forebay.Tensor of a Zarr array reads a dataset indexed by forebay.index.zarr ({uri} has no "
+            f"{SIDECAR})"
+        ) from None
     return side
 
 
@@ -274,7 +342,9 @@ class Windowed:
 
         Args:
             sample: The sample."""
-        raise RuntimeError("forebay: a window engine runs in the engine; it calls no Python per sample")
+        raise RuntimeError(
+            "forebay: a window engine runs in the engine; it calls no Python per sample"
+        )
 
     def label(self) -> str:
         """How the pipeline's repr names the engine."""
@@ -308,8 +378,9 @@ def iter_windows(pipe: Pipeline, engines: list[_Lane]) -> Generator[tuple[int, A
         yield step, b
 
 
-def window_lane(pipe: Pipeline, engines: list[_Lane],
-                feed: Any = None) -> tuple[Any, Callable[[Any], tuple[int, dict[str, Any]]]]:
+def window_lane(
+    pipe: Pipeline, engines: list[_Lane], feed: Any = None
+) -> tuple[Any, Callable[[Any], tuple[int, dict[str, Any]]]]:
     """The box engine of a pipeline's windows (appended to `engines`) and the function that makes its batches.
 
     Args:
@@ -331,31 +402,74 @@ def window_lane(pipe: Pipeline, engines: list[_Lane],
     p = pipe.plan
     threads, lookahead, _ = knobs(pipe)
     pools = pipe._tuning.pools if pipe._tuning is not None else None
-    kw: dict[str, Any] = dict(seed=p.seed, dp_size=p.world_size, dp_rank=p.rank, shuffle=p.shuffle.value,
-                              io_limit=max(pipe._io_limit, 32), endpoint=p.dataset.endpoint, region=p.dataset.region,
-                              start_step=pipe._start_step or 0, threads=threads, lookahead=lookahead,
-                              max_batches_out=pipe._max_batches_out, failed_step=pipe._failed_step.value,
-                              decoded_pool_mb=(pools.decoded_pool_mb or 0) if pools is not None else 0,
-                              device=pipe._device)
+    kw: dict[str, Any] = dict(
+        seed=p.seed,
+        dp_size=p.world_size,
+        dp_rank=p.rank,
+        shuffle=p.shuffle.value,
+        io_limit=max(pipe._io_limit, 32),
+        endpoint=p.dataset.endpoint,
+        region=p.dataset.region,
+        start_step=pipe._start_step or 0,
+        threads=threads,
+        lookahead=lookahead,
+        max_batches_out=pipe._max_batches_out,
+        failed_step=pipe._failed_step.value,
+        decoded_pool_mb=(pools.decoded_pool_mb or 0) if pools is not None else 0,
+        device=pipe._device,
+    )
     kw.update(pipe._spec_kw())
     lens = np.load(os.path.join(p.dataset._root, CHUNKS))
-    array = (side["shape"], side["chunks"], np.dtype(side["dtype"]).itemsize, bool(side["big_endian"]),
-             list(side["codecs"]), bytes.fromhex(side["fill"]), side["array"], side["key_encoding"],
-             side["separator"], [int(x) for x in lens])
+    array = (
+        side["shape"],
+        side["chunks"],
+        np.dtype(side["dtype"]).itemsize,
+        bool(side["big_endian"]),
+        list(side["codecs"]),
+        bytes.fromhex(side["fill"]),
+        side["array"],
+        side["key_encoding"],
+        side["separator"],
+        [int(x) for x in lens],
+    )
     window = (side["size"], [0] * len(side["size"]), side["stride"], side["counts"])
-    lane = _forebay.BoxLane.grid(p.dataset._root, p.local_batch_size, array, window, fields=_lane_fields(pipe),
-                                 report_failures=feed is not None, feed=feed, **kw)
+    lane = _forebay.BoxLane.grid(
+        p.dataset._root,
+        p.local_batch_size,
+        array,
+        window,
+        fields=_lane_fields(pipe),
+        report_failures=feed is not None,
+        feed=feed,
+        **kw,
+    )
     engines.append(lane)
     lib = pipe._lib
 
     def batch_of(got: Any) -> tuple[int, dict[str, Any]]:
-        step, (data,), (row_b, pos_b, epoch_b, draw_b), _, failures, valid, (_, zeroed), field_ts = got
+        (
+            step,
+            (data,),
+            (row_b, pos_b, epoch_b, draw_b),
+            _,
+            failures,
+            valid,
+            (_, zeroed),
+            field_ts,
+        ) = got
         # (the windows' bytes, viewed as the array's type: one window per row)
         b: dict[str, Any] = {w.name: lib.bytes_as(lib.wrap(data), w.dtype.value, w.shape)}
         b.update({n: lib.wrap(t) for n, t in field_ts})
-        b.update({Meta.ROW.value: np.frombuffer(row_b, np.int64), Meta.POSITION.value: np.frombuffer(pos_b, np.int64),
-                  Meta.EPOCH.value: np.frombuffer(epoch_b, np.int64), Meta.DRAW.value: np.frombuffer(draw_b, np.int64),
-                  Meta.FAILURES.value: int(failures), "_valid": int(valid)})
+        b.update(
+            {
+                Meta.ROW.value: np.frombuffer(row_b, np.int64),
+                Meta.POSITION.value: np.frombuffer(pos_b, np.int64),
+                Meta.EPOCH.value: np.frombuffer(epoch_b, np.int64),
+                Meta.DRAW.value: np.frombuffer(draw_b, np.int64),
+                Meta.FAILURES.value: int(failures),
+                "_valid": int(valid),
+            }
+        )
         if zeroed:
             b[_ZEROED] = zeroed
         return step, b

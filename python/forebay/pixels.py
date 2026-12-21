@@ -4,6 +4,7 @@ The stage scales each sample to `[0, 1]` by its dtype's maximum (255 for uint8, 
 not scaled) and normalises each channel as `(x - mean) / std`, giving float32 `[B, C, H, W]`. On CUDA it is a
 `forebay.Kernel` launched from Rust; for host arrays `forebay._forebay.CpuPixelNormalize` does the same arithmetic.
 """
+
 from __future__ import annotations
 
 from typing import TYPE_CHECKING
@@ -38,13 +39,24 @@ def kernels(column: str, scale: float, key: str = "y") -> list[K.Kernel]:
 
     B, C = K.dim(column, 0), K.dim(column, 1)
     hw = K.dim(column, 2) * K.dim(column, 3)
-    return [K.Kernel(
-        "forebay.kernels.image:pixel_normalize",
-        args={"x": K.In(column), "out": K.Out(key, DType.FLOAT32, K.like(column)),
-              "mean": K.In("_mean", DType.FLOAT32), "istd": K.In("_istd", DType.FLOAT32),
-              "C": C, "HW": hw, "SCALE": float(scale)},
-        grid=(B * C, K.cdiv(hw, BLOCK)), constexprs={"BLOCK": BLOCK}, name=K.Name("pixel_normalize", column),
-        variants=tuple({column: d} for d in SCALE))]
+    return [
+        K.Kernel(
+            "forebay.kernels.image:pixel_normalize",
+            args={
+                "x": K.In(column),
+                "out": K.Out(key, DType.FLOAT32, K.like(column)),
+                "mean": K.In("_mean", DType.FLOAT32),
+                "istd": K.In("_istd", DType.FLOAT32),
+                "C": C,
+                "HW": hw,
+                "SCALE": float(scale),
+            },
+            grid=(B * C, K.cdiv(hw, BLOCK)),
+            constexprs={"BLOCK": BLOCK},
+            name=K.Name("pixel_normalize", column),
+            variants=tuple({column: d} for d in SCALE),
+        )
+    ]
 
 
 def declarations() -> list[K.Kernel]:
@@ -66,10 +78,14 @@ class PixelNormalize:
             or `bgr` set.
     """
 
-    def __init__(self, norm: Normalize, columns: tuple[str, ...], channels: int, dtype: DType) -> None:
+    def __init__(
+        self, norm: Normalize, columns: tuple[str, ...], channels: int, dtype: DType
+    ) -> None:
         if len(norm.mean) != channels or len(norm.std) != channels:
-            raise ValueError(f"Normalize: {channels} means and standard deviations for {channels}-channel pixels "
-                             f"(got {len(norm.mean)} and {len(norm.std)})")
+            raise ValueError(
+                f"Normalize: {channels} means and standard deviations for {channels}-channel pixels "
+                f"(got {len(norm.mean)} and {len(norm.std)})"
+            )
         if any(s == 0 for s in norm.std):
             raise ValueError("Normalize: a standard deviation is 0")
         if norm.bgr:
@@ -88,11 +104,19 @@ class PixelNormalize:
         from forebay.arrays import cuda_device, dtype_name, host_input, wrap_like
         from forebay.host import stage_pool
 
-        if len(x.shape) != 4 or x.shape[1] != len(self.mean) or dtype_name(x.dtype) != self.dtype.value:
-            raise ValueError(f"Normalize: {self.dtype.value} [B, {len(self.mean)}, H, W] expected, got "
-                             f"{dtype_name(x.dtype)} {list(x.shape)}")
+        if (
+            len(x.shape) != 4
+            or x.shape[1] != len(self.mean)
+            or dtype_name(x.dtype) != self.dtype.value
+        ):
+            raise ValueError(
+                f"Normalize: {self.dtype.value} [B, {len(self.mean)}, H, W] expected, got "
+                f"{dtype_name(x.dtype)} {list(x.shape)}"
+            )
         if cuda_device(x) is None:
-            ex = _forebay.CpuPixelNormalize(self.mean.tolist(), self.istd.tolist(), SCALE[self.dtype])
+            ex = _forebay.CpuPixelNormalize(
+                self.mean.tolist(), self.istd.tolist(), SCALE[self.dtype]
+            )
             return wrap_like(ex.run(host_input(x), pool=stage_pool()), x)
         if self._stage is None:
             from forebay.kernel import KernelStage

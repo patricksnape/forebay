@@ -1,5 +1,6 @@
 """forebay.Image(jpeg=forebay.Jpeg.HARDWARE): batched nvJPEG workers (the GPU's JPEG engine, or GPU-hybrid batched decode on GPUs
 without one) sharing the decode queue with the CPU threads. GPU part: FOREBAY_GPU_TESTS=1 and an NVIDIA GPU."""
+
 import os
 
 import numpy as np
@@ -8,8 +9,10 @@ import pytest
 import forebay as fb
 from forebay import _forebay
 
-gpu = pytest.mark.skipif(os.environ.get("FOREBAY_GPU_TESTS") != "1" or not _forebay.HAS_CUDA,
-                         reason="needs FOREBAY_GPU_TESTS=1 and an NVIDIA platform (not macOS)")
+gpu = pytest.mark.skipif(
+    os.environ.get("FOREBAY_GPU_TESTS") != "1" or not _forebay.HAS_CUDA,
+    reason="needs FOREBAY_GPU_TESTS=1 and an NVIDIA platform (not macOS)",
+)
 
 # A placeholder source: the checks here read no data.
 _UNREAD = fb.Dataset(os.path.dirname(os.path.abspath(__file__)))
@@ -17,15 +20,20 @@ _UNREAD = fb.Dataset(os.path.dirname(os.path.abspath(__file__)))
 
 def test_hardware_needs_gpu_resize():
     with pytest.raises(ValueError, match="resize"):
-        fb.Pipeline(fb.Plan(_UNREAD), fb.Image(jpeg=fb.Jpeg.HARDWARE, resize_on=fb.ResizeOn.CPU)).transform(fb.RandomResizedCrop(64), fb.HFlip())
-    with pytest.raises(TypeError, match="forebay.Jpeg.HARDWARE"):   # (strings rejected, naming the members)
-        fb.Pipeline(fb.Plan(_UNREAD), fb.Image(jpeg="nvjpeg")).transform(fb.RandomResizedCrop(64), fb.HFlip())
+        fb.Pipeline(
+            fb.Plan(_UNREAD), fb.Image(jpeg=fb.Jpeg.HARDWARE, resize_on=fb.ResizeOn.CPU)
+        ).transform(fb.RandomResizedCrop(64), fb.HFlip())
+    with pytest.raises(
+        TypeError, match="forebay.Jpeg.HARDWARE"
+    ):  # (strings rejected, naming the members)
+        fb.Pipeline(fb.Plan(_UNREAD), fb.Image(jpeg="nvjpeg")).transform(
+            fb.RandomResizedCrop(64), fb.HFlip()
+        )
 
 
 def _folder(tmp_path, n=48):
     """Baseline 4:2:0 / 4:4:4 / grey JPEGs and every 8th progressive (which the hardware engine leaves to the CPU)."""
     from PIL import Image
-
 
     rng = np.random.default_rng(0)
     img = tmp_path / "img" / "a"
@@ -33,7 +41,9 @@ def _folder(tmp_path, n=48):
     for i in range(n):
         h, w = int(rng.integers(96, 200)), int(rng.integers(96, 200))
         y, x = np.mgrid[0:h, 0:w]
-        a = np.stack([(x * 255 // w), (y * 255 // h), ((x + y + 37 * i) % 256)], -1).astype(np.uint8)
+        a = np.stack([(x * 255 // w), (y * 255 // h), ((x + y + 37 * i) % 256)], -1).astype(
+            np.uint8
+        )
         im = Image.fromarray(a)
         kw = dict(quality=90, subsampling=0 if i % 3 == 1 else 2)
         if i % 3 == 2:
@@ -51,7 +61,14 @@ def _batches(root, jpeg, steps=3, share=0.25, image=None):
     import torch
 
     tuning = fb.Tuning(loader=fb.tuning.Loader(threads=2), image=image or fb.tuning.Image())
-    p = (fb.Pipeline(fb.Plan(fb.Dataset(root), global_batch_size=16, seed=3, shuffle=fb.Shuffle.NONE), fb.Image(jpeg=jpeg, jpeg_share=share, resize_on=fb.ResizeOn.GPU)).transform(fb.RandomResizedCrop(64), fb.HFlip()).to_torch("cuda:0", tuning=tuning))
+    p = (
+        fb.Pipeline(
+            fb.Plan(fb.Dataset(root), global_batch_size=16, seed=3, shuffle=fb.Shuffle.NONE),
+            fb.Image(jpeg=jpeg, jpeg_share=share, resize_on=fb.ResizeOn.GPU),
+        )
+        .transform(fb.RandomResizedCrop(64), fb.HFlip())
+        .to_torch("cuda:0", tuning=tuning)
+    )
     it = iter(p)
     out = []
     for i, (_, b) in enumerate(it):
@@ -92,7 +109,7 @@ def test_share_one_matches_gpu_decode(tmp_path):
     root = _folder(tmp_path)
     a, _ = _batches(root, fb.Jpeg.GPU)
     b, r = _batches(root, fb.Jpeg.HARDWARE, share=1.0)
-    rows = [i for i in range(len(a)) if i % 48 % 8 != 7]   # (storage order: shuffle=fb.Shuffle.NONE)
+    rows = [i for i in range(len(a)) if i % 48 % 8 != 7]  # (storage order: shuffle=fb.Shuffle.NONE)
     d = np.abs(a[rows] - b[rows])
     assert d.max() <= 8 and d.mean() < 0.5
     done, total = r.hw_jpeg.decoded, r.hw_jpeg.jpegs
@@ -129,6 +146,7 @@ def test_nvjpeg_path_finds_cuda13_wheel_layout(tmp_path, monkeypatch):
         if name == "nvidia.cu13":
             return types.SimpleNamespace(submodule_search_locations=[str(tmp_path / "cu13")])
         return real(name, *a)
+
     monkeypatch.setattr(importlib.util, "find_spec", find)
     assert fb._nvjpeg_path() == str(lib / name)
 
@@ -141,7 +159,13 @@ def test_batched_ycc_matches_per_image():
     from forebay.kernels.jpeg import jpeg_ycc_to_rgb, jpeg_ycc_to_rgb_batch
 
     g = torch.Generator(device="cuda").manual_seed(1)
-    items = [(203, 151, 2, 2, 0), (96, 140, 2, 1, 0), (333, 77, 1, 1, 0), (64, 64, 1, 1, 1), (17, 9, 2, 2, 0)]
+    items = [
+        (203, 151, 2, 2, 0),
+        (96, 140, 2, 1, 0),
+        (333, 77, 1, 1, 0),
+        (64, 64, 1, 1, 1),
+        (17, 9, 2, 2, 0),
+    ]
     t64, t32, ref, got = [], [], [], []
     keep = []
     for w, h, hs, vs, gray in items:
@@ -151,7 +175,9 @@ def test_batched_ycc_matches_per_image():
         cr = torch.randint(0, 256, (cw * ch,), dtype=torch.uint8, device="cuda", generator=g)
         a = torch.empty(w * h * 3, dtype=torch.uint8, device="cuda")
         b = torch.empty(w * h * 3, dtype=torch.uint8, device="cuda")
-        jpeg_ycc_to_rgb[(triton.cdiv(w * h, 256),)](y, w, cb, cr, cw, cw, ch, hs, vs, gray, a, w, h, BLOCK=256)
+        jpeg_ycc_to_rgb[(triton.cdiv(w * h, 256),)](
+            y, w, cb, cr, cw, cw, ch, hs, vs, gray, a, w, h, BLOCK=256
+        )
         t64 += [y.data_ptr(), cb.data_ptr(), cr.data_ptr(), b.data_ptr()]
         t32 += [w, h, cw, ch, hs, vs, gray, 0]
         ref.append(a)

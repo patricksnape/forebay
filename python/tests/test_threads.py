@@ -1,4 +1,5 @@
 """Process-wide caches under racing threads: each object is made once (free-threaded Python included)."""
+
 import threading
 import time
 
@@ -36,7 +37,10 @@ def test_once_makes_a_value_once_under_racing_threads():
 
 def test_once_can_be_nested():
     cache = {}
-    assert once(cache, "outer", lambda: once(cache, "inner", lambda: 1) + 1) == 2 and cache["inner"] == 1
+    assert (
+        once(cache, "outer", lambda: once(cache, "inner", lambda: 1) + 1) == 2
+        and cache["inner"] == 1
+    )
 
 
 def test_the_shared_stage_pool_is_one_pool():

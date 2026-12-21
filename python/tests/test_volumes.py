@@ -1,4 +1,5 @@
 """Volume ingest (FBVI chunk grid + label index) and the patch planner, on synthetic volumes."""
+
 import struct
 
 import numpy as np
@@ -6,7 +7,9 @@ import pytest
 
 from forebay import _forebay
 
-needs_codec = pytest.mark.skipif(not hasattr(_forebay, "encode_blob"), reason="built without the engine")
+needs_codec = pytest.mark.skipif(
+    not hasattr(_forebay, "encode_blob"), reason="built without the engine"
+)
 
 
 def synth(shape=(40, 50, 37), seed=0):
@@ -54,10 +57,9 @@ def test_encode_case_roundtrip():
     for v in (1, 2):
         cnt, ln = struct.unpack_from("<QQ", x, at)
         at += 16
-        idx = np.cumsum(np.frombuffer(decode_blob(x[at:at + ln]), "<u4"), dtype=np.uint64)
+        idx = np.cumsum(np.frombuffer(decode_blob(x[at : at + ln]), "<u4"), dtype=np.uint64)
         at += ln
         assert cnt == (lab == v).sum() and np.array_equal(idx, np.flatnonzero(lab.reshape(-1) == v))
-
 
 
 @needs_codec
@@ -81,10 +83,14 @@ def test_patch_planner(tmp_path):
         assert lab[tuple(cen)] == c  # the class drawn is the label at the centre
         for k in range(3):
             d = lab.shape[k]
-            assert 0 <= s[k] and (s[k] + size[k] <= d or s[k] == 0)  # inside (or padded when smaller)
+            assert 0 <= s[k] and (
+                s[k] + size[k] <= d or s[k] == 0
+            )  # inside (or padded when smaller)
     assert all(c == 0 for r, c in zip(rows, sm["class"]) if r == 3)
     # Deterministic and resumable: the same tables from any start.
-    sm2, _ = _forebay.PatchPlanner(uri, 4, size, samples=3, pos=2.0, neg=1.0, seed=5).tables(3, start=6)
+    sm2, _ = _forebay.PatchPlanner(uri, 4, size, samples=3, pos=2.0, neg=1.0, seed=5).tables(
+        3, start=6
+    )
     assert sm2["centre"] == sm["centre"][24:36]
     # Ratios: background centres only.
     sm3, _ = _forebay.PatchPlanner(uri, 4, size, samples=3, ratios=[1.0, 0.0, 0.0]).tables(3)

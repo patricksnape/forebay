@@ -10,6 +10,7 @@ through its neighbours to max(sigma, along x their mean spacing), so neighbourin
 into a ridge along the curve (along 0: isotropic). The window is radius x sigma per axis of the
 ellipse's bounding box; snap (isotropic points): STAR / RwSa's window, [trunc(p - R), trunc(p + R +
 1)) with the peak at its middle pixel (sub-pixel position dropped)."""
+
 import triton
 import triton.language as tl
 from triton.language.extra import libdevice
@@ -21,19 +22,35 @@ def _full_res(X, Y, cx, cy, a, b, c, x0, y0, x1, y1, Wf, Hf, live):
 
     Float32, scaled to 255 and back as the
     reference does."""
-    ok = live & (X >= x0) & (X < x1) & (Y >= y0) & (Y < y1) & (X >= 0.0) & (X < Wf) & (Y >= 0.0) & (Y < Hf)
+    ok = (
+        live
+        & (X >= x0)
+        & (X < x1)
+        & (Y >= y0)
+        & (Y < y1)
+        & (X >= 0.0)
+        & (X < Wf)
+        & (Y >= 0.0)
+        & (Y < Hf)
+    )
     dx = X - cx
     dy = Y - cy
-    q = libdevice.add_rn(libdevice.add_rn(libdevice.mul_rn(a, libdevice.mul_rn(dx, dx)),
-                                          libdevice.mul_rn(2.0 * b, libdevice.mul_rn(dx, dy))),
-                         libdevice.mul_rn(c, libdevice.mul_rn(dy, dy)))
+    q = libdevice.add_rn(
+        libdevice.add_rn(
+            libdevice.mul_rn(a, libdevice.mul_rn(dx, dx)),
+            libdevice.mul_rn(2.0 * b, libdevice.mul_rn(dx, dy)),
+        ),
+        libdevice.mul_rn(c, libdevice.mul_rn(dy, dy)),
+    )
     g = libdevice.exp(-0.5 * q)
     v = libdevice.div_rn(libdevice.mul_rn(255.0, g), 255.0)
     return tl.where(ok, v, 0.0)
 
 
 @triton.jit
-def heatmap_gaussian(pts, nbr, out, K, H, W, OH, OW, sigma, radius, along, snap, shift, BLOCK: tl.constexpr):
+def heatmap_gaussian(
+    pts, nbr, out, K, H, W, OH, OW, sigma, radius, along, snap, shift, BLOCK: tl.constexpr
+):
     """Write out [N, K, OH, OW] float32 from points [N, K, 2] (contiguous), nbr [K, 2] int32."""
     bk = tl.program_id(0).to(tl.int64)
     k = bk % K

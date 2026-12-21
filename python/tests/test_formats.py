@@ -20,8 +20,11 @@ FORMATS = {
 def _images(n=8, h=48, w=64):
     rng = np.random.default_rng(0)
     y, x = np.mgrid[0:h, 0:w]
-    return [np.stack([x * 4 % 256, y * 5 % 256, (x + y + 9 * i) % 256], -1).astype(np.uint8)
-            + rng.integers(0, 3, (h, w, 3), dtype=np.uint8) for i in range(n)]
+    return [
+        np.stack([x * 4 % 256, y * 5 % 256, (x + y + 9 * i) % 256], -1).astype(np.uint8)
+        + rng.integers(0, 3, (h, w, 3), dtype=np.uint8)
+        for i in range(n)
+    ]
 
 
 def _dataset(tmp_path, ext, images, save=None):
@@ -31,7 +34,9 @@ def _dataset(tmp_path, ext, images, save=None):
     for i, a in enumerate(images):
         PIL.fromarray(a).save(d / f"{i:02d}.{ext}", **kw)
     root = str(tmp_path / f"{ext}_ds")
-    forebay.index.files(root, str(tmp_path / ext / "**" / f"*.{ext}"), fields_from_path=forebay.index.IMAGE_FOLDER)
+    forebay.index.files(
+        root, str(tmp_path / ext / "**" / f"*.{ext}"), fields_from_path=forebay.index.IMAGE_FOLDER
+    )
     return root
 
 
@@ -74,13 +79,15 @@ def test_sizes_come_from_the_headers(tmp_path):
 
 
 def test_sixteen_bit_and_grey_tiffs_decode_as_8_bit_rgb(tmp_path):
-    grey16 = (np.arange(48 * 64, dtype=np.uint16).reshape(48, 64) * 21)
+    grey16 = np.arange(48 * 64, dtype=np.uint16).reshape(48, 64) * 21
     d = tmp_path / "g" / "a"
     d.mkdir(parents=True)
     PIL.fromarray(grey16).save(d / "00.tif")
     PIL.fromarray((grey16 >> 8).astype(np.uint8)).save(d / "01.tif")
     root = str(tmp_path / "g_ds")
-    forebay.index.files(root, str(tmp_path / "g" / "**" / "*.tif"), fields_from_path=forebay.index.IMAGE_FOLDER)
+    forebay.index.files(
+        root, str(tmp_path / "g" / "**" / "*.tif"), fields_from_path=forebay.index.IMAGE_FOLDER
+    )
     got = _decode(root, "cpu", 2)
     want = np.repeat((grey16 >> 8).astype(np.uint8)[..., None], 3, -1)
     assert np.array_equal(got[0], want) and np.array_equal(got[1], want)
@@ -94,10 +101,16 @@ def test_a_batch_larger_than_the_read_arena_does_not_stall(tmp_path):
     for i in range(8):  # (noise: ~0.8 MB each, incompressible)
         PIL.fromarray(rng.integers(0, 256, (512, 512, 3), dtype=np.uint8)).save(d / f"{i}.png")
     root = str(tmp_path / "big_ds")
-    forebay.index.files(root, str(tmp_path / "big" / "**" / "*.png"), fields_from_path=forebay.index.IMAGE_FOLDER)
+    forebay.index.files(
+        root, str(tmp_path / "big" / "**" / "*.png"), fields_from_path=forebay.index.IMAGE_FOLDER
+    )
     plan = forebay.Plan(forebay.Dataset(root), global_batch_size=8, seed=0)
     tuning = forebay.Tuning(io=forebay.tuning.IO(read_arena_mb=1))
-    pipe = forebay.Pipeline(plan, forebay.Image()).transform(forebay.RandomResizedCrop(32)).to_numpy(tuning=tuning)
+    pipe = (
+        forebay.Pipeline(plan, forebay.Image())
+        .transform(forebay.RandomResizedCrop(32))
+        .to_numpy(tuning=tuning)
+    )
     it = iter(pipe)
     for _ in range(3):
         _, b = next(it)

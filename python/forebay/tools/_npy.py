@@ -1,4 +1,5 @@
 """NumPy `.npy` headers, read once when data is indexed, with forebay-codec's parser (through the extension)."""
+
 from __future__ import annotations
 
 import io
@@ -61,11 +62,17 @@ def read_header(uri: str, endpoint: str | None = None) -> Header:
             raise ValueError(f"{uri}: {e}") from None
         size = f.seek(0, io.SEEK_END)
     if offset + n > size:
-        raise ValueError(f"{uri}: truncated: its header needs {offset + n} bytes, the file has {size}")
-    return Header(descr, None if dtype is None else DType(dtype), big, tuple(shape), fortran, offset, n)
+        raise ValueError(
+            f"{uri}: truncated: its header needs {offset + n} bytes, the file has {size}"
+        )
+    return Header(
+        descr, None if dtype is None else DType(dtype), big, tuple(shape), fortran, offset, n
+    )
 
 
-def column_ranges(column: str, refs: Sequence[Ref], endpoint: str | None = None) -> tuple[list[Ref], Kind]:
+def column_ranges(
+    column: str, refs: Sequence[Ref], endpoint: str | None = None
+) -> tuple[list[Ref], Kind]:
     """A column of `.npy` files as the byte ranges of their data, and the column's kind; each header is read once.
 
     The kind is raw rows of the files' dtype, the first axis ragged: `Kind(Codec.RAW, dtype, (None, *row))`. A
@@ -90,18 +97,26 @@ def column_ranges(column: str, refs: Sequence[Ref], endpoint: str | None = None)
         h = heads[u]
         where = f"forebay.index: column {column!r}: {u}"
         if h.big_endian:
-            raise ValueError(f"{where}: big-endian data ({h.descr}); save it little-endian "
-                             "(a.astype(a.dtype.newbyteorder('<')))")
+            raise ValueError(
+                f"{where}: big-endian data ({h.descr}); save it little-endian "
+                "(a.astype(a.dtype.newbyteorder('<')))"
+            )
         if h.dtype is None:
             raise ValueError(f"{where}: dtype {h.descr} is not a number type")
         if h.fortran_order:
-            raise ValueError(f"{where}: an array in Fortran order; save it in C order (numpy.ascontiguousarray)")
+            raise ValueError(
+                f"{where}: an array in Fortran order; save it in C order (numpy.ascontiguousarray)"
+            )
         if first is None:
             first = (u, h.dtype, h.shape[1:])
         elif (h.dtype, h.shape[1:]) != first[1:]:
-            raise ValueError(f"{where}: {h.dtype.value} rows of shape {h.shape[1:]}, but the column's first file "
-                             f"{first[0]} has {first[1].value} rows of shape {first[2]}")
+            raise ValueError(
+                f"{where}: {h.dtype.value} rows of shape {h.shape[1:]}, but the column's first file "
+                f"{first[0]} has {first[1].value} rows of shape {first[2]}"
+            )
     if first is None:
         raise ValueError(f"forebay.index: column {column!r}: no .npy files")
-    out: list[Ref] = [None if r is None else (r[0], heads[r[0]].data_offset, heads[r[0]].data_len) for r in refs]
+    out: list[Ref] = [
+        None if r is None else (r[0], heads[r[0]].data_offset, heads[r[0]].data_len) for r in refs
+    ]
     return out, Kind(Codec.RAW, dtype=first[1], shape=(None, *first[2]))

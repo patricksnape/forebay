@@ -24,14 +24,30 @@ reads at the same address.
 | [`Bytes`][forebay.Bytes] | a column's stored bytes | `Rows`, `Spans`, `Boxes` |
 | [`Python`][forebay.Python] | your own per-sample function | `Rows` |
 """
+
 from __future__ import annotations
 
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, TypeAlias
 
-from forebay.options import (Blobs, Decompress, Documents, DType, FIM, ImageFormat, Jpeg, Jpeg2000, OnError, ResizeOn,
-                             Role, Tiff, VideoDecode, check_option, dtype_of)
+from forebay.options import (
+    Blobs,
+    Decompress,
+    Documents,
+    DType,
+    FIM,
+    ImageFormat,
+    Jpeg,
+    Jpeg2000,
+    OnError,
+    ResizeOn,
+    Role,
+    Tiff,
+    VideoDecode,
+    check_option,
+    dtype_of,
+)
 from forebay.units import RowAt, RowOffsets
 
 if TYPE_CHECKING:
@@ -51,7 +67,9 @@ def _role(role: Role, belongs_to: str | None, what: str, column: str) -> None:
     check_option(role, (Role,), f"{what}(role=)")
     who = f"forebay.{what}({column!r}, " if column else f"forebay.{what}("
     if role in FOLLOWING and not belongs_to:
-        raise ValueError(f"{who}role={role}): a following role names the image it belongs to: give belongs_to=")
+        raise ValueError(
+            f"{who}role={role}): a following role names the image it belongs to: give belongs_to="
+        )
     if role is Role.IMAGE and belongs_to is not None:
         raise ValueError(f"{who}role=forebay.Role.IMAGE): an image belongs to nothing")
     if column and belongs_to == column:
@@ -65,7 +83,9 @@ def _name(name: str | None, what: str) -> None:
         TypeError: `name` is not a string.
         ValueError: `name` is empty."""
     if name is not None and not isinstance(name, str):
-        raise TypeError(f"forebay.{what}(name=): a string, the batch key (got {type(name).__name__})")
+        raise TypeError(
+            f"forebay.{what}(name=): a string, the batch key (got {type(name).__name__})"
+        )
     if name == "":
         raise ValueError(f"forebay.{what}(name=''): a batch key is not empty")
 
@@ -155,15 +175,23 @@ class Image:
         s(self, "tiff", Tiff.of(self.tiff, "Image(tiff=)"))
         if not 0.0 <= self.jpeg_share <= 1.0:
             raise ValueError(f"forebay.Image(jpeg_share={self.jpeg_share}): a fraction in [0, 1]")
-        gpu = [w for on, w in ((self.jpeg is not Jpeg.CPU, f"jpeg={self.jpeg!r}"),
-                               (self.jpeg2000 is Jpeg2000.GPU, "jpeg2000=forebay.Jpeg2000.GPU"),
-                               (self.tiff is Tiff.GPU, "tiff=forebay.Tiff.GPU")) if on]
+        gpu = [
+            w
+            for on, w in (
+                (self.jpeg is not Jpeg.CPU, f"jpeg={self.jpeg!r}"),
+                (self.jpeg2000 is Jpeg2000.GPU, "jpeg2000=forebay.Jpeg2000.GPU"),
+                (self.tiff is Tiff.GPU, "tiff=forebay.Tiff.GPU"),
+            )
+            if on
+        ]
         if gpu and self.resize_on is ResizeOn.CPU:
             raise ValueError(f"forebay.Image({gpu[0]}) needs resize_on=forebay.ResizeOn.GPU")
         _name(self.name, "Image")
         _role(self.role, self.belongs_to, "Image", self.key)
         if self.role not in (Role.IMAGE, Role.MASK):
-            raise ValueError(f"forebay.Image({self.column!r}, role={self.role}): an image column is an image or a mask")
+            raise ValueError(
+                f"forebay.Image({self.column!r}, role={self.role}): an image column is an image or a mask"
+            )
         check_option(self.select, (Tiles, type(None)), "Image(select=)")
 
     @property
@@ -190,7 +218,9 @@ class ClipAudio:
 
     def __post_init__(self) -> None:
         if int(self.rate) < 1 or (self.seconds is not None and not self.seconds > 0):
-            raise ValueError(f"ClipAudio(rate={self.rate}, seconds={self.seconds}): positive values")
+            raise ValueError(
+                f"ClipAudio(rate={self.rate}, seconds={self.seconds}): positive values"
+            )
 
 
 @dataclass(frozen=True)
@@ -321,7 +351,9 @@ class Tokens:
         if d is not None and f is not None and None not in (d.eos, f.eos) and d.eos != f.eos:
             raise ValueError("forebay.Tokens: Documents(eos=) and FIM(eos=) differ")
         if self.loss_mask and f is not None:
-            raise ValueError("forebay.Tokens: loss_mask and fim together: the rewrite moves the ids the mask covers")
+            raise ValueError(
+                "forebay.Tokens: loss_mask and fim together: the rewrite moves the ids the mask covers"
+            )
 
 
 @dataclass(frozen=True)
@@ -401,7 +433,9 @@ class Tensor:
         if self.pad is not None and int(self.pad) < 1:
             raise ValueError(f"forebay.Tensor({self.column!r}, pad={self.pad}): at least 1 row")
         if self.rate is not None and not self.rate > 0:
-            raise ValueError(f"forebay.Tensor({self.column!r}, rate={self.rate}): rows per second, positive")
+            raise ValueError(
+                f"forebay.Tensor({self.column!r}, rate={self.rate}): rows per second, positive"
+            )
         if self.seconds is not None and self.rate is None:
             raise ValueError(f"forebay.Tensor({self.column!r}, seconds=): a span of a rate= column")
         from forebay._decode import Decoder
@@ -448,14 +482,18 @@ class Fields:
     rows: RowOffsets | None
     name: str | None
 
-    def __init__(self, *names: str, rows: RowOffsets | None = None, name: str | None = None) -> None:
+    def __init__(
+        self, *names: str, rows: RowOffsets | None = None, name: str | None = None
+    ) -> None:
         if not names:
             raise ValueError("forebay.Fields: name at least one column")
         check_option(rows, (RowOffsets, type(None)), "Fields(rows=)")
         _name(name, "Fields")
         if name is not None and len(names) > 1:
-            raise ValueError(f"forebay.Fields{names}: name= is the key of one column; read the others with a Fields "
-                             "of their own")
+            raise ValueError(
+                f"forebay.Fields{names}: name= is the key of one column; read the others with a Fields "
+                "of their own"
+            )
         object.__setattr__(self, "names", tuple(names))
         object.__setattr__(self, "rows", rows)
         object.__setattr__(self, "name", name)
@@ -489,8 +527,10 @@ class Bytes:
             raise ValueError("forebay.Bytes: name at least one blob column")
         _name(name, "Bytes")
         if name is not None and len(columns) > 1:
-            raise ValueError(f"forebay.Bytes{columns}: name= is the key of one column; read the others with a Bytes "
-                             "of their own")
+            raise ValueError(
+                f"forebay.Bytes{columns}: name= is the key of one column; read the others with a Bytes "
+                "of their own"
+            )
         object.__setattr__(self, "columns", tuple(columns))
         object.__setattr__(self, "name", name)
 
@@ -536,13 +576,17 @@ class Text:
     tokenizer: Any
     name: str | None
 
-    def __init__(self, column: str, *ops: Any, tokenizer: Any = None, name: str | None = None) -> None:
+    def __init__(
+        self, column: str, *ops: Any, tokenizer: Any = None, name: str | None = None
+    ) -> None:
         from forebay.text import _OPS
 
         for o in ops:
             if not isinstance(o, _OPS):
-                raise TypeError(f"forebay.Text({column!r}): {o!r} is not a text op (forebay.text.Choice, Longest, "
-                                "TagShuffle, TagDropout or CaptionDropout)")
+                raise TypeError(
+                    f"forebay.Text({column!r}): {o!r} is not a text op (forebay.text.Choice, Longest, "
+                    "TagShuffle, TagDropout or CaptionDropout)"
+                )
         _name(name, "Text")
         object.__setattr__(self, "column", column)
         object.__setattr__(self, "ops", tuple(ops))
@@ -626,7 +670,9 @@ class Target:
     def __post_init__(self) -> None:
         _role(self.role, self.belongs_to, "Target", "")
         if self.role is Role.NONE and self.belongs_to is None:
-            raise ValueError("forebay.Target(): a key of no role names the follower it belongs to (belongs_to=)")
+            raise ValueError(
+                "forebay.Target(): a key of no role names the follower it belongs to (belongs_to=)"
+            )
 
 
 #: A source of `forebay.Pipeline(plan, *sources)`.
@@ -672,5 +718,17 @@ def declared(sources: Sequence[Any], by_key: bool = False) -> list[Any]:
     return out
 
 
-__all__ = ["Image", "Video", "ClipAudio", "Audio", "Tokens", "Text", "Tensor", "Fields", "Bytes", "Python", "Tiles",
-           "Target"]
+__all__ = [
+    "Image",
+    "Video",
+    "ClipAudio",
+    "Audio",
+    "Tokens",
+    "Text",
+    "Tensor",
+    "Fields",
+    "Bytes",
+    "Python",
+    "Tiles",
+    "Target",
+]

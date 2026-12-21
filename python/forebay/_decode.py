@@ -5,6 +5,7 @@ engine plans the steps, reads each row's bytes of the decoder's column, runs the
 per decoded column; several join natively, as the pipeline's other engines do. The interface is unstable until
 forebay 0.1.
 """
+
 from __future__ import annotations
 
 from collections.abc import Callable, Generator, Mapping, Sequence
@@ -91,11 +92,21 @@ class Decoder:
                 refuses the options or the kind."""
         from forebay import _forebay
 
-        k = None if kind is None else (kind.codec.value, None if kind.dtype is None else kind.dtype.value,
-                                       None if kind.shape is None else list(kind.shape))
-        return [DecoderOutput(n, DType(dt), ragged, tuple(dims), nullable)
-                for n, dt, ragged, dims, nullable in _forebay.decoder_outputs(self.name, self.column,
-                                                                              dict(self.options), k)]
+        k = (
+            None
+            if kind is None
+            else (
+                kind.codec.value,
+                None if kind.dtype is None else kind.dtype.value,
+                None if kind.shape is None else list(kind.shape),
+            )
+        )
+        return [
+            DecoderOutput(n, DType(dt), ragged, tuple(dims), nullable)
+            for n, dt, ragged, dims, nullable in _forebay.decoder_outputs(
+                self.name, self.column, dict(self.options), k
+            )
+        ]
 
 
 @dataclass(frozen=True)
@@ -121,10 +132,16 @@ def keys(outputs: Sequence[DecoderOutput]) -> dict[str, str]:
     for o in outputs:
         owned[o.name] = f"the decoder output {o.name!r}"
         if o.ragged:
-            owned[offsets_of(o.name)] = f"the offsets of decoder output {o.name!r} (forebay.keys.offsets_of)"
-            owned[length_of(o.name)] = f"the lengths of decoder output {o.name!r} (forebay.keys.length_of)"
+            owned[offsets_of(o.name)] = (
+                f"the offsets of decoder output {o.name!r} (forebay.keys.offsets_of)"
+            )
+            owned[length_of(o.name)] = (
+                f"the lengths of decoder output {o.name!r} (forebay.keys.length_of)"
+            )
         if o.nullable:
-            owned[is_null_of(o.name)] = f"the null mask of decoder output {o.name!r} (forebay.keys.is_null_of)"
+            owned[is_null_of(o.name)] = (
+                f"the null mask of decoder output {o.name!r} (forebay.keys.is_null_of)"
+            )
     return owned
 
 
@@ -137,7 +154,9 @@ def declarations(outputs: Sequence[DecoderOutput]) -> dict[str, Output]:
     for o in outputs:
         mask = is_null_of(o.name) if o.nullable else None
         if o.ragged:
-            out[o.name] = Output(Slicing.RAGGED, o.dtype, dev, null_mask=mask, offsets=offsets_of(o.name))
+            out[o.name] = Output(
+                Slicing.RAGGED, o.dtype, dev, null_mask=mask, offsets=offsets_of(o.name)
+            )
             out[offsets_of(o.name)] = Output(Slicing.OFFSETS, DType.INT64, dev, of=o.name)
             out[length_of(o.name)] = Output(Slicing.SAMPLE, DType.INT64, dev)
         else:
@@ -151,7 +170,9 @@ def declarations(outputs: Sequence[DecoderOutput]) -> dict[str, Output]:
 RAW_BYTES = "raw_bytes"
 
 
-def decode_lane(pipe: Pipeline, engines: list[_Lane], feed: Any = None) -> tuple[Any, Callable[[Any], tuple[int, Any]]]:
+def decode_lane(
+    pipe: Pipeline, engines: list[_Lane], feed: Any = None
+) -> tuple[Any, Callable[[Any], tuple[int, Any]]]:
     """Open a pipeline's decode engine, and the function that turns its `next()` into a step's batch.
 
     The engine decodes the pipeline's one decoder's column (`Tensor(decoder=)`), or its one raw byte column, whose batch
@@ -168,7 +189,9 @@ def decode_lane(pipe: Pipeline, engines: list[_Lane], feed: Any = None) -> tuple
     from forebay import _forebay, _resolve_fields
     from forebay.python_stage import knobs, pinned_bytes
 
-    assert len(pipe._decoders) + len(pipe._bytes) == 1, "a decode engine per decoded or raw byte column"
+    assert len(pipe._decoders) + len(pipe._bytes) == 1, (
+        "a decode engine per decoded or raw byte column"
+    )
     if pipe._decoders:
         dec = pipe._decoders[0].decoder
         name, column, options, raw = dec.name, dec.column, dict(dec.options), False
@@ -176,13 +199,25 @@ def decode_lane(pipe: Pipeline, engines: list[_Lane], feed: Any = None) -> tuple
         name, column, options, raw = RAW_BYTES, pipe._bytes[0], {}, True
     p = pipe.plan
     threads, lookahead, steps_in_flight = knobs(pipe)
-    kw: dict[str, Any] = dict(seed=p.seed, dp_size=p.world_size, dp_rank=p.rank, shuffle=p.shuffle.value,
-                              io_limit=max(pipe._io_limit, 32), endpoint=p.dataset.endpoint, region=p.dataset.region,
-                              start_step=pipe._start_step or 0, threads=threads, lookahead=lookahead,
-                              steps_in_flight=steps_in_flight, failed_step=pipe._failed_step.value,
-                              # (raw bytes stay on the host: a batch holds them as Python bytes)
-                              device=None if raw else pipe._device, pinned_bytes=pinned_bytes(pipe),
-                              report_failures=feed is not None, feed=feed)
+    kw: dict[str, Any] = dict(
+        seed=p.seed,
+        dp_size=p.world_size,
+        dp_rank=p.rank,
+        shuffle=p.shuffle.value,
+        io_limit=max(pipe._io_limit, 32),
+        endpoint=p.dataset.endpoint,
+        region=p.dataset.region,
+        start_step=pipe._start_step or 0,
+        threads=threads,
+        lookahead=lookahead,
+        steps_in_flight=steps_in_flight,
+        failed_step=pipe._failed_step.value,
+        # (raw bytes stay on the host: a batch holds them as Python bytes)
+        device=None if raw else pipe._device,
+        pinned_bytes=pinned_bytes(pipe),
+        report_failures=feed is not None,
+        feed=feed,
+    )
     kw.update(pipe._spec_kw())
     lane = _forebay.DecodeLane(name, column, p.dataset._root, p.local_batch_size, options, **kw)
     engines.append(lane)
@@ -201,7 +236,7 @@ def decode_lane(pipe: Pipeline, engines: list[_Lane], feed: Any = None) -> tuple
             if raw:  # (each sample's bytes, from the values and their offsets)
                 values = memoryview(col).cast("B")
                 ends = np.frombuffer(offsets[0], np.int64).tolist()
-                b[key] = [values[ends[i]:ends[i + 1]].tobytes() for i in range(len(rows))]
+                b[key] = [values[ends[i] : ends[i + 1]].tobytes() for i in range(len(rows))]
                 continue
             b[key] = array(col, shape)
             if offsets is not None:
@@ -212,9 +247,16 @@ def decode_lane(pipe: Pipeline, engines: list[_Lane], feed: Any = None) -> tuple
         r = np.asarray(rows, np.int64)
         if fields:
             b.update({k: lib.device(v[r]) for k, v in fields.items()})
-        b.update({Meta.ROW.value: r, Meta.POSITION.value: np.asarray(positions, np.int64),
-                  Meta.EPOCH.value: np.asarray(epochs, np.int64), Meta.DRAW.value: np.asarray(draws, np.int64),
-                  Meta.FAILURES.value: int(failures), "_valid": int(valid)})
+        b.update(
+            {
+                Meta.ROW.value: r,
+                Meta.POSITION.value: np.asarray(positions, np.int64),
+                Meta.EPOCH.value: np.asarray(epochs, np.int64),
+                Meta.DRAW.value: np.asarray(draws, np.int64),
+                Meta.FAILURES.value: int(failures),
+                "_valid": int(valid),
+            }
+        )
         if zeroed:
             b[_ZEROED] = zeroed
         return step, b

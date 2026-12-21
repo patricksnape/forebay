@@ -15,15 +15,31 @@ crop = batch[forebay.keys.meta_of("rgb", forebay.keys.ImageKey.CROP)]  # batch["
 A derived name that is also a column of the dataset raises when the pipeline is made, naming both.
 
 Your own columns and stages cannot use a name that the pipeline's engines write. A `.map` function must keep these
-entries as they are. """
+entries as they are."""
 
 from __future__ import annotations
 
 from enum import StrEnum
 
-__all__ = ["Meta", "ImageKey", "VideoKey", "AudioKey", "PatchKey", "TokenKey", "SampleKey", "length_of",
-           "is_pad_of", "is_null_of", "offsets_of", "camera_key", "meta_of", "field_of", "dim_of", "tokens_of",
-           "kept_of"]
+__all__ = [
+    "Meta",
+    "ImageKey",
+    "VideoKey",
+    "AudioKey",
+    "PatchKey",
+    "TokenKey",
+    "SampleKey",
+    "length_of",
+    "is_pad_of",
+    "is_null_of",
+    "offsets_of",
+    "camera_key",
+    "meta_of",
+    "field_of",
+    "dim_of",
+    "tokens_of",
+    "kept_of",
+]
 
 
 class Meta(StrEnum):
@@ -282,11 +298,12 @@ def _copy_key(name: str, key: str) -> str:
 
 def _copied() -> frozenset[str]:
     """The keys a camera, or an engine joined after the first, may deliver as its own copy (`<name>_<key>`)."""
-    return frozenset(m.value for e in (ImageKey, VideoKey, AudioKey, PatchKey, TokenKey) for m in e) - {
-        m.value for m in Meta}
+    return frozenset(
+        m.value for e in (ImageKey, VideoKey, AudioKey, PatchKey, TokenKey) for m in e
+    ) - {m.value for m in Meta}
 
 
 def _copy_of(key: str, name: str) -> str | None:
     """The key `key` is a copy of under `name` (`<name>_<copied key>`), else None."""
-    rest = key[len(name) + 1:] if key.startswith(name + "_") else None
+    rest = key[len(name) + 1 :] if key.startswith(name + "_") else None
     return rest if rest is not None and rest in _copied() else None
