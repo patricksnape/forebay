@@ -57,14 +57,15 @@ pub fn for_dataset(
     let base = root.join(format!("{:016x}", object_hash(uri)));
     let dir = base.join(version);
     let store = tuning.cache_store;
-    // (a dataset written again: its older versions' entries are never read again; a newer version's directory
-    // belongs to a reader opened later)
+    // (a dataset written again: the entries of its older versions, and of an earlier write of this version
+    // number, are never read again; a newer version's directory belongs to a reader opened later)
     if store != CacheStore::Ram
         && let Some(own) = version_number(version)
         && let Ok(rd) = std::fs::read_dir(&base)
     {
         for e in rd.flatten() {
-            if version_number(&e.file_name().to_string_lossy()).is_some_and(|v| v < own) {
+            let name = e.file_name().to_string_lossy().into_owned();
+            if name != version && version_number(&name).is_some_and(|v| v <= own) {
                 let _ = std::fs::remove_dir_all(e.path());
             }
         }
@@ -651,6 +652,55 @@ mod tests {
         // (the older version's reader left the newer version's entries in place)
         assert_eq!(got(&b), b"two2");
         drop((a, b));
+        rt.shutdown_timeout(std::time::Duration::from_secs(1));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_dataset_written_again_at_one_version_drops_the_earlier_writes_entries() {
+        // Two writes of one version number: the mirrors differ by the manifest's hash. Opening the later one
+        // removes the earlier one's cache directory, which no reader of the dataset reads again.
+        let root = std::env::temp_dir().join(format!("fb-rewrite-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let (w1, w2) = (
+            root.join("manifests")
+                .join("v00000001-00000000000000aa-penstock"),
+            root.join("manifests")
+                .join("v00000001-00000000000000bb-penstock"),
+        );
+        std::fs::create_dir_all(&w1).unwrap();
+        std::fs::create_dir_all(&w2).unwrap();
+        let uri = "http://127.0.0.1:9/fb-rewrite";
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let tuning = Tuning {
+            cache: Some(1 << 20),
+            cache_dir: Some(root.join("cache").to_string_lossy().into_owned()),
+            ..Default::default()
+        };
+        let base = root
+            .join("cache")
+            .join(format!("{:016x}", object_hash(uri)));
+        let ds1 = Dataset::open(uri, None, "us-east-1", Some(&w1), &rt).unwrap();
+        let a = for_dataset(
+            &tuning,
+            &ds1,
+            forebay_core::Arena::heap(1 << 20),
+            rt.handle(),
+        );
+        assert!(a.is_some());
+        drop(a);
+        assert!(base.join("v00000001-00000000000000aa-penstock").is_dir());
+        let ds2 = Dataset::open(uri, None, "us-east-1", Some(&w2), &rt).unwrap();
+        let b = for_dataset(
+            &tuning,
+            &ds2,
+            forebay_core::Arena::heap(1 << 20),
+            rt.handle(),
+        );
+        assert!(b.is_some());
+        assert!(!base.join("v00000001-00000000000000aa-penstock").exists());
+        assert!(base.join("v00000001-00000000000000bb-penstock").is_dir());
+        drop(b);
         rt.shutdown_timeout(std::time::Duration::from_secs(1));
         let _ = std::fs::remove_dir_all(&root);
     }
