@@ -111,9 +111,9 @@ fn split_penstock(uri: &str) -> Option<(&str, &str)> {
     uri.ends_with(EXT).then_some((uri, ""))
 }
 
-type PenstockKey = (String, Option<String>, Option<(u64, String)>);
-/// Each penstock's members, read once per process. Remote penstocks are keyed by URI alone: a version's file
-/// never changes under its name (writers claim each number once). Local ones also by size and modification time.
+type PenstockKey = (String, Option<String>, (u64, String));
+/// Each penstock's members, read once per file: keyed by URI, size and identity tag (a local file's modification
+/// time, a remote object's ETag), so a dataset written again under the same name is read afresh.
 static PENSTOCKS: std::sync::LazyLock<
     std::sync::Mutex<
         std::collections::HashMap<PenstockKey, Arc<Vec<forebay_manifest::penstock::Entry>>>,
@@ -167,9 +167,16 @@ fn penstock_at(
                 std::io::ErrorKind::NotFound => not_found(uri),
                 _ => err(e),
             })?;
-            Some((m.len(), local_tag(&m)))
+            (m.len(), local_tag(&m))
         }
-        Loc::Remote(..) => None,
+        // (a penstock written again at the same URL is another: its size and tag key the cache, as a file's do)
+        Loc::Remote(store, path) => py
+            .detach(|| rt().block_on(async { retry(|| store.head(path)).await }))
+            .map(|m| (m.size, remote_tag(&m)))
+            .map_err(|e| match e {
+                object_store::Error::NotFound { .. } => not_found(uri),
+                e => err(e),
+            })?,
     };
     let key = (uri.to_string(), endpoint.map(str::to_string), stamp);
     if let Some(e) = PENSTOCKS.lock().unwrap().get(&key) {

@@ -171,14 +171,15 @@ def test_a_dataset_written_again_at_the_same_url_is_read_afresh(tmp_path):
     the same URL (the same version number) are never read for the new one."""
     from forebay import writer
 
-    root = str(tmp_path)
-    srv = _Server(root)
+    srv = _Server(str(tmp_path))
     threading.Thread(target=srv.serve_forever, daemon=True).start()
     url = f"http://127.0.0.1:{srv.server_address[1]}/ds"
     try:
+        # (each dataset is written to its own directory and served at the same URL: Windows refuses to overwrite
+        # files the first one's reads still hold open)
         for first, rows in ((0, 96), (1000, 160)):
-            with writer.Writer(root + "/ds", {"t": writer.Blob(), "label": np.int64}, group_rows=32,
-                               overwrite=True) as w:
+            srv.root = str(tmp_path / str(first))
+            with writer.Writer(srv.root + "/ds", {"t": writer.Blob(), "label": np.int64}, group_rows=32) as w:
                 w.write({"t": [np.int64(first + i).tobytes() for i in range(rows)],
                          "label": list(range(first, first + rows))})
             plan = forebay.Plan(forebay.Dataset(url), global_batch_size=rows, seed=0, shuffle=forebay.Shuffle.NONE)
