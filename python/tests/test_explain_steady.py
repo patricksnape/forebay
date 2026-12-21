@@ -1,11 +1,17 @@
 """explain() reads the stats from the first batch on (start-up excluded from rates and waits)."""
 import collections
+import types
 
 import numpy as np
 import pytest
 
 import forebay
 from forebay.explain import _steady, _Verdict
+
+
+def _ahead(n):
+    """A stand-in pipeline whose map stages run n batches ahead (0: inline)."""
+    return types.SimpleNamespace(_prefetch_depth=lambda: n)
 
 
 def test_steady_excludes_startup():
@@ -30,9 +36,21 @@ def test_map_note_reports_stage_share():
     st = {"steps": 50, "samples": 300, "t0": 0.0, "last": 1.0, "waits": [0.007] * 50, "wait_s": 0.35,
           "map_ns": {"Augment": (40 * 4_000_000, 40)}, "lanes": []}
     r = Report()
-    _map_note(st, _Verdict.of(st), r)
-    assert any("Augment 4.00 ms" in s for s in r.summary)
+    _map_note(_ahead(0), st, _Verdict.of(st), r)
+    assert any("consumer's thread: Augment 4.00 ms" in s for s in r.summary)
     assert r.findings and "57%" in r.findings[0].title  # 4 of a 7 ms wait
+
+
+def test_map_note_makes_no_finding_for_prefetched_stages():
+    """Prefetched stages run on a helper thread, outside the loop's wait: their time is reported, not blamed."""
+    from forebay.explain import Report, _map_note
+
+    st = {"steps": 50, "samples": 300, "t0": 0.0, "last": 1.0, "waits": [0.001] * 50, "wait_s": 0.05,
+          "map_ns": {"Augment": (40 * 4_000_000, 40)}, "lanes": []}
+    r = Report()
+    _map_note(_ahead(2), st, _Verdict.of(st), r)
+    assert any("helper thread, 2 batches ahead: Augment 4.00 ms" in s for s in r.summary)
+    assert not r.findings
 
 
 def test_map_note_silent_without_stages():
@@ -40,7 +58,7 @@ def test_map_note_silent_without_stages():
 
     r = Report()
     st = {"steps": 5, "waits": [0.01], "wait_s": 0.05, "t0": 0, "last": 1}
-    _map_note(st, _Verdict.of(st), r)
+    _map_note(_ahead(0), st, _Verdict.of(st), r)
     assert not r.summary and not r.findings
 
 

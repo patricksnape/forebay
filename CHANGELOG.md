@@ -768,6 +768,9 @@ All notable changes to forebay are recorded here. The format follows
 
 ### Fixed
 
+- `pipe.explain()` reports map stages that run ahead on a helper thread (forebay's own stages, and any with
+  `forebay.tuning.Loader(prefetch=)`) as such. It counted their time as part of the loop's wait and advised prefetching
+  them, with an estimated gain divided by that wait.
 - A remote dataset written again at the same URL is read afresh. Its manifest's index parts, cached on local disk, and its
   metadata and columns, cached in the process, are kept per manifest file rather than per version number: they returned the
   earlier dataset's rows.

@@ -235,7 +235,7 @@ def explain(pipe: Pipeline, print_report: bool = True) -> Report:
         raise NotImplementedError("explain() does not cover raw_bytes alone")
     r = explainers[engine](pipe, st, verdict)
     r.loader_bound = verdict.loader_bound
-    _map_note(st, verdict, r)
+    _map_note(pipe, st, verdict, r)
     _cpu_note(pipe, r)
     _apply_ceiling(pipe, st, r)
     _tuning_note(pipe, verdict, r)
@@ -293,21 +293,24 @@ def _cpu_note(pipe: Pipeline, r: Report) -> None:
         kind=FindingKind.COST))
 
 
-def _map_note(st: _Stats, verdict: _Verdict, r: Report) -> None:
+def _map_note(pipe: Pipeline, st: _Stats, verdict: _Verdict, r: Report) -> None:
     """Report the map stages' host time.
 
-    They run on the consumer's thread, between the engines' batches (RAFT primed: Augment was 3.7 of
-    the 7.4 ms the loop waited per batch)."""
+    Inline (no prefetch) they run on the consumer's thread, between the engines' batches, inside its wait (RAFT
+    primed: Augment was 3.7 of the 7.4 ms the loop waited per batch). Prefetched, they run on a helper thread ahead
+    of the loop, outside its wait: their time is reported, and there is no finding to make."""
     m = st.get("map_ns") or {}
     if not m:
         return
     per = {k: ns / 1e6 / max(calls, 1) for k, (ns, calls) in m.items()}  # (from the third batch on)
     total = sum(per.values())
     wait = 1e3 * st["wait_s"] / max(st["steps"], 1)
-    r.summary.append("map stages on the consumer's thread: " + ", ".join(
-        f"{k} {ms:.2f} ms" for k, ms in sorted(per.items(), key=lambda kv: -kv[1])) + f" per batch "
-        f"(of a {wait:.1f} ms wait per batch)")
-    if wait > 0 and total > 0.3 * wait and verdict.loader_bound:
+    ahead = pipe._prefetch_depth()
+    where = (f"on a helper thread, {ahead} batches ahead" if ahead > 0 else "on the consumer's thread")
+    r.summary.append(f"map stages {where}: " + ", ".join(
+        f"{k} {ms:.2f} ms" for k, ms in sorted(per.items(), key=lambda kv: -kv[1])) + " per batch"
+        + (f" (of a {wait:.1f} ms wait per batch)" if ahead <= 0 else ""))
+    if ahead <= 0 and wait > 0 and total > 0.3 * wait and verdict.loader_bound:
         r.findings.append(Finding(
             f"Map stages take {100 * total / wait:.0f}% of the loop's wait",
             "the .map / .augment stages and forebay.Text sources run on the training loop's thread after the engines deliver, so "
