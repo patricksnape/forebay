@@ -293,8 +293,8 @@ pipe = (
 The stage finds its columns by role: the image's one `BOXES` follower, and that follower's first companion as
 the classes. Further companions, such as areas or track ids, move with the boxes. The boxes can also come from
 a source, `forebay.Tensor("boxes", role=forebay.Role.BOXES, belongs_to="image", pad=n)` with
-`forebay.Tensor("cls", belongs_to="boxes", pad=n)`; read two such columns padded, since a pipeline runs one
-decoder for rows of different lengths.
+`forebay.Tensor("cls", belongs_to="boxes", pad=n)`; read them padded, since the sizing transforms move followers of
+shape `(B, n, ...)`.
 
 `SHORT_EDGE` needs `width` and `height` columns in the dataset, which the toy data has. The last row of the
 picture above is `Mosaic(imgsz=128)`.

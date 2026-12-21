@@ -231,7 +231,7 @@ def explain(pipe: Pipeline, print_report: bool = True) -> Report:
                   Engine.BOXES: _explain_patches if pipe._patches is not None else _explain_python,
                   Engine.TENSOR: _explain_tensor, Engine.TOKENS: _explain_tokens,
                   Engine.ROWS: _explain_python, Engine.DECODE: _explain_python}
-    if engine is Engine.DECODE and pipe._python is None:
+    if engine is Engine.DECODE and not pipe._decoders:
         raise NotImplementedError("explain() does not cover raw_bytes alone")
     r = explainers[engine](pipe, st, verdict)
     r.loader_bound = verdict.loader_bound
@@ -1127,16 +1127,14 @@ def _explain_python(pipe: Pipeline, st: _Stats, verdict: _Verdict) -> Report:
     r = Report()
     t = pipe._state.get("python_stage", {})
     wall, waits, loader_bound = verdict.wall, verdict.waited, verdict.loader_bound
-    assert pipe._python is not None
+    assert pipe._python is not None or pipe._decoders
     from forebay.python_stage import knobs
 
     threads = knobs(pipe)[0]
     n = st["samples"]
     from forebay import _CountingLane
-    from forebay.windows import Windowed
 
-    eng = pipe._engine()
-    if isinstance(eng, Windowed):  # (a window lane: the engine reads and cuts; its counters say what it read)
+    if pipe._windowed() is not None:  # (a window lane: the engine reads and cuts; its counters say what it read)
         c: dict[str, int] = {}
         for lane in st["lanes"]:
             if isinstance(lane, _CountingLane):
@@ -1155,9 +1153,9 @@ def _explain_python(pipe: Pipeline, st: _Stats, verdict: _Verdict) -> Report:
                 f"forebay.Tuning(python=forebay.tuning.Python(threads={threads * 2}), "
                 "pools=forebay.tuning.Pools(decoded_pool_mb=1024))", gain=1.5))
         return r
-    dec = pipe._decoder()
-    if dec is not None:  # (a decode lane: the engine reads and decodes; no Python per sample)
-        r.summary += [f"delivered: {n} samples in {wall:.1f} s = {n / wall:.1f}/s by the {dec.name!r} decoder on "
+    if pipe._decoders:  # (decode lanes: the engines read and decode; no Python per sample)
+        by = " and ".join(f"the {d.decoder.name!r} decoder of {d.decoder.column!r}" for d in pipe._decoders)
+        r.summary += [f"delivered: {n} samples in {wall:.1f} s = {n / wall:.1f}/s by {by} on "
                       f"{threads} threads; the training loop waited {waits / wall:.0%} of the time for batches",
                       verdict.line()]
         if loader_bound:

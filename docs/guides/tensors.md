@@ -29,6 +29,23 @@ A column whose rows differ in length (its `Kind` shape is `(None, ...)`, as for 
 lengths) arrives as values plus offsets: `batch["boxes"]` holds every sample's rows end to end, and
 `batch[forebay.keys.offsets_of("boxes")]` where each sample's rows start.
 
+A pipeline reads any number of such columns, each with its own offsets. A graph dataset stores each molecule's
+atom features `(n_atoms, 4)` and its bonds `(n_bonds, 2)`, a different number of each per row:
+
+```python
+--8<-- "snippets/tensors_graph.py"
+```
+
+```text
+atoms (6, 4) [0, 2, 5, 6]
+bonds (3, 2) [0, 1, 3, 3]
+```
+
+Sample `i`'s atoms are `batch["atoms"][offsets[i]:offsets[i + 1]]`, and likewise for its bonds; the third molecule
+has no bonds, so its two offsets are equal. Each such column is decoded by an engine of its own, and the engines
+join with the pipeline's other sources (`Image`, padded `Tensor`, `Bytes`, `Fields`) on the same rows. A sample
+that fails to read in any column is replaced, whole, in every column.
+
 To get a padded array instead, give `pad=`. Suppose each sample has up to 32 boxes and each box contains four
 float32 coordinates: `forebay.Tensor("boxes", pad=32)` delivers `batch["boxes"]` of shape `(B, 32, 4)`. For item
 `i`, the first `batch["boxes_len"][i]` rows contain boxes and the remaining rows are zero. Use the reported

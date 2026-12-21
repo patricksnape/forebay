@@ -63,7 +63,7 @@ M = forebay.Mosaic(imgsz=S, degrees=5.0)
 
 def test_mosaic_finds_the_boxes_and_classes_by_role(tmp_path: Path) -> None:
     ds = _dataset(tmp_path)
-    # (padded: a pipeline runs one decoder, so two columns of rows of different lengths are read padded)
+    # (padded: the sizing transforms move followers of shape (B, n, ...))
     srcs = (forebay.Image(), forebay.Tensor("boxes", role=forebay.Role.BOXES, belongs_to="image", pad=6),
             forebay.Tensor("cls", belongs_to="boxes", pad=6))
     before = _first(forebay.Pipeline(_plan(ds), *srcs).transform(SIZE))
@@ -107,8 +107,6 @@ def test_stages_refuse_what_no_role_declares(tmp_path: Path) -> None:
             lambda b: b, targets={"bx": forebay.Target(forebay.Role.BOXES, belongs_to="rgb")})
     with pytest.raises(ValueError, match="found none"):
         forebay.Pipeline(_plan(ds), forebay.Image(), forebay.Tensor("pts")).heatmaps(forebay.Heatmaps())
-    with pytest.raises(ValueError, match="a pipeline runs one"):
-        forebay.Pipeline(_plan(ds), forebay.Tensor("boxes"), forebay.Tensor("cls"))
 
 
 @pytest.mark.parametrize(("role", "coords"), [(forebay.Role.POINTS, Coords.CONTINUOUS),

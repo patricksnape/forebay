@@ -1,8 +1,9 @@
 """Decoders on the CPU: `forebay.Decoder` and the decode engine that runs one.
 
 A decoder is Rust code linked into forebay's build and registered by name (see the guide "Custom formats"). The
-engine plans the steps, reads each row's bytes of the decoder's column, runs the decoder on its threads, replaces a failed example with another of its batch, and delivers the outputs the decoder declares. The
-interface is unstable until forebay 0.1.
+engine plans the steps, reads each row's bytes of the decoder's column, runs the decoder on its threads, replaces a failed example with another of its batch, and delivers the outputs the decoder declares. A pipeline runs one engine
+per decoded column; several join natively, as the pipeline's other engines do. The interface is unstable until
+forebay 0.1.
 """
 from __future__ import annotations
 
@@ -99,22 +100,11 @@ class Decoder:
 
 @dataclass(frozen=True)
 class Decoded:
-    """The function of a pipeline whose engine is a decoder (`Tensor(decoder=)`): the engine decodes, so it is never called."""
+    """One decode engine of a pipeline (`Tensor(decoder=)`, a column of rows of different lengths): its decoder."""
 
     decoder: Decoder
     #: The decoder's column's kind in the pipeline's dataset (None without one).
     kind: Kind | None = None
-
-    def __call__(self, sample: dict[str, Any]) -> dict[str, Any]:
-        """Raise: a decoder runs in the engine.
-
-        Args:
-            sample: The sample."""
-        raise RuntimeError("forebay: a decoder runs in the engine; it calls no Python per sample")
-
-    def label(self) -> str:
-        """How the pipeline's repr names the engine."""
-        return f"decoder({self.decoder.name!r}, {self.decoder.column!r})"
 
     def keys(self) -> dict[str, str]:
         """Every batch key the decoder's outputs write, with what writes it."""
@@ -164,11 +154,11 @@ RAW_BYTES = "raw_bytes"
 def decode_lane(pipe: Pipeline, engines: list[_Lane], feed: Any = None) -> tuple[Any, Callable[[Any], tuple[int, Any]]]:
     """Open a pipeline's decode engine, and the function that turns its `next()` into a step's batch.
 
-    The engine decodes the pipeline's decoder's column (`Tensor(decoder=)`), or its one raw byte column, whose batch holds
-    the samples' bytes as a list.
+    The engine decodes the pipeline's one decoder's column (`Tensor(decoder=)`), or its one raw byte column, whose batch
+    holds the samples' bytes as a list.
 
     Args:
-        pipe: A pipeline with a decode engine, or with one raw byte column and no other engine.
+        pipe: A pipeline with one decoder and no other engine, or with one raw byte column and no other engine.
         engines: Receives the engine, so the caller can close it.
         feed: A native join's `JoinFeed`: the engine takes its groups from it and reports its failures to the join.
 
@@ -178,12 +168,11 @@ def decode_lane(pipe: Pipeline, engines: list[_Lane], feed: Any = None) -> tuple
     from forebay import _forebay, _resolve_fields
     from forebay.python_stage import knobs, pinned_bytes
 
-    spec = pipe._python
-    if spec is not None:
-        assert isinstance(spec.fn, Decoded)
-        name, column, options, raw = spec.fn.decoder.name, spec.fn.decoder.column, dict(spec.fn.decoder.options), False
+    assert len(pipe._decoders) + len(pipe._bytes) == 1, "a decode engine per decoded or raw byte column"
+    if pipe._decoders:
+        dec = pipe._decoders[0].decoder
+        name, column, options, raw = dec.name, dec.column, dict(dec.options), False
     else:
-        assert len(pipe._bytes) == 1, "a decode engine per raw byte column"
         name, column, options, raw = RAW_BYTES, pipe._bytes[0], {}, True
     p = pipe.plan
     threads, lookahead, steps_in_flight = knobs(pipe)
@@ -232,10 +221,10 @@ def decode_lane(pipe: Pipeline, engines: list[_Lane], feed: Any = None) -> tuple
 
 
 def iter_decoded(pipe: Pipeline, engines: list[_Lane]) -> Generator[tuple[int, Any], None, None]:
-    """Run a pipeline whose engine is a decoder, or one raw byte column: the engine plans, reads and decodes each step.
+    """Run a pipeline of one decoder, or one raw byte column: the engine plans, reads and decodes each step.
 
     Args:
-        pipe: A pipeline with a decode engine, or one raw byte column.
+        pipe: A pipeline with one decoder, or one raw byte column.
         engines: Receives the decode engine, so the caller can close it.
 
     Yields:

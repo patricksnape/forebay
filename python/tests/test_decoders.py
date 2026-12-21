@@ -278,9 +278,9 @@ def test_the_coalescing_gap_is_the_transports_unless_tuned(tmp_path: Path) -> No
 def test_a_decode_lane_runs_alone_or_with_fields(clouds: str) -> None:
     plan = forebay.Plan(forebay.Dataset(clouds), global_batch_size=4, seed=0)
     clouds_ = forebay.Tensor("cloud", decoder=forebay.Decoder("pointcloud"))
-    with pytest.raises(ValueError, match="a pipeline has one of them"):
+    with pytest.raises(ValueError, match="a Python source joins no other engine"):
         forebay.Pipeline(plan, clouds_, forebay.Python(lambda s: s))
-    with pytest.raises(ValueError, match="a pipeline has one of them"):
+    with pytest.raises(ValueError, match="a Python source joins no other engine"):
         forebay.Pipeline(plan, forebay.Python(lambda s: s), clouds_)
     # (a copy of the decoded column's stored bytes beside it: two decode lanes on the same rows, one join)
     both = forebay.Pipeline(plan, clouds_, forebay.Bytes("raw")).to_numpy().batch_at(0)

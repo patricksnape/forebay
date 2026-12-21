@@ -323,7 +323,7 @@ def _tensor(p: Pipeline, plan: Plan, t: Tensor, has_video: bool) -> Pipeline:
             if not plan.__dict__.get("_grid"):
                 raise ValueError(f"Pipeline: {_name(t)} is a Zarr array, read window by window: use Plan(units="
                                  f"forebay.Grid({t.column!r}, size=(...)))")
-            if p._engine() is None:
+            if p._windowed() is None:
                 p = p._add_windows()
             return p._add_tensor(t.column, dtype=t.dtype or k.dtype or DType.FLOAT32,
                                  shape=[int(x) for x in (t.shape or k.shape or ()) if x is not None])
@@ -536,7 +536,6 @@ def derived_keys(p: Pipeline) -> dict[str, str]:
     each joined camera's and further image's own copies (`camera_key`, `meta_of`) and a mosaic's kept-box sources."""
     from forebay import _list_fields
     from forebay import _routing
-    from forebay._decode import Decoded
     from forebay._routing import Engine
     from forebay.keys import ImageKey, VideoKey, camera_key, is_null_of, length_of, meta_of, offsets_of
     from forebay.mosaic import MosaicStage
@@ -559,8 +558,7 @@ def derived_keys(p: Pipeline) -> dict[str, str]:
     for vd in ([p._video] if p._video is not None else []) + list(p._more_videos):
         for feat in vd.feats:
             add(length_of(feat[0]), f"the lengths of tensor {feat[0]!r}")
-    eng = p._engine()
-    if isinstance(eng, Decoded):  # (a decoder's outputs: the first is its source's key, the others derived from it)
+    for eng in p._decoders:  # (a decoder's outputs: the first is its source's key, the others derived from it)
         outs = eng.decoder.outputs(eng.kind)
         for i, o in enumerate(outs):
             if i:

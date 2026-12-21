@@ -4,9 +4,9 @@ A source is what a pipeline reads (an image column, the tensor columns, a decode
 plan's unit (a row, a clip, a box, a grid window, a token window), and the table maps `(content, unit)` to the engine
 that decodes it there. Sources that map to one engine share it when that engine reads several columns at once (the
 tensor engine), or when they are read with another source's medium (a clip's audio and tensors, with the first
-camera's video), and otherwise each has an engine of its own (each camera). Several engines over one plan run as one
-native join, which needs every engine to have a join adapter and to read the same unit. Nothing here reads data: a
-route is a function of the pipeline's sources and the plan.
+camera's video), and otherwise each has an engine of its own (each camera, each decoded column). Several engines
+over one plan run as one native join, which needs every engine to have a join adapter and to read the same unit.
+Nothing here reads data: a route is a function of the pipeline's sources and the plan.
 """
 from __future__ import annotations
 
@@ -185,8 +185,7 @@ def sources(pipe: Pipeline) -> list[Source]:
     The plan's unit is the pipeline's clip (a video, or image clips), box, grid window or token window when it has
     one, an audio span (`seconds=`), and otherwise a row. A box or window source runs first: the other sources of
     its unit read each box's row. Tensor, decoded and raw byte columns read the plan's unit, and the table says
-    whether they can."""
-    from forebay._decode import Decoded
+    whether they can. Each decoded and each raw byte column is a source of its own: one decode engine each."""
     from forebay.python_stage import FieldsOf
     from forebay.windows import Windowed
 
@@ -227,9 +226,8 @@ def sources(pipe: Pipeline) -> list[Source]:
                           Unit.SPANS if au.window is not None else Unit.ROWS))
     if pipe._tokens is not None:
         out.append(Source(Content.TOKENS, (pipe._tokens.column,), Unit.TOKEN_WINDOWS))
-    if isinstance(fn, Decoded):
-        out.append(Source(Content.DECODED, (fn.decoder.column,), unit))
-    elif isinstance(fn, Windowed):
+    out.extend(Source(Content.DECODED, (d.decoder.column,), unit) for d in pipe._decoders)
+    if isinstance(fn, Windowed):
         pass  # (the grid's source, first)
     elif isinstance(fn, FieldsOf):
         out.append(Source(Content.FIELDS, (), Unit.ROWS))

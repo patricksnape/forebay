@@ -199,10 +199,10 @@ def _to_device(obj: Any, dev: torch.device) -> Any:  # (a collated structure)
 
 
 def row_source(pipe: Pipeline) -> _forebay.RowSource:
-    """Return the `RowSource` of a pipeline of rows: a python stage, a decode or window engine, or raw byte columns.
+    """Return the `RowSource` of a pipeline of rows: a python stage, a window engine, or decoded and raw byte columns.
 
     Args:
-        pipe: A pipeline with a `forebay.Python` source, a decode or window engine, or raw byte columns.
+        pipe: A pipeline with a `forebay.Python` source, a window engine, or decoded and raw byte columns.
     """
     from forebay import _forebay
 
@@ -210,8 +210,9 @@ def row_source(pipe: Pipeline) -> _forebay.RowSource:
     kw: dict[str, Any] = dict(seed=p.seed, dp_size=p.world_size, dp_rank=p.rank, shuffle=p.shuffle.value,
               io_limit=max(pipe._io_limit, 32), endpoint=p.dataset.endpoint, region=p.dataset.region)
     kw.update(pipe._spec_kw())
-    if spec is None:  # (raw byte columns: their decode lanes' rows)
-        return _forebay.RowSource(p.dataset._root, p.local_batch_size, list(pipe._bytes), **kw)
+    if spec is None:  # (decoded and raw byte columns: their decode lanes' rows)
+        cols = [d.decoder.column for d in pipe._decoders] + list(pipe._bytes)
+        return _forebay.RowSource(p.dataset._root, p.local_batch_size, cols, **kw)
     # (fields alone read no blob: the source plans the rows, and holds no read buffers or cache)
     return _forebay.RowSource(p.dataset._root, p.local_batch_size,
                               None if spec.columns is None else list(spec.columns),
@@ -229,9 +230,9 @@ def iter_python(pipe: Pipeline, engines: list[_Lane]) -> Generator[tuple[int, An
         `(step, batch)` in plan order.
     """
     spec = pipe._python
-    from forebay._decode import Decoded, iter_decoded
+    from forebay._decode import iter_decoded
 
-    if spec is None or isinstance(spec.fn, Decoded):  # (a decode lane, or raw bytes: the engine reads and decodes)
+    if spec is None:  # (a decoded or raw byte column: its decode engine reads and decodes)
         yield from iter_decoded(pipe, engines)
         return
     src = row_source(pipe)

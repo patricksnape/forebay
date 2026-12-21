@@ -509,8 +509,8 @@ class TuneReport:
 
 def _lanes(pipe: "Pipeline") -> set[str]:
     k: set[str] = set()
-    if pipe._python is not None or pipe._bytes:  # (decode lanes and raw bytes take the rows lanes' knobs)
-        return {"python", "windows"} if pipe._engine_kind() == "windows" else {"python"}
+    if pipe._python is not None or pipe._bytes or pipe._decoders:  # (decode lanes take the rows lanes' knobs)
+        return {"python", "windows"} if pipe._windowed() is not None else {"python"}
     if pipe._tensors:
         k.add("tensor")
     if pipe._image is not None:

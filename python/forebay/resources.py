@@ -163,10 +163,15 @@ def _lane_planners(pipe: Pipeline) -> list[tuple[str, Any]]:
         from forebay.python_stage import row_source
 
         out.append(("python", row_source(pipe)))
+    for d in pipe._decoders:  # (each decoded column is a decode lane of its own)
+        from forebay.python_stage import row_source
+
+        name = "decoder" if len(pipe._decoders) == 1 else f"decoder {d.decoder.column}"
+        out.append((name, row_source(replace(pipe, _python=None, _decoders=(d,), _bytes=()))))
     if pipe._bytes:
         from forebay.python_stage import row_source
 
-        out.append(("raw_bytes", row_source(replace(pipe, _python=None))))
+        out.append(("raw_bytes", row_source(replace(pipe, _python=None, _decoders=()))))
     if pipe._patches is not None:
         pa, pkw = pipe._patch_args()
         out.append(("patches", _forebay.PatchPlanner(*pa, **pkw)))

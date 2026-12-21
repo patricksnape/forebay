@@ -1245,6 +1245,8 @@ def _read_columns(pipe: "Pipeline") -> list[str] | None:
     if pipe._python is not None and pipe._python.columns is not None:
         for c in pipe._python.columns:
             add(c)
+    for d in pipe._decoders:
+        add(d.decoder.column)
     for c in pipe._bytes:
         add(c)
     return cols or None
@@ -1514,8 +1516,8 @@ def _check_loader(pipe: "Pipeline", rep: PrimeReport, specs: "Mapping[str, write
         im = replace(p._image, flip=False) if p._image is not None else None
         more = tuple(replace(m, flip=False) for m in p._more_images)
         return replace(p, plan=plan, _image=im, _more_images=more, _maps=(), _video=None, _more_videos=(),
-                       _audio=None, _patches=None, _python=None, _prime_plan=None, _devices=(), _start_step=0,
-                       _start_position=None, _units=None)
+                       _audio=None, _patches=None, _python=None, _decoders=(), _prime_plan=None, _devices=(),
+                       _start_step=0, _start_position=None, _units=None)
 
     def collect(p: "Pipeline", n: int, keys: Sequence[str], rows_of: "NDArray") -> dict[str, dict[int, NDArray]]:
         out: dict[str, dict[int, NDArray]] = {c: {} for c in keys}
@@ -1799,14 +1801,15 @@ def block_plan(pipe: "Pipeline", min_diversity: float = MIN_DIVERSITY) -> "tuple
 
     Returns:
         `(window, row)`: the window and its row of the `Tradeoffs` comparison. `None` when the pipeline already has
-        a window plan or a rule, reads video, patches, audio or Python samples, or no block plan qualifies.
+        a window plan or a rule, reads video, patches, audio, decoded columns or Python samples, or no block plan
+        qualifies.
     """
     import forebay
     from forebay.tradeoffs import tradeoffs
 
     if pipe.plan.window is not None or pipe.plan.rule is not None:
         return None
-    if any(getattr(pipe, a, None) is not None for a in ("_video", "_patches", "_audio", "_python")):
+    if any(getattr(pipe, a, None) is not None for a in ("_video", "_patches", "_audio", "_python")) or pipe._decoders:
         return None
     # The window arena holds four pools (the previous window, this one, two prefetched): pools whose
     # arena would take more than a quarter of the available memory are not candidates (RAFT's prime

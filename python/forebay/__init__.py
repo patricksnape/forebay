@@ -1714,6 +1714,9 @@ class Pipeline:
     _tensors: tuple[tuple[str, DType, list[int], bool, Decompress], ...] = ()
     _patches: _Patches | None = None
     _python: _Python | None = None
+    #: Columns decoded by a registered decoder (`Tensor(decoder=)`, rows of different lengths): one decode engine
+    #: each, joined with the pipeline's other engines.
+    _decoders: tuple[Decoded, ...] = ()
     _tokens: _Tokens | None = None
     #: .raw_bytes() columns: each one a decode lane of its stored bytes (`forebay._decode.RAW_BYTES`).
     _bytes: tuple[str, ...] = ()
@@ -2158,11 +2161,10 @@ class Pipeline:
             add(K.PatchKey)
         if self._tokens is not None:
             add(K.TokenKey)
-        eng = self._engine()
-        if eng is not None:
+        for eng in self._engines():
             for k, what in eng.keys().items():
                 owned.setdefault(k, what)
-        elif self._python is not None:
+        if self._python is not None and self._windowed() is None:
             add(K.SampleKey)
         for name, (_vals, _offs) in _list_fields(self).items():
             owned.setdefault(K.offsets_of(name), f"the offsets of list field {name!r} (forebay.keys.offsets_of)")
@@ -2187,7 +2189,7 @@ class Pipeline:
             out.extend((feat[0], "tensor column") for feat in vd.feats)
         cut = {c for src in _routing.sources(self) if src.content in _routing.CHUNKED.values() for c in src.columns}
         out.extend((t[0], "tensor column") for t in self._tensors if t[0] not in cut)  # (cut: the box engine's keys)
-        if self._python is not None and self._python.columns is not None and self._engine() is None:
+        if self._python is not None and self._python.columns is not None and self._windowed() is None:
             out.extend((c, "column") for c in self._python.columns)
         out.extend((f, ".fields(...) name") for f in self._fields)
         out.extend((K.is_null_of(f), ".fields(...) null mask (forebay.keys.is_null_of)") for f in self._fields)
@@ -2340,9 +2342,11 @@ class Pipeline:
         """Run a per-sample Python function (`forebay.Python`)."""
         from forebay.python_stage import _Python
 
-        if self._engine() is not None:
-            raise ValueError("forebay: Python on a pipeline with a decode or window engine (Tensor(decoder=), "
-                             "forebay.Tensor of a Zarr array): a pipeline has one of them")
+        if self._decoders or self._windowed() is not None:
+            raise ValueError("forebay: Python on a pipeline with a decode or window engine (Tensor(decoder=), a "
+                             "column of rows of different lengths, forebay.Tensor of a Zarr array): a Python source "
+                             "joins no other engine; read those columns in its function, or the ragged ones padded "
+                             "(forebay.Tensor(column, pad=n))")
         on_error = OnError.of(on_error, "Python(on_error=)")
         blobs = Blobs.of(blobs, "Python(blobs=)")
         return replace(self, _python=_Python(fn, None if columns is None else tuple(columns), collate,
@@ -2433,36 +2437,24 @@ class Pipeline:
 
         return (self._image is not None or bool(self._more_images) or bool(self._tensors) or self._video is not None
                 or self._audio is not None or self._patches is not None or self._tokens is not None
-                or bool(self._bytes) or (self._python is not None and not isinstance(self._python.fn, FieldsOf)))
+                or bool(self._bytes) or bool(self._decoders)
+                or (self._python is not None and not isinstance(self._python.fn, FieldsOf)))
 
     def _ragged_decoded(self) -> list[str]:
-        """The ragged outputs of this pipeline's decode engines: its decoder's, and its raw byte columns."""
-        from forebay._decode import Decoded
+        """The ragged outputs of this pipeline's decoders."""
+        return [o.name for d in self._decoders for o in d.decoder.outputs(d.kind) if o.ragged]
 
-        fn = self._python.fn if self._python is not None else None
-        out = [o.name for o in fn.decoder.outputs(fn.kind) if o.ragged] if isinstance(fn, Decoded) else []
-        return out
-
-    def _decoder(self) -> Decoder | None:
-        """The decoder of this pipeline's decode engine (`engine`), if it has one."""
-        from forebay._decode import Decoded
-
-        return self._python.fn.decoder if self._python is not None and isinstance(self._python.fn, Decoded) else None
-
-    def _engine(self) -> Decoded | Windowed | None:
-        """The engine on the rows plan (a decode engine or a window engine), if the pipeline has one."""
-        from forebay._decode import Decoded
+    def _windowed(self) -> Windowed | None:
+        """The window engine of this pipeline (`forebay.Tensor` of a Zarr array), if it has one."""
         from forebay.windows import Windowed
 
         fn = self._python.fn if self._python is not None else None
-        return fn if isinstance(fn, (Decoded, Windowed)) else None
+        return fn if isinstance(fn, Windowed) else None
 
-    def _engine_kind(self) -> str:
-        """The name `_check_lanes` gives the pipeline's rows-engine function: decoder, windows or python."""
-        from forebay.windows import Windowed
-
-        eng = self._engine()
-        return "python" if eng is None else "windows" if isinstance(eng, Windowed) else "decoder"
+    def _engines(self) -> list[Decoded | Windowed]:
+        """The engines whose outputs their own declarations give: the window engine, and each decoder's."""
+        w = self._windowed()
+        return [*([w] if w is not None else []), *self._decoders]
 
     def _add_windows(self) -> Pipeline:
         """Read the windows of a Zarr array indexed one row per window (`forebay.Tensor` of a Zarr column)."""
@@ -2470,9 +2462,9 @@ class Pipeline:
         from forebay.windows import Windowed, sidecar
 
         base = self._without_implicit_lane()
-        if base._python is not None and base._engine_kind() != "windows":
-            raise ValueError("forebay: forebay.Tensor of a Zarr array on a pipeline with a .python stage or a decode engine: a "
-                             "pipeline has one of them")
+        if (base._python is not None and base._windowed() is None) or base._decoders:
+            raise ValueError("forebay: forebay.Tensor of a Zarr array on a pipeline with a .python stage or a decode "
+                             "engine: a grid's windows join tensor and raw byte columns only")
         side = sidecar(base)
         fn = Windowed(str(side["name"]), DType(side["dtype"]), tuple(int(n) for n in side["size"]))
         return replace(base, _python=_Python(fn, (), on_error=OnError.REPLACE))
@@ -2481,7 +2473,6 @@ class Pipeline:
         """Decode a column with a registered decoder (`forebay.Tensor(decoder=)`, `.npy` rows, `Image(select=)`)."""
         from forebay._decode import Decoded
         from forebay.kinds import kinds
-        from forebay.python_stage import _Python
 
         if not isinstance(decoder, Decoder):
             raise TypeError(f"Tensor(decoder=): a forebay.Decoder, not {type(decoder).__name__}")
@@ -2490,15 +2481,12 @@ class Pipeline:
                 else None)
         decoder.outputs(kind)  # (checks the name, the options and the column's kind now, before anything is read)
         base = self._without_implicit_lane()
-        if base._python is not None and base._decoder() is None:
-            raise ValueError("forebay: Tensor(decoder=) on a pipeline with a .python stage or a window engine: a pipeline "
-                             "has one of them")
-        held = base._decoder()
-        if held is not None and held.column != decoder.column:
-            raise ValueError(f"forebay: {held.column!r} and {decoder.column!r} are both read by a decoder (a decoder's "
-                             "format, or rows of different lengths delivered as values and offsets), and a pipeline "
-                             "runs one: read the others padded, forebay.Tensor(column, pad=n)")
-        return replace(base, _python=_Python(Decoded(decoder, kind), (decoder.column,), on_error=OnError.REPLACE))
+        if base._python is not None:
+            raise ValueError("forebay: Tensor(decoder=) or a column of rows of different lengths on a pipeline with a "
+                             ".python stage or a window engine: those join no decode engine; read the column in the "
+                             "Python function, or padded (forebay.Tensor(column, pad=n))")
+        others = tuple(d for d in base._decoders if d.decoder.column != decoder.column)
+        return replace(base, _decoders=(*others, Decoded(decoder, kind)))
 
     def _add_tokens(self, seq_len: int, column: str = "tokens", documents: Documents | None = None,
                fim: FIM | None = None, loss_mask: bool = False,
@@ -3622,6 +3610,8 @@ class Pipeline:
             # (a .python stage that replaces failing samples delivers other samples than one that raises)
             if self._python is not None:
                 own["failures"] = self._python.on_error
+            elif self._decoders:  # (a decode engine replaces each failed example)
+                own["failures"] = OnError.REPLACE
             cache[key] = (self.plan, _resume.fingerprint(self.plan, own or None))  # (the plan kept alive: ids stay unique)
         fp: tuple[str, dict[str, str]] = cache[key][1]
         return fp
@@ -4011,8 +4001,7 @@ class Pipeline:
             out[name] = Output(sample, dt, Place.OUTPUT)
             if ragged:
                 out[K.length_of(name)] = Output(sample, place=Place.OUTPUT)
-        eng = self._engine()
-        if eng is not None:
+        for eng in self._engines():
             out.update(eng.declarations())
         lists = _list_fields(self)
         for n, (vals, _) in lists.items():
@@ -4652,8 +4641,9 @@ class Pipeline:
         shared = self._known_window_plan()
         lists = _list_fields(self)
         own = tuple(n for n in self._fields if n not in lists)
-        bare = replace(self, _image=None, _more_images=(), _tensors=(), _bytes=(), _python=None, _fields=(), _maps=(),
-                       _patches=None, _audio=None, _video=None, _more_videos=(), _window_columns=wc, _window_plan=shared,
+        bare = replace(self, _image=None, _more_images=(), _tensors=(), _bytes=(), _python=None, _decoders=(),
+                       _fields=(), _maps=(), _patches=None, _audio=None, _video=None, _more_videos=(),
+                       _window_columns=wc, _window_plan=shared,
                        _box_uses=self._patches.samples if self._patches is not None else 1)
         images = {m.column: m for m in ([self._image] if self._image is not None else []) + list(self._more_images)}
         videos = {m.column: m for m in ([self._video] if self._video is not None else []) + list(self._more_videos)}
@@ -4678,7 +4668,8 @@ class Pipeline:
             elif b.engine is E.BOXES:
                 sub = replace(bare, _python=self._python, _fields=fields)
             elif b.engine is E.DECODE and src.content is C.DECODED:
-                sub = replace(bare, _python=self._python, _fields=fields)
+                sub = replace(bare, _decoders=tuple(d for d in self._decoders if d.decoder.column in src.columns),
+                              _fields=fields)
             elif b.engine is E.DECODE:
                 sub = replace(bare, _bytes=src.columns, _fields=fields)
             else:

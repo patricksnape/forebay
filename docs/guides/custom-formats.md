@@ -42,8 +42,8 @@ use for formats a column's `Kind` names: `forebay.Tensor` reads a column of `.np
 | `npy` | raw little-endian rows, as the column's kind `Kind(forebay.Codec.RAW, dtype, (None, *row))` gives them: `.npy` files indexed by `forebay.index.files` or `forebay.index.table`, or a `forebay.writer.Tensor(dtype, (None, ...))` column | the column's name: the rows, ragged; null where a row has no bytes | none: the kind gives the dtype and row shape |
 | `image_tiles` | the images `forebay.index.tokenize(column=forebay.index.Chat(images=...))` writes ([Conversations with images](language-models.md#conversations-with-images)) | the column's name: uint8 `(frames, 3, tile, tile)` per sample, ragged | `tile=` (default 512) |
 
-A decoded column is read alone, with `forebay.Fields(...)`, or beside `Image`, `Tensor` and `Bytes` sources of the
-same rows: a sample that fails in any of them is replaced, whole, in all of them. An unknown name or option fails when the pipeline is
+A decoded column is read alone, with `forebay.Fields(...)`, or beside `Image`, `Tensor`, `Bytes` and other decoded
+columns of the same rows: a sample that fails in any of them is replaced, whole, in all of them. An unknown name or option fails when the pipeline is
 built, and the error lists the names or options there are.
 
 ## What a decoder provides

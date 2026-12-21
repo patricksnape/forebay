@@ -274,6 +274,10 @@ All notable changes to forebay are recorded here. The format follows
 
 ### Changed
 
+- A pipeline reads any number of columns of rows of different lengths unpadded (`forebay.Tensor(column)` of a
+  `(None, ...)` kind, as values plus offsets) and any number of `forebay.Tensor(column, decoder=)` columns: each is
+  decoded by an engine of its own, joined with the other sources, and a sample that fails in one is replaced in all.
+  A graph's atoms and bonds, or speech features and their transcript, no longer need `pad=` on all but one.
 - A pipeline that delivers fields alone takes each step's rows, positions, epochs and draws from the engine as arrays
   in one call and gathers its fields by them, instead of building a sample per row: about 3.5 times as many rows per
   second (Ryzen 5 3600, RTX 2060 SUPER).
