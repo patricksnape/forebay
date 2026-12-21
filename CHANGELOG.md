@@ -767,6 +767,8 @@ All notable changes to forebay are recorded here. The format follows
 
 ### Removed
 
+- The `forebay-explain` crate and its command-line tool, which estimated a sampling configuration's cost with the
+  sampler options of earlier releases. `pipe.explain()` and `plan.view(resolve=True)` do that for every source.
 - `SampleKey.SEED` and `SampleKey.RNG` of `forebay.keys`: a `.python` sample has no `seed` or `rng` key (it has `draw`).
 - `len(pipe)`: the step loop has no end; `pipe.steps_per_epoch(e)` counts an epoch's steps, and
   `len(forebay.Epochs(pipe))` is a trainer's length.

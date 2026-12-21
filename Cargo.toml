@@ -7,7 +7,6 @@ members = [
     "crates/forebay-plan",
     "crates/forebay-manifest",
     "crates/forebay-index",
-    "crates/forebay-explain",
     "crates/forebay-gpu",
     "crates/forebay-columns",
     "crates/forebay-encode",
@@ -33,7 +32,6 @@ default-members = [
     "crates/forebay-plan",
     "crates/forebay-manifest",
     "crates/forebay-index",
-    "crates/forebay-explain",
     "crates/forebay-gpu",
     "crates/forebay-codec",
     "crates/forebay-augment",
@@ -62,7 +60,6 @@ forebay-codec = { path = "crates/forebay-codec", version = "=0.1.0-rc.3" }
 forebay-columns = { path = "crates/forebay-columns", version = "=0.1.0-rc.3" }
 forebay-encode = { path = "crates/forebay-encode", version = "=0.1.0-rc.3" }
 forebay-core = { path = "crates/forebay-core", version = "=0.1.0-rc.3" }
-forebay-explain = { path = "crates/forebay-explain", version = "=0.1.0-rc.3" }
 forebay-gpu = { path = "crates/forebay-gpu", version = "=0.1.0-rc.3" }
 forebay-image = { path = "crates/forebay-image", version = "=0.1.0-rc.3" }
 forebay-index = { path = "crates/forebay-index", version = "=0.1.0-rc.3" }

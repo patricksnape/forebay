@@ -1887,22 +1887,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "forebay-explain"
-version = "0.1.0-rc.3"
-dependencies = [
- "arrow",
- "forebay-core",
- "forebay-index",
- "forebay-io",
- "forebay-manifest",
- "forebay-plan",
- "futures",
- "serde",
- "serde_json",
- "tokio",
-]
-
-[[package]]
 name = "forebay-gpu"
 version = "0.1.0-rc.3"
 dependencies = [

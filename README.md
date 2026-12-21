@@ -226,7 +226,7 @@ repository ([plugins/forebay](plugins/forebay/README.md) describes the skills).
 | `crates/forebay-gpu` | GPU memory, decoders (NVDEC, nvJPEG) and kernels, with no knowledge of plans or indexes |
 | `crates/forebay-augment` | the built-in augment stages: their GPU executors (augment, geometric, kernels) and their CPU counterparts |
 | `crates/forebay-codec`, `crates/forebay-encode` | image, audio and lossless codecs, and video re-encoding |
-| `crates/forebay-columns`, `crates/forebay-explain` | Arrow columns without pyarrow, and the performance model |
+| `crates/forebay-columns` | Arrow columns without pyarrow |
 | `crates/forebay-source`, `crates/forebay-pointcloud` | the neutral source interface (engines, feeds, joins, failed examples) with the extension point for CPU decoders (unstable), and a point-cloud decoder built on it |
 | `zoo/` | reproduced training recipes, each with a parity check and a benchmark |
 | `plugins/forebay` | the Claude Code plugin: skills that convert loaders to forebay and optimize them |
