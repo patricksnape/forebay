@@ -6,6 +6,11 @@ almost free or cost a full read and decode, depending on where an earlier copy s
 how often each row is used; five caches then make the repeated uses cheaper, and the last row of the table is a
 cache of the plan itself. `plan.view()` and `pipe.view()` show the effect of most of them before you train. To skip to the answer, see [Choosing what to turn on](#choosing-what-to-turn-on).
 
+Every level works from the plan. forebay knows every step's samples before training starts, so a cache knows
+when each item it holds is needed next. The decoded pools and the local cache use that to keep the items needed
+soonest, which is the most hits a cache of their size can give. A loader that sees each request only when it
+arrives can only guess, for example by keeping the items used most recently.
+
 | | what a repeated use skips | how to get it | what shows it |
 |---|---|---|---|
 | [the plan](#in-the-plan-oversampling) | nothing yet: it decides how often each row is used | `weights=`, `Balance`, `Mixture`, `RepeatFactor` | `plan.view()`: uses per row |
@@ -158,6 +163,20 @@ A later run of the same plan starts faster. Compiling `where`, `rows` and the we
 its expected uses per epoch, one float64 per row. forebay caches that result per plan and dataset version,
 so the next run skips loading every attribute ([Sampling and balance](sampling.md#the-working-set)). Any
 change to the dataset or its annotations compiles it again.
+
+## Compared with FFCV
+
+FFCV is the loader closest to forebay's approach: it also stores a dataset in a layout made for training.
+Its reuse, read from its source, against forebay's:
+
+| level | forebay | FFCV |
+|---|---|---|
+| the plan | `weights=`, `Balance`, `Mixture`, `RepeatFactor`; `plan.view()` shows each row's uses | no oversampling built in |
+| a resident window | `StorageWindow(reuse=k)`: one read serves up to `k` uses while the row is resident | `OrderOption.QUASI_RANDOM` draws each batch from a buffer of 6 pages, so fewer pages are read; each sample is still read once per use (not available in distributed mode) |
+| compressed bytes in memory | the window's host pool and the local cache, both scheduled from the plan | a process cache of pages, scheduled from the epoch's order |
+| decoded values | GPU pools for images and video, host pools for audio and boxes, evicting by next use | none |
+| the page cache | local datasets | `os_cache=True` (memory-mapped file) |
+| at rest | priming stores each value at the training resolution, and a value several rows use once | the writer stores images at a chosen size (`max_resolution`); each row keeps its own copy |
 
 ## Choosing what to turn on
 

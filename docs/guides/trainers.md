@@ -240,7 +240,6 @@ TRL's GPU loss kernel needs compute capability 8.0 or higher, so on an older GPU
 ```
 
 ```text
-The tokenizer has new PAD/BOS/EOS tokens that differ from the model config and generation config. The model config and generation config were aligned accordingly, being updated with the tokenizer's values. Updated tokens: {'eos_token_id': 1, 'bos_token_id': None}.
 SFTTrainer and the explicit loss trained the same weights
 ```
 

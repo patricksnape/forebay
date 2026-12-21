@@ -127,7 +127,7 @@ A CPU pipeline raises a `RuntimeError` naming the option for each of these; noth
 
 ```text
 torch.float32 (16, 3, 128, 128) cuda:0 | torch.int64 (16,)
-step 3: loss 1.356
+step 3: loss 1.288
 ```
 
 Batches arrive as tensors on the device, ready on your current CUDA stream. When the loop receives a
@@ -147,7 +147,7 @@ list of devices delivers one batch per device ([Multi-GPU](../guides/multi-gpu.m
 
 ```text
 True float32 (16, 3, 128, 128) {CudaDevice(id=0)} | int32 (16,)
-step 3: channel means [0.13, 0.24, 0.49]
+step 3: channel means [0.08, 0.2, 0.5]
 ```
 
 Batches arrive as `jax.Array`s on the chosen GPU, handed over through DLPack without a copy, and jitted

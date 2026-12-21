@@ -18,7 +18,7 @@ can query it with SQL, or read it as NumPy or pandas columns:
 ```
 
 ```text
-PlanView(image: data/ds, shuffle=forebay.Shuffle.GLOBAL, 16 steps x 32: 1.00 GETs / sample, 0.01 MB / GET)
+PlanView(image: /home/user/project/data/ds, shuffle=forebay.Shuffle.GLOBAL, 16 steps x 32: 1.00 GETs / sample, 0.01 MB / GET)
 [{'label': 0, 'n': 128}, {'label': 1, 'n': 128}, {'label': 2, 'n': 128}, {'label': 3, 'n': 128}]
 {'steps': 16, 'samples': 512, 'epochs': [0, 1], 'epoch_fraction': 2.0, 'distinct_units': 256, 'labels': 4, 'label_entropy_bits': 2.0, 'labels_per_batch_mean': 4.0, 'labels_missing': 0, 'gets_per_step': 32.0, 'gets_per_sample': 1.0, 'mb_per_get': 0.006, 'over_read': 0.0}
 io 533 {'io': '533', 'decode': '25000', 'train': 'inf', 'h2d': 'inf'}

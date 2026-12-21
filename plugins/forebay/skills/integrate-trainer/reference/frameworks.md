@@ -1346,7 +1346,6 @@ print("SFTTrainer and the explicit loss trained the same weights")
 ```
 
 ```text
-The tokenizer has new PAD/BOS/EOS tokens that differ from the model config and generation config. The model config and generation config were aligned accordingly, being updated with the tokenizer's values. Updated tokens: {'eos_token_id': 1, 'bos_token_id': None}.
 SFTTrainer and the explicit loss trained the same weights
 ```
 

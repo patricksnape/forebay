@@ -12,6 +12,7 @@ pipe = (
 )
 
 # A small classifier for the 4 classes.
+torch.manual_seed(0)
 model = torch.nn.Sequential(
     torch.nn.Conv2d(3, 8, 3, stride=2),
     torch.nn.AdaptiveAvgPool2d(1),
