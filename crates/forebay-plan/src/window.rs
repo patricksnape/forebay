@@ -24,6 +24,7 @@
 use crate::items::Repeats;
 use crate::philox::{key, philox4x32_10, unit_f64};
 use crate::plan::Last;
+use forebay_core::fxhash::{FastBuild, FastMap, FastSet};
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::{Arc, Mutex};
 
@@ -1171,33 +1172,6 @@ impl WindowPlan {
         (out, it.remainder().to_vec())
     }
 }
-
-/// A multiplicative hash (rustc's Fx) for the composer's lookup-only maps and sets: unit ids are
-/// well-spread integers, and SipHash / B-tree lookups dominated composing a window (a 10^7-sample
-/// epoch took 49 s to plan). Never iterated, so plans stay deterministic.
-#[derive(Default, Clone, Copy)]
-struct FxHasher(u64);
-
-impl std::hash::Hasher for FxHasher {
-    fn finish(&self) -> u64 {
-        self.0
-    }
-    fn write(&mut self, bytes: &[u8]) {
-        for &b in bytes {
-            self.write_u64(b as u64);
-        }
-    }
-    fn write_u64(&mut self, x: u64) {
-        self.0 = (self.0.rotate_left(5) ^ x).wrapping_mul(0x51_7c_c1_b7_27_22_0a_95);
-    }
-    fn write_u32(&mut self, x: u32) {
-        self.write_u64(x as u64);
-    }
-}
-
-type FastBuild = std::hash::BuildHasherDefault<FxHasher>;
-type FastMap<K, V> = std::collections::HashMap<K, V, FastBuild>;
-type FastSet<K> = std::collections::HashSet<K, FastBuild>;
 
 /// Distinct units among pending uses.
 fn distinct_units(v: &VecDeque<Use>) -> usize {

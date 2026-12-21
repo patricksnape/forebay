@@ -6,7 +6,7 @@
 //! parallel), keeps a chunk until its source's stream has passed its pool, and copies each window's tokens into the
 //! batch. On the GPU the batch is staged in pinned memory and uploaded on the lane's stream, with a ready event.
 use std::borrow::Borrow;
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -14,6 +14,7 @@ use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
 
 use cudarc::driver::{CudaContext, CudaEvent, CudaStream, DevicePtr, sys};
 use forebay_core::arena::Region;
+use forebay_core::fxhash::{FastMap, FastSet};
 use forebay_gpu::pinned::PinnedRegion;
 use forebay_io::{Read, Scheduler};
 use forebay_plan::Last;
@@ -1812,7 +1813,7 @@ struct Keep {
 }
 
 /// The chunks a worker holds.
-type Chunks = HashMap<ChunkKey, (Arc<Chunk>, Keep)>;
+type Chunks = FastMap<ChunkKey, (Arc<Chunk>, Keep)>;
 
 /// The reads of one chunk, in a [`ChunkGroup`]: its ids' spans, and (with a loss mask) its mask's spans.
 struct ChunkReads {
@@ -2006,9 +2007,9 @@ where
 
     async fn run(mut self) {
         // (keyed by source, epoch and chunk: a chunk number is another pool's in the next epoch)
-        let mut chunks: Chunks = HashMap::new();
+        let mut chunks = Chunks::default();
         // The chunks planned and not yet awaited.
-        let mut pending: HashSet<ChunkKey> = HashSet::new();
+        let mut pending: FastSet<ChunkKey> = FastSet::default();
         let mut ahead: VecDeque<Planned<F::Handle>> = VecDeque::new();
         let t1 = self.cfg.seq as usize + 1;
         // Chunks read or held at most: a pool per source and two rounds of reads (the scheduler runs `io_limit` at
