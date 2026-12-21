@@ -17,6 +17,7 @@ pub mod packing;
 pub mod philox;
 pub mod plan;
 pub mod prime;
+mod recent;
 pub mod sampler;
 pub mod shuffle;
 pub mod text;

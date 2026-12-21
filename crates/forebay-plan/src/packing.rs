@@ -11,7 +11,7 @@
 //!
 //! An epoch's bins depend on its packing, so a source's epochs are packed when first needed (all of an epoch at
 //! once: O(documents log documents)) and the most recent are kept.
-use std::collections::{BTreeSet, HashMap};
+use std::collections::BTreeSet;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -71,7 +71,7 @@ pub struct DocPlan {
     blend: Blend,
     /// Per source: the bins before each packed epoch (0 first).
     before: Mutex<Vec<Vec<u64>>>,
-    cache: Mutex<HashMap<(u32, u64), Arc<Epoch>>>,
+    cache: Mutex<crate::recent::Recent<Epoch>>,
     /// Source epochs packed so far, and those packed again (after leaving the kept ones).
     packs: AtomicU64,
     repacks: AtomicU64,
@@ -107,7 +107,7 @@ impl DocPlan {
             cfg,
             blend,
             before: Mutex::new(vec![vec![0]; n]),
-            cache: Mutex::new(HashMap::new()),
+            cache: Mutex::new(crate::recent::Recent::new(KEEP)),
             packs: AtomicU64::new(0),
             repacks: AtomicU64::new(0),
             packed: Mutex::new(Default::default()),
@@ -198,8 +198,8 @@ impl DocPlan {
 
     /// Epoch `e` of source `s`, packed (cached).
     fn epoch(&self, s: u32, e: u64) -> Arc<Epoch> {
-        if let Some(ep) = self.cache.lock().unwrap().get(&(s, e)) {
-            return ep.clone();
+        if let Some(ep) = self.cache.lock().unwrap().get(s, e) {
+            return ep;
         }
         let ep = Arc::new(self.pack(s, e));
         {
@@ -211,15 +211,7 @@ impl DocPlan {
                 b.push(next);
             }
         }
-        let mut cache = self.cache.lock().unwrap();
-        cache.insert((s, e), ep.clone());
-        let mut mine: Vec<u64> = cache.keys().filter(|k| k.0 == s).map(|k| k.1).collect();
-        if mine.len() > KEEP {
-            mine.sort_unstable();
-            for old in &mine[..mine.len() - KEEP] {
-                cache.remove(&(s, *old));
-            }
-        }
+        self.cache.lock().unwrap().insert(s, e, ep.clone());
         ep
     }
 

@@ -23,7 +23,6 @@
 //!
 //! State is O(sources x block + shards) (and the documents of a few epochs with `documents`): nothing grows with the
 //! number of windows or tokens.
-use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
 use crate::feistel::Feistel;
@@ -146,7 +145,7 @@ pub struct TokenPlan {
     src: Vec<SourcePlan>,
     blend: Blend,
     /// With `documents`: each (source, epoch)'s document order, the most recent [`KEEP`] epochs per source.
-    orders: Mutex<HashMap<(u32, u64), Arc<DocOrder>>>,
+    orders: Mutex<crate::recent::Recent<DocOrder>>,
 }
 
 /// Epochs of document order kept per source.
@@ -214,7 +213,7 @@ impl TokenPlan {
             cfg,
             src,
             blend,
-            orders: Mutex::new(HashMap::new()),
+            orders: Mutex::new(crate::recent::Recent::new(KEEP)),
         }
     }
 
@@ -230,8 +229,8 @@ impl TokenPlan {
 
     /// Epoch `e`'s document order of source `s` (cached).
     fn order(&self, s: u32, e: u64) -> Arc<DocOrder> {
-        if let Some(o) = self.orders.lock().unwrap().get(&(s, e)) {
-            return o.clone();
+        if let Some(o) = self.orders.lock().unwrap().get(s, e) {
+            return o;
         }
         let b = &self.cfg.documents.as_ref().expect("document bounds")[s as usize];
         let n = b.len() as u64 - 1;
@@ -245,15 +244,7 @@ impl TokenPlan {
             starts.push(at);
         }
         let o = Arc::new(DocOrder { perm, starts });
-        let mut orders = self.orders.lock().unwrap();
-        orders.insert((s, e), o.clone());
-        let mut mine: Vec<u64> = orders.keys().filter(|k| k.0 == s).map(|k| k.1).collect();
-        if mine.len() > KEEP {
-            mine.sort_unstable();
-            for old in &mine[..mine.len() - KEEP] {
-                orders.remove(&(s, *old));
-            }
-        }
+        self.orders.lock().unwrap().insert(s, e, o.clone());
         o
     }
 
