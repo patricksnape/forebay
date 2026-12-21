@@ -1588,7 +1588,10 @@ impl Manifest {
             .collect::<Option<_>>()?;
         let is_str = |t: &DataType| match t {
             DataType::Utf8 | DataType::LargeUtf8 | DataType::Utf8View => true,
-            DataType::Dictionary(_, v) => matches!(**v, DataType::Utf8 | DataType::LargeUtf8),
+            DataType::Dictionary(_, v) => matches!(
+                **v,
+                DataType::Utf8 | DataType::LargeUtf8 | DataType::Utf8View
+            ),
             _ => false,
         };
         let mut out = Vec::with_capacity(self.len() as usize);

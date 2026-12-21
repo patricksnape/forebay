@@ -28,6 +28,12 @@ I64: TypeAlias = npt.NDArray[np.int64]
 U8: TypeAlias = npt.NDArray[np.uint8]
 
 
+class ArrowStream(Protocol):
+    """A table with the Arrow PyCapsule stream interface (pyarrow, pandas, polars, DuckDB)."""
+
+    def __arrow_c_stream__(self, requested_schema: Any = None) -> Any: ...
+
+
 class DLPack(Protocol):
     """An array exchangeable by DLPack."""
 

@@ -40,7 +40,7 @@ forebay-boxes = { workspace = true }
 tokenizers = { version = "0.22", default-features = false, features = ["fancy-regex"] }
 rayon = "1"
 # Arrow IPC files and objects on local disks, S3 and HTTP for the Python layer (src/table.rs; no pyarrow needed).
-arrow = { version = "58", default-features = false, features = ["ipc", "ipc_compression"] }
+arrow = { version = "58", default-features = false, features = ["ffi", "ipc", "ipc_compression"] }
 forebay-io = { workspace = true, features = ["object-store"] }
 forebay-columns = { workspace = true }
 # Video encoding (src/encode.rs): x264 through an ffmpeg program; NVENC in-process (an NVIDIA GPU).

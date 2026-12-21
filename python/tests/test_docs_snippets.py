@@ -68,6 +68,7 @@ def test_snippet(name, workdir):
         "albumentations",
         "zarr",
         "xarray",
+        "pandas",
     ):
         # (found, not imported: Keras imported without the snippet's backend imports TensorFlow)
         if (
@@ -75,6 +76,9 @@ def test_snippet(name, workdir):
             and importlib.util.find_spec(dep) is None
         ):
             pytest.skip(f"{dep} is not installed")
+    # (pandas hands its Arrow stream over through pyarrow)
+    if re.search(r"^import pandas\b", src, re.M) and importlib.util.find_spec("pyarrow") is None:
+        pytest.skip("pyarrow is not installed")
     if name in NEEDS:
         dep = _run(NEEDS[name], workdir)
         assert dep.returncode == 0, f"{NEEDS[name]} (needed by {name}):\n{dep.stderr[-4000:]}"

@@ -124,6 +124,7 @@ __all__ = [
     "penstock_index",
     "store_list_modified",
     "arrow_decode",
+    "arrow_stream",
     "arrow_encode",
     "media_write",
     "sql_query",
@@ -2772,6 +2773,9 @@ def store_list_modified(uri: str, endpoint: str | None = ...) -> list[tuple[str,
 
 def arrow_decode(data: bytes, columns: Sequence[str] | None = ...) -> dict[str | None, Any]:
     """Decode an Arrow IPC file into column buffers (see forebay._table)."""
+
+def arrow_stream(table: Any, columns: Sequence[str] | None = ...) -> dict[str | None, Any]:
+    """Read a table with `__arrow_c_stream__` into column buffers, as `arrow_decode` does."""
 
 def media_write(
     names: Sequence[str],

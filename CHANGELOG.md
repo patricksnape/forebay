@@ -9,6 +9,9 @@ All notable changes to forebay are recorded here. The format follows
 
 ### Added
 
+- `forebay.index.table(rows=)` takes any table with the Arrow stream interface (`__arrow_c_stream__`): a pandas
+  (2.2 or later) or polars DataFrame, a pyarrow Table, a DuckDB result. Its columns are read in Rust, as typed, with
+  nulls kept; a polars categorical column is a category like a pandas one.
 - `to_torch(failed_step=forebay.FailedStep.DELIVER)` (and the same argument of the other `to_*` methods) adds
   `batch["valid"]` (`forebay.keys.Meta.VALID`) to every batch: one bool per sample, on the output device like the
   label, False for each sample of a step delivered zeroed because every sample of it failed. Mask the loss with it. Pipelines without

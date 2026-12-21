@@ -54,6 +54,7 @@ from forebay.tools._template import IMAGE_FOLDER, PARENT, Template, canonical, c
 from forebay._paths import location
 
 if TYPE_CHECKING:
+    from forebay._typing import ArrowStream
     from forebay.kinds import Kind
 
 
@@ -91,7 +92,7 @@ def _resolve(v: str, root: str) -> str:
 
 def index_table(
     manifest_dir: str,
-    rows: "list[dict[str, Any]] | Mapping[str, Sequence[Any]] | None" = None,
+    rows: "list[dict[str, Any]] | Mapping[str, Sequence[Any]] | ArrowStream | None" = None,
     file_columns: Mapping[str, File] | None = None,
     scalars: Sequence[str] | None = None,
     files_dir: str | None = None,
@@ -123,8 +124,9 @@ def index_table(
     Args:
         manifest_dir: Where to write the manifest: a directory, or an `s3://` prefix. Open the
             result with `forebay.Dataset(manifest_dir)`.
-        rows: The table, as a list of dicts or a dict of lists. Give `rows` or `rows_path`, not
-            both.
+        rows: The table: a list of dicts, a dict of lists, or any table with the Arrow stream
+            interface (a pandas or polars DataFrame, a pyarrow Table, a DuckDB result). Nulls
+            stay nulls. Give `rows` or `rows_path`, not both.
         file_columns: The columns that hold files. `None` or empty for a table of values only.
         scalars: The other columns to keep. `None` keeps all of them.
         files_dir: The directory, `s3://` or `http(s)://` prefix that relative paths in the table
@@ -154,7 +156,7 @@ def index_table(
 
 def _index_table(
     dataset_uri: str,
-    rows: "str | list[dict[str, Any]] | Mapping[str, Sequence[Any]]",
+    rows: "str | list[dict[str, Any]] | Mapping[str, Sequence[Any]] | ArrowStream",
     files: Mapping[str, File],
     scalars: Sequence[str] | None = None,
     out: str | None = None,

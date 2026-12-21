@@ -12,7 +12,7 @@ the first one.
 | Your data | Use | Copies data? |
 |---|---|---|
 | Files in folders (images, video, audio), labelled by parent folder | [`index_files`](#files-and-folders) | no |
-| Files described by a table (CSV, Parquet, JSONL or a list of dicts), with several files per row, byte ranges, shared files or attributes | [`index_table`](#a-table-of-files-and-byte-ranges) | no |
+| Files described by a table (a DataFrame, CSV, Parquet, JSONL or a list of dicts), with several files per row, byte ranges, shared files or attributes | [`index_table`](#a-table-of-files-and-byte-ranges) | no |
 | WebDataset `.tar` shards or stored `.zip` shards | [`index_shards`](#webdataset-shards) | no |
 | TFRecord, JSONL or text lines | [`index_records`](#tfrecord-and-lines) | no |
 | Hugging Face or LAION style Parquet with embedded media | [`ingest_parquet`](#parquet) | yes (media bytes, verbatim) |
@@ -128,6 +128,23 @@ Every column that is not a file becomes a scalar column, which filters, weights,
 use ([Annotations](annotations.md)). Columns of strings more than half of which are distinct, such as `scene`
 here, are stored as text rather than as attributes. The rows can also be given as a path to a `.csv`, `.parquet` or `.jsonl`
 file.
+
+### From a DataFrame
+
+`forebay.index.table` takes any table with the Arrow stream interface (`__arrow_c_stream__`): a pandas or
+polars DataFrame, a pyarrow Table, or a DuckDB result. Its columns are read as they are typed, and nulls stay
+nulls. A pandas index is not a column of the table. Exporting a pandas DataFrame needs pyarrow.
+
+```python
+--8<-- "snippets/ingest_dataframe.py"
+```
+
+```text
+256 rows; (8, 3, 64, 64) int64
+True
+```
+
+A string column such as `label` is stored as a category, so `forebay.Fields` delivers its code.
 
 ## WebDataset shards
 

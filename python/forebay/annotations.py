@@ -58,13 +58,10 @@ from typing import TYPE_CHECKING, Any, Literal, Self, TypeAlias, overload
 import numpy as np
 
 from forebay import _table
-from forebay._typing import JSON, I32, NDArray
+from forebay._typing import JSON, I32, ArrowStream, NDArray
 from forebay.options import AttrKind, Match
 
 if TYPE_CHECKING:
-    import pandas as pd
-    import pyarrow as pa
-
     from forebay import Dataset, Pack
 
 
@@ -94,9 +91,9 @@ class Tags:
 
 ColumnKind: TypeAlias = Category | Numeric | Tags
 """A column's declared kind."""
-TableLike: TypeAlias = "str | pa.Table | pd.DataFrame | Mapping[str, Sequence[Any]]"
-"""What `from_table` reads: a path (.csv / .parquet / .arrow), a pyarrow Table, a pandas DataFrame
-or a dict of lists."""
+TableLike: TypeAlias = "str | ArrowStream | Mapping[str, Sequence[Any]]"
+"""What `from_table` reads: a path (.csv / .parquet / .arrow), any table with the Arrow stream
+interface (pyarrow, pandas, polars, DuckDB, ...) or a dict of lists."""
 
 
 def _kind_of(k: ColumnKind) -> AttrKind:
@@ -778,8 +775,8 @@ def _as_array(kind: AttrKind, values: Sequence[Any]) -> tuple[NDArray, list[Any]
 def _read_table(t: TableLike) -> dict[str, list[Any]]:
     """A dict of column lists.
 
-    From a path (.csv, .arrow / .feather; .parquet with pyarrow), a pyarrow Table, a pandas
-    DataFrame or a dict."""
+    From a path (.csv, .arrow / .feather; .parquet with pyarrow), a dict, or any table with the
+    Arrow stream interface (pyarrow, pandas, polars, DuckDB)."""
     if isinstance(t, dict):  # (a masked array's masked values: None)
         return {
             k: v.tolist() if isinstance(v, np.ma.MaskedArray) else list(v) for k, v in t.items()
@@ -797,17 +794,21 @@ def _read_table(t: TableLike) -> dict[str, list[Any]]:
             t = pq.read_table(t)
         else:
             return {k: _table.tolist(v) for k, v in _table.read(t).items()}
-    to_pydict = getattr(t, "to_pydict", None)  # (a pyarrow Table)
-    if callable(to_pydict):
-        pydict: dict[str, list[Any]] = to_pydict()
-        return pydict
-    to_dict = getattr(t, "to_dict", None)  # (a pandas DataFrame)
-    if callable(to_dict):  # (a nullable column's pandas.NA: None)
+    if hasattr(t, "__arrow_c_stream__"):  # (any Arrow table: read in Rust, as a file is)
+        from forebay import _forebay
+
+        raw = _forebay.arrow_stream(t)
+        raw.pop(None)
+        # (pandas writes a non-default index as __index_level_N__ columns: not the table's own)
         return {
-            k: [None if type(x).__name__ == "NAType" else x for x in v]
-            for k, v in to_dict(orient="list").items()
+            str(k): _table.tolist(_table.from_tuple(v))
+            for k, v in raw.items()
+            if not re.fullmatch(r"__index_level_\d+__", str(k))
         }
-    raise TypeError("table: a path, a pyarrow Table, a pandas DataFrame or a dict of lists")
+    raise TypeError(
+        "table: a path, a dict of lists, or a table with the Arrow stream interface "
+        "(__arrow_c_stream__: pyarrow, pandas >= 2.2, polars, DuckDB, ...)"
+    )
 
 
 def _read_csv(path: str) -> dict[str, list[Any]]:

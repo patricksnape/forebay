@@ -743,12 +743,20 @@ fn arrow_decode<'py>(
             Ok((schema, batches))
         })
         .map_err(err)?;
+    columns_dict(py, &schema, &batches, columns.as_deref())
+}
+
+/// `{name: column}` of `batches` in schema order (all columns, or the named ones), plus the schema's metadata
+/// under the key `None`: what [`arrow_decode`] and [`arrow_stream`] return.
+fn columns_dict<'py>(
+    py: Python<'py>,
+    schema: &Schema,
+    batches: &[RecordBatch],
+    columns: Option<&[String]>,
+) -> PyResult<Bound<'py, PyDict>> {
     let out = PyDict::new(py);
     for (i, f) in schema.fields().iter().enumerate() {
-        if columns
-            .as_ref()
-            .is_some_and(|c| !c.iter().any(|n| n == f.name()))
-        {
+        if columns.is_some_and(|c| !c.iter().any(|n| n == f.name())) {
             continue;
         }
         let parts: Vec<ArrayRef> = batches.iter().map(|b| b.column(i).clone()).collect();
@@ -771,6 +779,42 @@ fn arrow_decode<'py>(
     }
     out.set_item(py.None(), meta)?;
     Ok(out)
+}
+
+/// Read a table from any object with the Arrow PyCapsule stream interface (`__arrow_c_stream__`: pyarrow,
+/// pandas, polars, DuckDB, ...), as [`arrow_decode`] reads a file. The stream is moved out of its capsule (left
+/// released, as the interface requires) and read without Python.
+#[pyfunction]
+#[pyo3(signature = (table, columns=None))]
+fn arrow_stream<'py>(
+    py: Python<'py>,
+    table: &Bound<'py, PyAny>,
+    columns: Option<Vec<String>>,
+) -> PyResult<Bound<'py, PyDict>> {
+    use arrow::ffi_stream::{ArrowArrayStreamReader, FFI_ArrowArrayStream};
+    use arrow::record_batch::RecordBatchReader;
+    use pyo3::types::PyCapsule;
+
+    let capsule = table.call_method0("__arrow_c_stream__")?;
+    let capsule = capsule
+        .cast::<PyCapsule>()
+        .map_err(|_| PyValueError::new_err("__arrow_c_stream__ did not return a capsule"))?;
+    let raw = capsule
+        .pointer_checked(Some(c"arrow_array_stream"))?
+        .as_ptr()
+        .cast::<FFI_ArrowArrayStream>();
+    // SAFETY: the capsule holds a valid FFI_ArrowArrayStream (its name says so); from_raw moves it out and leaves
+    // a released stream behind, which the capsule's destructor then skips, as the interface specifies.
+    let stream = unsafe { FFI_ArrowArrayStream::from_raw(raw) };
+    let (schema, batches) = py
+        .detach(|| -> Result<_, arrow::error::ArrowError> {
+            let reader = ArrowArrayStreamReader::try_new(stream)?;
+            let schema = reader.schema();
+            let batches = reader.collect::<Result<Vec<RecordBatch>, _>>()?;
+            Ok((schema, batches))
+        })
+        .map_err(err)?;
+    columns_dict(py, &schema, &batches, columns.as_deref())
 }
 
 /// One column of one row group from Python: `(values, offsets, valid)`: the rows' values as a list of bytes
@@ -910,7 +954,10 @@ fn arrow_text_files(py: Python<'_>, data: &[u8], prefix: &str) -> PyResult<Vec<(
                 let is_str = match f.data_type() {
                     DataType::Utf8 | DataType::LargeUtf8 | DataType::Utf8View => true,
                     DataType::Dictionary(_, v) => {
-                        matches!(**v, DataType::Utf8 | DataType::LargeUtf8)
+                        matches!(
+                            **v,
+                            DataType::Utf8 | DataType::LargeUtf8 | DataType::Utf8View
+                        )
                     }
                     _ => false,
                 };
@@ -968,6 +1015,7 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(penstock_index, m)?)?;
     m.add_function(wrap_pyfunction!(store_list_modified, m)?)?;
     m.add_function(wrap_pyfunction!(arrow_decode, m)?)?;
+    m.add_function(wrap_pyfunction!(arrow_stream, m)?)?;
     m.add_function(wrap_pyfunction!(arrow_encode, m)?)?;
     m.add_function(wrap_pyfunction!(media_write, m)?)?;
     Ok(())
