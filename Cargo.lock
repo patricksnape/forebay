@@ -1794,7 +1794,7 @@ checksum = "77ce24cb58228fbb8aa041425bb1050850ac19177686ea6e0f41a70416f56fdb"
 
 [[package]]
 name = "forebay-audio"
-version = "0.1.0-rc.3"
+version = "0.1.0-rc.4"
 dependencies = [
  "arrow",
  "cudarc",
@@ -1812,7 +1812,7 @@ dependencies = [
 
 [[package]]
 name = "forebay-augment"
-version = "0.1.0-rc.3"
+version = "0.1.0-rc.4"
 dependencies = [
  "cudarc",
  "forebay-core",
@@ -1826,7 +1826,7 @@ dependencies = [
 
 [[package]]
 name = "forebay-boxes"
-version = "0.1.0-rc.3"
+version = "0.1.0-rc.4"
 dependencies = [
  "cudarc",
  "forebay-codec",
@@ -1844,7 +1844,7 @@ dependencies = [
 
 [[package]]
 name = "forebay-codec"
-version = "0.1.0-rc.3"
+version = "0.1.0-rc.4"
 dependencies = [
  "cc",
  "fast_image_resize",
@@ -1865,7 +1865,7 @@ dependencies = [
 
 [[package]]
 name = "forebay-columns"
-version = "0.1.0-rc.3"
+version = "0.1.0-rc.4"
 dependencies = [
  "arrow",
  "pyo3",
@@ -1873,7 +1873,7 @@ dependencies = [
 
 [[package]]
 name = "forebay-core"
-version = "0.1.0-rc.3"
+version = "0.1.0-rc.4"
 dependencies = [
  "libc",
  "windows-sys 0.61.2",
@@ -1881,14 +1881,14 @@ dependencies = [
 
 [[package]]
 name = "forebay-encode"
-version = "0.1.0-rc.3"
+version = "0.1.0-rc.4"
 dependencies = [
  "ffmpeg-sys-next",
 ]
 
 [[package]]
 name = "forebay-gpu"
-version = "0.1.0-rc.3"
+version = "0.1.0-rc.4"
 dependencies = [
  "cc",
  "cudarc",
@@ -1901,7 +1901,7 @@ dependencies = [
 
 [[package]]
 name = "forebay-image"
-version = "0.1.0-rc.3"
+version = "0.1.0-rc.4"
 dependencies = [
  "arrow",
  "cudarc",
@@ -1924,7 +1924,7 @@ dependencies = [
 
 [[package]]
 name = "forebay-index"
-version = "0.1.0-rc.3"
+version = "0.1.0-rc.4"
 dependencies = [
  "ffmpeg-sys-next",
  "forebay-codec",
@@ -1936,7 +1936,7 @@ dependencies = [
 
 [[package]]
 name = "forebay-io"
-version = "0.1.0-rc.3"
+version = "0.1.0-rc.4"
 dependencies = [
  "forebay-core",
  "futures",
@@ -1949,7 +1949,7 @@ dependencies = [
 
 [[package]]
 name = "forebay-manifest"
-version = "0.1.0-rc.3"
+version = "0.1.0-rc.4"
 dependencies = [
  "arrow",
  "crc32fast",
@@ -1961,7 +1961,7 @@ dependencies = [
 
 [[package]]
 name = "forebay-pipeline"
-version = "0.1.0-rc.3"
+version = "0.1.0-rc.4"
 dependencies = [
  "forebay-core",
  "forebay-source",
@@ -1969,7 +1969,7 @@ dependencies = [
 
 [[package]]
 name = "forebay-plan"
-version = "0.1.0-rc.3"
+version = "0.1.0-rc.4"
 dependencies = [
  "arrow",
  "forebay-core",
@@ -1979,14 +1979,14 @@ dependencies = [
 
 [[package]]
 name = "forebay-pointcloud"
-version = "0.1.0-rc.3"
+version = "0.1.0-rc.4"
 dependencies = [
  "forebay-source",
 ]
 
 [[package]]
 name = "forebay-python"
-version = "0.1.0-rc.3"
+version = "0.1.0-rc.4"
 dependencies = [
  "arrow",
  "bytes",
@@ -2026,7 +2026,7 @@ dependencies = [
 
 [[package]]
 name = "forebay-runtime"
-version = "0.1.0-rc.3"
+version = "0.1.0-rc.4"
 dependencies = [
  "cudarc",
  "forebay-core",
@@ -2045,14 +2045,14 @@ dependencies = [
 
 [[package]]
 name = "forebay-source"
-version = "0.1.0-rc.3"
+version = "0.1.0-rc.4"
 dependencies = [
  "forebay-core",
 ]
 
 [[package]]
 name = "forebay-tensor"
-version = "0.1.0-rc.3"
+version = "0.1.0-rc.4"
 dependencies = [
  "cudarc",
  "forebay-codec",
@@ -2072,7 +2072,7 @@ dependencies = [
 
 [[package]]
 name = "forebay-tokens"
-version = "0.1.0-rc.3"
+version = "0.1.0-rc.4"
 dependencies = [
  "arrow",
  "cudarc",
@@ -2090,7 +2090,7 @@ dependencies = [
 
 [[package]]
 name = "forebay-video"
-version = "0.1.0-rc.3"
+version = "0.1.0-rc.4"
 dependencies = [
  "arrow",
  "cudarc",

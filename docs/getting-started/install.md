@@ -52,7 +52,7 @@ print(forebay.capabilities())
 ```
 
 ```text
-forebay 0.1.0rc3, 12 CPU cores
+forebay 0.1.0rc4, 12 CPU cores
 NVIDIA driver: yes
 GPU 0: NVIDIA GeForce RTX 2060 SUPER, compute 7.5, 8.2 GB
   jpeg: CPU, GPU | decompress: CPU, GPU | video: CPU, NVDEC, HYBRID

@@ -46,7 +46,7 @@ default-members = [
 ]
 
 [workspace.package]
-version = "0.1.0-rc.3"
+version = "0.1.0-rc.4"
 edition = "2024"
 license = "Apache-2.0"
 repository = "https://github.com/patricksnape/forebay"
@@ -55,26 +55,26 @@ rust-version = "1.90"
 # Internal crates: one path + version each (crates.io needs a version on every dependency; all follow the
 # workspace version). Crates use `forebay-x = { workspace = true }`.
 [workspace.dependencies]
-forebay-augment = { path = "crates/forebay-augment", version = "=0.1.0-rc.3" }
-forebay-codec = { path = "crates/forebay-codec", version = "=0.1.0-rc.3" }
-forebay-columns = { path = "crates/forebay-columns", version = "=0.1.0-rc.3" }
-forebay-encode = { path = "crates/forebay-encode", version = "=0.1.0-rc.3" }
-forebay-core = { path = "crates/forebay-core", version = "=0.1.0-rc.3" }
-forebay-gpu = { path = "crates/forebay-gpu", version = "=0.1.0-rc.3" }
-forebay-image = { path = "crates/forebay-image", version = "=0.1.0-rc.3" }
-forebay-index = { path = "crates/forebay-index", version = "=0.1.0-rc.3" }
-forebay-io = { path = "crates/forebay-io", version = "=0.1.0-rc.3" }
-forebay-manifest = { path = "crates/forebay-manifest", version = "=0.1.0-rc.3" }
-forebay-pipeline = { path = "crates/forebay-pipeline", version = "=0.1.0-rc.3" }
-forebay-plan = { path = "crates/forebay-plan", version = "=0.1.0-rc.3" }
-forebay-runtime = { path = "crates/forebay-runtime", version = "=0.1.0-rc.3" }
-forebay-pointcloud = { path = "crates/forebay-pointcloud", version = "=0.1.0-rc.3" }
-forebay-source = { path = "crates/forebay-source", version = "=0.1.0-rc.3" }
-forebay-tensor = { path = "crates/forebay-tensor", version = "=0.1.0-rc.3" }
-forebay-tokens = { path = "crates/forebay-tokens", version = "=0.1.0-rc.3" }
-forebay-video = { path = "crates/forebay-video", version = "=0.1.0-rc.3" }
-forebay-audio = { path = "crates/forebay-audio", version = "=0.1.0-rc.3" }
-forebay-boxes = { path = "crates/forebay-boxes", version = "=0.1.0-rc.3" }
+forebay-augment = { path = "crates/forebay-augment", version = "=0.1.0-rc.4" }
+forebay-codec = { path = "crates/forebay-codec", version = "=0.1.0-rc.4" }
+forebay-columns = { path = "crates/forebay-columns", version = "=0.1.0-rc.4" }
+forebay-encode = { path = "crates/forebay-encode", version = "=0.1.0-rc.4" }
+forebay-core = { path = "crates/forebay-core", version = "=0.1.0-rc.4" }
+forebay-gpu = { path = "crates/forebay-gpu", version = "=0.1.0-rc.4" }
+forebay-image = { path = "crates/forebay-image", version = "=0.1.0-rc.4" }
+forebay-index = { path = "crates/forebay-index", version = "=0.1.0-rc.4" }
+forebay-io = { path = "crates/forebay-io", version = "=0.1.0-rc.4" }
+forebay-manifest = { path = "crates/forebay-manifest", version = "=0.1.0-rc.4" }
+forebay-pipeline = { path = "crates/forebay-pipeline", version = "=0.1.0-rc.4" }
+forebay-plan = { path = "crates/forebay-plan", version = "=0.1.0-rc.4" }
+forebay-runtime = { path = "crates/forebay-runtime", version = "=0.1.0-rc.4" }
+forebay-pointcloud = { path = "crates/forebay-pointcloud", version = "=0.1.0-rc.4" }
+forebay-source = { path = "crates/forebay-source", version = "=0.1.0-rc.4" }
+forebay-tensor = { path = "crates/forebay-tensor", version = "=0.1.0-rc.4" }
+forebay-tokens = { path = "crates/forebay-tokens", version = "=0.1.0-rc.4" }
+forebay-video = { path = "crates/forebay-video", version = "=0.1.0-rc.4" }
+forebay-audio = { path = "crates/forebay-audio", version = "=0.1.0-rc.4" }
+forebay-boxes = { path = "crates/forebay-boxes", version = "=0.1.0-rc.4" }
 
 [workspace.lints.rust]
 unsafe_op_in_unsafe_fn = "deny"
