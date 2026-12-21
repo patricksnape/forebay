@@ -19,6 +19,10 @@ use crate::transport::{
 
 /// `(zip object, compressed offset, compressed length)` of a virtual deflated-member object.
 pub fn parse(object: &str) -> Option<(&str, u64, u64)> {
+    // (a byte scan first: every read asks, and nearly every object is a plain one)
+    if !object.as_bytes().contains(&b'#') {
+        return None;
+    }
     let (base, rest) = object.rsplit_once("#deflate@")?;
     let (off, len) = rest.split_once('+')?;
     Some((base, off.parse().ok()?, len.parse().ok()?))
