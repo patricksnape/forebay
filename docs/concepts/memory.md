@@ -296,13 +296,15 @@ as batches pass. Each unit of `max_batches_out` there is one more batch-sized re
 
 ```text
 one batch: 18 MB
-max_batches_out=1: resident set +265 MB after 41 steps
-max_batches_out=4: resident set +317 MB after 41 steps
-max_batches_out=16: resident set +542 MB after 41 steps
-max_batches_out=4, read_arena_mb=256: resident set +583 MB after 41 steps
+max_batches_out=1: resident set +297 MB after 41 steps
+max_batches_out=4: resident set +353 MB after 41 steps
+max_batches_out=16: resident set +573 MB after 41 steps
+max_batches_out=4, read_arena_mb=256: resident set +578 MB after 41 steps
 ```
 
-Twelve more regions of 18 MB account for the 225 MB between the second and third rows. In the last row the
-arena is raised from its 32 MiB floor to 256 MiB. The rest, 265 MB at `max_batches_out=1`, is the seven
-staging regions (about 130 MB), the arena, and what the decode threads and the iteration allocate. These
+Twelve more regions of 18 MB account for the 220 MB between the second and third rows. In the last row the
+arena is raised from its 32 MiB floor to 256 MiB, and the resident set grows by those 224 MiB. The rest,
+297 MB at `max_batches_out=1`, is the seven staging regions (about 130 MB), the arena, and what the decode
+threads and the iteration allocate. Each figure is read while the loop is open: closing it frees the
+pipeline's buffers. These
 numbers are for one machine and these settings; measure your own.

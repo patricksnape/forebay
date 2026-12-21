@@ -24,15 +24,19 @@ if len(sys.argv) > 1:
         .to_torch("cpu", tuning=tuning)
     )
     before = forebay.host.rss_bytes() >> 20
-    for step, batch in pipe:
+    steps = pipe.steps()
+    for step, batch in steps:
         if step == 40:
             break
+    # Measured while the loop is still open: closing it frees the pipeline's
+    # buffers.
     print(
         f"max_batches_out={n}"
         + (f", read_arena_mb={sys.argv[2]}" if arena else "")
         + f": resident set +{(forebay.host.rss_bytes() >> 20) - before} MB after 41 steps",
         flush=True,
     )
+    steps.close()
 else:
     print(f"one batch: {128 * 3 * 224 * 224 >> 20} MB", flush=True)
     for args in (["1"], ["4"], ["16"], ["4", "256"]):
