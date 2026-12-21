@@ -771,6 +771,9 @@ All notable changes to forebay are recorded here. The format follows
 - `pipe.explain()` reports map stages that run ahead on a helper thread (forebay's own stages, and any with
   `forebay.tuning.Loader(prefetch=)`) as such. It counted their time as part of the loop's wait and advised prefetching
   them, with an estimated gain divided by that wait.
+- `plan.view()` of an audio plan batched by `forebay.Budget` over several ranks shows what each rank is delivered. At an
+  epoch's end, a rank with no batch left gets a filler batch (another rank's clips again, delivered empty), and the view
+  listed its clips as the rank's own.
 - A remote dataset written again at the same URL is read afresh. Its manifest's index parts, cached on local disk, and its
   metadata and columns, cached in the process, are kept per manifest file rather than per version number: they returned the
   earlier dataset's rows.

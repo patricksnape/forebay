@@ -213,6 +213,14 @@ def test_a_budgeted_epoch_over_two_ranks_counts_every_clip_once(wavs):
             rows += np.asarray(b["row"]).tolist()
             for p in np.asarray(b["position"]).tolist():
                 assert pipe.item_at(int(p))["position"] == p
+        # The view shows what is delivered: a filler batch's clips (another rank's again) are not this rank's.
+        # (the last step first, then all of them: the planner's scan restarts for an earlier step)
+        last = len(batches) - 1
+        tail = plan.view(steps=1, start=last).samples
+        assert tail["row"].tolist() == np.asarray(batches[last][1]["row"]).tolist()
+        sm = plan.view(steps=len(batches)).samples
+        for s, b in batches:
+            assert sm["row"][sm["step"] == s].tolist() == np.asarray(b["row"]).tolist()
     assert steps[0] == steps[1]
     assert sorted(rows) == list(range(12))  # (every clip exactly once across the ranks)
 

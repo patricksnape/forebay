@@ -919,6 +919,9 @@ pub struct AudioPlanner {
     model: AudioModel,
     /// First step of each epoch walked so far (buckets and budgets: see epoch_first_step).
     epoch_starts: std::sync::Mutex<Vec<u64>>,
+    /// A budget plan's scan, at the start of the step after the last one [`AudioPlanner::valid`] looked at: in-order
+    /// calls (a view's steps) each scan one step, not the plan from its start.
+    budget_cursor: std::sync::Mutex<Option<(u64, forebay_plan::BucketCursor)>>,
     /// The coalescing gap of the lane's reads.
     gap: u64,
 }
@@ -975,7 +978,6 @@ impl AudioPlanner {
         starts[e as usize]
     }
 
-    /// This rank's real items in step `s` (see forebay_runtime::valid_items).
     /// The samples epoch `e` delivers over every rank: a budget plan's real items in the epoch's steps (filler
     /// batches left out), else the plan's (see forebay_runtime::epoch_samples).
     pub fn epoch_samples(&self, e: u32) -> u64 {
@@ -1002,7 +1004,27 @@ impl AudioPlanner {
             .sum()
     }
 
+    /// This rank's real items in step `s` (see forebay_runtime::valid_items). A budget plan: the rank's batch, or 0
+    /// for a filler batch (the epoch ran out of batches before this rank's), as the lane delivers it.
     pub fn valid(&self, s: u64) -> u64 {
+        if let (None, Some(bg)) = (&self.model.window, &self.model.budget) {
+            let plan = &self.model.plan;
+            let rank = self.cfg.rank;
+            let mut held = self.budget_cursor.lock().unwrap();
+            let mut cur = match held.take() {
+                Some((at, cur)) if at <= s => {
+                    let mut cur = cur;
+                    for _ in at..s {
+                        plan.rank_budget_batch(&mut cur, bg, rank.size, 0);
+                    }
+                    cur
+                }
+                _ => plan.budget_cursor_at(s, bg, rank.size),
+            };
+            let (bb, items) = plan.rank_budget_batch(&mut cur, bg, rank.size, rank.rank);
+            *held = Some((s + 1, cur));
+            return if bb.filler { 0 } else { items.len() as u64 };
+        }
         forebay_runtime::valid_items(
             self.model.window.as_deref(),
             |s, d, r| self.model.plan.valid(s, d, r),
@@ -1032,6 +1054,7 @@ impl AudioPlanner {
             cfg,
             model,
             epoch_starts: std::sync::Mutex::new(vec![0]),
+            budget_cursor: std::sync::Mutex::new(None),
         })
     }
 
