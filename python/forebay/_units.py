@@ -237,6 +237,8 @@ def row_offsets(ds: Dataset | Pack, column: str, spec: RowOffsets, key: str = "r
                              "row's value needs one shape")
         v = np.stack([np.asarray(x) for x in v]) if len(v) else v.astype(np.float32)
     order, positions, groups = logical_order(ds, spec)
+    if np.array_equal(order, np.arange(len(order))):  # (stored in logical order: the anchor is the index)
+        return Offsets(v, spec.deltas, groups, key=key, out=out or column)
     return Offsets(v[order], spec.deltas, groups, key=key, out=out or column, positions=positions)
 
 
