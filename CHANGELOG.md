@@ -772,6 +772,9 @@ All notable changes to forebay are recorded here. The format follows
 
 ### Fixed
 
+- A directory that was never indexed says so, and how to index it, the first time its manifest is read
+  (`len(dataset)`, `plan.steps()`, the first batch): "`DIR` has no forebay manifest ...: index its files first, with
+  forebay.index.files ...". It raised an IO error about the manifest's own files.
 - `pipe.explain()` reports map stages that run ahead on a helper thread (forebay's own stages, and any with
   `forebay.tuning.Loader(prefetch=)`) as such. It counted their time as part of the loop's wait and advised prefetching
   them, with an estimated gain divided by that wait.

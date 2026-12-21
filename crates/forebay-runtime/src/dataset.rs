@@ -147,9 +147,7 @@ pub fn fetch_manifest(
         .filter_map(|o| forebay_manifest::version_of(o.location.filename()?))
         .max();
     let v = version.ok_or_else(|| {
-        Error::Read(format!(
-            "{base}: no forebay manifest (no vNNNNNNNN.penstock)"
-        ))
+        Error::Read(forebay_manifest::ManifestError::Missing(base.to_string()).to_string())
     })?;
     use forebay_manifest::penstock;
     let name = format!("v{v:08}.penstock");

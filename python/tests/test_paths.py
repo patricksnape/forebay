@@ -72,3 +72,22 @@ def test_file_urls_are_local_paths_and_schemes_are_lower_case(tmp_path):
     assert location("S3://bucket/ds") == "s3://bucket/ds"
     with pytest.raises(FileNotFoundError):
         fb.Dataset((tmp_path / "missing").as_uri())
+
+
+def test_a_directory_never_indexed_says_to_index_it(tmp_path):
+    """A plain directory of files opens as a Dataset; the first use that reads its manifest says it has none and
+    how to make one, instead of a file-system error about the manifest's internals."""
+    import numpy as np
+    from PIL import Image
+
+    (tmp_path / "a").mkdir()
+    Image.fromarray(np.zeros((8, 8, 3), np.uint8)).save(tmp_path / "a" / "0.png")
+    ds = fb.Dataset(str(tmp_path))
+    plan = fb.Plan(ds, global_batch_size=1, seed=0)
+    for use in (
+        lambda: len(ds),
+        lambda: plan.steps(0),
+        lambda: next(iter(fb.Pipeline(plan, fb.Image()).to_numpy())),
+    ):
+        with pytest.raises(Exception, match="has no forebay manifest.*forebay.index.files"):
+            use()

@@ -170,6 +170,9 @@ impl Files {
     /// The version at `p`: a penstock file, or a directory.
     fn open(p: &Path) -> Result<Self, ManifestError> {
         if !is_penstock_path(p) {
+            if !p.is_dir() {
+                return Err(ManifestError::Missing(p.display().to_string()));
+            }
             return Ok(Files::Dir(p.to_path_buf()));
         }
         let f = File::open(p)?;
@@ -288,6 +291,23 @@ pub enum ManifestError {
     Version(u32),
     #[error("{0}")]
     Invalid(String),
+    /// A dataset with no manifest: its files were never indexed or written by forebay. Holds the manifest
+    /// directory (`<dataset>/_forebay`, a local path or a store's prefix).
+    #[error("{}", missing(.0))]
+    Missing(String),
+}
+
+/// [`ManifestError::Missing`]'s message, naming the dataset (the manifest directory's parent) and what to do.
+fn missing(manifest_dir: &str) -> String {
+    let dataset = manifest_dir
+        .strip_suffix("/_forebay")
+        .or_else(|| manifest_dir.strip_suffix("\\_forebay"))
+        .unwrap_or(manifest_dir);
+    format!(
+        "{dataset} has no forebay manifest (no {manifest_dir}): index its files first, with \
+         forebay.index.files (or forebay.lance.index, forebay.index.from_loader), or write the \
+         dataset with forebay.writer"
+    )
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -1612,6 +1632,21 @@ impl Manifest {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_directory_without_a_manifest_is_missing_and_names_its_dataset() {
+        let d = tempfile::tempdir().unwrap();
+        let err = Manifest::open(d.path().join("_forebay"))
+            .err()
+            .expect("no manifest to open");
+        assert!(matches!(err, ManifestError::Missing(_)), "{err}");
+        let msg = err.to_string();
+        assert!(
+            msg.starts_with(&format!("{} has no forebay manifest", d.path().display())),
+            "{msg}"
+        );
+        assert!(msg.contains("forebay.index.files"), "{msg}");
+    }
+
     use super::*;
     use arrow::array::Float64Array;
 

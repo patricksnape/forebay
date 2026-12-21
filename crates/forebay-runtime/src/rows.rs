@@ -99,8 +99,11 @@ pub fn sample_rows(n: u64) -> impl Iterator<Item = u64> {
 /// loaded in parallel, and a remote manifest fetches its other parts in the background
 /// ([`forebay_manifest::Manifest::prefetch_rest`]), so the first steps rarely wait for a part.
 pub fn open_manifest(dir: &std::path::Path) -> Result<forebay_manifest::Manifest> {
-    let m = forebay_manifest::Manifest::open(dir)
-        .map_err(|e| Error::Other(format!("manifest {}: {e}", dir.display())))?;
+    let m = forebay_manifest::Manifest::open(dir).map_err(|e| match e {
+        // (its message names the directory and what to do)
+        forebay_manifest::ManifestError::Missing(_) => Error::Other(e.to_string()),
+        e => Error::Other(format!("manifest {}: {e}", dir.display())),
+    })?;
     m.prefetch(sample_rows(m.len()))
         .map_err(|e| Error::Other(format!("manifest {}: {e}", dir.display())))?;
     m.prefetch_rest();
