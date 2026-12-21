@@ -14,12 +14,14 @@ forebay.index.files(
 # The same transforms as torchvision's, in the same order.
 train = (
     forebay.Pipeline(
+        # The plan picks the rows of every step, from the seed.
         forebay.Plan(
             forebay.Dataset("data/imagenet-train"),
             global_batch_size=256,
             seed=0,
         ),
-        # Each source reads one column and delivers it under that name.
+        # Each source reads one column, by name, at the plan's rows, and
+        # delivers it under that name. Their order does not matter.
         forebay.Image("image"),  # batch["image"]
         forebay.Fields("label"),  # batch["label"]
     )
