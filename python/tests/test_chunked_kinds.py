@@ -1,10 +1,12 @@
-"""A chunked array says so in its kind, and a tensor of it on boxes or windows is cut by the box engine.
+"""A chunked array says so in its kind, and a tensor of it on boxes or windows is cut by the box
+engine.
 
-`forebay.tools.ingest_volumes` records `Codec.VOLUME` for a volume's image and label, and `forebay.index.zarr`
-records `Codec.ZARR` for the array it indexes. Under `forebay.Boxes`, or over a Zarr array's windows, a
-`forebay.Tensor` of such a column is the box engine's box of it, checked against the volume or array cut by hand; a
-tensor of any other kind is read whole per row by the tensor engine, beside it. Without the marker (a volume written
-with the plain writer), the same column is a per-row tensor."""
+`forebay.tools.ingest_volumes` records `Codec.VOLUME` for a volume's image and label, and
+`forebay.index.zarr` records `Codec.ZARR` for the array it indexes. Under `forebay.Boxes`, or over a
+Zarr array's windows, a `forebay.Tensor` of such a column is the box engine's box of it, checked
+against the volume or array cut by hand; a tensor of any other kind is read whole per row by the
+tensor engine, beside it. Without the marker (a volume written with the plain writer), the same
+column is a per-row tensor."""
 
 from __future__ import annotations
 
@@ -54,7 +56,8 @@ def test_ingest_records_the_chunked_kind(vols: str) -> None:
 
 
 def test_volume_tensor_on_boxes_is_the_box(vols: str) -> None:
-    """`forebay.Tensor("label")` on boxes is each box's label: the label volume cut at the image box's origin."""
+    """`forebay.Tensor("label")` on boxes is each box's label: the label volume cut at the image
+    box's origin."""
     ds = forebay.Dataset(vols)
     p = forebay.Pipeline(forebay.Plan(ds, global_batch_size=4, seed=2, units=BOXES), IMAGE, LABEL)
     route = _routing.route(p)
@@ -73,8 +76,8 @@ def test_volume_tensor_on_boxes_is_the_box(vols: str) -> None:
 
 
 def test_row_tensor_beside_boxes_joins(tmp_path: Path) -> None:
-    """A per-row tensor beside the boxes is read whole by the tensor engine, joined with the box engine, while the
-    chunked label stays the box engine's."""
+    """A per-row tensor beside the boxes is read whole by the tensor engine, joined with the box
+    engine, while the chunked label stays the box engine's."""
     from forebay.tools.ingest_volumes import encode_case
 
     d = str(tmp_path / "v")
@@ -122,7 +125,8 @@ def test_row_tensor_beside_boxes_joins(tmp_path: Path) -> None:
 
 
 def test_unmarked_volume_column_is_a_row_tensor(tmp_path: Path) -> None:
-    """Without the chunked kind, a tensor of the label column is a per-row tensor (the tensor engine's)."""
+    """Without the chunked kind, a tensor of the label column is a per-row tensor (the tensor
+    engine's)."""
     from forebay.tools.ingest_volumes import encode_case
 
     d = str(tmp_path / "v")
@@ -160,8 +164,8 @@ def test_unmarked_volume_column_is_a_row_tensor(tmp_path: Path) -> None:
 
 
 def test_zarr_array_on_its_grid(tmp_path: Path) -> None:
-    """`forebay.index.zarr` records the array's kind; `forebay.Tensor(<array>)` over its windows is each window
-    (the array cut at each window's origin), and another chunked column is refused."""
+    """`forebay.index.zarr` records the array's kind; `forebay.Tensor(<array>)` over its windows is
+    each window (the array cut at each window's origin), and another chunked column is refused."""
     zarr = pytest.importorskip("zarr")
     shape, chunks = (20, 17, 15), (8, 8, 8)
     v = np.random.default_rng(0).standard_normal(shape).astype(np.float32)
@@ -205,8 +209,8 @@ def test_zarr_array_on_its_grid(tmp_path: Path) -> None:
 
 
 def test_anywhere_centres_boxes_on_any_voxel(vols: str) -> None:
-    """`forebay.Anywhere()` centres boxes on uniform voxels: each box's class is the label at its centre, and both
-    classes of a two-class volume are centres."""
+    """`forebay.Anywhere()` centres boxes on uniform voxels: each box's class is the label at its
+    centre, and both classes of a two-class volume are centres."""
     plan = forebay.Plan(
         forebay.Dataset(vols),
         global_batch_size=4,

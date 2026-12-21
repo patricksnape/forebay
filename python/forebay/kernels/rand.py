@@ -1,9 +1,9 @@
 """forebay's keyed randomness inside Triton kernels.
 
-uniform(draw, op, k) is exactly forebay.random.uniform / forebay_plan::augment::uniform (splitmix64 of the
-key `mix(draw ^ mix(opkey))`), so a custom kernel (forebay.Kernel with forebay.kernel.DRAWS) draws like the
-built-in ops: deterministic per sample draw key (which holds the plan seed), resumable, independent of batching,
-and as exact across a row's uses as `Plan(draws=)` asks.
+uniform(draw, op, k) is exactly forebay.random.uniform / forebay_plan::augment::uniform (splitmix64
+of the key `mix(draw ^ mix(opkey))`), so a custom kernel (forebay.Kernel with forebay.kernel.DRAWS)
+draws like the built-in ops: deterministic per sample draw key (which holds the plan seed),
+resumable, independent of batching, and as exact across a row's uses as `Plan(draws=)` asks.
 
     from forebay.kernels.rand import uniform
     u = uniform(tl.load(draws + sample), 300, 0)   # float64 in [0, 1)

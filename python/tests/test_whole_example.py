@@ -1,11 +1,12 @@
 """A complete training example is the unit of failure, and joined outputs follow one selection.
 
-An image pipeline's fields, label and metadata come from the image lane's own selection, so slot i of every output
-is one example; when an image fails, the whole example is replaced by another example of its batch (pixels, label,
-fields, row, position, epoch and draw key together), counted once. The tensor lane replaces a row whose any column
-failed the same way, and image + tensor pipelines replace an example any lane lost in every lane. A step whose every
-example failed fails with an error instead of delivering zeros. The step count is the same with or without
-failures, on every rank, and a checkpoint resumes the same batches."""
+An image pipeline's fields, label and metadata come from the image lane's own selection, so slot i
+of every output is one example; when an image fails, the whole example is replaced by another
+example of its batch (pixels, label, fields, row, position, epoch and draw key together), counted
+once. The tensor lane replaces a row whose any column failed the same way, and image + tensor
+pipelines replace an example any lane lost in every lane. A step whose every example failed fails
+with an error instead of delivering zeros. The step count is the same with or without failures, on
+every rank, and a checkpoint resumes the same batches."""
 
 from __future__ import annotations
 
@@ -42,7 +43,7 @@ def _hist(i: int) -> list[int]:
 
 
 def _check_lists(b: dict[str, Any], rows: Any, key: str = "hist") -> None:
-    """Assert the list field holds each slot's row's list, end to end, with offsets from 0 and lengths."""
+    """Assert the list field holds each slot's row's list, end to end, with offsets and lengths."""
     vals, offs = np.asarray(b[key]), np.asarray(b[forebay.keys.offsets_of(key)])
     lens = np.asarray(b[forebay.keys.length_of(key)])
     rows = np.asarray(rows).reshape(-1)
@@ -62,8 +63,8 @@ def _host(v: Any) -> Any:
 
 @pytest.fixture(scope="module")
 def images(tmp_path_factory: pytest.TempPathFactory) -> str:
-    """24 solid PNGs (row i is 10 * i grey), a label (i % 3), an int64 uid (2**53 + i), a list `hist` (`_hist`)
-    and a (2, 3) float32 tensor of value i; the images of `BAD` are garbage."""
+    """24 solid PNGs (row i is 10 * i grey), a label (i % 3), an int64 uid (2**53 + i), a list
+    `hist` (`_hist`) and a (2, 3) float32 tensor of value i; the images of `BAD` are garbage."""
     d = tmp_path_factory.mktemp("images")
     paths = []
     for i in range(ROWS):
@@ -121,7 +122,9 @@ def _steps(pipe: forebay.Pipeline, n: int) -> list[tuple[int, dict[str, Any]]]:
 
 
 def _check_examples(b: dict[str, Any]) -> int:
-    """Assert every slot holds one example (its pixels, label, field and identity agree); its failures."""
+    """Assert every slot holds one example (pixels, label, field and identity agree).
+
+    Returns its failures."""
     rows = np.asarray(b["row"])
     assert not np.isin(rows, BAD).any(), f"a failed row was delivered: {rows}"
     img = np.asarray(b["image"])
@@ -144,7 +147,7 @@ def test_a_failed_image_is_replaced_with_its_whole_example(images: str, device: 
     got = _epoch(pipe)
     assert len(got) == pipe.plan.steps(0) == ROWS // 6
     assert sum(_check_examples(b) for _, b in got) == len(BAD)  # (each failed example counted once)
-    # Every replaced slot names the example it holds: positions repeat only where a slot was replaced.
+    # Positions repeat only where a slot was replaced (it names the example it holds).
     for _, b in got:
         assert len(np.unique(b["position"])) == len(b["position"]) - int(b["failures"])
 
@@ -188,7 +191,7 @@ def test_a_checkpoint_after_failures_resumes_the_same_batches_on_two_ranks(
 
 
 def test_the_partial_tail_replaces_from_its_real_examples(images: str) -> None:
-    # 24 rows in batches of 7: the last step holds 3 real examples (rows 21..23 in order), padding after them.
+    # 24 rows in batches of 7: the last step holds 3 real examples (rows 21..23), then padding.
     pipe = _image_pipe(images, "cpu", batch=7, last=forebay.Last.PARTIAL)
     got = _epoch(pipe)
     assert sum(_check_examples(b) for _, b in got) == len(BAD)
@@ -196,7 +199,7 @@ def test_the_partial_tail_replaces_from_its_real_examples(images: str) -> None:
 
 
 def test_a_step_whose_every_example_failed_raises(images: str) -> None:
-    # Only the bad rows, in batches of two: every example of each step fails, and nothing can replace it.
+    # Only the bad rows, in batches of two: every example fails, and nothing can replace it.
     plan = forebay.Plan(
         forebay.Dataset(images),
         global_batch_size=2,
@@ -213,7 +216,7 @@ def test_a_step_whose_every_example_failed_raises(images: str) -> None:
 def test_images_and_tensors_replace_an_example_in_every_lane(
     tmp_path: Path, images: str, device: str
 ) -> None:
-    # The same rows with a tensor column; the tensor of row 7 is too long for its column, images of BAD fail.
+    # Plus a tensor column; row 7's tensor is too long for its column, images of BAD fail.
     paths = sorted(str(p) for p in Path(images).parent.glob("*.png"))
     schema = {
         "image": writer.Blob(),
@@ -245,7 +248,7 @@ def test_images_and_tensors_replace_an_example_in_every_lane(
 
 @pytest.fixture(scope="module")
 def tensors(tmp_path_factory: pytest.TempPathFactory) -> str:
-    """Row i: `a` (2, 3) of i, `b` (n, 2) of i with n = 1 + i % 4 (rows of 4 overflow a column of 3)."""
+    """Row i: `a` (2, 3) of i, `b` (n, 2) of i, n = 1 + i % 4 (rows of 4 overflow a column of 3)."""
     d = tmp_path_factory.mktemp("tensors")
     schema = {
         "a": writer.Tensor(DType.FLOAT32, (2, 3)),
@@ -294,8 +297,8 @@ def _subprocess(code: str, timeout: float = 90) -> subprocess.CompletedProcess[s
 
 @pytest.mark.parametrize("device", DEVICES)
 def test_the_smallest_pools_make_progress(images: str, device: str) -> None:
-    """One output buffer, one step of look-ahead, one thread and a minimal staging region: the join still makes
-    progress, with the consumer holding each batch across the next fetch."""
+    """One output buffer, one step of look-ahead, one thread and a minimal staging region: the join
+    still makes progress, with the consumer holding each batch across the next fetch."""
     tuning = forebay.Tuning(
         loader=forebay.tuning.Loader(threads=1, lookahead=1, max_batches_out=1),
         stages=forebay.tuning.Stages(threads=1),
@@ -344,7 +347,7 @@ def test_a_dropped_pipeline_with_work_in_flight_exits(images: str) -> None:
         gen = pipe.steps()
         next(gen)
         print("ok")
-    """)
+    """)  # noqa: E501
     assert r.returncode == 0 and "ok" in r.stdout, r.stderr
 
 
@@ -364,9 +367,10 @@ def blocks(tmp_path_factory: pytest.TempPathFactory) -> str:
 def test_a_window_plan_rejects_an_arena_below_its_working_set(
     blocks: str, arena_mb: int, fits: bool
 ) -> None:
-    """A window plan keeps the window its batches come from resident while the next windows are read: 4 x (8 + 4)
-    + 2 x 4 = 56 MiB here. A smaller read arena is refused when the pipeline opens, before anything is read; at
-    56 MiB the pipeline makes progress."""
+    """A window plan keeps the window its batches come from resident while the next are read.
+
+    That is 4 x (8 + 4) + 2 x 4 = 56 MiB here. A smaller read arena is refused when the pipeline
+    opens, before anything is read; at 56 MiB the pipeline makes progress."""
     r = _subprocess(
         f"""
         import forebay
@@ -396,9 +400,11 @@ BAD_FRAMES = (3, 10)
 
 @pytest.fixture(scope="module")
 def frames(tmp_path_factory: pytest.TempPathFactory) -> str:
-    """ROWS frames stored as image rows, 4 per track (`track` i // 4), each a solid 12 x 16 PNG (row i is 10 * i
-    grey) with a box over the whole frame, a label (i % 3), an int64 uid (2**53 + i) and a list `hist` (`_hist`);
-    the images of BAD_FRAMES are garbage."""
+    """ROWS frames stored as image rows, 4 per track (`track` i // 4).
+
+    Each is a solid 12 x 16 PNG (row i is 10 * i grey) with a box over the whole frame, a label
+    (i % 3), an int64 uid (2**53 + i) and a list `hist` (`_hist`); the images of BAD_FRAMES are
+    garbage."""
     import io
 
     def png(i: int) -> bytes:
@@ -442,9 +448,10 @@ def frames(tmp_path_factory: pytest.TempPathFactory) -> str:
 
 
 def test_a_clip_with_a_failed_frame_is_replaced_whole(frames: str) -> None:
-    """A clip is one example: a clip that shows a failed frame takes another clip of its batch, every frame, with
-    its rows, unit, crops, position, draw key and fields."""
-    # Frames stored as rows, tracks of 4 rows; the tracks 0 and 2 show a bad row (3; 10), the others none.
+    """A clip is one example: a clip that shows a failed frame takes another clip of its batch.
+
+    It takes every frame, with its rows, unit, crops, position, draw key and fields."""
+    # Tracks of 4 rows; tracks 0 and 2 show a bad row (3; 10), the others none.
     plan = forebay.Plan(
         forebay.Dataset(frames),
         global_batch_size=3,
@@ -488,8 +495,10 @@ def test_a_clip_with_a_failed_frame_is_replaced_whole(frames: str) -> None:
 
 @pytest.fixture(scope="module")
 def videos(tmp_path_factory: pytest.TempPathFactory) -> str:
-    """6 one-second videos with audio (row i: a test pattern, a tone of 200 * (i + 1) Hz), a label i, an int64 uid
-    (2**53 + i) and a list `hist` (`_hist`); two video columns (cameras) of the same files."""
+    """6 one-second videos with audio (row i: a test pattern, a tone of 200 * (i + 1) Hz).
+
+    Also a label i, an int64 uid (2**53 + i) and a list `hist` (`_hist`); two video columns
+    (cameras) of the same files."""
     import shutil
 
     if shutil.which("ffmpeg") is None:
@@ -569,9 +578,11 @@ def _video_steps(
 def test_a_failed_clip_is_replaced_with_its_whole_example(
     videos: str, device: str, cameras: bool
 ) -> None:
-    """A video clip that fails to decode is replaced, whole, by another clip of its batch: every output of the slot
-    (frames, audio, label, row, unit, position, epoch, draw key, start, frame numbers, fields) is the substitute's,
-    exactly as a run without the failure delivers the substitute, and the failure counts once."""
+    """A video clip that fails to decode is replaced, whole, by another clip of its batch.
+
+    Every output of the slot (frames, audio, label, row, unit, position, epoch, draw key, start,
+    frame numbers, fields) is the substitute's, exactly as a run without the failure delivers the
+    substitute, and the failure counts once."""
     clean = _video_steps(videos, device, [])
     failed = _video_steps(videos, device, [1])
     assert len(clean) == len(failed) == 2
@@ -606,7 +617,7 @@ def test_a_failed_clip_is_replaced_with_its_whole_example(
     assert total == 1
 
 
-#: Audio clips and patches whose read or decode fails (audio: overwritten after indexing; patches: injected).
+#: Audio clips and patches that fail (audio: overwritten after indexing; patches: injected).
 BAD_SOUNDS = (2, 7, 10)
 SOUNDS = 12
 
@@ -627,8 +638,10 @@ def _wav(path: Path, i: int) -> int:
 
 @pytest.fixture(scope="module")
 def sounds(tmp_path_factory: pytest.TempPathFactory) -> tuple[str, str]:
-    """Two datasets of the same SOUNDS clips (`_wav`), with a `duration` column, a uid and a list `hist`: the first
-    intact, the second with the clips of BAD_SOUNDS garbage of the same length."""
+    """Two datasets of the same SOUNDS clips (`_wav`), with a `duration` column, a uid and a list.
+
+    The list is `hist`. The first is intact, the second has the clips of BAD_SOUNDS garbage of the
+    same length."""
     out = []
     for name in ("clean", "failed"):
         d = tmp_path_factory.mktemp(f"sounds-{name}")
@@ -657,8 +670,10 @@ def sounds(tmp_path_factory: pytest.TempPathFactory) -> tuple[str, str]:
 
 @pytest.fixture(scope="module")
 def volumes(tmp_path_factory: pytest.TempPathFactory) -> str:
-    """SOUNDS 16^3 int16 volumes, voxel (z, y, x) of volume i = 1000 * i + 256 * z + 16 * y + x, labels 1 inside a
-    centred 8^3 box (2 elsewhere), so every patch's voxels name its volume and start."""
+    """SOUNDS 16^3 int16 volumes, voxel (z, y, x) of volume i = 1000 * i + 256 * z + 16 * y + x.
+
+    Labels are 1 inside a centred 8^3 box (2 elsewhere), so every patch's voxels name its volume
+    and start."""
     from forebay.tools.ingest_volumes import ingest
 
     z, y, x = np.meshgrid(np.arange(16), np.arange(16), np.arange(16), indexing="ij")
@@ -683,7 +698,7 @@ def _boxes(decompress: forebay.Decompress) -> tuple[dict[str, Any], tuple[Any, .
 
 
 _AUDIO = (forebay.Audio(rate=8000), forebay.Fields("uid", "hist"))
-#: The audio and patch pipelines of the replacement tests: (the plan's options, the pipeline's sources).
+#: The replacement tests' audio and patch pipelines: (the plan's options, the sources).
 REPLACING: dict[str, tuple[dict[str, Any], tuple[Any, ...]]] = {
     "audio": ({}, _AUDIO),
     "audio-window": ({"units": forebay.Spans(seconds=0.25)}, _AUDIO),
@@ -729,7 +744,9 @@ def _replacing(
 def _replacing_run(
     pipe: forebay.Pipeline, name: str, failed: bool, steps: int | None = None, epoch: bool = True
 ) -> list[tuple[int, dict[str, Any]]]:
-    """The pipeline's epoch 0 (or `steps` steps), patches with the volumes of BAD_SOUNDS failing when `failed`."""
+    """The pipeline's epoch 0 (or `steps` steps).
+
+    Patches fail with the volumes of BAD_SOUNDS when `failed`."""
     inject = failed and name.startswith("patches")
     forebay._forebay.inject_failures(decode_rows=list(BAD_SOUNDS) if inject else [])
     try:
@@ -741,8 +758,10 @@ def _replacing_run(
 def _check_substitutes(
     clean: list[tuple[int, dict[str, Any]]], failed: list[tuple[int, dict[str, Any]]]
 ) -> int:
-    """Assert every slot of each failed-run batch equals the clean run's slot it names (`replaced`: a failed slot's
-    substitute; every other slot itself), every output included; returns the failures."""
+    """Assert every slot of each failed-run batch equals the clean run's slot it names.
+
+    `replaced` names a failed slot's substitute; every other slot names itself. Every output is
+    included. Returns the failures."""
     assert [s for s, _ in clean] == [s for s, _ in failed]
     total = 0
     for (s, a), (_, b) in zip(clean, failed):
@@ -764,9 +783,7 @@ def _check_substitutes(
                 np.testing.assert_array_equal(y, x[idx], err_msg=f"step {s}: {k}")
             else:
                 np.testing.assert_array_equal(y, x, err_msg=f"step {s}: {k}")
-        if (
-            "audio" in a
-        ):  # (a batch is as long as its longest clip: compare each clip's samples, then its padding)
+        if "audio" in a:  # (a batch is as long as its longest clip: compare samples, then padding)
             x, y = np.asarray(a["audio"]), np.asarray(b["audio"])
             for i, j in enumerate(src):
                 m = int(b["length"][i])
@@ -787,9 +804,11 @@ def _uses_of_bad(clean: list[tuple[int, dict[str, Any]]]) -> int:
 def test_a_failed_clip_or_patch_is_replaced_with_its_whole_example(
     sounds: tuple[str, str], volumes: str, name: str, device: str
 ) -> None:
-    """An audio clip or a 3-D patch that fails is replaced, whole, by another of its batch: every output of the slot
-    (samples and length; image, label, class, centre and start; fields, list fields included; row, position, epoch
-    and draw key) is what a run without the failure delivers for the substitute, and each failure counts once."""
+    """An audio clip or a 3-D patch that fails is replaced, whole, by another of its batch.
+
+    Every output of the slot (samples and length; image, label, class, centre and start; fields,
+    list fields included; row, position, epoch and draw key) is what a run without the failure
+    delivers for the substitute, and each failure counts once."""
     if name == "patches-gpu" and device == "cpu":
         pytest.skip("GPU decompression needs a CUDA device")
     clean = _replacing_run(_replacing(sounds, volumes, name, False, device), name, False)
@@ -802,8 +821,8 @@ def test_a_failed_clip_or_patch_is_replaced_with_its_whole_example(
 def test_a_partial_tail_replaces_from_its_real_clips_or_patches(
     sounds: tuple[str, str], volumes: str, name: str, device: str
 ) -> None:
-    # In plan order in batches of 5 the tail is partial (audio: rows 10 and 11, of which row 10 fails): a failed clip
-    # or patch takes a real one of the tail, never padding.
+    # Batches of 5 leave a partial tail (audio: rows 10 and 11; 10 fails): a failed clip or patch
+    # takes a real one of the tail, never padding.
     kw: dict[str, Any] = {"batch": 5, "last": forebay.Last.PARTIAL, "shuffle": forebay.Shuffle.NONE}
     clean = _replacing_run(_replacing(sounds, volumes, name, False, device, **kw), name, False)
     failed = _replacing_run(_replacing(sounds, volumes, name, True, device, **kw), name, True)
@@ -854,8 +873,10 @@ def test_a_checkpoint_resumes_the_replaced_batches(
 def test_an_audio_step_whose_reads_all_failed_raises_in_step_order(
     sounds: tuple[str, str], device: str
 ) -> None:
-    """A step whose every read failed raises when the consumer reaches it, after the steps before it (which are read
-    ahead together with it), naming its reads' error; a step with one failed read replaces that clip."""
+    """A step whose every read failed raises when the consumer reaches it, naming its reads' error.
+
+    It raises after the steps before it (which are read ahead together with it); a step with one
+    failed read replaces that clip."""
     plan = forebay.Plan(
         forebay.Dataset(sounds[0]), global_batch_size=2, seed=0, shuffle=forebay.Shuffle.NONE
     )

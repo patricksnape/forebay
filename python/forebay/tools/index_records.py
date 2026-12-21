@@ -1,18 +1,21 @@
-"""Index record files in place, zero copy: TFRecord (tf.Example) with a feature schema, and JSONL / text lines.
+"""Index TFRecord (tf.Example, by feature schema) and JSONL / text-line files in place, zero copy.
 
-    from forebay.tools.index_records import index_tfrecord, index_lines, Bytes, Int, Float, Str, FloatList
+    from forebay.tools.index_records import (
+        index_tfrecord, index_lines, Bytes, Int, Float, Str, FloatList,
+    )
     index_tfrecord("s3://bucket/ds", "s3://bucket/ds/train-*.tfrecord", features={
         "image/encoded": Bytes("image"),             # a zero-copy blob inside the record
         "image/class/label": Int("label"),            # scalar column (attributes, forebay.Fields)
-        "embedding": FloatList("emb", shape=(512,)),   # packed float32 -> a tensor blob (forebay.Tensor)
+        "embedding": FloatList("emb", shape=(512,)),   # packed float32: a tensor (forebay.Tensor)
         "caption": Str("caption")})
     index_lines("s3://bucket/ds", "s3://bucket/ds/*.jsonl", fields=["caption", "url"])
 
 TFRecord framing is [u64 length][u32 crc][data][u32 crc]; each record's tf.Example is parsed once
 here (no TensorFlow or protobuf needed) to find where its features' bytes are, so the engines read
 those byte ranges directly. features=None indexes whole records (a `record` blob of serialized
-Example bytes, for forebay.Bytes / forebay.Python). Compressed (GZIP / ZLIB) TFRecords cannot be ranged: refused.
-Lines: one row per line (a `line` blob), JSON fields optionally parsed into scalar columns.
+Example bytes, for forebay.Bytes / forebay.Python). Compressed (GZIP / ZLIB) TFRecords cannot be
+ranged: refused. Lines: one row per line (a `line` blob), JSON fields optionally parsed into scalar
+columns.
 """
 
 from __future__ import annotations
@@ -188,26 +191,27 @@ def index_tfrecord(
 ) -> Indexed:
     """Index TFRecord files in place, with one row per record.
 
-    Each record's `tf.Example` is parsed once, without TensorFlow or protobuf, to find the byte ranges of its
-    features, so the engines later read those ranges directly. The files must be uncompressed, because a compressed
-    file cannot be read by range.
+    Each record's `tf.Example` is parsed once, without TensorFlow or protobuf, to find the byte
+    ranges of its features, so the engines later read those ranges directly. The files must be
+    uncompressed, because a compressed file cannot be read by range.
 
     Args:
         manifest_dir: Where to write the manifest: a directory, or an `s3://` prefix.
         file_paths: A glob, or a list of TFRecord files, in the store of `files_dir`.
-        features: `{feature key: spec}`, where each spec is a `Bytes`, `Str`, `Int`, `Float` or `FloatList` that
-            names the column it becomes. `None` indexes whole records, as a `record` blob of serialised
-            `tf.Example` bytes, for `Python`.
-        files_dir: The directory, `s3://` or `http(s)://` prefix the files are in. `None` uses `manifest_dir`.
+        features: `{feature key: spec}`, where each spec is a `Bytes`, `Str`, `Int`, `Float` or
+            `FloatList` that names the column it becomes. `None` indexes whole records, as a
+            `record` blob of serialised `tf.Example` bytes, for `Python`.
+        files_dir: The directory, `s3://` or `http(s)://` prefix the files are in. `None` uses
+            `manifest_dir`.
         endpoint: The object-store endpoint for `s3://` paths.
 
     Returns:
-        An `Indexed`: the indexed data as `.dataset`, ready for `forebay.Plan`, and the manifest version written as
-        `.manifest_path`.
+        An `Indexed`: the indexed data as `.dataset`, ready for `forebay.Plan`, and the manifest
+        version written as `.manifest_path`.
 
     Raises:
-        ValueError: No files match `file_paths`, a file is GZIP-compressed, or a `FloatList` feature is not packed or
-            does not have `prod(shape)` values."""
+        ValueError: No files match `file_paths`, a file is GZIP-compressed, or a `FloatList` feature
+            is not packed or does not have `prod(shape)` values."""
     from forebay.tools.index_files import _paths
 
     dataset_uri, out = written_to(manifest_dir, files_dir)
@@ -233,7 +237,8 @@ def index_tfrecord(
             f.seek(0)
             if magic == b"\x1f\x8b":
                 raise ValueError(
-                    f"{u}: GZIP-compressed TFRecords cannot be read by range; write them uncompressed"
+                    f"{u}: GZIP-compressed TFRecords cannot be read by range; "
+                    "write them uncompressed"
                 )
             for k, (off, n) in enumerate(_records(f)):
                 scalars["source"].append(f"{M.object_name(u)}#{k}")
@@ -325,20 +330,22 @@ def index_lines(
 ) -> Indexed:
     """Index text or JSONL files in place, with one row per line.
 
-    Each line becomes a `line` blob, read in place without a copy. For JSONL files, the keys in `fields` are parsed
-    from each line into scalar columns, which plans can filter and weight on. Blank lines are skipped.
+    Each line becomes a `line` blob, read in place without a copy. For JSONL files, the keys in
+    `fields` are parsed from each line into scalar columns, which plans can filter and weight on.
+    Blank lines are skipped.
 
     Args:
         manifest_dir: Where to write the manifest: a directory, or an `s3://` prefix.
         file_paths: A glob, or a list of text files, in the store of `files_dir`.
         fields: The JSON keys to store as scalar columns. `None` parses nothing.
-        files_dir: The directory, `s3://` or `http(s)://` prefix the files are in. `None` uses `manifest_dir`.
+        files_dir: The directory, `s3://` or `http(s)://` prefix the files are in. `None` uses
+            `manifest_dir`.
         endpoint: The object-store endpoint for `s3://` paths.
         skip_header: Skip the first line of each file.
 
     Returns:
-        An `Indexed`: the indexed data as `.dataset`, ready for `forebay.Plan`, and the manifest version written as
-        `.manifest_path`."""
+        An `Indexed`: the indexed data as `.dataset`, ready for `forebay.Plan`, and the manifest
+        version written as `.manifest_path`."""
     from forebay.tools.index_files import _paths
 
     dataset_uri, out = written_to(manifest_dir, files_dir)

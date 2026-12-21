@@ -1,5 +1,5 @@
-"""A batch rule no batch can satisfy fails at planning under RulePolicy.STRICT (and warns otherwise), instead of
-planning empty batches. CPU only (plan view)."""
+"""A batch rule no batch can satisfy fails at planning under RulePolicy.STRICT (and warns
+otherwise), instead of planning empty batches. CPU only (plan view)."""
 
 import pytest
 

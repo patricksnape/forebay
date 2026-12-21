@@ -98,7 +98,8 @@ def test_geometric_exec_equals_reference(ops, layout):
 @pytest.mark.parametrize("dtype", [torch.float32, torch.bfloat16])
 @pytest.mark.parametrize("clip", [False, True])
 def test_rust_mixup_equals_reference(mode, dtype, clip):
-    """forebay.mixup.apply (draws in Rust, the mix and targets kernels through forebay.Kernel) == apply_reference (torch)."""
+    """forebay.mixup.apply (draws in Rust, the mix and targets kernels through forebay.Kernel) ==
+    apply_reference (torch)."""
     from forebay.mixup import Mixup, apply, apply_reference
 
     g = torch.Generator(device="cuda").manual_seed(2)
@@ -132,7 +133,8 @@ _LUT_OPS = (
 @pytest.mark.parametrize("name", _LUT_OPS + ("BrightnessIncreasing",))
 def test_rust_randaugment_lut_ops_equal_reference(name):
     """Each RandAugment LUT op from the executor == PIL's arithmetic in torch (apply_reference), on
-    random, flat (one histogram bin) and few-valued (sparse histogram) images, magnitudes 0 .. 10."""
+    random, flat (one histogram bin) and few-valued (sparse histogram) images, magnitudes 0 ..
+    10."""
     from forebay.randaugment import RandAugment, apply_reference
 
     g = torch.Generator(device="cuda").manual_seed(3)
@@ -196,7 +198,7 @@ def test_rust_executor_equals_reference(ops, dtype, frames):
         b = A.fused(x, ops, pos, frames, dtype, column=column)
         assert a.shape == b.shape and b.dtype == dtype
         d = (a - b.float()).abs()
-        # (float32: rounding through the fused colour ops, a tenth of one uint8 level after Normalize)
+        # (float32: rounding through the fused colour ops, a tenth of a uint8 level after Normalize)
         tol = 2e-3 if dtype == torch.float32 else 2**-7 * max(1.0, a.abs().max().item())
         assert (d > tol).float().mean().item() < 2e-4, (column, d.max().item())
 

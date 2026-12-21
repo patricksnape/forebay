@@ -1,6 +1,6 @@
-"""The CPU path: the image lane producing batches with no GPU (to_numpy(), to_torch("cpu"), to_dlpack(None), or no
-to_*() call). These tests need no GPU and pass with CUDA_VISIBLE_DEVICES=""; the comparisons against the GPU lane
-need FOREBAY_GPU_TESTS=1."""
+"""The CPU path: the image lane producing batches with no GPU (to_numpy(), to_torch("cpu"),
+to_dlpack(None), or no to_*() call). These tests need no GPU and pass with CUDA_VISIBLE_DEVICES="";
+the comparisons against the GPU lane need FOREBAY_GPU_TESTS=1."""
 
 import os
 import subprocess
@@ -75,7 +75,7 @@ def _run(code, **env):
 
 
 def test_default_is_host_numpy_without_cuda_or_torch(root):
-    # No to_*() call: host NumPy batches; neither torch nor libcuda is loaded (also with no visible GPU).
+    # No to_*() call: host NumPy batches; neither torch nor libcuda is loaded (even with no GPU).
     out = _run(
         f"""
         import sys
@@ -92,7 +92,7 @@ def test_default_is_host_numpy_without_cuda_or_torch(root):
         assert "torch" not in sys.modules
         assert "libcuda" not in (open("/proc/self/maps").read() if sys.platform == "linux" else "")
         print("ok")
-    """,
+    """,  # noqa: E501
         CUDA_VISIBLE_DEVICES="",
     )
     assert out.strip().endswith("ok")
@@ -109,8 +109,7 @@ def test_to_numpy_none_matches_default_and_is_deterministic(root):
 
 
 def test_many_batches_recycle_memory(root):
-    # More batches than the lane has staging regions: each comes back once its arrays are gone; a batch
-    # still viewed is never overwritten.
+    # More batches than staging regions: each is reused once its arrays are gone, not while viewed.
     it = iter(_pipe(root, batch=4).to_numpy())
     _, first = next(it)
     kept = first["image"]
@@ -230,7 +229,7 @@ def test_gpu_stages_and_other_lanes_raise_on_cpu(root):
 
 
 def test_cuda_device_without_gpu_raises(root):
-    # Asking for a GPU where none is visible is an error, not a silent CPU fallback (and not a panic).
+    # Asking for a GPU where none is visible is an error, not a silent CPU fallback or a panic.
     out = _run(
         f"""
         import forebay as fb
@@ -239,7 +238,7 @@ def test_cuda_device_without_gpu_raises(root):
             next(iter(p))
         except RuntimeError as e:
             print("RuntimeError", e)
-    """,
+    """,  # noqa: E501
         CUDA_VISIBLE_DEVICES="",
     )
     assert "RuntimeError" in out
@@ -307,7 +306,7 @@ def test_cpu_normalize_map(tmp_path):
     ],
 )
 def test_cpu_lane_equals_gpu_lane_cpu_resize(root, ops):
-    # Same CPU decode + resize code on both lanes: bit-identical batches (the GPU lane only uploads them).
+    # Same CPU decode and resize on both lanes: bit-identical batches (the GPU lane only uploads).
     cpu = _take(_pipe(root, ops=ops), 4)
     dev = _take(_pipe(root, ops=ops, resize_on=fb.ResizeOn.CPU).to_numpy(0), 4)
     for a, b in zip(cpu, dev):
@@ -318,10 +317,9 @@ def test_cpu_lane_equals_gpu_lane_cpu_resize(root, ops):
 
 @gpu
 def test_cpu_lane_close_to_gpu_resize(root):
-    # The default GPU lane resizes with the crop_resize kernel (footprint-averaged bilinear) instead of the CPU's
-    # antialiased convolution (fast_image_resize): same crops (the same seeded draws), pixels within a few levels.
-    # Measured on this data (48 px from 80-200 px JPEGs, 4 batches of 8, RTX 2060 SUPER): mean |diff| 0.81 levels,
-    # 99th percentile 6, max 30 (sharp edges of the synthetic pattern).
+    # The GPU lane's crop_resize kernel (footprint-averaged bilinear) differs from the CPU's
+    # antialiased convolution: same crops, pixels within a few levels (RTX 2060 SUPER: mean 0.81,
+    # p99 6, max 30).
     cpu = np.concatenate([b["image"] for b in _take(_pipe(root), 4)]).astype(np.int16)
     dev = np.concatenate([b["image"] for b in _take(_pipe(root).to_numpy(0), 4)]).astype(np.int16)
     d = np.abs(cpu - dev)
@@ -329,7 +327,7 @@ def test_cpu_lane_close_to_gpu_resize(root):
     assert d.mean() < 2.0 and np.percentile(d, 99) <= 12
 
 
-# Image-lane options on the CPU: letterbox, aspect buckets, detection canvases (SHORT_EDGE), clips (+ extras).
+# Image-lane options on the CPU: letterbox, aspect buckets, detection canvases, clips (+ extras).
 
 
 @pytest.fixture(scope="module")
@@ -362,8 +360,9 @@ def sized(tmp_path_factory):
 
 @pytest.fixture(scope="module")
 def clipds(tmp_path_factory):
-    """3 episodes of 20 JPEG frames in order, a float32 [2, 4, 4] flow per frame (raw and FBZC columns), each row
-    naming its episode (`track`) and the episode's crop box (`box_x0` .. `box_y1`; the 2nd and 3rd past the frame)."""
+    """3 episodes of 20 JPEG frames in order, a float32 [2, 4, 4] flow per frame (raw and FBZC
+    columns), each row naming its episode (`track`) and the episode's crop box (`box_x0` ..
+    `box_y1`; the 2nd and 3rd past the frame)."""
     from PIL import Image
 
     tmp = tmp_path_factory.mktemp("clips")
@@ -417,7 +416,7 @@ def _sized(sized, mode, batch=8, **kw):
 
 
 _BUCKETS = [(32, 64), (48, 48), (64, 32)]
-#: name -> plan options (buckets, window) + .transform() ops of the image-lane modes that pad or vary their output per batch.
+#: name -> plan options + .transform() ops of the image-lane modes that pad or vary per batch.
 _MODES = {
     "letterbox": ({}, (fb.Resize((48, 48), fit=fb.Fit.CONTAIN),)),
     "center_letterbox": ({}, (fb.Resize((56, 56), fit=fb.Fit.CONTAIN), fb.CenterCrop(48))),
@@ -432,7 +431,8 @@ _MODES = {
 
 
 def _clips(clipds, extra=None, **kw):
-    """Clips of 4 frames of each episode, cropped to its box; `extra` names a flow column read beside them."""
+    """Clips of 4 frames of each episode, cropped to its box; `extra` names a flow column read
+    beside them."""
     plan = fb.Plan(
         fb.Dataset(clipds),
         global_batch_size=3,
@@ -479,7 +479,7 @@ def test_image_modes_on_cpu(sized, mode):
             sz = b["image_size"]
             assert sz.shape == (8, 2) and (sz[:, 0] <= h).all() and (sz[:, 1] <= w).all()
             for img, (ih, iw) in zip(b["image"], sz):
-                # Zeros past it (the row / column at its edge may be partly covered: DCT-scaled decodes round up).
+                # Zeros past it (the edge row / column may be partly covered: DCT scales round up).
                 assert (
                     img[:, ih + 1 :, :].max(initial=0) == 0
                     and img[:, :, iw + 1 :].max(initial=0) == 0
@@ -514,8 +514,8 @@ def test_clips_on_cpu(clipds, extra):
 @gpu
 @pytest.mark.parametrize("mode", list(_MODES))
 def test_image_modes_cpu_equals_gpu_cpu_resize_and_close_to_gpu(sized, mode):
-    # Bit-identical to the GPU lane with resize=CPU (the same decode-thread layout, then one upload); within the
-    # resampling tolerance of the GPU kernel (same crops / canvases / draws; bars and padding agree).
+    # Bit-identical to the GPU lane with resize=CPU; within the GPU kernel's resampling tolerance
+    # (same crops / canvases / draws; bars and padding agree).
     cpu = _take(_sized(sized, mode), 6)
     dev_cpu = _take(_sized(sized, mode, resize_on=fb.ResizeOn.CPU).to_numpy(0), 6)
     dev = _take(_sized(sized, mode).to_numpy(0), 6)
@@ -528,7 +528,8 @@ def test_image_modes_cpu_equals_gpu_cpu_resize_and_close_to_gpu(sized, mode):
         d.append(np.abs(a["image"].astype(np.int16) - c["image"].astype(np.int16)).ravel())
     d = np.concatenate(d)
     print(
-        f"{mode}: cpu vs gpu resize: mean {d.mean():.3f} p99 {np.percentile(d, 99):.1f} max {d.max()}"
+        f"{mode}: cpu vs gpu resize: mean {d.mean():.3f} "
+        f"p99 {np.percentile(d, 99):.1f} max {d.max()}"
     )
     assert d.mean() < 2.0 and np.percentile(d, 99) <= 12
     # The padding (letterbox bars, the canvas past each image) is the same pixels on both.
@@ -551,7 +552,8 @@ def test_clips_cpu_equals_gpu_cpu_resize_and_close_to_gpu(clipds, fmt):
         d.append(np.abs(a["image"].astype(np.int16) - c["image"].astype(np.int16)).ravel())
     d = np.concatenate(d)
     print(
-        f"clips: cpu vs gpu resize: mean {d.mean():.3f} p99 {np.percentile(d, 99):.1f} max {d.max()}"
+        f"clips: cpu vs gpu resize: mean {d.mean():.3f} "
+        f"p99 {np.percentile(d, 99):.1f} max {d.max()}"
     )
     assert d.mean() < 2.0 and np.percentile(d, 99) <= 12
 
@@ -572,7 +574,8 @@ def test_explain_reports_the_cpu_path(root):
 
 
 def test_explain_after_an_epoch_loop(root):
-    """`for step, batch in pipe.epoch(e)` iterates a copy; stats() and explain() report that epoch."""
+    """`for step, batch in pipe.epoch(e)` iterates a copy; stats() and explain() report that
+    epoch."""
     p = _pipe(root, batch=4)
     n = sum(1 for _ in p.epoch(0))
     assert p.stats()["steps"] == n
@@ -580,7 +583,8 @@ def test_explain_after_an_epoch_loop(root):
 
 
 def test_stage_threads_size_the_pipelines_own_pool(root):
-    """Tuning(stage_threads=) sizes the CPU stages' pool, one per pipeline; batches do not depend on it."""
+    """Tuning(stage_threads=) sizes the CPU stages' pool, one per pipeline; batches do not depend on
+    it."""
     from forebay.host import stage_pool
 
     seen = []

@@ -1,5 +1,5 @@
-"""Every top-level `forebay.X` the documentation uses is part of the public API (`__all__`, so `dir()` and editors
-list it), or one of its submodules."""
+"""Every top-level `forebay.X` the documentation uses is part of the public API (`__all__`, so
+`dir()` and editors list it), or one of its submodules."""
 
 import glob
 import os
@@ -33,8 +33,8 @@ def test_documented_names_are_exported():
     assert not missing, f"documented but not exported: {missing}"
 
 
-#: What a pipeline reads (`forebay.Pipeline(plan, *sources)`), what one sample is (`Plan(units=)`) and how samples
-#: are batched (`Plan(batching=)`).
+#: What a pipeline reads (`forebay.Pipeline(plan, *sources)`), what one sample is (`Plan(units=)`)
+#: and how samples are batched (`Plan(batching=)`).
 SOURCES = (
     "Image",
     "Video",

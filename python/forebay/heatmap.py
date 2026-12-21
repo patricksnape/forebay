@@ -1,12 +1,14 @@
-"""Gaussian landmark heatmaps as a pipeline stage ([`Pipeline.heatmaps`][forebay.Pipeline.heatmaps]).
+"""Gaussian landmark heatmaps as a stage ([`Pipeline.heatmaps`][forebay.Pipeline.heatmaps]).
 
 Runs on the GPU after the geometric augmentation, reading the transformed points where they are.
 
 ```python
 pipe = forebay.Pipeline(plan, forebay.Image(),
                         forebay.Tensor("lmk", role=forebay.Role.POINTS_INDEX, belongs_to="image"))
-pipe.transform(forebay.HFlip(0.5, pairs=FLIP), forebay.RandomAffine(...)).heatmaps(forebay.Heatmaps(sigma=1.5, stride=4))
-# batch["heatmap"] float32 [B, K, H / 4, W / 4], the points of "lmk" in the pixel indices Role.POINTS_INDEX says
+pipe.transform(forebay.HFlip(0.5, pairs=FLIP), forebay.RandomAffine(...)).heatmaps(
+    forebay.Heatmaps(sigma=1.5, stride=4)
+)
+# batch["heatmap"]: float32 [B, K, H / 4, W / 4], from "lmk" (pixel indices, per Role.POINTS_INDEX)
 ```
 
 Per point a Gaussian `exp(-q / 2)` of `sigma` (input pixels) drawn on the full-resolution grid
@@ -45,23 +47,26 @@ if TYPE_CHECKING:
 class Heatmaps:
     """Render landmark points as Gaussian heatmaps, as HRNet, STAR and RwSa train with.
 
-    The stage reads the points that follow `image` (the one follower of `Role.POINTS` or `Role.POINTS_INDEX`),
-    float32 `[B, K, 2]` after the geometric ops, in the coordinates their role says, and writes float32 heatmaps of
-    shape `[B, K, H / stride, W / stride]` to `key`, where `(H, W)` is the size of the `image` column.
+    The stage reads the points that follow `image` (the one follower of `Role.POINTS` or
+    `Role.POINTS_INDEX`), float32 `[B, K, 2]` after the geometric ops, in the coordinates their role
+    says, and writes float32 heatmaps of shape `[B, K, H / stride, W / stride]` to `key`, where
+    `(H, W)` is the size of the `image` column.
 
     Args:
         sigma: The Gaussian's standard deviation, in input pixels.
-        stride: The heatmap's downsampling relative to the image. The image's size must be a multiple of it.
+        stride: The heatmap's downsampling relative to the image. The image's size must be a
+            multiple of it.
         radius: The extent of each Gaussian, in standard deviations.
         along: The stretch along contours. A point on a contour gets a standard deviation of
-            `max(sigma, along x the mean spacing to its contour neighbours)` along the contour's local tangent.
-            0 keeps every Gaussian isotropic.
-        contours: `(closed, point indices)` pairs, such as a face's jaw, brows, eyes and lips. A point belongs
-            to at most one contour.
-        snap: Reproduce HRNet's and STAR's integer-snapped windows exactly, with the peak at an integer pixel
-            and the sub-pixel position dropped. With `False`, each Gaussian is centred on its point. Points on a
-            contour with `along > 0` are never snapped.
-        image: The image whose points are drawn, and whose last two dimensions give the image's `(H, W)`.
+            `max(sigma, along x the mean spacing to its contour neighbours)` along the contour's
+            local tangent. 0 keeps every Gaussian isotropic.
+        contours: `(closed, point indices)` pairs, such as a face's jaw, brows, eyes and lips. A
+            point belongs to at most one contour.
+        snap: Reproduce HRNet's and STAR's integer-snapped windows exactly, with the peak at an
+            integer pixel and the sub-pixel position dropped. With `False`, each Gaussian is centred
+            on its point. Points on a contour with `along > 0` are never snapped.
+        image: The image whose points are drawn, and whose last two dimensions give the image's
+            `(H, W)`.
         key: The batch key the heatmaps are written to.
     """
 
@@ -121,8 +126,9 @@ def kernel(
         w: Image width in pixels.
         column: Name of the float32 `[..., k, 2]` points column.
         key: Name of the heatmap column.
-        coords: The [`forebay.Coords`][forebay.Coords] of the points: with `INDEX`, an integer is a pixel centre;
-            with `CONTINUOUS`, pixel centres are at +0.5. A pipeline takes it from the points' role.
+        coords: The [`forebay.Coords`][forebay.Coords] of the points: with `INDEX`, an integer is a
+            pixel centre; with `CONTINUOUS`, pixel centres are at +0.5. A pipeline takes it from the
+            points' role.
 
     Returns:
         The heatmap kernel.
@@ -160,7 +166,7 @@ def kernel(
 
 
 def declarations() -> list[K.Kernel]:
-    """Return the built-in kernel declarations of this module (`forebay.kernels.aot` prebuilds them)."""
+    """Return this module's built-in kernel declarations (`forebay.kernels.aot` prebuilds them)."""
     return [kernel(Heatmaps(), 1, 4, 4)]
 
 
@@ -171,24 +177,26 @@ _CPU_EXECS: dict[tuple[Heatmaps, int, int, int, Coords], _forebay.CpuHeatmapExec
 def apply(points: Array, hm: Heatmaps, h: int, w: int, coords: Coords = Coords.INDEX) -> Array:
     """Render the heatmaps of `points`.
 
-    On CUDA, one Triton kernel is launched from Rust through `forebay.kernel`. For host arrays, such as NumPy or CPU
-    PyTorch, the kernel's arithmetic runs in Rust on the CPU, in `forebay._forebay.CpuHeatmapExec`.
-    `apply_reference` is a PyTorch implementation to test against.
+    On CUDA, one Triton kernel is launched from Rust through `forebay.kernel`. For host arrays, such
+    as NumPy or CPU PyTorch, the kernel's arithmetic runs in Rust on the CPU, in
+    `forebay._forebay.CpuHeatmapExec`. `apply_reference` is a PyTorch implementation to test
+    against.
 
     Args:
         points: float32 points `[..., K, 2]`.
         hm: The `Heatmaps` spec.
         h: The image height, in pixels.
         w: The image width, in pixels.
-        coords: The [`forebay.Coords`][forebay.Coords] of the points: with `INDEX`, an integer is a pixel centre;
-            with `CONTINUOUS`, pixel centres are at +0.5. A pipeline takes it from the points' role.
+        coords: The [`forebay.Coords`][forebay.Coords] of the points: with `INDEX`, an integer is a
+            pixel centre; with `CONTINUOUS`, pixel centres are at +0.5. A pipeline takes it from the
+            points' role.
 
     Returns:
         float32 heatmaps `[..., K, h / stride, w / stride]`.
 
     Raises:
-        ValueError: On the GPU, the points are not float32 `[..., K, 2]`, or the image size is not a multiple of
-            `stride`.
+        ValueError: On the GPU, the points are not float32 `[..., K, 2]`, or the image size is not a
+            multiple of `stride`.
     """
     from forebay import _forebay
     from forebay.arrays import cuda_device, dtype_name, host_input, is_host, wrap_like
@@ -243,8 +251,9 @@ def apply_reference(
         hm: The Heatmaps spec.
         h: Image height in pixels.
         w: Image width in pixels.
-        coords: The [`forebay.Coords`][forebay.Coords] of the points: with `INDEX`, an integer is a pixel centre;
-            with `CONTINUOUS`, pixel centres are at +0.5. A pipeline takes it from the points' role.
+        coords: The [`forebay.Coords`][forebay.Coords] of the points: with `INDEX`, an integer is a
+            pixel centre; with `CONTINUOUS`, pixel centres are at +0.5. A pipeline takes it from the
+            points' role.
 
     Returns:
         float32 heatmaps `[..., K, h / stride, w / stride]`.
@@ -298,7 +307,7 @@ def apply_reference(
 
 
 class HeatmapStage:
-    """The pipeline map stage: `batch[out]` the heatmaps of `batch[column]` for `batch[image]`'s size.
+    """The map stage: `batch[out]` the heatmaps of `batch[column]` at `batch[image]`'s size.
 
     Args:
         hm: The Heatmaps spec.

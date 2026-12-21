@@ -1,16 +1,18 @@
 """One conformance suite for every executor, the fused ones included.
 
-Each executor (image on the CPU and the GPU, image with fields, image with tensors, raw and compressed tensors,
-fields, list fields alone and beside tensors, tokens, the Python stage, the decode lanes (point clouds, npy arrays,
-a conversation's image tiles beside its token fields), Zarr windows with their origins, audio, video with its audio,
-3-D patches) runs the same checks on a small dataset:
+Each executor (image on the CPU and the GPU, image with fields, image with tensors, raw and
+compressed tensors, fields, list fields alone and beside tensors, tokens, the Python stage, the
+decode lanes (point clouds, npy arrays, a conversation's image tiles beside its token fields), Zarr
+windows with their origins, audio, video with its audio, 3-D patches) runs the same checks on a
+small dataset:
 
-- slot alignment: every per-sample output has one entry per delivered sample, as its declaration says, and where the
-  payload encodes its row (images, tensors, fields, decoded arrays, image tiles, windows) slot i of every output is
-  row `batch["row"][i]`;
-- valid prefix: under `Last.PARTIAL` an epoch delivers each planned sample once, the last step only its real ones,
-  and every rank delivers the same number of steps;
-- preview equals delivery: `batch_at` makes the batches the loop delivers, the epoch's tail included;
+- slot alignment: every per-sample output has one entry per delivered sample, as its declaration
+  says, and where the payload encodes its row (images, tensors, fields, decoded arrays, image tiles,
+  windows) slot i of every output is row `batch["row"][i]`;
+- valid prefix: under `Last.PARTIAL` an epoch delivers each planned sample once, the last step only
+  its real ones, and every rank delivers the same number of steps;
+- preview equals delivery: `batch_at` makes the batches the loop delivers, the epoch's tail
+  included;
 - resume: a checkpoint taken after a few steps continues with the batches of a straight run."""
 
 from __future__ import annotations
@@ -63,7 +65,8 @@ class Data:
 
     @staticmethod
     def _images(d: Path) -> str:
-        """Row i: a solid 10 * i PNG, a uid of 2**53 + i and a (2, 3) float32 tensor of i, in one table."""
+        """Row i: a solid 10 * i PNG, a uid of 2**53 + i and a (2, 3) float32 tensor of i, in one
+        table."""
         paths = []
         for i in range(ROWS):
             p = d / f"{i}.png"
@@ -114,7 +117,8 @@ class Data:
 
     @staticmethod
     def _lists(d: Path) -> str:
-        """Row i: a (2, 3) float32 tensor of i, a uid of 2**53 + i and a list of i % 3 values 2**60 + i."""
+        """Row i: a (2, 3) float32 tensor of i, a uid of 2**53 + i and a list of i % 3 values
+        2**60 + i."""
         schema = {
             "t": writer.Tensor(DType.FLOAT32, (2, 3)),
             "uid": np.int64,
@@ -152,7 +156,8 @@ class Data:
 
     @staticmethod
     def _arrays(d: Path) -> str:
-        """Row i: `_array_of(i)` as raw rows (a ragged float32 tensor of rows of 4) and a uid of 2**53 + i."""
+        """Row i: `_array_of(i)` as raw rows (a ragged float32 tensor of rows of 4) and a uid of
+        2**53 + i."""
         writer.write(
             str(d),
             {"emb": writer.Tensor(forebay.DType.FLOAT32, (None, 4)), "uid": np.int64},
@@ -162,8 +167,8 @@ class Data:
 
     @staticmethod
     def _chats(d: Path) -> str:
-        """Row i: a conversation with i % 3 solid 10 * i images, tokenized by SmolVLM's processor (skipped without
-        transformers or the processor)."""
+        """Row i: a conversation with i % 3 solid 10 * i images, tokenized by SmolVLM's processor
+        (skipped without transformers or the processor)."""
         import json
 
         transformers = pytest.importorskip("transformers")
@@ -201,8 +206,8 @@ class Data:
 
     @staticmethod
     def _windows(d: Path) -> str:
-        """A Zarr v3 array whose value at (t, la, lo) is `_at(t, la, lo)`, in chunks the windows straddle; ROWS
-        windows (5 along time, 2 along lat, 1 along lon, row-major)."""
+        """A Zarr v3 array whose value at (t, la, lo) is `_at(t, la, lo)`, in chunks the windows
+        straddle; ROWS windows (5 along time, 2 along lat, 1 along lon, row-major)."""
         zarr = pytest.importorskip("zarr")
 
         store = str(d / "store.zarr")
@@ -377,7 +382,8 @@ def _at(t: Any, la: Any, lo: Any) -> Any:
 
 
 def _window(b: dict[str, Any]) -> None:
-    """Row r's slot: the window at (r // 2, 3 * (r % 2), 0), its origin fields and its values from it."""
+    """Row r's slot: the window at (r // 2, 3 * (r % 2), 0), its origin fields and its values from
+    it."""
     v = np.asarray(b["v"])
     for i, r in enumerate(np.asarray(b["row"]).tolist()):
         t, la = r // 2, 3 * (r % 2)
@@ -572,7 +578,7 @@ def test_slots_are_aligned_and_the_valid_prefix_is_delivered(
             for check in EXECUTORS[name][2]:
                 check(b)
     assert counts[0] == counts[1], "the ranks deliver different step counts"
-    # One rank: each planned sample once in the epoch (rows plans), the tail trimmed to its real samples.
+    # One rank: each planned sample once (rows plans), the tail trimmed to its real samples.
     pipe = _pipe(data, name, device)
     got = _batches(pipe.epoch(0))
     if name not in ("tokens", "audio", "video", "patches"):

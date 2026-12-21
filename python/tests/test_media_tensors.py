@@ -1,10 +1,11 @@
-"""Cached tensors of a media plan's steps: the tensor engine reads every step, each tensor of its key's shape (Wan
-latents `[C, F', H', W']`, three axes varying with the key (frames, height, width), fixed within it), with a ragged
-column beside it, on the CPU and on CUDA, stored raw and compressed.
+"""Cached tensors of a media plan's steps: the tensor engine reads every step, each tensor of its
+key's shape (Wan latents `[C, F', H', W']`, three axes varying with the key (frames, height, width),
+fixed within it), with a ragged column beside it, on the CPU and on CUDA, stored raw and compressed.
 
-Checked against plain Python: each row's key from its own columns (its frames and size, at a bucket's size already),
-each step's rows grouped by that key, the latent's shape from the row's lengths and its values from the row's
-number. A pipeline started at a later step and the other rank deliver their part of the plan."""
+Checked against plain Python: each row's key from its own columns (its frames and size, at a
+bucket's size already), each step's rows grouped by that key, the latent's shape from the row's
+lengths and its values from the row's number. A pipeline started at a later step and the other rank
+deliver their part of the plan."""
 
 from __future__ import annotations
 
@@ -36,7 +37,8 @@ TEXT = forebay.Tensor("t5", pad=6)
 
 
 def _row(r: int) -> tuple[int, int, int]:
-    """Row r's (frames, height, width): every third a clip of a tier, the others images; half landscape."""
+    """Row r's (frames, height, width): every third a clip of a tier, the others images; half
+    landscape."""
     h, w = SIZES[r % 2]
     return (TIERS[(r // 3) % 2] if r % 3 == 0 else 1), h, w
 
@@ -55,8 +57,8 @@ def _text(r: int) -> np.ndarray:
 
 
 def _write(out: Path, n: int = 30, codec: Codec = Codec.RAW, bad: int | None = None) -> str:
-    """`n` cached rows: sizes, frames, the latent (its shape varies on three axes) and a ragged text embedding.
-    `bad`: a row whose latent lengths are not its key's."""
+    """`n` cached rows: sizes, frames, the latent (its shape varies on three axes) and a ragged text
+    embedding. `bad`: a row whose latent lengths are not its key's."""
     cols: dict[str, list[Any]] = {k: [] for k in ("width", "height", "frames", "latent", "t5")}
     for r in range(n):
         f, h, w = _row(r)
@@ -106,8 +108,8 @@ def _host(x: Any) -> np.ndarray:
 
 
 def _check(mp: _media.MediaPlan, got: list[tuple[int, dict[str, Any]]], rank: int) -> None:
-    """Each step: its rows are the plan's, all of one key by their own columns, that key's batch size, and each
-    tensor holds the rows' values at the key's shape."""
+    """Each step: its rows are the plan's, all of one key by their own columns, that key's batch
+    size, and each tensor holds the rows' values at the key's shape."""
     for s, b in got:
         v = mp.view(1, s)
         mine = v["rank"] == rank
@@ -135,8 +137,8 @@ def _check(mp: _media.MediaPlan, got: list[tuple[int, dict[str, Any]]], rank: in
 
 @pytest.mark.parametrize("device", DEVICES)
 def test_each_step_holds_its_keys_tensors(ds: str, device: int | None) -> None:
-    """Two epochs under WRAP, step by step; under PARTIAL an epoch delivers every row once as a real slot, so the
-    per-key counts are plain Python's grouping of the rows."""
+    """Two epochs under WRAP, step by step; under PARTIAL an epoch delivers every row once as a real
+    slot, so the per-key counts are plain Python's grouping of the rows."""
     mp = _plan(ds)
     got = [x for e in range(2) for x in _pipe(mp, device).epoch(e)]
     assert [s for s, _ in got] == list(range(mp.epoch_bounds(1)[1]))
@@ -164,11 +166,15 @@ def test_a_resume_and_the_other_rank_deliver_their_plan(ds: str) -> None:
 
 
 def test_the_key_must_fix_the_shape(tmp_path: Path) -> None:
-    """A row whose lengths differ from its key's other rows is refused when the pipeline is made, naming both."""
+    """A row whose lengths differ from its key's other rows is refused when the pipeline is made,
+    naming both."""
     mp = _plan(_write(tmp_path / "ds", bad=3))
     with pytest.raises(
         ValueError,
-        match=r"key \(5, 48, 32\) holds rows of lengths \(2, 6, 4\) \(row 9\) and \(2, 7, 4\) \(row 3\)",
+        match=(
+            r"key \(5, 48, 32\) holds rows of lengths \(2, 6, 4\) \(row 9\) "
+            r"and \(2, 7, 4\) \(row 3\)"
+        ),
     ):
         forebay.Pipeline(mp.plan, LATENT)
     with pytest.raises(ValueError, match="no column 'lat_t' sizes"):

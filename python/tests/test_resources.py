@@ -1,5 +1,6 @@
-"""Pipeline.resources(): the allocations each lane reports are the ones it makes, knobs move them, and the notes
-follow the totals."""
+"""Pipeline.resources(): the allocations each lane reports are the ones it makes.
+
+Knobs move them, and the notes follow the totals."""
 
 from pathlib import Path
 

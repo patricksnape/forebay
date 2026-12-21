@@ -24,8 +24,8 @@ class BatchField:
     """One key of a batch.
 
     Attributes:
-        kind: `"array"` for an array or tensor, `"count"` for an integer such as `failures`, `"list"` for a list
-            such as text, `"dict"` for a nested batch, or the value's type name.
+        kind: `"array"` for an array or tensor, `"count"` for an integer such as `failures`,
+            `"list"` for a list such as text, `"dict"` for a nested batch, or the value's type name.
         type: The value's type name, such as `Tensor`, `ndarray`, `Array` or `GpuTensor`.
         dtype: The element type's name, such as `float32` or `int64` (`None` when not an array).
         shape: The array's shape (`None` when not an array); a list's length as a one-element shape.
@@ -76,8 +76,8 @@ def describe(value: Any) -> BatchField:
 class BatchSchema(Mapping[str, BatchField]):
     """The keys of a batch and what each holds, as `{key: BatchField}`.
 
-    Printing it gives one line per key. It describes one batch: with aspect buckets, short-edge canvases or the
-    last batch of a `Last.PARTIAL` epoch, other batches can differ in shape.
+    Printing it gives one line per key. It describes one batch: with aspect buckets, short-edge
+    canvases or the last batch of a `Last.PARTIAL` epoch, other batches can differ in shape.
     """
 
     def __init__(self, fields: Mapping[str, BatchField], step: int) -> None:
@@ -100,7 +100,10 @@ class BatchSchema(Mapping[str, BatchField]):
         for k, f in self._fields.items():
             shape = "" if f.shape is None else str(f.shape)
             lines.append(
-                f"{k:{w}}  {f.kind:5}  {f.type:9}  {f.dtype or '':9}  {shape:20}  {f.device or ''}".rstrip()
+                (
+                    f"{k:{w}}  {f.kind:5}  {f.type:9}  {f.dtype or '':9}  "
+                    f"{shape:20}  {f.device or ''}"
+                ).rstrip()
             )
         return "\n".join(lines)
 

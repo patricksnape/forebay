@@ -1,9 +1,10 @@
-"""Packed documents are planned once: the planner that previews and counts a packing plan and the lane that delivers
-it read one token plan, so a corpus is packed once, and the preview, the delivered samples and a resume agree.
+"""Packed documents are planned once: the planner that previews and counts a packing plan and the
+lane that delivers it read one token plan, so a corpus is packed once, and the preview, the
+delivered samples and a resume agree.
 
-A training epoch's length is fixed by the source's first packing pass, and a training epoch can draw from the next
-source epoch: `epoch` (training) and `source_epoch` are kept apart. `Pipeline._packed_view` is private until the
-Plan owns its units."""
+A training epoch's length is fixed by the source's first packing pass, and a training epoch can draw
+from the next source epoch: `epoch` (training) and `source_epoch` are kept apart.
+`Pipeline._packed_view` is private until the Plan owns its units."""
 
 from __future__ import annotations
 
@@ -18,13 +19,14 @@ import forebay
 
 pytestmark = pytest.mark.filterwarnings("ignore::RuntimeWarning", "ignore::UserWarning")
 
-#: The documents' lengths (ids 0 to 19 in order), the sample length (seq_len + 1 tokens) and the padding id.
+#: Document lengths (ids 0 to 19 in order), sample length (seq_len + 1 tokens) and padding id.
 DOCS, SEQ, PAD = (6, 6, 4, 4), 9, 99
 
 
 @pytest.fixture(scope="module")
 def corpus(tmp_path_factory: pytest.TempPathFactory) -> str:
-    """A Megatron .bin / .idx pair of uint16 ids 0 to 19 in documents of 6, 6, 4 and 4 tokens, indexed."""
+    """A Megatron .bin / .idx pair of uint16 ids 0 to 19 in documents of 6, 6, 4 and 4 tokens,
+    indexed."""
     d = tmp_path_factory.mktemp("packed")
     ids = np.arange(sum(DOCS), dtype=np.uint16)
     (d / "a.bin").write_bytes(ids.tobytes())
@@ -62,7 +64,8 @@ def _bounds() -> list[tuple[int, int]]:
 
 
 def _expected_tokens(view: dict[str, Any], i: int) -> list[int]:
-    """Sample `i`'s ids from its documents' spans alone: the documents in order, padded (cut at the sample)."""
+    """Sample `i`'s ids from its documents' spans alone: the documents in order, padded (cut at the
+    sample)."""
     a, b = view["document_offsets"][i], view["document_offsets"][i + 1]
     ids = [
         t
@@ -85,9 +88,9 @@ def _epoch(pipe: forebay.Pipeline, e: int) -> list[dict[str, Any]]:
 def test_training_epochs_and_source_epochs(
     corpus: str, seed: int, source_epochs: list[list[int]]
 ) -> None:
-    """Each training epoch holds the first packing pass's number of samples; with seed 1, training epoch 1 reaches
-    into source epoch 2. The view names each sample's training epoch, source epoch and bin, and every source epoch
-    packs each document exactly once into bins that fit."""
+    """Each training epoch holds the first packing pass's number of samples; with seed 1, training
+    epoch 1 reaches into source epoch 2. The view names each sample's training epoch, source epoch
+    and bin, and every source epoch packs each document exactly once into bins that fit."""
     pipe = _pipe(corpus, seed)
     n = len(source_epochs[0])
     view = pipe._packed_view(steps=3 * n, start=0)
@@ -114,9 +117,9 @@ def test_training_epochs_and_source_epochs(
 
 @pytest.mark.parametrize("seed", [0, 1])
 def test_preview_delivery_and_resume_agree_on_one_packing(corpus: str, seed: int) -> None:
-    """The lane reads the pipeline's token plan: its samples are the view's (ids rebuilt from the documents' spans,
-    the training and source epochs and the bin), nothing is packed again to deliver them, and a pipeline resumed half
-    way through an epoch delivers the rest."""
+    """The lane reads the pipeline's token plan: its samples are the view's (ids rebuilt from the
+    documents' spans, the training and source epochs and the bin), nothing is packed again to
+    deliver them, and a pipeline resumed half way through an epoch delivers the rest."""
     pipe = _pipe(corpus, seed)
     shared = pipe._shared_token_plan()
     n = pipe.plan.steps(0)
@@ -159,8 +162,9 @@ def test_preview_delivery_and_resume_agree_on_one_packing(corpus: str, seed: int
 
 
 def test_each_source_epoch_is_packed_once(tmp_path: Path) -> None:
-    """Over a corpus whose epochs outlast the lane's read-ahead, previewing, counting and delivering two training
-    epochs packs each source epoch it reaches once: none again, and resources() packs nothing."""
+    """Over a corpus whose epochs outlast the lane's read-ahead, previewing, counting and delivering
+    two training epochs packs each source epoch it reaches once: none again, and resources() packs
+    nothing."""
     rng = np.random.default_rng(0)
     docs = rng.integers(3, 9, 300).tolist()
     ids = np.arange(sum(docs), dtype=np.uint16)

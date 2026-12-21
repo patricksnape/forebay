@@ -1,6 +1,6 @@
-"""Exact per-epoch counts from the plan alone (`Plan.steps(epoch)`, `Plan.samples(epoch)`): budgets, window plans and
-partial ends vary them from epoch to epoch, and each count equals what the epoch delivers, every rank's real samples
-summed."""
+"""Exact per-epoch counts from the plan alone (`Plan.steps(epoch)`, `Plan.samples(epoch)`): budgets,
+window plans and partial ends vary them from epoch to epoch, and each count equals what the epoch
+delivers, every rank's real samples summed."""
 
 from __future__ import annotations
 
@@ -75,8 +75,8 @@ def _delivered(pipe: forebay.Pipeline, e: int) -> int:
 
 
 def test_an_audio_budget_counts_each_epoch(audio: str) -> None:
-    """12 clips under a 0.5 s budget: 5, 5, 6 and 4 steps on one rank, 3, 3, 3 and 2 on two, and 12 samples every
-    epoch however the ranks split them (a filler batch is not a sample)."""
+    """12 clips under a 0.5 s budget: 5, 5, 6 and 4 steps on one rank, 3, 3, 3 and 2 on two, and 12
+    samples every epoch however the ranks split them (a filler batch is not a sample)."""
     one = _budget(audio, 1, 0)
     assert [one.plan.steps(e) for e in range(4)] == [5, 5, 6, 4]
     two = [_budget(audio, 2, r) for r in range(2)]

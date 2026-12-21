@@ -1,4 +1,5 @@
-"""Pipeline.ceiling: the IO-free limit, measured by cycling real batches. GPU: FOREBAY_GPU_TESTS=1 and an NVIDIA GPU."""
+"""Pipeline.ceiling: the IO-free limit, measured by cycling real batches. GPU: FOREBAY_GPU_TESTS=1
+and an NVIDIA GPU."""
 
 import os
 

@@ -1,4 +1,4 @@
-"""Image clips: video frames stored as image rows in order, read as T-frame clips by `.image(clips=)`.
+"""Image clips: video frames stored as image rows in order, read as T-frame clips: `.image(clips=)`.
 
 ```python
 units = ClipUnits(
@@ -30,21 +30,26 @@ Box: TypeAlias = tuple[float, float, float, float]
 
 @dataclass(frozen=True, init=False)
 class ClipUnits:
-    """The units that image clips are cut from, given as columns, like [`forebay._UnitTable`][forebay._UnitTable] for video.
+    """The units image clips are cut from, given as columns.
 
-    Each unit has its first row, its number of rows, its crop box, and optionally the row whose `extra` column the
-    clip delivers. The columns may be sequences or NumPy arrays; they are stored as tuples.
+    Like [`forebay._UnitTable`][forebay._UnitTable] for video.
+
+    Each unit has its first row, its number of rows, its crop box, and optionally the row whose
+    `extra` column the clip delivers. The columns may be sequences or NumPy arrays; they are stored
+    as tuples.
 
     Args:
         first: Each unit's first image row.
         rows: Each unit's number of rows, at least 1.
         box: Each unit's crop box, `(x0, y0, x1, y1)` in source pixels.
-        extra_row: Each unit's row whose `extra` column the clip delivers. `None` uses each clip's first row.
-        window_of: For each unit, the unit it is a window of, as set by `Clips.windowed()`. `None` when the units are
-            not windowed.
+        extra_row: Each unit's row whose `extra` column the clip delivers. `None` uses each clip's
+            first row.
+        window_of: For each unit, the unit it is a window of, as set by `Clips.windowed()`. `None`
+            when the units are not windowed.
 
     Raises:
-        ValueError: The columns have different lengths, a box does not have 4 numbers, or a unit has no rows.
+        ValueError: The columns have different lengths, a box does not have 4 numbers, or a unit has
+            no rows.
     """
 
     first: tuple[int, ...]
@@ -71,7 +76,8 @@ class ClipUnits:
         n = len(self.first)
         if len(self.rows) != n or len(self.box) != n:
             raise ValueError(
-                f"ClipUnits: first, rows and box differ in length ({n}, {len(self.rows)}, {len(self.box)})"
+                "ClipUnits: first, rows and box differ in length "
+                f"({n}, {len(self.rows)}, {len(self.box)})"
             )
         if any(r < 1 for r in self.rows):
             raise ValueError("ClipUnits.rows: at least 1 row per unit")
@@ -95,8 +101,8 @@ class ClipExtra:
         blob: Name of the blob column.
         dtype: Element dtype of the decoded blob.
         shape: Shape of one clip's decoded blob (without the batch dim).
-        codec: [`forebay.Codec`][forebay.Codec] the blob is stored with: `RAW`, `SHUFFLE_ZSTD` or `FBZC`
-            (`forebay.writer.encode_blob`).
+        codec: [`forebay.Codec`][forebay.Codec] the blob is stored with: `RAW`, `SHUFFLE_ZSTD` or
+            `FBZC` (`forebay.writer.encode_blob`).
 
     Raises:
         TypeError: `dtype` or `codec` is a string / not a supported member.
@@ -131,24 +137,25 @@ class ClipExtra:
 
 @dataclass(frozen=True)
 class FrameClips:
-    """Read clips of consecutive image rows, for `.image(clips=)`: `frames` rows per clip, cut from `units`.
+    """Read clips of consecutive image rows, `frames` rows per clip from `units` (`.image(clips=)`).
 
-    `batch["image"]` is `uint8 [B, T, 3, H, W]`. `batch["row"]` is `[B, T]`, `batch["crop"]` is `[B, T, 4]` and
-    `batch["unit"]` is `[B]`.
+    `batch["image"]` is `uint8 [B, T, 3, H, W]`. `batch["row"]` is `[B, T]`, `batch["crop"]` is
+    `[B, T, 4]` and `batch["unit"]` is `[B]`.
 
     Args:
         frames: The frames `T` per clip, at least 1.
         units: The [`ClipUnits`][ClipUnits] the clips are cut from.
         jitter: `(size, shift)`: how much the crop box is jittered, as fractions of the box, as in
             `.video(crop_jitter=)`.
-        window_stride: Split every unit into windows of `T` rows, starting every `window_stride` rows; with
-            `window_stride=frames`, the windows are back to back. A remainder of at least `T / 2` rows gets a last
-            window that ends at the unit's end, and a unit shorter than `T` is one window. Each window becomes a
-            unit with a fixed start, so a long unit contributes `len / stride` clips per epoch, and a window plan
-            reads only the frames its clips show; overlapping windows share their rows' bytes. `None` takes one clip
-            per unit at a random start.
-        extra: A [`forebay.ClipExtra`][forebay.ClipExtra] column delivered with each clip, read from the unit's
-            `extra_row`, or else from the clip's first row.
+        window_stride: Split every unit into windows of `T` rows, starting every `window_stride`
+            rows; with `window_stride=frames`, the windows are back to back. A remainder of at least
+            `T / 2` rows gets a last window that ends at the unit's end, and a unit shorter than `T`
+            is one window. Each window becomes a unit with a fixed start, so a long unit contributes
+            `len / stride` clips per epoch, and a window plan reads only the frames its clips show;
+            overlapping windows share their rows' bytes. `None` takes one clip per unit at a random
+            start.
+        extra: A [`forebay.ClipExtra`][forebay.ClipExtra] column delivered with each clip, read from
+            the unit's `extra_row`, or else from the clip's first row.
 
     Raises:
         TypeError: `units` is not a `ClipUnits`, or `extra` is not a `ClipExtra`.
@@ -166,7 +173,8 @@ class FrameClips:
             raise TypeError(f"Clips(units=): expected ClipUnits (got {type(self.units).__name__})")
         if self.extra is not None and not isinstance(self.extra, ClipExtra):
             raise TypeError(
-                f"Clips(extra=): expected forebay.ClipExtra or None (got {type(self.extra).__name__})"
+                "Clips(extra=): expected forebay.ClipExtra or None "
+                f"(got {type(self.extra).__name__})"
             )
         if int(self.frames) < 1:
             raise ValueError("Clips(frames=): at least 1")

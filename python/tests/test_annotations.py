@@ -14,7 +14,8 @@ def test_category_codes_follow_sorted_values_not_row_order():
 
 
 def test_lane_label_codes_a_string_column(tmp_path):
-    """The image lane's own batch["label"] codes a string label column by sorted value, as forebay.Fields does."""
+    """The image lane's own batch["label"] codes a string label column by sorted value, as
+    forebay.Fields does."""
     import os
 
     import numpy as np

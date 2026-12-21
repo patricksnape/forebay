@@ -1,10 +1,10 @@
-"""A plan's working set: the expected uses of every row, compiled once and cached per plan and dataset version.
+"""A plan's working set: every row's expected uses, compiled once and cached per plan and dataset.
 
-Compiling `where`, `rows` and weight terms needs every attribute in memory; the result is one float64 per row
-(8 B), so a later run of the same plan over the same dataset maps the cached table instead. The key is the plan's
-fields that decide it (`where`, `rows`, `weights`, `epoch_size`) and the dataset's identity: its URI, its manifest
-(metadata, and the size and modification time of its row tables) and the versions of its annotation sets. Any
-change to those builds a new working set.
+Compiling `where`, `rows` and weight terms needs every attribute in memory; the result is one
+float64 per row (8 B), so a later run of the same plan over the same dataset maps the cached table
+instead. The key is the plan's fields that decide it (`where`, `rows`, `weights`, `epoch_size`) and
+the dataset's identity: its URI, its manifest (metadata, and the size and modification time of its
+row tables) and the versions of its annotation sets. Any change to those builds a new working set.
 """
 
 from __future__ import annotations
@@ -39,8 +39,9 @@ def selected_rows(rows: Any) -> NDArray:
 def selection(rows: Any, n: int) -> np.ndarray:
     """`Plan(rows=)` as a bool mask over `n` dataset rows.
 
-    `rows` is row numbers (a sequence or array) or a table with a `_row` column (a mapping of columns, or an Arrow
-    table). For `Dataset.sql` results, extract the `_row` value from each returned dict.
+    `rows` is row numbers (a sequence or array) or a table with a `_row` column (a mapping of
+    columns, or an Arrow table). For `Dataset.sql` results, extract the `_row` value from each
+    returned dict.
 
     Raises:
         ValueError: A row is outside the dataset, or the table has no `_row` column."""
@@ -55,7 +56,7 @@ def selection(rows: Any, n: int) -> np.ndarray:
 
 
 def _dataset_stamp(ds: Any) -> str | None:
-    """The dataset's identity for the cache key; `None` when it has no manifest to stamp (no caching)."""
+    """The dataset's identity for the cache key; `None` without a manifest to stamp (no caching)."""
     from forebay.annotations import list_annotations
     from forebay.tools import _manifest as M
 
@@ -124,7 +125,7 @@ def load(k: str, cache_dir: str | None = None) -> F64 | None:
 
 
 def save(k: str, uses: F64, cache_dir: str | None = None) -> None:
-    """Cache a working set (written to a temporary name, then renamed: readers never see a partial file)."""
+    """Cache a working set: written to a temporary name, then renamed, so never seen partial."""
     d = cache_dir or CACHE_DIR
     os.makedirs(d, exist_ok=True)
     path = os.path.join(d, f"{k}.arrow")

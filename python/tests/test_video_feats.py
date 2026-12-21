@@ -1,5 +1,6 @@
-"""A time-indexed tensor column (fb.Tensor(rate=)) beside fb.Video under fb.Clips: each clip gets the rows of its own window (speech-driven video:
-precomputed audio embeddings per clip). CPU decode; the GPU path too when there is one."""
+"""A time-indexed tensor column (fb.Tensor(rate=)) beside fb.Video under fb.Clips: each clip gets
+the rows of its own window (speech-driven video: precomputed audio embeddings per clip). CPU decode;
+the GPU path too when there is one."""
 
 import os
 import shutil
@@ -131,7 +132,8 @@ def test_feature_window_needs_a_known_span_and_a_shape(ds):
 
 
 def test_a_primed_copy_delivers_the_same_windows(ds, tmp_path):
-    """Priming carries the feature column (copied as it is), so the primed dataset's clips get the same rows."""
+    """Priming carries the feature column (copied as it is), so the primed dataset's clips get the
+    same rows."""
     from forebay.priming import _read_columns
 
     pipe = fb.Pipeline(
@@ -156,7 +158,8 @@ def test_a_primed_copy_delivers_the_same_windows(ds, tmp_path):
 
 
 def test_several_columns_and_a_whole_row_tensor(ds, tmp_path):
-    """A window column and a whole-row column together: the whole row is the video's tensor from its start."""
+    """A window column and a whole-row column together: the whole row is the video's tensor from its
+    start."""
     pipe = fb.Pipeline(
         fb.Plan(ds, global_batch_size=4, seed=0, units=fb.Clips(frames=8, fps=8)),
         fb.Video(),

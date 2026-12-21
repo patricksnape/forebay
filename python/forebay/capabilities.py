@@ -1,7 +1,9 @@
-"""What this install of forebay can do on this machine: the build, the NVIDIA driver, each GPU and the GPU libraries.
+"""What this install of forebay can do on this machine.
 
-`forebay.capabilities()` reports it (and `python -m forebay` prints it, for bug reports); `forebay.gpu_available()`
-is the yes / no. Nothing here starts a pipeline: it loads the driver and the libraries, and opens each GPU's context.
+It covers the build, the NVIDIA driver, each GPU and the GPU libraries. `forebay.capabilities()`
+reports it (and `python -m forebay` prints it, for bug reports); `forebay.gpu_available()` is the
+yes / no. Nothing here starts a pipeline: it loads the driver and the libraries, and opens each
+GPU's context.
 """
 
 from __future__ import annotations
@@ -26,13 +28,17 @@ class Gpu:
         name: The GPU's name.
         compute_capability: `(major, minor)`.
         memory_gb: The device memory, in GB.
-        supported: Whether the built-in kernels run on it, which needs compute capability 7.5 or newer.
-        jpeg: The `forebay.Jpeg` decoders available on it. `HARDWARE` needs a GPU with a JPEG engine.
-        decompress: The `forebay.Decompress` paths available on it. `GPU` needs nvCOMP to be installed.
-        video: The `forebay.VideoDecode` paths available on it. `NVDEC` and `HYBRID` need the driver's decoder to
-            load.
+        supported: Whether the built-in kernels run on it, which needs compute capability 7.5 or
+            newer.
+        jpeg: The `forebay.Jpeg` decoders available on it. `HARDWARE` needs a GPU with a JPEG
+            engine.
+        decompress: The `forebay.Decompress` paths available on it. `GPU` needs nvCOMP to be
+            installed.
+        video: The `forebay.VideoDecode` paths available on it. `NVDEC` and `HYBRID` need the
+            driver's decoder to load.
         problems: Why an option is missing: a library that did not load, and how to install it.
-        nvdec_engines: The GPU's NVDEC engines, from its model (`nvdec_engines`); 1 for a model not listed.
+        nvdec_engines: The GPU's NVDEC engines, from its model (`nvdec_engines`); 1 for a model not
+            listed.
     """
 
     index: int
@@ -54,12 +60,12 @@ class Capabilities:
     Attributes:
         version: Forebay's version.
         nvidia: Whether this platform can drive NVIDIA GPUs: Linux and Windows can, macOS cannot.
-        driver: Whether an NVIDIA driver loads. Without one, the GPU paths are unavailable and the CPU paths still
-            work.
+        driver: Whether an NVIDIA driver loads. Without one, the GPU paths are unavailable and the
+            CPU paths still work.
         gpus: The visible GPUs.
         cores: The CPU cores this process may use, as `forebay.host.cores()` reports them.
-        optional: Each optional package or program mapped to whether it is installed: `torch`, `jax`, `pyarrow`,
-            `triton` for your own kernels, and `ffmpeg` for x264 re-encodes.
+        optional: Each optional package or program mapped to whether it is installed: `torch`,
+            `jax`, `pyarrow`, `triton` for your own kernels, and `ffmpeg` for x264 re-encodes.
         problems: Why the GPU paths are unavailable, when they are.
     """
 
@@ -114,9 +120,10 @@ def _optional() -> dict[str, bool]:
 def capabilities() -> Capabilities:
     """Report what this install of forebay can do on this machine.
 
-    The build, whether an NVIDIA driver loads, each visible GPU (compute capability, memory) with the decode
-    paths that work on it (nvJPEG and the hardware JPEG engine, nvCOMP, NVDEC), the CPU cores, and the
-    optional packages. Loads the driver and libraries and opens each GPU (a second or two the first time).
+    The build, whether an NVIDIA driver loads, each visible GPU (compute capability, memory) with
+    the decode paths that work on it (nvJPEG and the hardware JPEG engine, nvCOMP, NVDEC), the CPU
+    cores, and the optional packages. Loads the driver and libraries and opens each GPU (a second or
+    two the first time).
 
     Returns:
         The capabilities; `str()` of it is a readable report.
@@ -183,8 +190,9 @@ def capabilities() -> Capabilities:
     )
 
 
-#: NVDEC engines per GPU model (NVIDIA's Video Codec SDK support matrix), matched as substrings of the device name,
-#: most specific first. The driver does not report the count; models not listed count as one engine.
+#: NVDEC engines per GPU model (NVIDIA's Video Codec SDK support matrix), matched as substrings of
+#: the device name, most specific first. The driver does not report the count; models not listed
+#: count as one engine.
 NVDEC_ENGINES: tuple[tuple[str, int], ...] = (
     ("H200", 7),
     ("H100", 7),
@@ -196,13 +204,15 @@ NVDEC_ENGINES: tuple[tuple[str, int], ...] = (
 
 
 def nvdec_engines(name: str) -> int:
-    """Return the NVDEC engines of the GPU model `name` (as the driver names it), 1 when it is not in the table."""
+    """Return GPU model `name`'s NVDEC engines (the driver's name for it); 1 when not listed."""
     return next((n for k, n in NVDEC_ENGINES if k in name), 1)
 
 
 @functools.cache
 def device_nvdec_engines(device: int) -> int:
-    """Return CUDA device `device`'s NVDEC engines (`nvdec_engines` of its name); 1 without a driver."""
+    """Return CUDA device `device`'s NVDEC engines (`nvdec_engines` of its name).
+
+    1 without a driver."""
     from forebay import _forebay
 
     if not getattr(_forebay, "HAS_CUDA", False) or not _forebay.cuda_driver_present():
@@ -214,9 +224,10 @@ def device_nvdec_engines(device: int) -> int:
 
 
 def gpu_available() -> bool:
-    """Return whether forebay's GPU paths can run here: an NVIDIA driver and a supported GPU (not on macOS).
+    """Return whether forebay's GPU paths can run here.
 
-    Cheaper than `capabilities()`: it only asks the driver for the GPUs' compute capabilities.
+    They need an NVIDIA driver and a supported GPU (not on macOS). Cheaper than `capabilities()`: it
+    only asks the driver for the GPUs' compute capabilities.
 
     Returns:
         `True` when at least one visible GPU has compute capability 7.5 or newer.

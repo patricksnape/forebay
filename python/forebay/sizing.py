@@ -1,8 +1,10 @@
-"""The transforms that set the size of images. They come first in a [`transform`][forebay.Pipeline.transform] chain.
+"""The transforms that set the size of images.
 
-All images of a batch must have the same size, so a chain starts with one of these unless the images are stored at one
-size. They run inside the decoder, which reads only the part of the image that the crop keeps, and at a reduced
-resolution where the format allows it. These chains are possible:
+They come first in a [`transform`][forebay.Pipeline.transform] chain.
+
+All images of a batch must have the same size, so a chain starts with one of these unless the images
+are stored at one size. They run inside the decoder, which reads only the part of the image that the
+crop keeps, and at a reduced resolution where the format allows it. These chains are possible:
 
 | chain | result |
 |---|---|
@@ -12,10 +14,11 @@ resolution where the format allows it. These chains are possible:
 | `Resize((h, w), fit=Fit.CONTAIN)` | the whole image, with black bars |
 | `Resize((h, w), fit=Fit.COVER)` | scaled to cover `(h, w)`, then cropped at the centre |
 | `CenterCrop(s)` | the centre of images that are stored at one size |
-| `ResizeShortestEdge(sizes)` | the short side resized, padded to the largest image of the batch, as in detectron2 |
+| `ResizeShortestEdge(sizes)` | the short side resized, padded to the largest image of the batch, as
+in detectron2 |
 
-A `CenterCrop(s)` can also follow the stretched and `CONTAIN` forms. An `HFlip()` right after `RandomResizedCrop`,
-`ResizeShortestEdge` or the `COVER` form also runs in the decoder.
+A `CenterCrop(s)` can also follow the stretched and `CONTAIN` forms. An `HFlip()` right after
+`RandomResizedCrop`, `ResizeShortestEdge` or the `COVER` form also runs in the decoder.
 """
 
 from __future__ import annotations
@@ -51,16 +54,16 @@ class Resize:
     ```
 
     Args:
-        size: One number resizes the short side to it and keeps the aspect ratio, as in torchvision. Follow it with
-            `CenterCrop`, because the images still differ in shape. `(height, width)` gives exactly that size.
-            `None` uses the shape of each batch's bucket, with `Buckets(sizes=)` or
-            `Buckets(sizes=)`.
-        fit: How to fit an image to `(height, width)`. `Fit.SQUASH` stretches it, `CONTAIN` pads it, and `COVER`
-            crops it.
+        size: One number resizes the short side to it and keeps the aspect ratio, as in torchvision.
+            Follow it with `CenterCrop`, because the images still differ in shape. `(height, width)`
+            gives exactly that size. `None` uses the shape of each batch's bucket, with
+            `Buckets(sizes=)` or `Buckets(sizes=)`.
+        fit: How to fit an image to `(height, width)`. `Fit.SQUASH` stretches it, `CONTAIN` pads it,
+            and `COVER` crops it.
         interpolation: The resampling filter.
-        fill: The padding colour for video, as a grey level or `(r, g, b)` from 0 to 255. It also fills the parts of
-            a crop box that lie outside the frame. By default, padding is black, and crop boxes repeat the frame's
-            edge. Images are always padded with black."""
+        fill: The padding colour for video, as a grey level or `(r, g, b)` from 0 to 255. It also
+            fills the parts of a crop box that lie outside the frame. By default, padding is black,
+            and crop boxes repeat the frame's edge. Images are always padded with black."""
 
     size: int | tuple[int, int] | None
     fit: Fit = Fit.SQUASH
@@ -91,11 +94,13 @@ class CenterCrop:
 
 @dataclass(frozen=True)
 class RandomResizedCrop:
-    """Crop a random area and aspect ratio of each image and resize it to `size`, as torchvision's `RandomResizedCrop`.
+    """Crop a random area and aspect ratio of each image and resize it to `size`.
+
+    It works as torchvision's `RandomResizedCrop` does.
 
     Args:
-        size: The output size: an int for a square, or `(height, width)`. `None` with `Buckets(sizes=)`: each
-            batch's bucket shape.
+        size: The output size: an int for a square, or `(height, width)`. `None` with
+            `Buckets(sizes=)`: each batch's bucket shape.
         scale: The range of the crop's area, as a fraction of the image's.
         ratio: The range of the crop's aspect ratio (width / height).
         interpolation: The resampling filter.
@@ -112,11 +117,13 @@ class RandomResizedCrop:
 
 @dataclass(frozen=True)
 class ResizeShortestEdge:
-    """Resize each image's short side to a length drawn from `sizes`, as detectron2's `ResizeShortestEdge`.
+    """Resize each image's short side to a length drawn from `sizes`.
 
-    The long side is capped at `max_size`, and the batch is padded on the right and bottom to a canvas whose sides are
-    multiples of `divisibility`. Each image's resized `(height, width)` is in `batch["image_size"]`. It needs the
-    dataset's `width` and `height` attributes.
+    It works as detectron2's `ResizeShortestEdge` does.
+
+    The long side is capped at `max_size`, and the batch is padded on the right and bottom to a
+    canvas whose sides are multiples of `divisibility`. Each image's resized `(height, width)` is in
+    `batch["image_size"]`. It needs the dataset's `width` and `height` attributes.
 
     Args:
         sizes: One to sixteen short-side lengths, in pixels; each image draws one.
@@ -141,8 +148,8 @@ SIZING = (Resize, CenterCrop, RandomResizedCrop, ResizeShortestEdge)
 class Fused:
     """A chain's opening run, as the image decoder's crop settings (`Image`'s internal spec fields).
 
-    `size` None: the images' stored size, or each batch's bucket shape. `crop_resize` None with `stored_crop`: a
-    centre crop of images stored at one size."""
+    `size` None: the images' stored size, or each batch's bucket shape. `crop_resize` None with
+    `stored_crop`: a centre crop of images stored at one size."""
 
     crop: Crop
     size: tuple[int, int] | None
@@ -165,12 +172,12 @@ def fuse(ops: Sequence[object]) -> tuple[Fused | None, tuple[object, ...]]:
     """Split a transform chain into the image decoder's opening run and the rest.
 
     Returns:
-        `(fused, rest)`: the decoder's settings (None when the chain does not size the images) and the transforms
-        that run on the decoded batch.
+        `(fused, rest)`: the decoder's settings (None when the chain does not size the images) and
+        the transforms that run on the decoded batch.
 
     Raises:
-        ValueError: A sizing transform is not part of the opening run, or the opening run is not one the decoder
-            runs (see this module's table)."""
+        ValueError: A sizing transform is not part of the opening run, or the opening run is not one
+            the decoder runs (see this module's table)."""
     from forebay.geometric import HFlip
 
     ops = tuple(ops)
@@ -181,8 +188,8 @@ def fuse(ops: Sequence[object]) -> tuple[Fused | None, tuple[object, ...]]:
     if late:
         raise ValueError(
             f"transform: {', '.join(late)} after {type(ops[n]).__name__}: the sizing transforms "
-            f"(Resize, CenterCrop, RandomResizedCrop, ResizeShortestEdge) open the chain, before any "
-            f"other transform"
+            f"(Resize, CenterCrop, RandomResizedCrop, ResizeShortestEdge) open the chain, "
+            f"before any other transform"
         )
     head, rest = ops[:n], ops[n:]
     if not head:
@@ -233,8 +240,8 @@ def _decoder_run(head: tuple[object, ...]) -> Fused:
         if isinstance(a.size, int):
             if a.fit is not Fit.SQUASH:
                 raise ValueError(
-                    f"transform: {names}: Resize(int) keeps the aspect ratio already; fit= is for a "
-                    f"(height, width) size"
+                    f"transform: {names}: Resize(int) keeps the aspect ratio already; fit= is for "
+                    f"a (height, width) size"
                 )
             return Fused(
                 Crop.CENTER,
@@ -259,8 +266,9 @@ def _decoder_run(head: tuple[object, ...]) -> Fused:
     if isinstance(a, Resize) and b is None:
         if isinstance(a.size, int):
             raise ValueError(
-                f"transform: Resize({a.size}) keeps each image's aspect ratio, so the images differ in "
-                f"shape and do not batch: follow it with CenterCrop, or give Resize a (height, width)"
+                f"transform: Resize({a.size}) keeps each image's aspect ratio, so the images "
+                f"differ in shape and do not batch: follow it with CenterCrop, or give Resize a "
+                f"(height, width)"
             )
         size = None if a.size is None else _hw(a.size, "Resize")
         if a.fit is Fit.COVER:
@@ -279,8 +287,9 @@ def _decoder_run(head: tuple[object, ...]) -> Fused:
             ops=head,
         )
     raise ValueError(
-        f"transform: {names}: not a chain the image decoder runs; the sizing transforms open the chain "
-        f"as one of: RandomResizedCrop; Resize, CenterCrop; Resize; CenterCrop; ResizeShortestEdge"
+        f"transform: {names}: not a chain the image decoder runs; the sizing transforms open the "
+        f"chain as one of: RandomResizedCrop; Resize, CenterCrop; Resize; CenterCrop; "
+        f"ResizeShortestEdge"
     )
 
 
@@ -294,8 +303,8 @@ def short_edge_sizes(
 ) -> I64:
     """Compute the resized `(h, w)` of each item for `forebay.ResizeShortestEdge`.
 
-    The engine's first draw for the item (splitmix64 keyed by the seed and the draw key) picks the short side from
-    `choices`, then detectron2's `get_output_shape` gives the size.
+    The engine's first draw for the item (splitmix64 keyed by the seed and the draw key) picks the
+    short side from `choices`, then detectron2's `get_output_shape` gives the size.
 
     Args:
         seed: The plan seed.

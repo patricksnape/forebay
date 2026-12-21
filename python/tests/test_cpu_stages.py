@@ -1,8 +1,8 @@
-"""forebay's built-in stages on the CPU (forebay_augment, through forebay._forebay.Cpu*Exec): host batches (NumPy, CPU
-PyTorch) give what the torch references give, with the same draws. With FOREBAY_GPU_TESTS=1 they are also compared
-with the GPU stages: bit-identical where the GPU path is integer or uint8-rounded (the geometric warp of images and
-masks, points, RandAugment, Mixup, Mosaic), float rounding elsewhere (the GPU's division and transcendentals are
-not IEEE-exact)."""
+"""forebay's built-in stages on the CPU (forebay_augment, through forebay._forebay.Cpu*Exec): host
+batches (NumPy, CPU PyTorch) give what the torch references give, with the same draws. With
+FOREBAY_GPU_TESTS=1 they are also compared with the GPU stages: bit-identical where the GPU path is
+integer or uint8-rounded (the geometric warp of images and masks, points, RandAugment, Mixup,
+Mosaic), float rounding elsewhere (the GPU's division and transcendentals are not IEEE-exact)."""
 
 import os
 import subprocess
@@ -142,8 +142,9 @@ def test_augment_equals_gpu(name):
 
 
 def test_noise_draws_are_the_kernels():
-    """The per-pixel hash (RandomNoise's 256 levels: integer and exact) equals the kernel's reference bit for bit;
-    RandomErasing's per-pixel N(0, 1) equals it to float rounding (log / cos)."""
+    """The per-pixel hash (RandomNoise's 256 levels: integer and exact) equals the kernel's
+    reference bit for bit; RandomErasing's per-pixel N(0, 1) equals it to float rounding (log /
+    cos)."""
     x = images(6, 40, 52)
     pos = np.arange(6) * 13 + 5
     ops = [fb.RandomNoise((1.0, 1.0), p=1.0)]  # (alpha 1: the output is the noise)
@@ -176,7 +177,7 @@ def test_augment_dtypes_clips_strides_and_threads():
         assert h.dtype == dt and torch.equal(
             h, a.to(dt)
         )  # (the float32 values, rounded to nearest even)
-    # Clips [B, T, 3, H, W] (one draw per clip), strided (channels last), equal their contiguous form.
+    # Strided (channels-last) clips [B, T, 3, H, W], one draw per clip, equal the contiguous form.
     clip = x.reshape(4, 2, 3, 60, 80).permute(0, 1, 3, 4, 2).contiguous().permute(0, 1, 4, 2, 3)
     flat = A.fused(x, ops, pos[:4], 2)
     got = A.fused(clip, ops, pos[:4])
@@ -223,8 +224,8 @@ def _ra_images(n=24):
 
 @pytest.mark.parametrize("name", sorted(NAMES))
 def test_randaugment_ops_match_reference(name):
-    """Each RandAugment op == PIL's arithmetic in torch (apply_reference), magnitudes 0 .. 10: LUT ops exactly, the
-    others to one level (as the GPU stage)."""
+    """Each RandAugment op == PIL's arithmetic in torch (apply_reference), magnitudes 0 .. 10: LUT
+    ops exactly, the others to one level (as the GPU stage)."""
     from forebay.randaugment import RandAugment, apply_reference
 
     x = _ra_images()
@@ -237,9 +238,9 @@ def test_randaugment_ops_match_reference(name):
 
 @gpu
 def test_randaugment_equals_gpu():
-    """Bit-identical, except where an affine op's source point sits on a tie of its floor: the GPU contracts the
-    multiply-adds into FMAs in another association for some pixels (the largest shears put ~3e-4 of the pixels on
-    ties; random magnitudes almost none)."""
+    """Bit-identical, except where an affine op's source point sits on a tie of its floor: the GPU
+    contracts the multiply-adds into FMAs in another association for some pixels (the largest shears
+    put ~3e-4 of the pixels on ties; random magnitudes almost none)."""
     from forebay.randaugment import RandAugment
 
     x = _ra_images(48)
@@ -324,7 +325,8 @@ def _geo_batch(layout, B=6, H=240, W=320, seed=0):
 @pytest.mark.parametrize("ops", GEO_OPS)
 @pytest.mark.parametrize("layout", ["nchw", "nhwc"])
 def test_geometric_matches_reference(ops, layout):
-    """Every role through forebay._forebay.CpuGeometricExec == apply_reference (torch), the GPU stage's tolerances."""
+    """Every role through forebay._forebay.CpuGeometricExec == apply_reference (torch), the GPU
+    stage's tolerances."""
     batch = _geo_batch(layout)
     want = G.apply_reference(dict(batch), ops, ROLES)
     got = G.apply(dict(batch), ops, ROLES)
@@ -349,8 +351,9 @@ def test_geometric_matches_reference(ops, layout):
 @gpu
 @pytest.mark.parametrize("ops", GEO_OPS)
 def test_geometric_equals_gpu(ops):
-    """uint8 images (bilinear, rounded), masks (nearest), points, boxes and intrinsics equal the GPU's bit for bit;
-    float targets to rounding (the GPU's FMA contraction of the vector field's linear map differs per lane)."""
+    """uint8 images (bilinear, rounded), masks (nearest), points, boxes and intrinsics equal the
+    GPU's bit for bit; float targets to rounding (the GPU's FMA contraction of the vector field's
+    linear map differs per lane)."""
     batch = _geo_batch("nchw", B=16, seed=1)
     got = G.apply(dict(batch), ops, ROLES)
     want = G.apply(
@@ -433,7 +436,7 @@ def test_mosaic_matches_reference(hsv):
             assert torch.allclose(p, q, atol=1e-3)
         if os.environ.get("FOREBAY_GPU_TESTS") == "1" and torch.cuda.is_available():
             gimg, gbx, _ = MO.apply(images.cuda(), sizes, boxes, cls, m, pos)
-            # (the GPU's float32 composition rounds a rare value on a boundary the other way, as above)
+            # (the GPU's float32 composition rounds a rare boundary value the other way, as above)
             gd = (gimg.cpu().int() - img.int()).abs()
             assert (gd > 0).float().mean().item() < 1e-4 and gd.max().item() <= (
                 16 if hsv else 1
@@ -508,8 +511,8 @@ def _first(p):
 
 
 def test_cpu_pipeline_runs_the_stages(root):
-    """A CPU pipeline (no to_*(): NumPy) runs augment / geometric / mixup natively; the batch equals the reference
-    ops applied to the plain uint8 batch."""
+    """A CPU pipeline (no to_*(): NumPy) runs augment / geometric / mixup natively; the batch equals
+    the reference ops applied to the plain uint8 batch."""
     base = fb.Pipeline(
         fb.Plan(fb.Dataset(root), global_batch_size=8, seed=3), fb.Image()
     ).transform(fb.RandomResizedCrop(48), fb.HFlip())
@@ -534,8 +537,8 @@ def test_cpu_pipeline_runs_the_stages(root):
 
 @gpu
 def test_cpu_pipeline_equals_gpu_pipeline(root):
-    """The same pipeline on the CPU and on the GPU (resize=CPU: identical uint8 batches) gives the same augmented
-    batches, to float rounding."""
+    """The same pipeline on the CPU and on the GPU (resize=CPU: identical uint8 batches) gives the
+    same augmented batches, to float rounding."""
     p = fb.Pipeline(
         fb.Plan(fb.Dataset(root), global_batch_size=8, seed=3), fb.Image(resize_on=fb.ResizeOn.CPU)
     ).transform(fb.RandomResizedCrop(48), fb.HFlip(), *_PIPE_OPS)
@@ -558,7 +561,7 @@ def test_cpu_stages_need_neither_torch_nor_cuda(root):
         assert "torch" not in sys.modules
         assert "libcuda" not in (open("/proc/self/maps").read() if sys.platform == "linux" else "")
         print("ok")
-    """
+    """  # noqa: E501
     r = subprocess.run(
         [sys.executable, "-c", textwrap.dedent(code)],
         capture_output=True,

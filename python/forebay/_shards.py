@@ -1,21 +1,24 @@
-"""Priming as shard / run / commit: the work plan, one shard's media file, and the manifest (`forebay.priming`).
+"""Priming as shard / run / commit: the work plan, one shard's media file, and the manifest.
+
+These are the steps behind `forebay.priming`.
 
 A prime's work plan is saved beside its output, under `OUT/_forebay/prime/`, as Arrow tables:
 
 | file | holds |
 |---|---|
 | `rows.arrow` | per primed row: `source_row`, and `ref.<column>`, the unique blob it reads |
-| `blobs.arrow` | per unique blob, in first-use order: column, source object, offset, length, the video it indexes (derived media indexes), its first primed row, its source row; a follower of a resized image's frame and size (`follow`) |
-| `objects.arrow` | the source objects' URIs |
-| `transcodes.arrow`, `gops.arrow` | the transcodes, per column (`gops`: per-video GOPs) |
-| `shards.arrow` | per shard: its first row, rows, and unique blob range |
-| `spec.arrow` | one row: fingerprint, source, columns, roles, group size; written last |
-| `done/<fingerprint>-NNNNN.arrow` | per finished shard: where each of its blobs landed, and the transcodes' sizes |
+| `blobs.arrow` | per unique blob, in first-use order: column, source object, offset, length, the
+video it indexes (derived media indexes), its first primed row, its source row; a follower of a
+resized image's frame and size (`follow`) | | `objects.arrow` | the source objects' URIs | |
+`transcodes.arrow`, `gops.arrow` | the transcodes, per column (`gops`: per-video GOPs) | |
+`shards.arrow` | per shard: its first row, rows, and unique blob range | | `spec.arrow` | one row:
+fingerprint, source, columns, roles, group size; written last | | `done/<fingerprint>-NNNNN.arrow` |
+per finished shard: where each of its blobs landed, and the transcodes' sizes |
 
-A shard is a contiguous run of row groups, so the blobs it writes (those first used in its rows) are a contiguous
-range of unique blobs, and its media file is `data/<fingerprint>-NNNNN.arrow`. `run` is deterministic: a retry
-rewrites the same file, and a shard with its `done` table is skipped. `commit` reads the done tables and writes
-the manifest.
+A shard is a contiguous run of row groups, so the blobs it writes (those first used in its rows) are
+a contiguous range of unique blobs, and its media file is `data/<fingerprint>-NNNNN.arrow`. `run` is
+deterministic: a retry rewrites the same file, and a shard with its `done` table is skipped.
+`commit` reads the done tables and writes the manifest.
 """
 
 from __future__ import annotations
@@ -80,11 +83,12 @@ class Spec:
     t_order: I64 = field(default_factory=lambda: np.zeros(0, np.int64))
     t_end: I64 = field(default_factory=lambda: np.zeros(0, np.int64))
     fingerprint: str = ""
-    #: A task's view (`load_task`): each of its blobs' staging task, and its staging task's blobs in read order.
+    #: A task's view (`load_task`): each blob's staging task, and the staging task's blobs in read
+    #: order.
     b_stage: I64 | None = None
     stage_blobs: I64 | None = None
-    #: Per blob, for a follower of a resized image (`prime(sources=)`): its image's frame (width, height before)
-    #: and size (after), packed by `pack_follow`; -1 for the other blobs. `None`: no follower is resized.
+    #: Per blob of a resized image's follower (`prime(sources=)`): the image's frame (width, height
+    #: before) and size (after), packed by `pack_follow`; -1 for other blobs. `None`: none resized.
     b_follow: I64 | None = None
     #: Each resized follower's image (`prime(sources=)`).
     follows: dict[str, str] = field(default_factory=dict)
@@ -119,8 +123,9 @@ class Spec:
 class Part:
     """The values of some ids of a global index space: a task's view of one of the plan's arrays.
 
-    `part[k]` gives what `whole[k]` would for ids `k` it holds (an int or an array of them), so a worker indexes its
-    shard's blobs and rows by their global ids without the whole plan. It supports nothing else of an array."""
+    `part[k]` gives what `whole[k]` would for ids `k` it holds (an int or an array of them), so a
+    worker indexes its shard's blobs and rows by their global ids without the whole plan. It
+    supports nothing else of an array."""
 
     def __init__(self, ids: NDArray, values: NDArray) -> None:
         self.ids = np.asarray(ids, np.int64)
@@ -160,10 +165,11 @@ class Part:
 
 
 def object_tags(uris: Sequence[str], endpoint: str | None = None) -> list[str]:
-    """Each source object's identity: its size and tag (`_table.stat`), so a replaced object changes the plan.
+    """Each source object's identity: its size and tag (`_table.stat`).
 
-    A deflated zip member is identified by its zip. Many objects on an object store are listed under their common
-    prefix (pages of a thousand) instead of one HEAD each.
+    A replaced object therefore changes the plan. A deflated zip member is identified by its zip.
+    Many objects on an object store are listed under their common prefix (pages of a thousand)
+    instead of one HEAD each.
 
     Raises:
         FileNotFoundError: An object is missing."""
@@ -191,7 +197,7 @@ def object_tags(uris: Sequence[str], endpoint: str | None = None) -> list[str]:
 
 
 def check_sources(spec: Spec, objects: Sequence[int] | None = None) -> None:
-    """Raise if the source objects (all, or the indices `objects`) are not the ones the plan was made from.
+    """Raise if the source objects (all, or the indices `objects`) differ from the plan's.
 
     Raises:
         RuntimeError: An object was replaced or removed since `forebay.priming.shard`."""
@@ -220,7 +226,9 @@ def check_sources(spec: Spec, objects: Sequence[int] | None = None) -> None:
 def cut_shards(
     b_first: I64, b_len: I64, n: int, group_rows: int, shard_bytes: int
 ) -> tuple[I64, I64, I64, I64]:
-    """Shard boundaries: whole row groups, cut once a shard's unique source bytes reach `shard_bytes`.
+    """Shard boundaries: whole row groups, cut once a shard's unique source bytes reach a limit.
+
+    The limit is `shard_bytes`.
 
     Returns:
         `(first row, rows, first unique blob, end unique blob)` per shard."""
@@ -279,7 +287,7 @@ def _geometry_of(
 
 
 def default_workers(transcode: Mapping[str, Image | Video]) -> int:
-    """The transcode pool size when `workers` is not given: the largest video transcode's, else 8."""
+    """The transcode pool size without `workers`: the largest video transcode's, else 8."""
     from forebay.writer import Video
 
     return max([v.workers for v in transcode.values() if isinstance(v, Video)] or [8])
@@ -447,7 +455,7 @@ def decode_transcodes(t: _table.Table, gops: _table.Table) -> dict[str, Image | 
 
 
 def pack_follow(frame_w: Any, frame_h: Any, size_w: Any, size_h: Any) -> I64:
-    """A follower's image frame and size as one int64 (16 bits each, so up to 65535 pixels a side)."""
+    """A follower's image frame and size as one int64 (16 bits each: up to 65535 pixels a side)."""
     parts = [np.asarray(x, np.int64) for x in (frame_w, frame_h, size_w, size_h)]
     if any(((x < 1) | (x > 0xFFFF)).any() for x in parts):
         raise ValueError("prime: an image side of 1 to 65535 pixels to resize its followers with")
@@ -492,8 +500,8 @@ def _tables(spec: Spec) -> dict[str, dict[str, Any]]:
 def save(spec: Spec, tasks: bool = False) -> None:
     """Fingerprint the plan and write it under `OUT/_forebay/prime/`; `spec.arrow` goes last.
 
-    `tasks`: also write each shard's and staging task's slice of the plan (`_save_tasks`), so a worker reads only
-    its own (`load_task`)."""
+    `tasks`: also write each shard's and staging task's slice of the plan (`_save_tasks`), so a
+    worker reads only its own (`load_task`)."""
     root = f"{spec.out.rstrip('/')}/{PRIME_DIR}"
     encoded = {k: _table.encode(v) for k, v in _tables(spec).items()}
     h = hashlib.blake2b(digest_size=16)
@@ -555,8 +563,8 @@ def _task_path(
 def _save_tasks(spec: Spec) -> None:
     """Write each task's slice of the plan.
 
-    A shard's rows (their blob per column) and blobs, a staging task's blobs, and the source objects those blobs
-    read. Written in parallel; the paths carry the fingerprint."""
+    A shard's rows (their blob per column) and blobs, a staging task's blobs, and the source objects
+    those blobs read. Written in parallel; the paths carry the fingerprint."""
     derived = _derived_of(spec) if spec.derived else {}
     stage = None
     if (
@@ -623,10 +631,11 @@ def _save_tasks(spec: Spec) -> None:
 
 
 def load_task(out: str, endpoint: str | None, i: int, stage: bool = False) -> Spec:
-    """Read one task's view of the plan saved under `OUT/_forebay/prime/`: shard `i`, or staging task `i`.
+    """Read one task's view of the plan saved under `OUT/_forebay/prime/`.
 
-    The small tables (transcodes, shard and stage bounds) whole; the rows, blobs and objects only the task's, as
-    `Part`s indexed by global ids. A plan saved without task slices (`forebay.prime`) is read whole.
+    The task is shard `i`, or staging task `i`. The small tables (transcodes, shard and stage
+    bounds) whole; the rows, blobs and objects only the task's, as `Part`s indexed by global ids. A
+    plan saved without task slices (`forebay.prime`) is read whole.
 
     Raises:
         FileNotFoundError: `out` has no saved plan."""
@@ -801,9 +810,9 @@ def _exists(uri: str, endpoint: str | None) -> bool:
 def shard_done(spec: Spec, i: int) -> bool:
     """Whether shard `i`'s done table and media file exist.
 
-    Two lookups of known objects, not listings, so a worker's check costs the same however many shards are done
-    (`done_shards` lists them all, for the coordinator). Both names carry the prime's fingerprint; `commit` also
-    checks the media file's size."""
+    Two lookups of known objects, not listings, so a worker's check costs the same however many
+    shards are done (`done_shards` lists them all, for the coordinator). Both names carry the
+    prime's fingerprint; `commit` also checks the media file's size."""
     return _exists(spec.done_path(i), spec.endpoint) and _exists(spec.data_path(i), spec.endpoint)
 
 
@@ -815,7 +824,8 @@ def stage_done(spec: Spec, j: int) -> bool:
 def done_shards(spec: Spec) -> set[int]:
     """The shards whose done tables and media files exist (two listings).
 
-    A shard whose media file is gone is not done: `pending` lists it again. `commit` also checks the files' sizes."""
+    A shard whose media file is gone is not done: `pending` lists it again. `commit` also checks the
+    files' sizes."""
     names = _list(f"{spec.out.rstrip('/')}/{PRIME_DIR}/done", spec.endpoint)
     media = _list(f"{spec.out.rstrip('/')}/data", spec.endpoint)
     pre = f"{spec.fingerprint}-"
@@ -830,7 +840,7 @@ def done_shards(spec: Spec) -> set[int]:
 # ---------------------------------------------------------------------------------------------
 # run: one shard
 
-#: In-process GOP probe encodes (`choose_per_video`), by fingerprint: `forebay.prime` hands them to its shards.
+#: In-process GOP probe encodes (`choose_per_video`), by fingerprint, for `forebay.prime`'s shards.
 PROBES: dict[str, dict[str, dict[tuple[float, int], str]]] = {}
 
 
@@ -894,7 +904,8 @@ def _derived_of(spec: Spec) -> dict[int, list[int]]:
 def _produce(spec: Spec, us: Sequence[int], workers: int | None, temp_dir: str | None) -> _Produced:
     """Read blobs `us` in source order and transcode them.
 
-    `us` holds no derived media indexes: a video's rebuilt media index is produced with the video."""
+    `us` holds no derived media indexes: a video's rebuilt media index is produced with the
+    video."""
     from forebay.writer import Video
     from forebay.priming import _follow_job, _image_job, _obj_uri
 
@@ -912,8 +923,8 @@ def _produce(spec: Spec, us: Sequence[int], workers: int | None, temp_dir: str |
     nw = workers or default_workers(transcode)
     pool = cf.ThreadPoolExecutor(nw) if transcode or spec.b_follow is not None else None
     ua = np.asarray(us, np.int64)
-    # Read in storage order, so each READ_BLOBS chunk covers one region of the source: in the order given (a
-    # shard's first-use order, shuffled), every chunk's merged ranges would span whole objects again.
+    # Read in storage order so each READ_BLOBS chunk covers one region of the source; in first-use
+    # order every chunk's merged ranges would span whole objects.
     if len(ua):
         ua = ua[np.lexsort((spec.b_off[ua], spec.b_obj[ua]))]
     reader = cf.ThreadPoolExecutor(READ_THREADS)
@@ -971,7 +982,7 @@ def _produce(spec: Spec, us: Sequence[int], workers: int | None, temp_dir: str |
 
 #: Concurrent ranged reads of a shard's blobs.
 READ_THREADS = 16
-#: Reads closer than this merge into one range (as forebay's scheduler merges them), up to MERGE_MAX bytes.
+#: Reads closer than this merge into one range (as forebay's scheduler does), up to MERGE_MAX bytes.
 MERGE_GAP = 256 << 10
 MERGE_MAX = 64 << 20
 
@@ -981,8 +992,8 @@ def _read_blobs(
 ) -> dict[int, bytes]:
     """Return the source bytes of blobs `us`, read several ranges at a time.
 
-    The blobs are sorted by location and nearby ones merged into one ranged read; each read asks for exactly its
-    range, so an object store serves no more bytes than are used."""
+    The blobs are sorted by location and nearby ones merged into one ranged read; each read asks for
+    exactly its range, so an object store serves no more bytes than are used."""
     order = us[np.lexsort((spec.b_off[us], spec.b_obj[us]))]
     runs: list[tuple[int, int, int, list[int]]] = []  # (object, start, end, blobs)
     for u in order.tolist():
@@ -1019,11 +1030,12 @@ def _read_blobs(
 
 
 def framing_bytes(cols: int, group_rows: Sequence[int], files: int) -> int:
-    """The Arrow IPC framing of media files holding row groups of `group_rows` rows with `cols` columns.
+    """The Arrow IPC framing of media files of row groups of `group_rows` rows and `cols` columns.
 
-    Measured on empty groups: a group's framing (its record batch header and column offsets) depends only on its
-    rows and columns, and a file adds its schema and footer. Values add their bytes plus padding to 64 bytes,
-    counted here as 32 bytes per column per group on average; null slots' bitmaps are left out."""
+    Measured on empty groups: a group's framing (its record batch header and column offsets) depends
+    only on its rows and columns, and a file adds its schema and footer. Values add their bytes plus
+    padding to 64 bytes, counted here as 32 bytes per column per group on average; null slots'
+    bitmaps are left out."""
     from forebay import _forebay
 
     def size(groups: int, rows: int) -> int:
@@ -1073,8 +1085,8 @@ def _write_shard(spec: Spec, i: int, got: _Produced) -> int:
     r0, r1 = int(spec.s_first[i]), int(spec.s_first[i] + spec.s_rows[i])
     u0, u1 = int(spec.s_u0[i]), int(spec.s_u1[i])
     cols, values = spec.cols, got.values
-    # The media file: groups of `group_rows`, each column of a group one contiguous range; a blob is written at
-    # its first slot, later slots are null.
+    # Groups of `group_rows`, each column of a group one contiguous range; a blob is written at its
+    # first slot, later slots are null.
     groups, slots = [], []
     seen = np.zeros(u1 - u0, bool)
     for g0 in range(r0, r1, spec.group_rows):
@@ -1158,7 +1170,7 @@ def stage_of(spec: Spec, blobs: Any) -> I64:
 
 
 def cut_stages(spec: Spec, stage_bytes: int) -> None:
-    """Plan the first pass: the non-derived blobs in source order, cut into ranges of about `stage_bytes`."""
+    """Plan the first pass: non-derived blobs in source order, in ranges of about `stage_bytes`."""
     real = np.flatnonzero(spec.b_vu < 0)
     order = real[np.lexsort((spec.b_off[real], spec.b_obj[real]))]
     cum = np.cumsum(spec.b_len[order])
@@ -1176,9 +1188,10 @@ def run_stage(spec: Spec, j: int, workers: int | None = None, temp_dir: str | No
 
     The file's sections hold each destination shard's blobs.
 
-    Layout: a fixed index of `(offset, length)` u64 pairs, one per shard, then the sections. A section is a u64
-    count, the values' lengths (u64 each), their sizes (`_STATS`, f64 each, NaN when absent), then the values, in
-    blob order. A shard's blobs from this task are known from the plan, so the section needs no ids.
+    Layout: a fixed index of `(offset, length)` u64 pairs, one per shard, then the sections. A
+    section is a u64 count, the values' lengths (u64 each), their sizes (`_STATS`, f64 each, NaN
+    when absent), then the values, in blob order. A shard's blobs from this task are known from the
+    plan, so the section needs no ids.
 
     Returns:
         Bytes staged."""
@@ -1274,7 +1287,8 @@ class Committed:
 
     Attributes:
         out_bytes: The media payload: the bytes of the blobs written.
-        stored_bytes: The media files' sizes, with their Arrow framing (null slots, offsets, footers).
+        stored_bytes: The media files' sizes, with their Arrow framing (null slots, offsets,
+            footers).
         staged: The manifest version, published unless `commit_spec(publish=False)`.
         notes: Remarks (annotation sets carried)."""
 
@@ -1285,7 +1299,9 @@ class Committed:
 
 
 def _resized_followers(spec: Spec) -> dict[str, str]:
-    """Each follower a prime resizes with its image, and the image: the columns whose blobs carry `follow`."""
+    """Each follower a prime resizes with its image, mapped to the image.
+
+    These are the columns whose blobs carry `follow`."""
     if spec.b_follow is None:
         return {}
     out: dict[str, str] = {}
@@ -1302,22 +1318,24 @@ def commit_spec(
     publish: bool = True,
     check: "Callable[[M.Staged], None] | None" = None,
 ) -> Committed:
-    """Write the manifest of a fully run prime: rows in the new order pointing at the shards' media files.
+    """Write a fully run prime's manifest: rows in the new order, pointing at its shards' media.
 
-    The media files are checked against their done tables and the source objects against the plan; then the
-    version is written with its label table, `check` runs on it while it is still unpublished, and its root makes
-    it current last. A reader sees the previous version until then.
+    The media files are checked against their done tables and the source objects against the plan;
+    then the version is written with its label table, `check` runs on it while it is still
+    unpublished, and its root makes it current last. A reader sees the previous version until then.
 
     Args:
         spec: The plan.
         src: The source as given to `prime` (for its annotation sets).
-        publish: Write the version's root. `False` leaves it staged (`Committed.staged`, `M.publish`).
-        check: Called with the staged version before it is published (Python readers see it, `M.pinned`); an
-            exception leaves it unpublished.
+        publish: Write the version's root. `False` leaves it staged (`Committed.staged`,
+            `M.publish`).
+        check: Called with the staged version before it is published (Python readers see it,
+            `M.pinned`); an exception leaves it unpublished.
 
     Raises:
-        RuntimeError: Shards have not run, a shard's media file is missing or of the wrong size (its done table is
-            removed, so `pending` lists it again), or a source object changed since the prime was planned."""
+        RuntimeError: Shards have not run, a shard's media file is missing or of the wrong size (its
+            done table is removed, so `pending` lists it again), or a source object changed since
+            the prime was planned."""
     from forebay import Dataset
     from forebay import sql as _sql
     from forebay.writer import Video
@@ -1382,16 +1400,17 @@ def commit_spec(
         else:
             col = _table.tolist(v)
             scalars[c] = [col[int(r)] for r in perm]
-    # Provenance: each primed row's row in the source (composed through a primed dataset of a primed dataset: the
-    # source's own source_row is carried above), for side tables keyed by the original rows (forebay.source_rows).
+    # Each primed row's source row, for side tables keyed by original rows (forebay.source_rows).
+    # A source that was itself primed carries its own source_row above, so this composes.
     scalars.setdefault("source_row", [int(r) for r in perm])
     transcode = spec.transcode
     videos = [c for c, v in transcode.items() if isinstance(v, Video)]
     followers = _resized_followers(spec)
     geo = [c for c in transcode if c in cols]
-    # A transcoded column's recorded sizes follow its transcode: its own `<column>_width` / `_height`, or the
-    # dataset's `width` / `height` when they describe it (the first video, else the one transcoded column), which
-    # also owns `fps` and `duration_s`. A resized follower's own sizes follow its resize.
+    # A transcoded column's recorded sizes follow its transcode: its `<column>_width` / `_height`,
+    # or the dataset's `width` / `height` if they describe it (the first video, else the one
+    # transcoded column, which also owns `fps` and `duration_s`). A resized follower's sizes follow
+    # its resize.
     owner = videos[0] if videos else (geo[0] if len(geo) == 1 else None)
     geo += [c for c in followers if c not in transcode]
     for c in geo:
@@ -1420,8 +1439,8 @@ def commit_spec(
             out_kinds[c] = Kind(Codec.RAW, DType.UINT8, (3, *how.geometry.out))
         else:
             out_kinds[c] = Kind(how.codec, kd.dtype, kd.shape)
-    # The frame each resized image's followers map back to: the image's size in the first source (a prime of a
-    # primed dataset keeps its source's, in the new row order), recorded once for the dataset.
+    # The frame resized images' followers map back to: the image's size in the first source (a
+    # primed source keeps its own, reordered), recorded once for the dataset.
     from forebay.priming import _Frame, _provenance, _provenance_table
 
     before = _provenance(spec.src_uri, spec.endpoint)
@@ -1461,7 +1480,7 @@ def commit_spec(
         source_bytes=0,
         unique_bytes=0,
     )
-    # (the source's kind corrections and annotation sets, re-joined on the primed rows by their source key)
+    # The source's kind corrections and annotation sets, re-joined on primed rows by source key.
     staged = M.stage_manifest(
         spec.out,
         blobs,
@@ -1488,7 +1507,7 @@ def commit_spec(
     if carried:
         rep.notes.append(f"annotation sets carried: {', '.join(carried)} (re-joined by source key)")
     with M.pinned(staged.base, staged.dir):
-        # The label table (Parquet): the primed rows' labels and annotations, for Dataset.sql and lake engines.
+        # The label table (Parquet) of labels and annotations, for Dataset.sql and lake engines.
         _sql.write_labels(Dataset(spec.out, endpoint=spec.endpoint))
         if check is not None:
             check(staged)

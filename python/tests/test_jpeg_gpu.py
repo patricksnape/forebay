@@ -1,5 +1,7 @@
-"""forebay.Image(jpeg=forebay.Jpeg.HARDWARE): batched nvJPEG workers (the GPU's JPEG engine, or GPU-hybrid batched decode on GPUs
-without one) sharing the decode queue with the CPU threads. GPU part: FOREBAY_GPU_TESTS=1 and an NVIDIA GPU."""
+"""forebay.Image(jpeg=forebay.Jpeg.HARDWARE): batched nvJPEG workers.
+
+They use the GPU's JPEG engine, or GPU-hybrid batched decode on GPUs without one, and share the
+decode queue with the CPU threads. GPU part: FOREBAY_GPU_TESTS=1 and an NVIDIA GPU."""
 
 import os
 
@@ -32,7 +34,9 @@ def test_hardware_needs_gpu_resize():
 
 
 def _folder(tmp_path, n=48):
-    """Baseline 4:2:0 / 4:4:4 / grey JPEGs and every 8th progressive (which the hardware engine leaves to the CPU)."""
+    """Baseline 4:2:0 / 4:4:4 / grey JPEGs and every 8th progressive.
+
+    The hardware engine leaves progressive JPEGs to the CPU."""
     from PIL import Image
 
     rng = np.random.default_rng(0)
@@ -82,8 +86,9 @@ def _batches(root, jpeg, steps=3, share=0.25, image=None):
 
 @gpu
 def test_hardware_exactly_reproducible(tmp_path):
-    """Items go to the engine or the CPU threads by a hash of their stream position: every image always
-    takes the same path, so two runs are identical."""
+    """Items go to the engine or the CPU threads by a hash of their stream position.
+
+    Every image always takes the same path, so two runs are identical."""
     pytest.importorskip("torch")
     root = _folder(tmp_path)
     a, _ = _batches(root, fb.Jpeg.HARDWARE)
@@ -103,8 +108,10 @@ def test_share_zero_is_cpu_decode(tmp_path):
 
 @gpu
 def test_share_one_matches_gpu_decode(tmp_path):
-    """Everything to the engine: as jpeg=fb.Jpeg.GPU (whole-image nvJPEG + the same planes -> RGB and crop kernels),
-    pixels within IDCT rounding - except the progressive JPEGs, which the engine leaves to the CPU decoder."""
+    """Everything to the engine: as jpeg=fb.Jpeg.GPU, pixels within IDCT rounding.
+
+    jpeg=fb.Jpeg.GPU is whole-image nvJPEG + the same planes -> RGB and crop kernels. The
+    progressive JPEGs are the exception: the engine leaves them to the CPU decoder."""
     pytest.importorskip("torch")
     root = _folder(tmp_path)
     a, _ = _batches(root, fb.Jpeg.GPU)
@@ -113,12 +120,12 @@ def test_share_one_matches_gpu_decode(tmp_path):
     d = np.abs(a[rows] - b[rows])
     assert d.max() <= 8 and d.mean() < 0.5
     done, total = r.hw_jpeg.decoded, r.hw_jpeg.jpegs
-    # (lookahead decodes past the 3 batches read) every 8th image is progressive: the engine's CPU fallback
+    # (lookahead decodes past the 3 batches read) every 8th image is progressive: CPU fallback
     assert total > 0 and 0 < done <= total * 7 / 8 + 1
 
 
 def test_gpu_huffman_gives_the_same_pixels(tmp_path):
-    """The Huffman decode on the GPU (every image above 0 pixels) or on the decode threads: the same batches."""
+    """The Huffman decode on the GPU (every image above 0 pixels) or the threads: same batches."""
     pytest.importorskip("torch")
     root = _folder(tmp_path)
     a, _ = _batches(root, fb.Jpeg.GPU)
@@ -127,7 +134,7 @@ def test_gpu_huffman_gives_the_same_pixels(tmp_path):
 
 
 def test_nvjpeg_path_finds_cuda13_wheel_layout(tmp_path, monkeypatch):
-    """CUDA 13 wheels share nvidia/cu13/lib (Windows: bin/x86_64; nvidia-nvjpeg 13.x installs there)."""
+    """CUDA 13 wheels share nvidia/cu13/lib (Windows: bin/x86_64; nvidia-nvjpeg 13.x goes there)."""
     import importlib.util
     import types
 
@@ -153,7 +160,9 @@ def test_nvjpeg_path_finds_cuda13_wheel_layout(tmp_path, monkeypatch):
 
 @gpu
 def test_batched_ycc_matches_per_image():
-    """jpeg_ycc_to_rgb_batch (one launch, a table of images of mixed sizes and layouts) == jpeg_ycc_to_rgb per image."""
+    """jpeg_ycc_to_rgb_batch == jpeg_ycc_to_rgb per image.
+
+    The batch is one launch over a table of images of mixed sizes and layouts."""
     torch = pytest.importorskip("torch")
     triton = pytest.importorskip("triton")
     from forebay.kernels.jpeg import jpeg_ycc_to_rgb, jpeg_ycc_to_rgb_batch

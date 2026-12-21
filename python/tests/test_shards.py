@@ -51,8 +51,8 @@ def test_index_tar(tmp_path):
 
 
 def test_the_same_key_in_two_shards_is_two_samples(tmp_path):
-    """WebDataset repeats keys across shards: each shard's `0001` is its own sample, with its own image and
-    label, and `source` names the shard."""
+    """WebDataset repeats keys across shards: each shard's `0001` is its own sample, with its own
+    image and label, and `source` names the shard."""
     import numpy as np
     from PIL import Image
 

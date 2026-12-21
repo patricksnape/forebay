@@ -1,6 +1,7 @@
-"""Preference pairs (DPO, ORPO): forebay.index.tokenize(column=forebay.index.Preference(...)) tokenizes each pair once
-into one table row, the ids and completion masks TRL's DPOTrainer makes; a pipeline delivers both sides of a pair in
-the same slot (never split across ranks), and a batch maps to TRL's DataCollatorForPreference output exactly."""
+"""Preference pairs (DPO, ORPO): forebay.index.tokenize(column=forebay.index.Preference(...))
+tokenizes each pair once into one table row, the ids and completion masks TRL's DPOTrainer makes; a
+pipeline delivers both sides of a pair in the same slot (never split across ranks), and a batch maps
+to TRL's DataCollatorForPreference output exactly."""
 
 from __future__ import annotations
 
@@ -44,7 +45,8 @@ TEXT = [
 
 
 def _tokenizer() -> Any:
-    """A transformers fast tokenizer over a word-level toy vocabulary (no download), as the docs' toy LM uses."""
+    """A transformers fast tokenizer over a word-level toy vocabulary (no download), as the docs'
+    toy LM uses."""
     tokenizers = pytest.importorskip("tokenizers")
     transformers = pytest.importorskip("transformers")
     t = tokenizers.Tokenizer(tokenizers.models.WordLevel(ID, unk_token="[PAD]"))
@@ -83,8 +85,9 @@ def _dataset(tmp_path: Path, conversational: bool, repeat: int = 1) -> forebay.D
 
 
 def _trl_rows(conversational: bool) -> list[dict[str, list[int]]]:
-    """TRL's own tokenization of the records (DPOTrainer._prepare_dataset: EOS added to text responses, prompt and
-    prompt + completion tokenized, the completion from their common prefix)."""
+    """TRL's own tokenization of the records (DPOTrainer._prepare_dataset: EOS added to text
+    responses, prompt and prompt + completion tokenized, the completion from their common
+    prefix)."""
     data_utils = pytest.importorskip("trl.data_utils")
     tok = _tokenizer()
     out = []
@@ -109,7 +112,8 @@ def _trl_rows(conversational: bool) -> list[dict[str, list[int]]]:
 
 
 def _sides(b: dict[str, Any]) -> list[dict[str, list[int]]]:
-    """Each slot's pair in TRL's form: the prompt (the ids before the loss mask starts) and each completion."""
+    """Each slot's pair in TRL's form: the prompt (the ids before the loss mask starts) and each
+    completion."""
     out = []
     for i in range(len(b["row"])):
         pair: dict[str, list[int]] = {}
@@ -141,7 +145,8 @@ def test_pairs_are_tokenized_as_trl_tokenizes_them(tmp_path: Path, conversationa
 
 
 def test_a_batch_maps_to_trls_preference_collator(tmp_path: Path) -> None:
-    """The docs' mapping of a batch to DPOTrainer's inputs gives what TRL's collator gives for the same pairs."""
+    """The docs' mapping of a batch to DPOTrainer's inputs gives what TRL's collator gives for the
+    same pairs."""
     torch = pytest.importorskip("torch")
     dpo = pytest.importorskip("trl.trainer.dpo_trainer")
     import importlib.util
@@ -169,7 +174,8 @@ def test_a_batch_maps_to_trls_preference_collator(tmp_path: Path) -> None:
 
 
 def test_a_pair_is_one_example_on_one_rank(tmp_path: Path) -> None:
-    """Both sides of a pair come from one row: over two ranks each pair is delivered once, whole, in one slot."""
+    """Both sides of a pair come from one row: over two ranks each pair is delivered once, whole, in
+    one slot."""
     ds = _dataset(tmp_path, False, repeat=5)
     plan = forebay.Plan(ds, global_batch_size=len(TEXT), seed=0, shuffle=forebay.Shuffle.NONE)
     _, b0 = next(

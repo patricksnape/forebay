@@ -1,6 +1,6 @@
-"""Datasets indexed, opened and primed through paths relative to the current directory read the same bytes
-as through absolute ones (forebay._paths.location: local paths resolve once, where they enter the API).
-CPU only (Python stage)."""
+"""Datasets indexed, opened and primed through paths relative to the current directory read the same
+bytes as through absolute ones (forebay._paths.location: local paths resolve once, where they enter
+the API). CPU only (Python stage)."""
 
 import os
 
@@ -75,8 +75,8 @@ def test_file_urls_are_local_paths_and_schemes_are_lower_case(tmp_path):
 
 
 def test_a_directory_never_indexed_says_to_index_it(tmp_path):
-    """A plain directory of files opens as a Dataset; the first use that reads its manifest says it has none and
-    how to make one, instead of a file-system error about the manifest's internals."""
+    """A plain directory opens as a Dataset; the first read of its manifest says it has none and
+    how to make one."""
     import numpy as np
     from PIL import Image
 

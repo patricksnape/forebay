@@ -1,14 +1,15 @@
 """Tokenize a text corpus into Megatron shards and index them: `forebay.index.tokenize`.
 
-The documents of JSONL (`.jsonl`, `.jsonl.gz`), Parquet or text files (`.txt`: one document per file) are encoded
-in parallel in Rust with any Hugging Face tokenizer, in file order, and written as Megatron `.bin` / `.idx` shards
-(uint16 ids when the vocabulary fits, int32 otherwise). With `prompt=`, each document is a prompt and its response,
-and a loss mask beside each shard (`.loss`, one byte per id) counts only the response's ids. With
-`column=forebay.index.Chat(...)`, each document is a conversation rendered through the tokenizer's chat template,
-and the loss mask counts only the assistant turns' ids. The result is indexed with `forebay.index.tokens`, ready for
-`Tokens`. With `column=forebay.index.Preference(...)`, each record is a preference pair (a prompt, a chosen
-and a rejected response, for DPO or ORPO), written as one row of a table: each side's ids and loss mask, read with
-`Fields`.
+The documents of JSONL (`.jsonl`, `.jsonl.gz`), Parquet or text files (`.txt`: one document per
+file) are encoded in parallel in Rust with any Hugging Face tokenizer, in file order, and written as
+Megatron `.bin` / `.idx` shards (uint16 ids when the vocabulary fits, int32 otherwise). With
+`prompt=`, each document is a prompt and its response, and a loss mask beside each shard (`.loss`,
+one byte per id) counts only the response's ids. With `column=forebay.index.Chat(...)`, each
+document is a conversation rendered through the tokenizer's chat template, and the loss mask counts
+only the assistant turns' ids. The result is indexed with `forebay.index.tokens`, ready for
+`Tokens`. With `column=forebay.index.Preference(...)`, each record is a preference pair (a prompt, a
+chosen and a rejected response, for DPO or ORPO), written as one row of a table: each side's ids and
+loss mask, read with `Fields`.
 
 ```python
 import forebay
@@ -18,7 +19,8 @@ indexed = forebay.index.tokenize(
 )
 ```
 
-Also a command: `python -m forebay.tools.tokenize_corpus DATASET_DIR TEXT_PATHS TOKENIZER [--column text] [--chat] [--eos ID]`.
+Also a command, with the options `[--column text] [--chat] [--eos ID]`:
+`python -m forebay.tools.tokenize_corpus DATASET_DIR TEXT_PATHS TOKENIZER [OPTIONS]`.
 """
 
 from __future__ import annotations
@@ -45,52 +47,56 @@ BATCH = 4096
 
 @dataclass(frozen=True)
 class Chat:
-    """`forebay.index.tokenize(column=)` spec: a column of conversations, rendered through a chat template.
+    """`forebay.index.tokenize(column=)` spec: conversations, rendered through a chat template.
 
-    Each record's `column` is a list of messages, `{"role": ..., "content": ...}` dicts (the Hugging Face and TRL
-    convention). A conversation is rendered by the tokenizer's chat template (transformers' `apply_chat_template`)
-    and tokenized as one document, and its loss mask counts the assistant turns' ids only, as TRL's
-    `assistant_only_loss` does:
+    Each record's `column` is a list of messages, `{"role": ..., "content": ...}` dicts (the Hugging
+    Face and TRL convention). A conversation is rendered by the tokenizer's chat template
+    (transformers' `apply_chat_template`) and tokenized as one document, and its loss mask counts
+    the assistant turns' ids only, as TRL's `assistant_only_loss` does:
 
-    - A template that marks the assistant's output with `{% generation %}` ... `{% endgeneration %}` masks with
-      transformers' `return_assistant_tokens_mask`: the ids rendered inside those blocks count.
-    - A template without those markers masks by rendering prefixes: for each assistant message, the ids of the text
-      the template adds for it count, from the end of the generation prompt to the start of the next message. That
-      is the message's content and its end-of-turn tokens; whitespace after a special token that ends the turn
-      (ChatML's newline after `<|im_end|>`) does not count. Each prefix of the conversation must render as a prefix
-      of the whole: a template that renders earlier turns differently (one that drops their reasoning, for
-      example) raises, and needs the markers.
+    - A template that marks the assistant's output with `{% generation %}` ... `{% endgeneration %}`
+      masks with transformers' `return_assistant_tokens_mask`: the ids rendered inside those blocks
+      count.
+    - A template without those markers masks by rendering prefixes: for each assistant message, the
+      ids of the text the template adds for it count, from the end of the generation prompt to the
+      start of the next message. That is the message's content and its end-of-turn tokens;
+      whitespace after a special token that ends the turn (ChatML's newline after `<|im_end|>`) does
+      not count. Each prefix of the conversation must render as a prefix of the whole: a template
+      that renders earlier turns differently (one that drops their reasoning, for example) raises,
+      and needs the markers.
 
-    Rendering needs `transformers`. The tokenizer is a transformers fast tokenizer, a hub id or directory it loads,
-    or a `tokenizers.Tokenizer` (with `template=`).
+    Rendering needs `transformers`. The tokenizer is a transformers fast tokenizer, a hub id or
+    directory it loads, or a `tokenizers.Tokenizer` (with `template=`).
 
-    With `images=`, each record also holds a list of images, one per image placeholder of its messages (content
-    entries `{"type": "image"}`, as the Hugging Face processors take), and the tokenizer is the vision-language
-    model's processor (a transformers `AutoProcessor`, or its hub id or directory). Each placeholder becomes the
-    ids the processor gives an image of that size, never supervised. The dataset written holds one row per
-    conversation, so a conversation and its images are one example: its list columns `COLUMNS` (read with
-    `Fields`) and its images in the blob column `IMAGES`, which
-    `forebay.Decoder("image_tiles", column=forebay.index.Chat.IMAGES)` turns into the processor's pixels, uint8, on
-    the engine's threads. The processor must resize to a longest edge and split into square tiles, as Idefics3's
-    does (SmolVLM, Idefics3).
+    With `images=`, each record also holds a list of images, one per image placeholder of its
+    messages (content entries `{"type": "image"}`, as the Hugging Face processors take), and the
+    tokenizer is the vision-language model's processor (a transformers `AutoProcessor`, or its hub
+    id or directory). Each placeholder becomes the ids the processor gives an image of that size,
+    never supervised. The dataset written holds one row per conversation, so a conversation and its
+    images are one example: its list columns `COLUMNS` (read with `Fields`) and its images in the
+    blob column `IMAGES`, which `forebay.Decoder("image_tiles", column=forebay.index.Chat.IMAGES)`
+    turns into the processor's pixels, uint8, on the engine's threads. The processor must resize to
+    a longest edge and split into square tiles, as Idefics3's does (SmolVLM, Idefics3).
 
     Args:
         column: The field holding each record's messages.
         template: A Jinja chat template to render with. `None` uses the tokenizer's own.
-        images: The field holding each record's images: paths (relative to the record's file), bytes or
-            `{"bytes": ..., "path": ...}` dicts. `None` means text conversations, written as token shards for
-            `Tokens`.
-        max_length: With `images`, the most ids a conversation keeps: it is cut there, or at the start of an image
-            the cut would split, which is dropped with its pixels. `None` keeps whole conversations.
+        images: The field holding each record's images: paths (relative to the record's file), bytes
+            or `{"bytes": ..., "path": ...}` dicts. `None` means text conversations, written as
+            token shards for `Tokens`.
+        max_length: With `images`, the most ids a conversation keeps: it is cut there, or at the
+            start of an image the cut would split, which is dropped with its pixels. `None` keeps
+            whole conversations.
     """
 
     column: str = "messages"
     template: str | None = None
     images: str | None = None
     max_length: int | None = None
-    #: With `images`: the list columns of the dataset written. `input_ids` (int64) and `loss_mask` (uint8, 1 on the
-    #: assistant turns' ids); per kept image, `image_starts` (its first id's position in `input_ids`),
-    #: `image_tiles` (its frames among the decoder's pixels) and `image_index` (its place in the record's images).
+    #: With `images`: the list columns of the dataset written. `input_ids` (int64) and `loss_mask`
+    #: (uint8, 1 on the assistant turns' ids); per kept image, `image_starts` (its first id's
+    #: position in `input_ids`), `image_tiles` (its frames among the decoder's pixels) and
+    #: `image_index` (its place in the record's images).
     COLUMNS: ClassVar[tuple[str, str, str, str, str]] = (
         "input_ids",
         "loss_mask",
@@ -98,34 +104,40 @@ class Chat:
         "image_tiles",
         "image_index",
     )
-    #: With `images`: the blob column holding each conversation's images, for the `image_tiles` decoder.
+    #: With `images`: the blob column of each conversation's images, for the `image_tiles` decoder.
     IMAGES: ClassVar[str] = "images"
 
 
 @dataclass(frozen=True)
 class Preference:
-    """`forebay.index.tokenize(column=)` spec: preference pairs, a prompt with a chosen and a rejected response.
+    """`forebay.index.tokenize(column=)` spec: preference pairs.
 
-    Each record is one pair, and the dataset written holds one row per pair, so a pair is one example: both sides
-    are in the same slot of the same step, on one rank. The row's list columns `COLUMNS` hold each side's ids, the
-    prompt followed by the response, and its loss mask, 1 on the response's ids and 0 on the prompt's. Read them with
-    `forebay.Pipeline(plan, forebay.Fields(*forebay.index.Preference.COLUMNS))`: each arrives end to end, beside its
-    offsets (`B + 1`, the side's `cu_seqlens`) and lengths.
+    A pair is a prompt with a chosen and a rejected response.
 
-    The ids are those TRL's `DPOTrainer` makes. Text records: the response ends with the tokenizer's end-of-sequence
-    token (added when it does not), the prompt and the prompt with each response are tokenized as the tokenizer does
-    by default, and the response starts where the tokenized prompt stops being a prefix of both. Conversational
-    records (lists of `{"role": ..., "content": ...}` messages for the prompt and each response) are rendered with
-    the tokenizer's chat template, the prompt with its generation prompt.
+    Each record is one pair, and the dataset written holds one row per pair, so a pair is one
+    example: both sides are in the same slot of the same step, on one rank. The row's list columns
+    `COLUMNS` hold each side's ids, the prompt followed by the response, and its loss mask, 1 on the
+    response's ids and 0 on the prompt's. Read them with
+    `forebay.Pipeline(plan, forebay.Fields(*forebay.index.Preference.COLUMNS))`: each arrives end to
+    end, beside its offsets (`B + 1`, the side's `cu_seqlens`) and lengths.
 
-    The tokenizer is a transformers tokenizer, a hub id or directory it loads, or a `tokenizers.Tokenizer` (then the
-    end-of-sequence token is the tokenizer's `eos_token` if it has one). Tokenizing needs `transformers`.
+    The ids are those TRL's `DPOTrainer` makes. Text records: the response ends with the tokenizer's
+    end-of-sequence token (added when it does not), the prompt and the prompt with each response are
+    tokenized as the tokenizer does by default, and the response starts where the tokenized prompt
+    stops being a prefix of both. Conversational records (lists of `{"role": ..., "content": ...}`
+    messages for the prompt and each response) are rendered with the tokenizer's chat template, the
+    prompt with its generation prompt.
+
+    The tokenizer is a transformers tokenizer, a hub id or directory it loads, or a
+    `tokenizers.Tokenizer` (then the end-of-sequence token is the tokenizer's `eos_token` if it has
+    one). Tokenizing needs `transformers`.
 
     Args:
         prompt: The field holding each record's prompt.
         chosen: The field holding the chosen response.
         rejected: The field holding the rejected response.
-        eos_token: The end-of-sequence token text that ends each text response. `None` uses the tokenizer's.
+        eos_token: The end-of-sequence token text that ends each text response. `None` uses the
+            tokenizer's.
     """
 
     prompt: str = "prompt"
@@ -176,7 +188,9 @@ def _preference_ids(
 def _tokenize_preference(
     dest: str, paths: Sequence[str], tokenizer: object, pref: Preference
 ) -> Indexed:
-    """Write the preference pairs of `paths` as a table of each side's ids and loss mask, and index it."""
+    """Write the preference pairs of `paths` as a table of each side's ids and loss mask.
+
+    The table is indexed."""
     from forebay.tools.index_files import index_table
 
     tok = _chat_tokenizer(tokenizer)
@@ -217,8 +231,8 @@ def _open_text(path: str) -> IO[str]:
 def _text(path: str, column: str, v: Any) -> str:
     """A record's `column` value, which must be text.
 
-    A structured value (chat messages, a dict) or a number has no single rendering, and `str()` of it would
-    tokenize its Python representation."""
+    A structured value (chat messages, a dict) or a number has no single rendering, and `str()` of
+    it would tokenize its Python representation."""
     if isinstance(v, str):
         return v
     raise ValueError(
@@ -272,7 +286,7 @@ def _messages(path: str, column: str, v: Any) -> list[Any]:
 
 
 def _chat_tokenizer(source: object) -> Any:
-    """A transformers tokenizer for rendering chat templates, from what `tokenize(tokenizer=)` takes."""
+    """A transformers tokenizer to render chat templates, from what `tokenize(tokenizer=)` takes."""
     if hasattr(source, "apply_chat_template"):
         return source
     try:
@@ -345,7 +359,7 @@ class _ChatRenderer:
                     "{% generation %} ... {% endgeneration %} in forebay.index.Chat(template=)"
                 )
             added = through[len(before) :].rstrip()
-            # (whitespace after an end-of-turn token separates turns: it is not the assistant's output)
+            # Whitespace after an end-of-turn token separates turns: not the assistant's output.
             end = len(before) + len(added) if added.endswith(self.ends) else len(through)
             spans.append((len(before), end))
         return spans
@@ -391,7 +405,9 @@ class _ChatWriter:
 def _tokenize_chat(
     dest: str, paths: Sequence[str], tokenizer: object, chat: Chat, shard_mb: int
 ) -> list[str]:
-    """Write the conversations of `paths` as Megatron shards with assistant masks: the shards' `.bin` paths."""
+    """Write the conversations of `paths` as Megatron shards with assistant masks.
+
+    Returns the shards' `.bin` paths."""
     w = _ChatWriter(tokenizer, chat, dest, shard_mb)
     for path in paths:
         if path.endswith((".txt", ".txt.gz", ".md")):
@@ -420,18 +436,20 @@ def tokenize(
     """Tokenize text files into Megatron shards under `dataset_dir`, and index them.
 
     Args:
-        dataset_dir: The local directory to write the shards (`00000.bin`, `00000.idx`, ...) and manifest into.
+        dataset_dir: The local directory to write the shards (`00000.bin`, `00000.idx`, ...) and
+            manifest into.
         text_paths: A glob (`**` recursive), or a list of paths in document order.
-        tokenizer: A transformers fast tokenizer, a `tokenizers.Tokenizer`, a tokenizer.json path or directory,
-            or a Hugging Face hub id (as `forebay.text.Tokenizer` takes).
+        tokenizer: A transformers fast tokenizer, a `tokenizers.Tokenizer`, a tokenizer.json path or
+            directory, or a Hugging Face hub id (as `forebay.text.Tokenizer` takes).
         column: The field of each record holding its text (its response, with `prompt`), a
-            [`forebay.index.Chat`][forebay.index.Chat] spec: a field of conversations, rendered through the chat
-            template, with a loss mask that counts the assistant turns' ids only, or a
-            [`forebay.index.Preference`][forebay.index.Preference] spec: preference pairs, one table row each.
-        prompt: The field holding each record's prompt, for supervised fine-tuning: the loss mask counts the
-            response's ids only. `None` means pretraining text, in which every id counts.
-        eos: The id appended to every document. `None` appends nothing. Not allowed with `Chat`, whose template ends
-            each turn.
+            [`forebay.index.Chat`][forebay.index.Chat] spec: a field of conversations, rendered
+            through the chat template, with a loss mask that counts the assistant turns' ids only,
+            or a [`forebay.index.Preference`][forebay.index.Preference] spec: preference pairs, one
+            table row each.
+        prompt: The field holding each record's prompt, for supervised fine-tuning: the loss mask
+            counts the response's ids only. `None` means pretraining text, in which every id counts.
+        eos: The id appended to every document. `None` appends nothing. Not allowed with `Chat`,
+            whose template ends each turn.
         shard_mb: The size of each shard, in MiB of ids.
         threads: Tokenizer threads for text columns. 0: one per core.
 
@@ -439,9 +457,9 @@ def tokenize(
         An `Indexed`: the dataset as `.dataset`, ready for `forebay.Plan`.
 
     Raises:
-        ValueError: `dataset_dir` is not local, no files match, a file is of a kind it does not read, a record's
-            value is not text (not chat messages, with `Chat`), or `Chat` or `Preference` comes with `prompt` or
-            `eos`."""
+        ValueError: `dataset_dir` is not local, no files match, a file is of a kind it does not
+            read, a record's value is not text (not chat messages, with `Chat`), or `Chat` or
+            `Preference` comes with `prompt` or `eos`."""
     from forebay import _forebay
     from forebay.text import _tokenizer_json
     from forebay.tools.index_tokens import index_tokens

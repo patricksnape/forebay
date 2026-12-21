@@ -1,8 +1,9 @@
-"""Type stub for forebay's native extension module (python/src/*.rs, crates/forebay-plan with feature "python").
+"""Type stub for forebay's native extension module.
 
-Types follow the Rust signatures: Vec<T> arguments accept any sequence (Sequence[T]) and come back as list[T];
-Rust tuples are Python tuples (arguments must be real tuples); [T; N] arrays accept sequences and come back as
-lists. Classes are PyO3 classes: not subclassable, frozen ones read-only."""
+The module is built from python/src/*.rs and crates/forebay-plan (feature "python"). Types follow
+the Rust signatures: Vec<T> arguments accept any sequence (Sequence[T]) and come back as list[T];
+Rust tuples are Python tuples (arguments must be real tuples); [T; N] arrays accept sequences and
+come back as lists. Classes are PyO3 classes: not subclassable, frozen ones read-only."""
 
 import os
 from collections.abc import Buffer, Callable, Sequence
@@ -16,7 +17,8 @@ from forebay._typing import DLPack, NDArray
 # Shared shapes.
 
 _Path: TypeAlias = str | os.PathLike[str]
-#: A host array as (little-endian bytes, numpy dtype string, shape): np.frombuffer(b, dtype).reshape(shape).
+#: A host array as (little-endian bytes, numpy dtype string, shape):
+#: np.frombuffer(b, dtype).reshape(shape).
 _Arr: TypeAlias = tuple[bytes, str, list[int]]
 #: Per-batch values the executors read through the buffer protocol (a NumPy array), or a sequence.
 _Ints: TypeAlias = NDArray | Sequence[int]
@@ -24,8 +26,8 @@ _PackedBoxes: TypeAlias = tuple[
     bytearray, bytearray, list[int]
 ]  # (float32 [m, 4], int64 [m], boxes per image)
 _Floats: TypeAlias = NDArray | Sequence[float]
-#: A lane's `fields=` column: (name, values as uint8, dtype name, and for a list column (int64 offsets, offsets
-#: key, lengths key)).
+#: A lane's `fields=` column: (name, values as uint8, dtype name, and for a list column
+#: (int64 offsets, offsets key, lengths key)).
 _FieldArg: TypeAlias = tuple[str, NDArray, str, tuple[NDArray, str, str] | None]
 #: forebay.Tuning.as_kw(): field -> value (None: the default). Must be a dict.
 _TuningKw: TypeAlias = dict[str, int | None]
@@ -33,8 +35,9 @@ _TuningKw: TypeAlias = dict[str, int | None]
 _Columns: TypeAlias = dict[str, list[int] | list[float] | list[bool]]
 #: PatchPlanner's sample table: as _Columns, plus centre / start as [3] lists per sample.
 _PatchColumns: TypeAlias = dict[str, list[int] | list[float] | list[bool] | list[list[int]]]
-#: ingest's summary: format / *_codec str; size, width, height, frames, audio_* int; duration_s, fps float;
-#: keyframe_times list[float]; audio_decodable bool. Video and audio keys only when the file has those streams.
+#: ingest's summary: format / *_codec str; size, width, height, frames, audio_* int; duration_s,
+#: fps float; keyframe_times list[float]; audio_decodable bool. Video and audio keys only when the
+#: file has those streams.
 _IngestValue: TypeAlias = str | int | float | bool | list[float]
 #: augment_draws' values: arrays, plus ch / cw (int), fill (r, g, b) and affine (bool).
 _DrawValue: TypeAlias = _Arr | int | bool | tuple[float, float, float]
@@ -213,7 +216,9 @@ def ingest_bytes(data: bytes) -> tuple[bytes, dict[str, _IngestValue]]: ...
 
 @final
 class Tokenizer:
-    """A tokenizer.json tokenizer with fixed-length output: `int64 [texts, max_length]` (truncated keeping the post-processor's special tokens; padded with `pad_id`)."""
+    """A tokenizer.json tokenizer with fixed-length output: `int64 [texts, max_length]`.
+
+    Texts are truncated keeping the post-processor's special tokens, and padded with `pad_id`."""
 
     def __new__(
         cls, json: str, *, max_length: int, pad_id: int = ..., threads: int = ...
@@ -295,7 +300,8 @@ class TextOps:
     ) -> list[str]: ...
 
 # ---------------------------------------------------------------------------------------------
-# Simple enums (forebay-plan): class attributes per variant; int(v) is the discriminant and v == int works.
+# Simple enums (forebay-plan): class attributes per variant; int(v) is the discriminant and
+# v == int works.
 
 @final
 class DrawOp:
@@ -563,7 +569,7 @@ class GeoOp:
         def p(self) -> float: ...
 
 # ---------------------------------------------------------------------------------------------
-# Spec structs (forebay-plan spec!: frozen, keyword-only constructor, every field a read-only attribute).
+# Spec structs (forebay-plan spec!): frozen, keyword-only constructor, read-only fields.
 
 @final
 class Jitter:
@@ -959,10 +965,14 @@ class _CudaProbe(TypedDict):
 def cuda_probe(
     device: int, nvjpeg_lib: str | None = ..., nvcomp_lib: str | None = ...
 ) -> _CudaProbe:
-    """Return GPU `device`'s name, compute capability, memory and whether NVDEC, nvJPEG and nvCOMP load."""
+    """Return GPU `device`'s name, compute capability and memory.
+
+    Also whether NVDEC, nvJPEG and nvCOMP load."""
 
 def cuda_device_count() -> int:
-    """Return the GPUs visible to this process (after `CUDA_VISIBLE_DEVICES`); 0 without a driver."""
+    """Return the GPUs visible to this process (after `CUDA_VISIBLE_DEVICES`).
+
+    0 without a driver."""
 
 def cuda_synchronize(device: int) -> None:
     """Wait until all work queued on CUDA device `device` is done.
@@ -986,12 +996,12 @@ def triton_kernel_source(name: str) -> Literal["runtime", "baseline"]: ...
 
 @final
 class GpuTensor:
-    """A GPU tensor owned by forebay until it is handed over once (DLPack, `export` or `reinterpret`).
+    """A GPU tensor owned by forebay until handed over once (DLPack, `export` or `reinterpret`).
 
     Engine batches, executor outputs and decoded frames are GpuTensors. Handing one over makes the
     consumer's stream wait on the tensor's ready event, so no host synchronisation is needed. After
-    that the tensor is gone: its other methods raise `RuntimeError("tensor already exported")` and its
-    buffer goes back to forebay's pool once the consumer released it.
+    that the tensor is gone: its other methods raise `RuntimeError("tensor already exported")` and
+    its buffer goes back to forebay's pool once the consumer released it.
 
     Consume it with `torch.from_dlpack(t)`, `jax.dlpack.from_dlpack(t)` or `cupy.from_dlpack(t)`
     (zero-copy), or with `export` for a consumer that wants a raw device pointer.
@@ -1038,10 +1048,10 @@ class GpuTensor:
         """Export the tensor through DLPack, once.
 
         Args:
-            stream: The consumer's CUDA stream as an int (DLPack's convention: `1` the legacy default
-                stream, `2` the per-thread default stream, else a `CUstream` handle). That stream is
-                made to wait on the tensor's ready event, so no host synchronisation is needed.
-                `None` or `-1`: no stream wait, the consumer synchronises itself.
+            stream: The consumer's CUDA stream as an int (DLPack's convention: `1` the legacy
+                default stream, `2` the per-thread default stream, else a `CUstream` handle). That
+                stream is made to wait on the tensor's ready event, so no host synchronisation is
+                needed. `None` or `-1`: no stream wait, the consumer synchronises itself.
             max_version: Accepted and ignored.
             dl_device: Accepted and ignored.
             copy: `True` raises `ValueError`: forebay tensors are exported without copying.
@@ -1058,9 +1068,9 @@ class GpuTensor:
     def export(self, stream: int) -> DeviceView:
         """Hand the tensor to a raw-pointer consumer on CUDA stream `stream`.
 
-        The stream waits until the tensor is ready. Consumes the tensor (like a DLPack export). Queue
-        all work on the memory on that same stream: when the view is released, the buffer is reused
-        only after the work queued there so far.
+        The stream waits until the tensor is ready. Consumes the tensor (like a DLPack export).
+        Queue all work on the memory on that same stream: when the view is released, the buffer is
+        reused only after the work queued there so far.
 
         Args:
             stream: `1`: the legacy default stream, `2`: the per-thread default stream, else a
@@ -1077,8 +1087,8 @@ class GpuTensor:
     def narrow(self, n: int) -> GpuTensor:
         """The first `n` entries along the leading dimension: a view of the same memory.
 
-        Consumes this tensor and returns the new one (if the call fails with `ValueError`, this tensor
-        stays usable).
+        Consumes this tensor and returns the new one (if the call fails with `ValueError`, this
+        tensor stays usable).
 
         Args:
             n: Entries to keep, `0 <= n <= shape[0]`.
@@ -1111,8 +1121,8 @@ class GpuTensor:
     def copy_to_host(self, out: Buffer) -> None:
         """Copy the tensor into `out`, after it is ready, and return once the copy is done.
 
-        The copy is queued on the tensor's own stream (never the default stream) and the GIL is released
-        meanwhile. Consumes the tensor: its buffer goes back to forebay.
+        The copy is queued on the tensor's own stream (never the default stream) and the GIL is
+        released meanwhile. Consumes the tensor: its buffer goes back to forebay.
 
         Args:
             out: A writable, C-contiguous buffer of exactly `nbytes` bytes, e.g. a NumPy array.
@@ -1137,12 +1147,13 @@ class EpochOrders:
 class HostTensor:
     """A host tensor owned by forebay: a CPU image engine's batch, in the engine's own memory.
 
-    Mirrors [`GpuTensor`][forebay._forebay.GpuTensor] for batches made without CUDA. Use it zero-copy:
+    Mirrors [`GpuTensor`][forebay._forebay.GpuTensor] for batches made without CUDA. Use it
+    zero-copy:
 
-    - `np.asarray(t)` / `memoryview(t)` (the buffer protocol) view the memory in place, writable; the
-      tensor stays usable and the memory stays alive while any view is.
-    - `torch.from_dlpack(t)`, `np.from_dlpack(t)`, `jax.dlpack.from_dlpack(t)` (DLPack, kDLCPU) hand it
-      over once: its other methods then raise `RuntimeError("tensor already exported")`.
+    - `np.asarray(t)` / `memoryview(t)` (the buffer protocol) view the memory in place, writable;
+      the tensor stays usable and the memory stays alive while any view is.
+    - `torch.from_dlpack(t)`, `np.from_dlpack(t)`, `jax.dlpack.from_dlpack(t)` (DLPack, kDLCPU) hand
+      it over once: its other methods then raise `RuntimeError("tensor already exported")`.
 
     The memory goes back to the engine (for a later batch) once the tensor, its views and the DLPack
     consumer's array are all gone; a training loop holding every batch makes the engine wait.
@@ -1195,8 +1206,8 @@ class HostTensor:
             copy: `True` raises `ValueError`: forebay tensors are exported without copying.
 
         Returns:
-            A `"dltensor"` capsule that owns the tensor; the memory returns to the engine when the consumer
-            drops it.
+            A `"dltensor"` capsule that owns the tensor; the memory returns to the engine when the
+            consumer drops it.
 
         Raises:
             RuntimeError: The tensor was already exported, or a buffer-protocol view of it is alive.
@@ -1207,7 +1218,8 @@ class HostTensor:
         """The buffer protocol: a writable view of the tensor in place (`np.asarray(t)`).
 
         Raises:
-            BufferError: The tensor was handed over, or it is `bfloat16` (no buffer format: use DLPack).
+            BufferError: The tensor was handed over, or it is `bfloat16` (no buffer format: use
+                DLPack).
         """
         ...
     def __release_buffer__(self, buffer: memoryview, /) -> None:
@@ -1224,8 +1236,8 @@ class HostTensor:
     def narrow(self, n: int) -> HostTensor:
         """The first `n` entries along the leading dimension: a view of the same memory.
 
-        Consumes this tensor and returns the new one (if the call fails with `ValueError`, this tensor
-        stays usable).
+        Consumes this tensor and returns the new one (if the call fails with `ValueError`, this
+        tensor stays usable).
 
         Args:
             n: Entries to keep, `0 <= n <= shape[0]`.
@@ -1330,20 +1342,20 @@ class DeviceView:
     def __cuda_array_interface__(self) -> dict[str, object]:
         """CUDA Array Interface v3 (Numba, CuPy, PyCUDA).
 
-        Strides are in bytes; `stream` is the export stream (a consumer on another stream synchronises
-        with it). Raises `ValueError` for bfloat16 (no typestr: use DLPack through
+        Strides are in bytes; `stream` is the export stream (a consumer on another stream
+        synchronises with it). Raises `ValueError` for bfloat16 (no typestr: use DLPack through
         `GpuTensor.__dlpack__`) and `RuntimeError` once released.
         """
         ...
 
-#: A batch's failed examples: those replaced, as (slot, source slot) pairs, and the slots delivered zeroed with their
-#: planned identity.
+#: A batch's failed examples: those replaced, as (slot, source slot) pairs, and the slots delivered
+#: zeroed with their planned identity.
 _Settled: TypeAlias = tuple[list[tuple[int, int]], list[int]]
-#: ImageLane.next: (step, images, labels, positions, (rows, decode failures, items skipped, end position,
-#: crops (float32 x, y, w, h per image, as bytes), flips (one byte per image; empty when not drawn), extra, units,
-#: epochs, valid items, labels on the GPU (None on the CPU)), [(field, tensor)], short-edge (height, width) per item
-#: (empty otherwise), failed examples (`_Settled`)); labels, positions, rows, units, epochs and sizes as int64
-#: buffers.
+#: ImageLane.next: (step, images, labels, positions, (rows, decode failures, items skipped, end
+#: position, crops (float32 x, y, w, h per image, as bytes), flips (one byte per image; empty when
+#: not drawn), extra, units, epochs, valid items, labels on the GPU (None on the CPU)), [(field,
+#: tensor)], short-edge (height, width) per item (empty otherwise), failed examples (`_Settled`));
+#: labels, positions, rows, units, epochs and sizes as int64 buffers.
 _NextBatch: TypeAlias = tuple[
     int,
     GpuTensor | HostTensor,
@@ -1366,9 +1378,11 @@ _NextBatch: TypeAlias = tuple[
     bytearray,
     _Settled,
 ]
-#: VideoLane.next: (step, frames, audio, labels, rows, positions, starts, (decode failures, items skipped,
-#: failed examples (`_Settled`), end position, bucket, short, frame index, crop rects, units, feature windows and
-#: their rows, epochs, real clips), labels on the GPU (None on the CPU), [(field, tensor)]); per-clip values as little-endian buffers (int64; starts float64, crops float32).
+#: VideoLane.next: (step, frames, audio, labels, rows, positions, starts, (decode failures, items
+#: skipped, failed examples (`_Settled`), end position, bucket, short, frame index, crop rects,
+#: units, feature windows and their rows, epochs, real clips), labels on the GPU (None on the CPU),
+#: [(field, tensor)]); per-clip values as little-endian buffers (int64; starts float64, crops
+#: float32).
 _NextClips: TypeAlias = tuple[
     int,
     GpuTensor | HostTensor,
@@ -1394,9 +1408,9 @@ _NextClips: TypeAlias = tuple[
     GpuTensor | None,
     list[tuple[str, GpuTensor | HostTensor]],
 ]
-#: TensorLane.next: (step, [(name, tensor)], rows, positions, failures, epochs, real items, [(field, tensor)], per
-#: tensor column its items' rows (ragged columns; empty otherwise), failed examples (`_Settled`)); rows, positions,
-#: epochs and lengths as int64 buffers.
+#: TensorLane.next: (step, [(name, tensor)], rows, positions, failures, epochs, real items, [(field,
+#: tensor)], per tensor column its items' rows (ragged columns; empty otherwise), failed examples
+#: (`_Settled`)); rows, positions, epochs and lengths as int64 buffers.
 _NextTensors: TypeAlias = tuple[
     int,
     list[tuple[str, GpuTensor | HostTensor]],
@@ -1409,8 +1423,9 @@ _NextTensors: TypeAlias = tuple[
     list[bytearray],
     _Settled,
 ]
-#: AudioLane.next: (step, audio [B, C, T], lengths, rows, positions, bucket, failures, epochs, real items,
-#: [(field, tensor)], failed examples (`_Settled`)); lengths, rows, positions and epochs as int64 buffers.
+#: AudioLane.next: (step, audio [B, C, T], lengths, rows, positions, bucket, failures, epochs, real
+#: items, [(field, tensor)], failed examples (`_Settled`)); lengths, rows, positions and epochs as
+#: int64 buffers.
 _NextAudio: TypeAlias = tuple[
     int,
     GpuTensor | HostTensor,
@@ -1424,9 +1439,9 @@ _NextAudio: TypeAlias = tuple[
     list[tuple[str, GpuTensor | HostTensor]],
     _Settled,
 ]
-#: BoxLane.next: (step, [each array's tensor], (rows, positions, epochs, draws), (origins (B x axes), classes,
-#: centres (B x 3)), failures, real items, (replaced (slot, source slot) pairs, slots delivered padded),
-#: [(field, tensor)]); the per-item values as int64 buffers.
+#: BoxLane.next: (step, [each array's tensor], (rows, positions, epochs, draws), (origins (B x
+#: axes), classes, centres (B x 3)), failures, real items, (replaced (slot, source slot) pairs,
+#: slots delivered padded), [(field, tensor)]); the per-item values as int64 buffers.
 _NextBoxes: TypeAlias = tuple[
     int,
     list[GpuTensor | HostTensor],
@@ -1532,7 +1547,9 @@ class ImageLane:
 
 @final
 class WindowPlan:
-    """A window plan built once for a pipeline, read by every planner and engine of it (`window_plan=`)."""
+    """A window plan built once for a pipeline.
+
+    Every planner and engine of the pipeline reads it (`window_plan=`)."""
 
     @property
     def units(self) -> int: ...
@@ -1613,16 +1630,22 @@ class ImagePlanner:
         self, steps: int, shuffle: str | None = ..., gap: int | None = ..., window: int = ...
     ) -> dict[str, int]: ...
     def footprint(self) -> list[dict[str, Any]]:
-        """What the engine holds while it runs: one dict per allocation (`what`, `place`, `bytes`, `up_front`, `knob`)."""
+        """What the engine holds while it runs: one dict per allocation.
+
+        Keys: `what`, `place`, `bytes`, `up_front`, `knob`."""
         ...
 
     def row_positions(self, row: int, epochs: list[int]) -> list[tuple[int, int]] | None:
-        """The plan positions of dataset row `row` in `epochs`, as (epoch, position); None when the engine makes its batches its own way."""
+        """The plan positions of dataset row `row` in `epochs`, as (epoch, position).
+
+        None when the engine makes its batches its own way."""
         ...
 
 @final
 class VideoPlanner:
-    """What a video engine will read and decode, without a GPU (same arguments as `VideoLane`; resolve reads the media indexes)."""
+    """What a video engine will read and decode, without a GPU.
+
+    It takes the same arguments as `VideoLane`; resolve reads the media indexes."""
 
     def __new__(
         cls,
@@ -1700,11 +1723,15 @@ class VideoPlanner:
         media_sample: int = ...,
     ) -> tuple[_Columns, _Columns]: ...
     def footprint(self) -> list[dict[str, Any]]:
-        """What the engine holds while it runs: one dict per allocation (`what`, `place`, `bytes`, `up_front`, `knob`)."""
+        """What the engine holds while it runs: one dict per allocation.
+
+        Keys: `what`, `place`, `bytes`, `up_front`, `knob`."""
         ...
 
     def row_positions(self, row: int, epochs: list[int]) -> list[tuple[int, int]] | None:
-        """The plan positions of dataset row `row` in `epochs`, as (epoch, position); None when the engine makes its batches its own way."""
+        """The plan positions of dataset row `row` in `epochs`, as (epoch, position).
+
+        None when the engine makes its batches its own way."""
         ...
 
 @final
@@ -1838,11 +1865,15 @@ class TensorPlanner:
         self, steps: int, start: int | None = ..., shuffle: str | None = ...
     ) -> tuple[_Columns, _Columns]: ...
     def footprint(self) -> list[dict[str, Any]]:
-        """What the engine holds while it runs: one dict per allocation (`what`, `place`, `bytes`, `up_front`, `knob`)."""
+        """What the engine holds while it runs: one dict per allocation.
+
+        Keys: `what`, `place`, `bytes`, `up_front`, `knob`."""
         ...
 
     def row_positions(self, row: int, epochs: list[int]) -> list[tuple[int, int]] | None:
-        """The plan positions of dataset row `row` in `epochs`, as (epoch, position); None when the engine makes its batches its own way."""
+        """The plan positions of dataset row `row` in `epochs`, as (epoch, position).
+
+        None when the engine makes its batches its own way."""
         ...
 
 _NextTokens: TypeAlias = tuple[
@@ -1938,7 +1969,9 @@ class TokenPlan:
 
 @final
 class TokenPlanner:
-    """What a token engine will deliver, without reading tokens or a GPU (same arguments as `TokenLane`)."""
+    """What a token engine will deliver, without reading tokens or a GPU.
+
+    It takes the same arguments as `TokenLane`."""
 
     @property
     def token_plan(self) -> TokenPlan: ...
@@ -1981,7 +2014,9 @@ class TokenPlanner:
         plan: TokenPlan | None = ...,
     ) -> Self: ...
     def footprint(self) -> list[dict[str, Any]]:
-        """What the engine holds while it runs: its read arena, staging regions and output batches."""
+        """What the engine holds while it runs.
+
+        Its read arena, staging regions and output batches."""
         ...
     @property
     def lookahead(self) -> int: ...
@@ -2002,7 +2037,9 @@ class TokenPlanner:
 
 @final
 class MediaPlanner:
-    """Joint image and clip batches planned from each row's size, frame count and weight (`forebay._media`)."""
+    """Joint image and clip batches planned from each row's size, frame count and weight.
+
+    Used by `forebay._media`."""
 
     def __new__(
         cls,
@@ -2162,11 +2199,15 @@ class AudioPlanner:
         self, steps: int, start: int | None = ..., shuffle: str | None = ...
     ) -> tuple[_Columns, _Columns]: ...
     def footprint(self) -> list[dict[str, Any]]:
-        """What the engine holds while it runs: one dict per allocation (`what`, `place`, `bytes`, `up_front`, `knob`)."""
+        """What the engine holds while it runs: one dict per allocation.
+
+        Keys: `what`, `place`, `bytes`, `up_front`, `knob`."""
         ...
 
     def row_positions(self, row: int, epochs: list[int]) -> list[tuple[int, int]] | None:
-        """The plan positions of dataset row `row` in `epochs`, as (epoch, position); None when the engine makes its batches its own way."""
+        """The plan positions of dataset row `row` in `epochs`, as (epoch, position).
+
+        None when the engine makes its batches its own way."""
         ...
 
 @final
@@ -2220,12 +2261,14 @@ class AudioLane:
     def counters(self) -> dict[str, int]: ...
     def next(self) -> _NextAudio: ...
 
-# BoxLane / PatchPlanner / RowSource take their options as **kw at runtime (read by name in Rust, unknown
-# names ignored, None: the default); the stub names the keys Rust reads.
+# BoxLane / PatchPlanner / RowSource take their options as **kw at runtime (read by name in Rust,
+# unknown names ignored, None: the default); the stub names the keys Rust reads.
 
 @final
 class PatchPlanner:
-    """What a box engine of volumes will read, without reading a chunk or a GPU (the arguments of `BoxLane.boxes`)."""
+    """What a box engine of volumes will read, without reading a chunk or a GPU.
+
+    It takes the arguments of `BoxLane.boxes`."""
 
     def __new__(
         cls,
@@ -2282,16 +2325,23 @@ class PatchPlanner:
     def volume(self, row: int) -> _VolumeInfo: ...
     def tables(self, steps: int, start: int = ...) -> tuple[_PatchColumns, _Columns]: ...
     def footprint(self) -> list[dict[str, Any]]:
-        """What the engine holds while it runs: one dict per allocation (`what`, `place`, `bytes`, `up_front`, `knob`)."""
+        """What the engine holds while it runs: one dict per allocation.
+
+        Keys: `what`, `place`, `bytes`, `up_front`, `knob`."""
         ...
 
     def row_positions(self, row: int, epochs: list[int]) -> list[tuple[int, int]] | None:
-        """The plan positions of dataset row `row` in `epochs`, as (epoch, position); None when the engine makes its batches its own way."""
+        """The plan positions of dataset row `row` in `epochs`, as (epoch, position).
+
+        None when the engine makes its batches its own way."""
         ...
 
 @final
 class BoxLane:
-    """The box engine: boxes drawn in a dataset's volumes (`boxes`) or the windows of a Zarr array's grid (`grid`)."""
+    """The box engine.
+
+    It delivers boxes drawn in a dataset's volumes (`boxes`) or the windows of a Zarr array's grid
+    (`grid`)."""
 
     @staticmethod
     def boxes(
@@ -2363,7 +2413,9 @@ class BoxLane:
 
 @final
 class Blob:
-    """Read-only zero-copy bytes (buffer protocol): memoryview(blob), np.frombuffer(blob, np.uint8)."""
+    """Read-only zero-copy bytes (buffer protocol).
+
+    Read it with memoryview(blob) or np.frombuffer(blob, np.uint8)."""
 
     def __buffer__(self, flags: int, /) -> memoryview: ...
     def __release_buffer__(self, buffer: memoryview, /) -> None: ...
@@ -2372,11 +2424,15 @@ class Blob:
 
 @final
 class FieldGather:
-    """The `Fields` gather of engines that assemble their batches in Python: the engine engines' gather."""
+    """The `Fields` gather of engines that assemble their batches in Python.
+
+    It is the same gather the engines use."""
 
     def __new__(cls, fields: Sequence[_FieldArg]) -> FieldGather: ...
     def gather(self, rows: NDArray, valid: int) -> list[tuple[str, bytearray, str, list[int]]]:
-        """The fields of `rows` (int64): per output (key, little-endian values, numpy dtype name, shape).
+        """The fields of `rows` (int64).
+
+        Per output: (key, little-endian values, numpy dtype name, shape).
 
         The rows from `valid` on hold empty lists."""
 
@@ -2422,7 +2478,8 @@ class RowSource:
     def epochs_of(self, positions: Sequence[int]) -> list[int]: ...
     #: Per step, its uses as (row, position, epoch, copy, draw key as an int64).
     def steps(self, start: int, count: int) -> list[list[tuple[int, int, int, int, int]]]: ...
-    #: A step's uses as int64 [5, n] (rows, positions, epochs, copies, draw keys), packed: no tuple per use.
+    #: A step's uses as int64 [5, n] (rows, positions, epochs, copies, draw keys), packed: no tuple
+    #: per use.
     def step_columns(self, step: int) -> bytes: ...
     #: The same uses as `steps`, without advancing the disk cache (previews).
     def preview_steps(
@@ -2441,16 +2498,23 @@ class RowSource:
     def stop(self) -> None: ...
     def close(self) -> None: ...
     def footprint(self) -> list[dict[str, Any]]:
-        """What the engine holds while it runs: one dict per allocation (`what`, `place`, `bytes`, `up_front`, `knob`)."""
+        """What the engine holds while it runs: one dict per allocation.
+
+        Keys: `what`, `place`, `bytes`, `up_front`, `knob`."""
         ...
 
     def row_positions(self, row: int, epochs: list[int]) -> list[tuple[int, int]] | None:
-        """The plan positions of dataset row `row` in `epochs`, as (epoch, position); None when the engine makes its batches its own way."""
+        """The plan positions of dataset row `row` in `epochs`, as (epoch, position).
+
+        None when the engine makes its batches its own way."""
         ...
 
 @final
 class AugmentExec:
-    """`forebay.augment.fused`'s work in one call per batch: draws, one parameter upload and the Triton kernels on the caller's stream, the GIL released."""
+    """`forebay.augment.fused`'s work in one call per batch.
+
+    It runs the draws, one parameter upload and the Triton kernels on the caller's stream, the GIL
+    released."""
 
     def __new__(
         cls,
@@ -2468,7 +2532,10 @@ class AugmentExec:
 
 @final
 class GeometricExec:
-    """`forebay.geometric.apply`'s work in one call per batch: the draws, one parameter upload and one Triton kernel per target on the executor's stream, the GIL released."""
+    """`forebay.geometric.apply`'s work in one call per batch.
+
+    It runs the draws, one parameter upload and one Triton kernel per target on the executor's
+    stream, the GIL released."""
 
     def __new__(cls, geo: Sequence[GeoOp], *, device: int = ...) -> Self: ...
     def run(
@@ -2492,7 +2559,9 @@ class KernelExec:
 
 @final
 class CpuPool:
-    """Worker threads the CPU stages run on (a rayon pool of its own); the executors' `run` takes one per call."""
+    """Worker threads the CPU stages run on (a rayon pool of its own).
+
+    The executors' `run` takes one per call."""
 
     def __new__(cls, threads: int) -> Self: ...
     @property
@@ -2500,7 +2569,9 @@ class CpuPool:
 
 @final
 class CpuAugmentExec:
-    """`forebay.augment.fused`'s work on the CPU (host arrays): one call per batch and column, the GIL released."""
+    """`forebay.augment.fused`'s work on the CPU (host arrays).
+
+    One call per batch and column, the GIL released."""
 
     def __new__(
         cls, geo: Sequence[GeoOp], aug: AugSpec, *, out_dtype: str = ..., ra: RaSpec | None = ...
@@ -2512,7 +2583,9 @@ class CpuAugmentExec:
 
 @final
 class CpuGeometricExec:
-    """`forebay.geometric.apply`'s work on the CPU (host arrays): the draws and every target, one call per batch."""
+    """`forebay.geometric.apply`'s work on the CPU (host arrays).
+
+    It runs the draws and every target, one call per batch."""
 
     def __new__(cls, geo: Sequence[GeoOp]) -> Self: ...
     def out_size(self, h: int, w: int) -> tuple[int, int]: ...
@@ -2530,7 +2603,9 @@ class CpuGeometricExec:
 
 @final
 class CpuMixupExec:
-    """`forebay.mixup.apply`'s work on the CPU (host arrays): the draws, the mix and the soft targets, one call per batch."""
+    """`forebay.mixup.apply`'s work on the CPU (host arrays).
+
+    It runs the draws, the mix and the soft targets, one call per batch."""
 
     def __new__(cls, spec: MixupSpec) -> Self: ...
     def run(
@@ -2541,15 +2616,17 @@ class CpuMixupExec:
 class CpuPixelNormalize:
     """`forebay.pixels.PixelNormalize` on the CPU.
 
-    It computes `(x * scale - mean[c]) * istd[c]` as float32, for a host `[B, C, H, W]` uint8 / uint16 / float32
-    array."""
+    It computes `(x * scale - mean[c]) * istd[c]` as float32, for a host `[B, C, H, W]` uint8 /
+    uint16 / float32 array."""
 
     def __new__(cls, mean: Sequence[float], istd: Sequence[float], scale: float) -> Self: ...
     def run(self, x: DLPack, *, pool: CpuPool) -> HostTensor: ...
 
 @final
 class CpuMosaicExec:
-    """`forebay.mosaic.apply`'s work on the CPU (host arrays): the tables and the composition, one call per batch."""
+    """`forebay.mosaic.apply`'s work on the CPU (host arrays).
+
+    It builds the tables and the composition, one call per batch."""
 
     def __new__(cls, spec: MosaicSpec) -> Self: ...
     def run(
@@ -2585,7 +2662,9 @@ def manifest_blob_bytes(dir: str) -> int:
     """The stored bytes of a local manifest: its blob lengths summed in place."""
 
 def manifest_kinds(dir: str) -> dict[str, tuple[str, str | None, list[int | None] | None]]:
-    """The blob columns' kinds of a local manifest as the engine reads them: (codec, dtype, shape) each."""
+    """The blob columns' kinds of a local manifest as the engine reads them.
+
+    Each is (codec, dtype, shape)."""
 
 def build_pack(root: str, out: str, shuffle_seed: int | None = ...) -> int: ...
 def encode_blob(
@@ -2671,7 +2750,9 @@ def store_stat(uri: str, endpoint: str | None = ...) -> tuple[int, str]:
     """Return the size of the object at `uri` and its identity tag (ETag / version / mtime)."""
 
 def store_list_stat(uri: str, endpoint: str | None = ...) -> list[tuple[str, int, str]]:
-    """Return the objects under `uri`, recursively: `(relative path, size, identity tag)`, sorted."""
+    """Return the objects under `uri`, recursively, sorted.
+
+    Each is `(relative path, size, identity tag)`."""
 
 def store_get_range(uri: str, offset: int, length: int, endpoint: str | None = ...) -> bytes:
     """Return bytes `[offset, offset + length)` of the object at `uri`."""
@@ -2680,10 +2761,14 @@ def penstock_encode(members: Sequence[tuple[str, bytes]]) -> bytes:
     """Return a penstock (forebay's one-file manifest version) of `members`, in order."""
 
 def penstock_index(uri: str, endpoint: str | None = ...) -> list[tuple[str, int, int, int]]:
-    """Return the members of the penstock at `uri`: `(name, offset of its data, length, CRC-32)`, in file order."""
+    """Return the members of the penstock at `uri`, in file order.
+
+    Each is `(name, offset of its data, length, CRC-32)`."""
 
 def store_list_modified(uri: str, endpoint: str | None = ...) -> list[tuple[str, int, int]]:
-    """Return the objects under `uri`, recursively: `(relative path, size, modified ns since the epoch)`, sorted."""
+    """Return the objects under `uri`, recursively, sorted.
+
+    Each is `(relative path, size, modified ns since the epoch)`."""
 
 def arrow_decode(data: bytes, columns: Sequence[str] | None = ...) -> dict[str | None, Any]:
     """Decode an Arrow IPC file into column buffers (see forebay._table)."""
@@ -2707,42 +2792,55 @@ def sql_query(
     parquet: Sequence[tuple[str, Sequence[str]]] = ...,
     endpoint: str | None = ...,
 ) -> bytes:
-    """Run SQL (DataFusion) over named Arrow IPC tables and Parquet files; the result as an Arrow IPC file."""
+    """Run SQL (DataFusion) over named Arrow IPC tables and Parquet files.
+
+    Returns the result as an Arrow IPC file."""
 
 def arrow_text_files(data: bytes, prefix: str) -> list[tuple[str, int]]:
-    """Write each string column of an Arrow IPC file as `<prefix>.<column>.offsets / .data / .valid`."""
+    """Write each string column of an Arrow IPC file.
+
+    Each is written as `<prefix>.<column>.offsets / .data / .valid`."""
 
 def substitutes(
     failed: list[bool], valid: int, step: int, failed_step: str = ...
 ) -> tuple[list[int] | None, list[int]]:
     """How a group's failures resolve under the engine's whole-example policy, as (src, zeroed).
 
-    `src` is None when nothing is replaced, else the source slot of every slot; `zeroed` lists the failed slots
-    delivered zeroed (`failed_step="deliver"` when every example of the valid prefix failed). Raises `RuntimeError`
-    when every example of the valid prefix failed under `failed_step="raise"`."""
+    `src` is None when nothing is replaced, else the source slot of every slot; `zeroed` lists the
+    failed slots delivered zeroed (`failed_step="deliver"` when every example of the valid prefix
+    failed). Raises `RuntimeError` when every example of the valid prefix failed under
+    `failed_step="raise"`."""
 
 def draw_keys(draws: str, seed: int, units: Any, epochs: Any, positions: Any) -> bytes:
-    """Each sample's draw key under `draws` (per-use, per-epoch, per-row) from the plan seed, its unit, epoch and position.
+    """Each sample's draw key under `draws` (per-use, per-epoch, per-row).
 
-    int64 arrays in, int64 bytes out."""
+    Computed from the plan seed and the sample's unit, epoch and position. int64 arrays in, int64
+    bytes out."""
     ...
 
 def size_columns(column: str, columns: Sequence[str]) -> tuple[str, str] | None:
     """Return the columns among `columns` that hold blob column `column`'s (width, height), or None.
 
-    `<column>_width` and `<column>_height` when both are there, else `width` and `height` when both are there."""
+    `<column>_width` and `<column>_height` when both are there, else `width` and `height` when both
+    are there."""
 
 def npy_header_len(head: bytes) -> int:
     """The bytes a `.npy` header takes (its data offset), from the file's first 12 bytes."""
 
 def npy_header(head: bytes) -> tuple[str, str | None, bool, list[int], bool, int, int]:
-    """(descr, dtype or None, big-endian, shape, Fortran order, data offset, data bytes) of a `.npy` header."""
+    """A `.npy` header's fields.
+
+    (descr, dtype or None, big-endian, shape, Fortran order, data offset, data bytes)."""
 
 def image_size(data: bytes) -> tuple[int, int]:
-    """Return (width, height) of a JPEG, PNG, AVIF, WebP, TIFF, JPEG 2000 or FBZC image from its header."""
+    """Return (width, height) of a JPEG, PNG, AVIF, WebP, TIFF, JPEG 2000 or FBZC image.
+
+    Read from its header."""
 
 def image_info(data: bytes) -> tuple[int, int, int, bool, str]:
-    """Return what an image stores, from its header: (width, height, channels, alpha, depth "u8" / "u16" / "f32")."""
+    """Return what an image stores, from its header.
+
+    (width, height, channels, alpha, depth "u8" / "u16" / "f32")."""
 
 def encode_image(
     pixels: Buffer,
@@ -2763,7 +2861,9 @@ def transcode_image(
     level: int = ...,
     out: tuple[int, int] | None = ...,
 ) -> tuple[bytes, int, int]:
-    """Transcode one image for priming: decode, resize to (width, height), encode; (bytes, width, height)."""
+    """Transcode one image for priming: decode, resize to (width, height), encode.
+
+    Returns (bytes, width, height)."""
 
 def decode_image(data: bytes, mask: bool) -> tuple[bytes, int, int, int, int]:
     """Decode an image: (samples, width, height, components, bytes per sample)."""
@@ -2785,7 +2885,9 @@ def decoder_outputs(
 
 @final
 class Column:
-    """One output's values for a batch: a writable buffer (`numpy.frombuffer(column, column.dtype)`)."""
+    """One output's values for a batch.
+
+    A writable buffer: `numpy.frombuffer(column, column.dtype)`."""
 
     def __len__(self) -> int: ...
     def __buffer__(self, flags: int, /) -> memoryview: ...
@@ -2806,9 +2908,9 @@ class DecodeLane:
         options: dict[str, bool | int | float | str | Sequence[int]] | None = ...,
         **kw: Any,
     ) -> Self: ...
-    #: (step, rows, positions, epochs, draws, failures, outputs, valid, slots delivered zeroed); an output is (key,
-    #: values, shape, (offsets, lengths) for a ragged one, null mask for a nullable one): Columns on the CPU, device
-    #: tensors on a GPU.
+    #: (step, rows, positions, epochs, draws, failures, outputs, valid, slots delivered zeroed); an
+    #: output is (key, values, shape, (offsets, lengths) for a ragged one, null mask for a nullable
+    #: one): Columns on the CPU, device tensors on a GPU.
     def next(
         self,
     ) -> tuple[

@@ -1,9 +1,10 @@
 """A batch counts as delivered only when the caller receives it.
 
-Its progress (the step and stream position `state_dict()` saves) and the delivery counters of `stats()` change
-together, right before the batch is yielded, after its maps, conversion and failure checks. A batch that fails on
-the way (a `.map` that raises, a failure limit exceeded) leaves the checkpoint naming its step, so a pipeline
-resumed from it delivers that step next, with the same samples and draws."""
+Its progress (the step and stream position `state_dict()` saves) and the delivery counters of
+`stats()` change together, right before the batch is yielded, after its maps, conversion and failure
+checks. A batch that fails on the way (a `.map` that raises, a failure limit exceeded) leaves the
+checkpoint naming its step, so a pipeline resumed from it delivers that step next, with the same
+samples and draws."""
 
 from __future__ import annotations
 
@@ -24,7 +25,8 @@ MODES = [("steps", 0), ("steps", 2), ("epoch", 0), ("epoch", 2)]
 
 @pytest.fixture(scope="module")
 def data(tmp_path_factory: pytest.TempPathFactory) -> tuple[str, str]:
-    """A token corpus of ids 0..4999, and 12 grey PNGs whose row 5 (in step 1 at batch 4) is corrupt."""
+    """A token corpus of ids 0..4999, and 12 grey PNGs whose row 5 (in step 1 at batch 4) is
+    corrupt."""
     root = tmp_path_factory.mktemp("commit")
     np.save(root / "ids.npy", np.arange(5000, dtype=np.int32))
     text = forebay.index.tokens(str(root / "text"), str(root / "ids.npy"))
@@ -69,7 +71,8 @@ def _raise_on_step_1(batch: dict[str, Any]) -> dict[str, Any]:
 
 
 def _fail_on_step_1(pipe: forebay.Pipeline, mode: str, match: str) -> forebay.ResumeState:
-    """Take step 0, check the checkpoint names step 1, fail on step 1; the state saved after the failure."""
+    """Take step 0, check the checkpoint names step 1, fail on step 1; the state saved after the
+    failure."""
     it = pipe.steps() if mode == "steps" else pipe.epoch(0)
     try:
         assert next(it)[0] == 0
@@ -135,7 +138,8 @@ def test_an_exceeded_failure_limit_leaves_the_checkpoint_at_its_step(
 
 
 def test_the_failure_limit_counts_the_batch_it_checks(data: tuple[str, str]) -> None:
-    """max_failures=1 allows the one corrupt sample: its batch is delivered and counted with its samples."""
+    """max_failures=1 allows the one corrupt sample: its batch is delivered and counted with its
+    samples."""
     _, ds = data
     pipe = _images(ds).to_numpy(max_failures=1)
     got = [s for s, _ in pipe.epoch(0)]

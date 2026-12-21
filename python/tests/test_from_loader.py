@@ -1,4 +1,5 @@
-"""forebay.index.from_loader: an existing loader's samples written under a schema, checked for randomness."""
+"""forebay.index.from_loader: an existing loader's samples written under a schema, checked for
+randomness."""
 
 from __future__ import annotations
 
@@ -15,7 +16,8 @@ from forebay import _forebay, writer
 
 
 class Scans:
-    """A map-style dataset: a ragged float volume, an RGB image, a 16-bit mask, bytes, a label and a name."""
+    """A map-style dataset: a ragged float volume, an RGB image, a 16-bit mask, bytes, a label and a
+    name."""
 
     def __len__(self) -> int:
         return 10
@@ -343,7 +345,8 @@ needs_ffmpeg = pytest.mark.skipif(
 
 
 class Clips:
-    """Clips of `T` frames whose grey level is `20 * frame + 40 * clip`, with a coloured left half."""
+    """Clips of `T` frames whose grey level is `20 * frame + 40 * clip`, with a coloured left
+    half."""
 
     def __init__(self, n: int = 3, frames: int = 12, hw: tuple[int, int] = (32, 48)) -> None:
         self.n, self.frames, self.hw = n, frames, hw
@@ -539,7 +542,8 @@ def test_size_columns_prefer_the_columns_own() -> None:
 
 
 class Tones:
-    """Sine waves of 200 + 100 * i Hz, one second at 16 kHz: a mono float32 array and a stereo int16 array."""
+    """Sine waves of 200 + 100 * i Hz, one second at 16 kHz: a mono float32 array and a stereo int16
+    array."""
 
     def __len__(self) -> int:
         return 3

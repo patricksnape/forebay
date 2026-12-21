@@ -16,8 +16,9 @@ _FLOAT = r"[-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?"
 class Template:
     """How to read a file's fields from its path, such as its class and session.
 
-    The pattern is matched against each file's path below `relative_to_dir`. Each named field becomes a column of the row,
-    so the plan can filter, weight and group by it (`Plan(where="session = 's1'")`, `Balance("session")`).
+    The pattern is matched against each file's path below `relative_to_dir`. Each named field
+    becomes a column of the row, so the plan can filter, weight and group by it
+    (`Plan(where="session = 's1'")`, `Balance("session")`).
 
     | in the pattern | matches |
     |---|---|
@@ -28,17 +29,18 @@ class Template:
     | `**/`, a final `**` | any number of directories, or the rest of the path |
     | anything else | itself |
 
-    `forebay.index.IMAGE_FOLDER` and `forebay.index.PARENT` are the common layouts. Every path must match: one that
-    does not raises an error naming it.
+    `forebay.index.IMAGE_FOLDER` and `forebay.index.PARENT` are the common layouts. Every path must
+    match: one that does not raises an error naming it.
 
     Args:
         pattern: The pattern, for example `"{class}/{session}/{frame:d}.jpg"`.
-        label: A field to turn into labels: the row's `label` is its code and `class` its name, as torchvision's
-            `ImageFolder` gives them. Codes follow `classes`, else the sorted names.
-        classes: The class names in code order, for example another split's (`forebay.Dataset(train).classes`), so
-            a validation split's codes match training's. A name outside them raises an error.
-        relative_to_dir: The directory paths are matched relative to. `None` uses the glob's fixed prefix, or the
-            common directory of a list of paths. `""`: the whole path.
+        label: A field to turn into labels: the row's `label` is its code and `class` its name, as
+            torchvision's `ImageFolder` gives them. Codes follow `classes`, else the sorted names.
+        classes: The class names in code order, for example another split's
+            (`forebay.Dataset(train).classes`), so a validation split's codes match training's. A
+            name outside them raises an error.
+        relative_to_dir: The directory paths are matched relative to. `None` uses the glob's fixed
+            prefix, or the common directory of a list of paths. `""`: the whole path.
     """
 
     pattern: str
@@ -78,19 +80,23 @@ class Template:
         out.append(re.escape(self.pattern[at:]))
         if self.label is not None and self.label not in kinds:
             raise ValueError(
-                f"Template({self.pattern!r}): label {self.label!r} is not one of its fields {list(kinds)}"
+                f"Template({self.pattern!r}): label {self.label!r} is not one of its fields "
+                f"{list(kinds)}"
             )
         reserved = {"label", "class"} if self.label is not None else set()
         clash = reserved & (set(kinds) - {self.label})
         if clash:
             raise ValueError(
-                f"Template({self.pattern!r}): {sorted(clash)} name the label columns; rename the field"
+                f"Template({self.pattern!r}): {sorted(clash)} name the label columns; "
+                "rename the field"
             )
         object.__setattr__(self, "_regex", re.compile("".join(out)))
         object.__setattr__(self, "_kinds", kinds)
 
     def columns_named(self) -> list[str]:
-        """Return the names of the columns this template adds (`label` and `class` for its label field)."""
+        """Return the names of the columns this template adds.
+
+        Its label field adds `label` and `class`."""
         named = [k for k in self._kinds if k != self.label]
         return (["label", "class"] if self.label is not None else []) + named
 
@@ -105,13 +111,17 @@ class Template:
     def columns(
         self, paths: Sequence[str], relative_to_dir: str, keys: bool = False
     ) -> dict[str, list[Any]]:
-        """Return the fields of `paths` (relative to `relative_to_dir`, or this template's own) as columns.
+        """Return the fields of `paths` as columns.
+
+        The paths are relative to `relative_to_dir`, or to this template's own.
 
         Args:
-            paths: The files' paths or URLs (local paths are taken absolute, as `canonical` gives them).
-            relative_to_dir: The default directory (the glob's prefix, or the paths' common directory).
-            keys: The paths are keys inside shards, not files: the directory is taken as written, not made
-                absolute.
+            paths: The files' paths or URLs (local paths are taken absolute, as `canonical` gives
+                them).
+            relative_to_dir: The default directory (the glob's prefix, or the paths' common
+                directory).
+            keys: The paths are keys inside shards, not files: the directory is taken as written,
+                not made absolute.
 
         Raises:
             ValueError: A path does not match, or a label is outside `classes`."""
@@ -142,8 +152,9 @@ class Template:
         if bad:
             where = f"below {base!r}" if base else "(whole paths)"
             raise ValueError(
-                f"Template({self.pattern!r}): {len(bad)} of {len(paths)} paths {where} do not match, "
-                f"for example {bad[:3]}; pass relative_to_dir= if the paths are relative to another directory"
+                f"Template({self.pattern!r}): {len(bad)} of {len(paths)} paths {where} do not "
+                f"match, for example {bad[:3]}; pass relative_to_dir= if the paths are relative "
+                "to another directory"
             )
         if self.label is None:
             return values
@@ -167,7 +178,7 @@ def canonical(p: str) -> str:
 
 
 def common_dir(paths: Sequence[str]) -> str:
-    """The longest directory prefix (ending in `/`) shared by `paths`: the default root of a list of paths."""
+    """The longest directory prefix (ending in `/`) of `paths`: a list of paths' default root."""
     if not paths:
         return ""
     a, b = min(paths), max(paths)
@@ -178,13 +189,15 @@ def common_dir(paths: Sequence[str]) -> str:
 
 
 def glob_root(pattern: str) -> str:
-    """The fixed prefix of a glob, up to its last `/` before the first wildcard: its default root."""
+    """A glob's fixed prefix, up to its last `/` before the first wildcard: its default root."""
     cut = min((i for i, c in enumerate(pattern) if c in "*?["), default=len(pattern))
     return pattern[: pattern.rfind("/", 0, cut) + 1]
 
 
 IMAGE_FOLDER = Template("{class}/**", label="class")
-"""torchvision's `ImageFolder` layout: the class is the first directory below the root, at any depth below it."""
+"""torchvision's `ImageFolder` layout: the class is the first directory below the root.
+
+Files may sit at any depth below the class directory."""
 
 PARENT = Template("**/{class}/{_}", label="class", relative_to_dir="")
 """Each file's class is the directory it sits in, wherever that is."""

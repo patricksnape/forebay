@@ -1,20 +1,23 @@
-"""timm Mixup / CutMix as a pipeline stage ([`Pipeline.mixup`][forebay.Pipeline.mixup]), deterministic.
+"""Deterministic timm Mixup / CutMix: the [`Pipeline.mixup`][forebay.Pipeline.mixup] stage.
 
 Draws are keyed by the draw key of the local batch's first sample (one draw per rank
 and step in batch mode, as timm's per-process random state gives each rank its own), so resume
 and plan views reproduce it.
 
 ```python
-pipe.transform(forebay.RandAugment(), forebay.Normalize(MEAN, STD), forebay.RandomErasing(0.25, mode=forebay.EraseMode.PIXEL))
-    .mixup(forebay.Mixup(mixup_alpha=0.8, cutmix_alpha=1.0, label_smoothing=0.1, num_classes=1000))
+pipe.transform(
+    forebay.RandAugment(),
+    forebay.Normalize(MEAN, STD),
+    forebay.RandomErasing(0.25, mode=forebay.EraseMode.PIXEL),
+).mixup(forebay.Mixup(mixup_alpha=0.8, cutmix_alpha=1.0, label_smoothing=0.1, num_classes=1000))
 # batch["image"] mixed in place of the augmented images, batch["target"] float [B, C]
 ```
 
 Draws: forebay's keyed uniforms (draw key, op, k), as every built-in op; Beta(a, a) from two
 Marsaglia-Tsang gammas.
 
-Semantics of `timm.data.mixup.Mixup`: modes `forebay.MixupMode.BATCH` (one lambda, the batch mixed with
-its flip), `PAIR`, `ELEM` (per pair / element, partner `B - 1 - i`); mixup with probability
+Semantics of `timm.data.mixup.Mixup`: modes `forebay.MixupMode.BATCH` (one lambda, the batch mixed
+with its flip), `PAIR`, `ELEM` (per pair / element, partner `B - 1 - i`); mixup with probability
 `1 - switch_prob`, lambda `~ Beta(mixup_alpha)`, else CutMix lambda `~ Beta(cutmix_alpha)` with
 `rand_bbox` (corrected to the clipped area, `correct_lam`) or `cutmix_minmax`; applied with
 probability `prob`; targets one-hot smoothed (`label_smoothing / C` off, `1 - s + s / C` on) and
@@ -48,22 +51,26 @@ if TYPE_CHECKING:
 class Mixup:
     """Mix each image with a partner and blend their labels, as timm's `Mixup` and CutMix do.
 
-    Image `i` is mixed with image `B - 1 - i`. The stage reads `column`, float `[B, C, H, W]` or `[B, T, C, H, W]`
-    after `Normalize`, and the integer `label` column, `[B]`. It writes the mixed images back to `column` and the
-    float32 soft targets, `[B, num_classes]`, to `key`. The local batch size must be even.
+    Image `i` is mixed with image `B - 1 - i`. The stage reads `column`, float `[B, C, H, W]` or
+    `[B, T, C, H, W]` after `Normalize`, and the integer `label` column, `[B]`. It writes the mixed
+    images back to `column` and the float32 soft targets, `[B, num_classes]`, to `key`. The local
+    batch size must be even.
 
     Args:
-        mixup_alpha: The Beta parameter of Mixup's mixing weight, drawn from `Beta(a, a)`. 0 turns Mixup off.
-        cutmix_alpha: The Beta parameter of CutMix's mixing weight. 0 turns CutMix off, unless `cutmix_minmax`
-            is set.
-        cutmix_minmax: `(min, max)`: the CutMix box's side as a fraction of the image's side, used instead of
-            `cutmix_alpha` to size the box. `None` sizes it from the mixing weight, as timm's `rand_bbox` does.
+        mixup_alpha: The Beta parameter of Mixup's mixing weight, drawn from `Beta(a, a)`. 0 turns
+            Mixup off.
+        cutmix_alpha: The Beta parameter of CutMix's mixing weight. 0 turns CutMix off, unless
+            `cutmix_minmax` is set.
+        cutmix_minmax: `(min, max)`: the CutMix box's side as a fraction of the image's side, used
+            instead of `cutmix_alpha` to size the box. `None` sizes it from the mixing weight, as
+            timm's `rand_bbox` does.
         prob: The probability of mixing at all, per batch, pair or element according to `mode`.
         switch_prob: The probability of CutMix rather than Mixup when both are on.
-        mode: The [`forebay.MixupMode`][forebay.MixupMode]. With `BATCH`, one draw mixes the whole batch with its
-            reversed order. With `PAIR` or `ELEM`, each pair or each element gets its own draw.
-        correct_lam: Correct the mixing weight to the CutMix box's area after it is clipped to the image, as timm
-            does.
+        mode: The [`forebay.MixupMode`][forebay.MixupMode]. With `BATCH`, one draw mixes the whole
+            batch with its reversed order. With `PAIR` or `ELEM`, each pair or each element gets its
+            own draw.
+        correct_lam: Correct the mixing weight to the CutMix box's area after it is clipped to the
+            image, as timm does.
         label_smoothing: The label smoothing applied to the one-hot targets before mixing.
         num_classes: The number of classes, `C`, in the soft targets.
         column: The image column to mix.
@@ -257,7 +264,7 @@ MIX_BLOCK, TARGET_BLOCK = 512, 256
 
 
 def kernels(mx: Mixup, x: str = "x", labels: str = "labels") -> list[K.Kernel]:
-    """Build Mixup / CutMix as `forebay.Kernel` declarations (the user kernel interface; prebuilt into the wheel).
+    """Build Mixup / CutMix on the user kernel interface (`forebay.Kernel`), prebuilt in the wheel.
 
     The mix of column `x` into `mx.column` and the soft targets of `labels` into `mx.key`, from
     the per-batch draw tables `_lam` (float32 `[B]`), `_cut` (int32 `[B]`) and `_box` (int64
@@ -323,7 +330,7 @@ def kernels(mx: Mixup, x: str = "x", labels: str = "labels") -> list[K.Kernel]:
 
 
 def declarations() -> list[K.Kernel]:
-    """Return the built-in kernel declarations of this module (`forebay.kernels.aot` prebuilds them)."""
+    """Return this module's built-in kernel declarations (`forebay.kernels.aot` prebuilds them)."""
     return kernels(Mixup(num_classes=2))
 
 
@@ -334,7 +341,7 @@ _CPU_EXECS: dict[Mixup, _forebay.CpuMixupExec] = {}
 
 
 def _cpu_exec(mx: Mixup) -> _forebay.CpuMixupExec | None:
-    """The CPU executor of `mx` (forebay_augment; cached per spec), or None when the extension has none."""
+    """`mx`'s CPU executor (forebay_augment; cached per spec), or None if the extension has none."""
     from forebay import _forebay
 
     if not hasattr(_forebay, "CpuMixupExec"):
@@ -347,10 +354,10 @@ def apply(
 ) -> tuple[Array, Array]:
     """Mix a batch and make its soft targets.
 
-    On CUDA, the draws are made in Rust (`forebay_plan::augment`) and the two kernels are launched from Rust through
-    `forebay.kernel`, the user kernel interface. For host arrays, such as NumPy or CPU PyTorch, the same draws and
-    arithmetic run in Rust on the CPU, in `forebay._forebay.CpuMixupExec`. `apply_reference` is a PyTorch
-    implementation to test against.
+    On CUDA, the draws are made in Rust (`forebay_plan::augment`) and the two kernels are launched
+    from Rust through `forebay.kernel`, the user kernel interface. For host arrays, such as NumPy or
+    CPU PyTorch, the same draws and arithmetic run in Rust on the CPU, in
+    `forebay._forebay.CpuMixupExec`. `apply_reference` is a PyTorch implementation to test against.
 
     Args:
         x: Float images, `[B, C, H, W]` or `[B, T, C, H, W]`, as float32, bfloat16 or float16.
@@ -362,8 +369,8 @@ def apply(
         `(mixed images, soft targets)`, where the soft targets are float32 `[B, num_classes]`.
 
     Raises:
-        ValueError: The images or labels have an unsupported dtype or shape, or the number of draw_keys or labels
-            is not the batch size.
+        ValueError: The images or labels have an unsupported dtype or shape, or the number of
+            draw_keys or labels is not the batch size.
     """
     from forebay.arrays import cuda_device, dtype_name, host_input, is_host, wrap_like
     from forebay.host import stage_pool
@@ -387,8 +394,8 @@ def apply(
         return apply_reference(x, labels, mx, draw_keys)
     if dtype_name(x.dtype) not in ("float32", "bfloat16", "float16") or x.ndim not in (4, 5):
         raise ValueError(
-            f"mixup: float32 / bfloat16 / float16 images [B, (T,) C, H, W], got {dtype_name(x.dtype)} "
-            f"{list(x.shape)}"
+            "mixup: float32 / bfloat16 / float16 images [B, (T,) C, H, W], got "
+            f"{dtype_name(x.dtype)} {list(x.shape)}"
         )
     pos = np.asarray(draw_keys, np.int64).reshape(-1)
     if len(pos) != x.shape[0]:
@@ -469,7 +476,8 @@ class MixupStage:
         """Mix the batch's image column and write the soft targets.
 
         Args:
-            batch: Column name to array; needs `batch["draw"]` (or `batch["position"]`), the image and label columns.
+            batch: Column name to array; needs `batch["draw"]` (or `batch["position"]`), the image
+                and label columns.
 
         Returns:
             A new batch with the mixed images and the soft targets.

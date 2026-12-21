@@ -1,6 +1,6 @@
-"""Chat and SFT data preparation: forebay.index.tokenize(column=forebay.index.Chat(...)), rendered token ids and
-assistant masks through forebay.index.from_loader, and the check that counts documents packing cuts past their
-answer."""
+"""Chat and SFT data preparation: forebay.index.tokenize(column=forebay.index.Chat(...)), rendered
+token ids and assistant masks through forebay.index.from_loader, and the check that counts documents
+packing cuts past their answer."""
 
 from __future__ import annotations
 
@@ -17,7 +17,7 @@ from forebay import writer
 WORDS = ["[UNK]", "[EOS]", "<user>", "<assistant>", "<system>", "x", "y", "a", "b", "c"]
 ID = {w: i for i, w in enumerate(WORDS)}
 
-#: A chat template whose assistant output, with its end-of-turn token, is a `{% generation %}` block.
+#: A chat template whose assistant output, end-of-turn token included, is a generation block.
 GENERATION = (
     "{% for m in messages %}{% if m['role'] == 'user' %}<user> {{ m['content'] }} "
     "{% elif m['role'] == 'system' %}<system> {{ m['content'] }} "
@@ -106,7 +106,8 @@ def test_chat_conversations_deliver_only_assistant_targets(tmp_path: Path) -> No
 
 
 def test_chat_template_that_rewrites_earlier_turns_needs_markers(tmp_path: Path) -> None:
-    """A template that renders an earlier assistant turn unlike the last one cannot be masked by prefixes."""
+    """A template that renders an earlier assistant turn unlike the last one cannot be masked by
+    prefixes."""
     tok = _tokenizer()
     last_only = PLAIN.replace(
         "{{ m['content'] }} [EOS]", "{{ m['content'] if loop.last else 'c' }} [EOS]"
@@ -132,7 +133,8 @@ def test_chat_refuses_what_is_not_a_conversation(tmp_path: Path) -> None:
 
 
 def test_rendered_ids_and_assistant_masks_from_a_dataset(tmp_path: Path) -> None:
-    """Already-rendered `input_ids` and `assistant_masks` (a TRL-processed split) are written by from_loader."""
+    """Already-rendered `input_ids` and `assistant_masks` (a TRL-processed split) are written by
+    from_loader."""
     rows = [
         {
             "input_ids": [2, 5, 3, 7, 1, 2, 6, 3, 8, 1],
@@ -180,10 +182,10 @@ def test_check_counts_documents_that_packing_cuts_past_their_answer(tmp_path: Pa
     assert issue.severity is forebay.options.Severity.WARNING
     # (as docs/guides/language-models.md prints it)
     assert str(issue) == (
-        "[warning] packing cuts away every supervised target: 2 of 33 documents are longer than a sample (17 ids) "
-        "and no target they keep counts in the loss (3 documents are cut in all)\n"
-        "    fix: a larger seq_len, or shorter prompts when preparing the data (cut the prompt, keep the answer), "
-        "or leave these documents out"
+        "[warning] packing cuts away every supervised target: 2 of 33 documents are longer than a "
+        "sample (17 ids) and no target they keep counts in the loss (3 documents are cut in "
+        "all)\n    fix: a larger seq_len, or shorter prompts when preparing the data (cut the "
+        "prompt, keep the answer), or leave these documents out"
     )
     # (what training gets: the long prompts' samples count no target)
     for step, b in pipe.epoch(0):

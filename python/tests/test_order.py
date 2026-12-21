@@ -1,6 +1,6 @@
 """Plan(order=): each epoch's units given explicitly (fb.Order, Order.from_keys, fb.row_keys), and
-Clips(cover=True): every frame of every video once, in order (with Last.PARTIAL). CPU lanes always; the video and
-GPU tests with FOREBAY_GPU_TESTS=1 (the video ones also need ffmpeg)."""
+Clips(cover=True): every frame of every video once, in order (with Last.PARTIAL). CPU lanes always;
+the video and GPU tests with FOREBAY_GPU_TESTS=1 (the video ones also need ffmpeg)."""
 
 import os
 import shutil

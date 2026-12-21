@@ -1,17 +1,17 @@
 """What this process may use of the host: CPU cores and RAM.
 
-Read from the CPU affinity mask, cgroup v2 or v1 limits and /proc/meminfo, whichever is smallest (Windows: the
-OS's available physical memory and working set).
+Read from the CPU affinity mask, cgroup v2 or v1 limits and /proc/meminfo, whichever is smallest
+(Windows: the OS's available physical memory and working set).
 
 Some sandboxes hide their limits (gVisor-based containers such as Modal's report the host's RAM and
 cores, with no cgroup files). There, state them once per process with forebay.host.limits(cores=,
-ram_gb=); everything in forebay that sizes itself to the machine (default thread counts, forebay.tune's
-RAM budget and grids, explain's advice, prime's memory checks) reads them from here. A pipeline's default
-thread count is its process's share of `cores()` (see `Pipeline.to_torch`).
+ram_gb=); everything in forebay that sizes itself to the machine (default thread counts,
+forebay.tune's RAM budget and grids, explain's advice, prime's memory checks) reads them from here.
+A pipeline's default thread count is its process's share of `cores()` (see `Pipeline.to_torch`).
 
-The built-in stages on the CPU run on a worker pool: a pipeline's own (`forebay.tuning.Stages(threads=)`,
-default the process's share of the cores), or, for direct calls outside a pipeline, one of `cores()`
-workers shared by the process (`stage_pool`)."""
+The built-in stages on the CPU run on a worker pool: a pipeline's own
+(`forebay.tuning.Stages(threads=)`, default the process's share of the cores), or, for direct calls
+outside a pipeline, one of `cores()` workers shared by the process (`stage_pool`)."""
 
 from __future__ import annotations
 
@@ -33,8 +33,9 @@ def limits(cores: int | None = None, ram_gb: float | None = None) -> None:
     The stated values cap what is detected, never raise it.
 
     Args:
-        cores: CPU cores this process may use, its own share when several processes share the machine: a
-            data-parallel pipeline does not divide it again among the GPUs. `None` detects it.
+        cores: CPU cores this process may use, its own share when several processes share the
+            machine: a data-parallel pipeline does not divide it again among the GPUs. `None`
+            detects it.
         ram_gb: RAM in GB this process may use. `None` detects it.
 
     Raises:
@@ -51,15 +52,16 @@ def limits(cores: int | None = None, ram_gb: float | None = None) -> None:
 def stated_cores() -> int | None:
     """Return the cores stated with `limits(cores=)`, or `None` when none were stated.
 
-    A stated value is this process's own share: a data-parallel pipeline takes it whole rather than dividing it
-    among the GPUs it sees."""
+    A stated value is this process's own share: a data-parallel pipeline takes it whole rather than
+    dividing it among the GPUs it sees."""
     return _LIMITS["cores"]
 
 
 def _cgroup_dirs() -> list[str]:
     """Return this process's cgroup directories, innermost first.
 
-    The v2 unified path comes first, then the v1 per-controller mounts under /sys/fs/cgroup/<controller>."""
+    The v2 unified path comes first, then the v1 per-controller mounts under
+    /sys/fs/cgroup/<controller>."""
     out: list[str] = []
     try:
         with open("/proc/self/cgroup") as f:
@@ -156,8 +158,8 @@ def available_ram_bytes() -> int:
 def rss_bytes() -> int:
     """Return this process's resident set size, in bytes.
 
-    It is read from `/proc/self/statm` on Linux and from the working set on Windows, and is 0 where neither is
-    available."""
+    It is read from `/proc/self/statm` on Linux and from the working set on Windows, and is 0 where
+    neither is available."""
     v = _read("/proc/self/statm")
     if v:
         return int(v.split()[1]) * os.sysconf("SC_PAGE_SIZE")
@@ -178,9 +180,10 @@ _SHARED_POOLS: dict[int, "CpuPool"] = {}
 def stage_pool() -> "CpuPool":
     """Return the worker pool that the built-in CPU stages run on at this moment.
 
-    Inside a CPU pipeline's stages, this is the pipeline's own pool, sized by `forebay.tuning.Stages(threads=)` and
-    by default `cores()` workers. Elsewhere, as in a direct call of `forebay.augment.fused` or `forebay.mixup.apply`,
-    it is a pool of `cores()` workers shared by the whole process.
+    Inside a CPU pipeline's stages, this is the pipeline's own pool, sized by
+    `forebay.tuning.Stages(threads=)` and by default `cores()` workers. Elsewhere, as in a direct
+    call of `forebay.augment.fused` or `forebay.mixup.apply`, it is a pool of `cores()` workers
+    shared by the whole process.
 
     Returns:
         A `forebay._forebay.CpuPool`.
@@ -197,7 +200,9 @@ def stage_pool() -> "CpuPool":
 
 @contextmanager
 def using_stage_pool(pool: "CpuPool") -> Generator[None]:
-    """Run the built-in CPU stages called inside the `with` block on `pool`, as `stage_pool` would return it.
+    """Run the built-in CPU stages called inside the `with` block on `pool`.
+
+    Inside the block, `stage_pool` returns `pool`.
 
     Args:
         pool: The pool, a `forebay._forebay.CpuPool(threads)`.

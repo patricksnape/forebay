@@ -68,29 +68,30 @@ _OP = int(_D.RandAugment)  # (the draw op ids are defined in Rust)
 class RandAugment:
     """Apply timm's RandAugment with its increasing-severity ops (`rand-m9-mstd0.5-inc1`).
 
-    For each image, `n` ops are chosen uniformly, with replacement, from `ops`, and each is applied with
-    probability `p`. An op's magnitude is drawn from `N(m, mstd)` and clipped to `[0, mmax]`; ops with a
-    direction, such as rotation, are negated with probability 1/2. The geometric ops are PIL affine transforms
-    with bilinear sampling, and pixels brought in from outside the image take `fill`. timm chooses bilinear or
-    bicubic sampling at random; Forebay always uses bilinear.
+    For each image, `n` ops are chosen uniformly, with replacement, from `ops`, and each is applied
+    with probability `p`. An op's magnitude is drawn from `N(m, mstd)` and clipped to `[0, mmax]`;
+    ops with a direction, such as rotation, are negated with probability 1/2. The geometric ops are
+    PIL affine transforms with bilinear sampling, and pixels brought in from outside the image take
+    `fill`. timm chooses bilinear or bicubic sampling at random; Forebay always uses bilinear.
 
-    RandAugment works on uint8 images. Do not combine it with the geometric ops `RandomScaleCrop`, `HFlip`,
-    `VFlip` or `RandomAffine` in one chain: open the chain with `RandomResizedCrop` and `HFlip`, which run in the
-    image decoder, as in `transform(forebay.RandomResizedCrop(224), forebay.HFlip(), forebay.RandAugment(), ...)`.
+    RandAugment works on uint8 images. Do not combine it with the geometric ops `RandomScaleCrop`,
+    `HFlip`, `VFlip` or `RandomAffine` in one chain: open the chain with `RandomResizedCrop` and
+    `HFlip`, which run in the image decoder, as in
+    `transform(forebay.RandomResizedCrop(224), forebay.HFlip(), forebay.RandAugment(), ...)`.
 
     Args:
         m: The mean magnitude, on a scale from 0 to `mmax`; `rand-m9` means 9.
         n: The number of ops (layers) applied to each image.
-        mstd: The standard deviation of the magnitude. `inf` draws the magnitude uniformly from `[0, m]`, as
-            timm's `mstd=inf` does.
+        mstd: The standard deviation of the magnitude. `inf` draws the magnitude uniformly from
+            `[0, m]`, as timm's `mstd=inf` does.
         p: The probability of applying each chosen op.
         mmax: The largest magnitude, timm's `_LEVEL_DENOM` (10).
-        ops: The names of the ops to choose from, a subset of `forebay.randaugment.NAMES`. The default is all 15
-            ops of timm's increasing set.
-        fill: The RGB fill, from 0 to 255, for pixels that the geometric ops bring in from outside the image.
-            timm uses the ImageNet mean, `(124, 116, 104)`.
-        translate_pct: The largest translation of `TranslateXRel` and `TranslateYRel` at full magnitude, as a
-            fraction of the image's size. timm uses 0.45.
+        ops: The names of the ops to choose from, a subset of `forebay.randaugment.NAMES`. The
+            default is all 15 ops of timm's increasing set.
+        fill: The RGB fill, from 0 to 255, for pixels that the geometric ops bring in from outside
+            the image. timm uses the ImageNet mean, `(124, 116, 104)`.
+        translate_pct: The largest translation of `TranslateXRel` and `TranslateYRel` at full
+            magnitude, as a fraction of the image's size. timm uses 0.45.
     """
 
     m: float = 9.0
@@ -232,7 +233,7 @@ def _gray(x: torch.Tensor) -> torch.Tensor:
 
 
 def _blend(a: torch.Tensor, b: torch.Tensor, f: float | torch.Tensor) -> torch.Tensor:
-    """PIL Image.blend(a, b, f): a + f (b - a) in float, truncated to int, clipped (CLIP8((int)v))."""
+    """PIL Image.blend(a, b, f): a + f (b - a) in float, truncated, clipped (CLIP8((int)v))."""
     import torch
 
     v = a.float() + f * (b.float() - a.float())
@@ -365,7 +366,8 @@ def pil_affine(x: torch.Tensor, m: Sequence[float], fill: Sequence[float]) -> to
 
     Args:
         x: The image.
-        m: PIL's `(a, b, c, d, e, f)`: output `(x, y)` maps to input `(a x + b y + c, d x + e y + f)`.
+        m: PIL's `(a, b, c, d, e, f)`: output `(x, y)` maps to input
+            `(a x + b y + c, d x + e y + f)`.
         fill: RGB fill.
 
     Returns:

@@ -131,8 +131,9 @@ def test_state_survives_torch_load_weights_only(ds):
 
 
 def test_a_state_names_the_data_its_iterator_read(tmp_path):
-    """Indexed again while an iterator reads (same names, same sizes, new pixels): the iterator's state names the
-    data it read, so resuming on the new index is refused; a state saved on the new index resumes."""
+    """Indexed again while an iterator reads (same names, same sizes, new pixels): the iterator's
+    state names the data it read, so resuming on the new index is refused; a state saved on the new
+    index resumes."""
     from PIL import Image
 
     def write(base):
@@ -208,8 +209,9 @@ def budgeted(ds, world_size=1, rank=0, buckets=None, seconds=0.5):
 
 
 def test_a_budget_state_resumes_on_its_world_size_and_is_refused_on_another(clips):
-    """A budget's batches depend on the world size: two ranks deliver [0, 1] and [2, 3] at step 0, so step 1 on one
-    rank ([2, 3]) would repeat them. The state is refused there, and resumes exactly on two ranks."""
+    """A budget's batches depend on the world size: two ranks deliver [0, 1] and [2, 3] at step 0,
+    so step 1 on one rank ([2, 3]) would repeat them. The state is refused there, and resumes
+    exactly on two ranks."""
     states = []
     for r in (0, 1):
         p = budgeted(clips, 2, r)

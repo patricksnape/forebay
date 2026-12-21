@@ -1,6 +1,7 @@
-"""Windows over a Zarr v3 array: forebay.index.zarr and Plan(units=forebay.Grid) against xarray's (dask) selection,
-reads shared by overlapping windows and reused through the decoded pool, codecs refused at index time, and a corrupt
-chunk replacing its windows whole. Skipped without zarr, numcodecs, xarray and dask."""
+"""Windows over a Zarr v3 array: forebay.index.zarr and Plan(units=forebay.Grid) against xarray's
+(dask) selection, reads shared by overlapping windows and reused through the decoded pool, codecs
+refused at index time, and a corrupt chunk replacing its windows whole. Skipped without zarr,
+numcodecs, xarray and dask."""
 
 from __future__ import annotations
 
@@ -33,7 +34,8 @@ def _values() -> np.ndarray:
 
 
 def _store(tmp_path: Path, compressor: Any = None, dtype: str = "float32") -> str:
-    """A store with one array `t2m` (time, lat, lon), written by zarr (chunks of CHUNKS, the edges partial)."""
+    """A store with one array `t2m` (time, lat, lon), written by zarr (chunks of CHUNKS, the edges
+    partial)."""
     path = str(tmp_path / "store.zarr")
     kw = {} if compressor is None else {"compressors": compressor}
     root = zarr.open_group(path, mode="w", zarr_format=3)
@@ -111,8 +113,8 @@ def _counters(pipe: forebay.Pipeline, steps: int) -> dict[str, int]:
 
 
 def test_overlapping_windows_share_reads_and_the_pool_reuses_chunks(tmp_path: Path) -> None:
-    """Chunks a step's windows share are read once; with a pool, chunks read for earlier steps are not read again;
-    and the windows are the same either way."""
+    """Chunks a step's windows share are read once; with a pool, chunks read for earlier steps are
+    not read again; and the windows are the same either way."""
     store = _store(tmp_path, _codecs()["zstd"])
     ix = forebay.index.zarr(str(tmp_path / "w"), store, "t2m")
     off = _counters(_pipe(ix.dataset), 40)
@@ -193,8 +195,8 @@ def test_a_corrupt_chunk_replaces_its_windows_whole(tmp_path: Path) -> None:
 
 @pytest.mark.filterwarnings("ignore:forebay. .* sample")
 def test_a_window_lost_whole_is_delivered_zeroed_and_not_valid(tmp_path: Path) -> None:
-    """With failed_step=DELIVER, a step whose only window lies on a corrupt chunk is delivered zeroed, and
-    `batch["valid"]` is False for it and True for every other window."""
+    """With failed_step=DELIVER, a step whose only window lies on a corrupt chunk is delivered
+    zeroed, and `batch["valid"]` is False for it and True for every other window."""
     store = _store(tmp_path, _codecs()["zstd"])
     ix = forebay.index.zarr(str(tmp_path / "w"), store, "t2m")
     chunk = Path(store) / "t2m" / "c" / "1" / "0" / "0"
@@ -232,7 +234,7 @@ def test_a_window_lost_whole_is_delivered_zeroed_and_not_valid(tmp_path: Path) -
 def test_windows_on_the_gpu_equal_the_cpu_lanes_whatever_pinned_memory_holds(
     tmp_path: Path, pinned_mb: float | None
 ) -> None:
-    # (default staging: windows cut into pinned memory; 0: none fits, every step goes through pageable memory)
+    # (default: windows cut into pinned memory; 0: none fits, every step goes via pageable memory)
     store = _store(tmp_path, _codecs()["zstd"])
     ix = forebay.index.zarr(str(tmp_path / "w"), store, "t2m")
     chunk = Path(store) / "t2m" / "c" / "1" / "0" / "0"
@@ -251,8 +253,8 @@ def test_windows_on_the_gpu_equal_the_cpu_lanes_whatever_pinned_memory_holds(
 
 
 def test_the_plan_view_lists_every_windows_origin(tmp_path: Path) -> None:
-    """`plan.view()` of a grid names each window's origin per axis (`origin_<axis>`), before any chunk is read, and
-    `where=` filters windows by them."""
+    """`plan.view()` of a grid names each window's origin per axis (`origin_<axis>`), before any
+    chunk is read, and `where=` filters windows by them."""
     ix = forebay.index.zarr(str(tmp_path / "w"), _store(tmp_path), "t2m")
     plan = forebay.Plan(
         ix.dataset, global_batch_size=8, seed=0, units=GRID, shuffle=forebay.Shuffle.NONE

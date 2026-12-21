@@ -1,4 +1,5 @@
-"""Plan(rows=) and the cached working set: an explicit selection, reused without loading attributes."""
+"""Plan(rows=) and the cached working set: an explicit selection, reused without loading
+attributes."""
 
 import os
 import time

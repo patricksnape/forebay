@@ -1,12 +1,13 @@
-"""Index tokenized corpora where they are: Megatron `.bin`/`.idx`, NumPy `.npy`, datatrove `.ds` and raw token arrays.
+"""Index tokenized corpora where they are.
 
-Each file is a stream of token ids; the files of a dataset, in path order, are one stream (a file's end is a
-document's end). Indexing reads only headers and sizes, and writes a manifest whose rows are pieces of the files
-(at most `piece_mb` each), with a `tokens` blob column of the ids, its kind (`Codec.RAW`, the ids' dtype), and the
-fields of `fields_from_path=`. Files with a document index get blob columns that point into it: `doc_lengths` and `doc_index`
-(a Megatron `.idx`'s sequence lengths and document indices) or `doc_ends` (a datatrove `.ds.index`); files with a
-loss mask beside them (one byte per id: datatrove's `<file>.loss`, or `<stem>.loss` beside a `.bin`) get
-`loss_mask`.
+Megatron `.bin`/`.idx`, NumPy `.npy`, datatrove `.ds` and raw token arrays. Each file is a stream of
+token ids; the files of a dataset, in path order, are one stream (a file's end is a document's
+end). Indexing reads only headers and sizes, and writes a manifest whose rows are pieces of the
+files (at most `piece_mb` each), with a `tokens` blob column of the ids, its kind (`Codec.RAW`, the
+ids' dtype), and the fields of `fields_from_path=`. Files with a document index get blob columns
+that point into it: `doc_lengths` and `doc_index` (a Megatron `.idx`'s sequence lengths and document
+indices) or `doc_ends` (a datatrove `.ds.index`); files with a loss mask beside them (one byte per
+id: datatrove's `<file>.loss`, or `<stem>.loss` beside a `.bin`) get `loss_mask`.
 `Tokens` reads the dataset.
 
 ```python
@@ -75,7 +76,7 @@ def _format_of(path: str) -> TokenFormat:
     raise ValueError(f"{path}: give format= (a .bin is Megatron, .npy NumPy, .ds datatrove)")
 
 
-#: The bytes of a Megatron index before its arrays: magic, version, dtype code, sequence and document counts.
+#: A Megatron index's header bytes: magic, version, dtype code, sequence and document counts.
 _MEGATRON_HEAD = len(_MEGATRON_MAGIC) + 8 + 1 + 8 + 8
 
 
@@ -106,7 +107,7 @@ def _size_or_none(uri: str, endpoint: str | None) -> int | None:
 
 
 def _datatrove_dtype(uri: str, endpoint: str | None) -> DType | None:
-    """The ids' dtype from datatrove's `<file>.metadata` (`tokenizer|token_size`), or None without one."""
+    """The ids' dtype from datatrove's `<file>.metadata` (`tokenizer|token_size`), else None."""
     if _size_or_none(uri + ".metadata", endpoint) is None:
         return None
     with M.open_ranged(uri + ".metadata", endpoint, block=4096) as f:
@@ -147,23 +148,24 @@ def index_tokens(
     Args:
         manifest_dir: Where to write the manifest: a directory, or an `s3://` prefix.
         file_paths: A glob (`*`, `?`, `[`, `**`), or a list of paths / URLs in stream order.
-        format: How the files store ids. `None` goes by the extension (`.bin` Megatron, `.npy` NumPy, `.ds`
-            datatrove).
-        dtype: The ids' dtype (`forebay.DType.UINT16`, `UINT32` or `INT32`): required for raw files and for
-            datatrove files without a `.metadata`, checked against the header otherwise.
-        fields_from_path: Fields to read from each file's path (`forebay.index.Template`), such as the corpus a file belongs to,
-            for `forebay.Mixture` and `where`.
+        format: How the files store ids. `None` goes by the extension (`.bin` Megatron, `.npy`
+            NumPy, `.ds` datatrove).
+        dtype: The ids' dtype (`forebay.DType.UINT16`, `UINT32` or `INT32`): required for raw files
+            and for datatrove files without a `.metadata`, checked against the header otherwise.
+        fields_from_path: Fields to read from each file's path (`forebay.index.Template`), such as
+            the corpus a file belongs to, for `forebay.Mixture` and `where`.
         piece_mb: The largest row: files are split into rows of at most this many MiB (below 4096).
-        files_dir: The directory, `s3://` or `http(s)://` prefix the files are in. `None` uses `manifest_dir`.
+        files_dir: The directory, `s3://` or `http(s)://` prefix the files are in. `None` uses
+            `manifest_dir`.
         endpoint: The URL of an S3-compatible service. `None` uses AWS.
 
     Returns:
-        An `Indexed`: the dataset as `.dataset`, ready for `forebay.Plan`, and the manifest version written as
-        `.manifest_path`.
+        An `Indexed`: the dataset as `.dataset`, ready for `forebay.Plan`, and the manifest version
+        written as `.manifest_path`.
 
     Raises:
-        ValueError: No files match, a header is not one `format` reads, the dtype is missing or differs between
-            files, or a file is not a whole number of ids."""
+        ValueError: No files match, a header is not one `format` reads, the dtype is missing or
+            differs between files, or a file is not a whole number of ids."""
     dataset_uri, out = written_to(manifest_dir, files_dir)
     dataset_uri = location(dataset_uri)
     files = file_paths
@@ -201,8 +203,8 @@ def index_tokens(
     first_token: list[int] = []
     owner: list[int] = []
     loss_rows: list[tuple[int, int, int]] = []
-    # Each file's document arrays, as (object, offset, bytes) in its index file: Megatron's sequence lengths and
-    # document indices, or datatrove's document ends. None: the file has none (its end still ends a document).
+    # Each file's document arrays as (object, offset, bytes) in its index file. None: the file has
+    # none (its end still ends a document).
     docs: list[dict[str, tuple[int, int, int]]] = []
     for i, (uri, size) in enumerate(listed):
         fmt = format or _format_of(uri)
@@ -254,8 +256,7 @@ def index_tokens(
         if body % item:
             raise ValueError(f"{uri}: {body} bytes is not a whole number of {dt.value} ids")
         objects.append(M.object_name(uri))
-        # A loss mask beside the file: one byte per id (datatrove's `<file>.loss`; forebay.index.tokenize's
-        # `<stem>.loss` beside a Megatron `.bin`).
+        # A loss mask beside the file: one byte per id.
         loss_uri = uri[: -len(".bin")] + ".loss" if fmt is TokenFormat.MEGATRON else uri + ".loss"
         loss_size = (
             _size_or_none(loss_uri, endpoint)

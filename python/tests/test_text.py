@@ -95,7 +95,8 @@ def test_tokenize_workers_do_not_rerun_unguarded_main(tmp_path):
 
 
 def test_longest_and_list_columns():
-    """`Longest` picks the longest alternative (the first on a tie); lists of strings join with newlines."""
+    """`Longest` picks the longest alternative (the first on a tie); lists of strings join with
+    newlines."""
     import forebay
     from forebay.text import StringColumn, apply
 
@@ -107,7 +108,8 @@ def test_longest_and_list_columns():
 
 
 def test_column_rows_with_ops_match_apply():
-    """A batch's rows taken with the ops in Rust equal `apply` per row; a missing row is "" before the ops."""
+    """A batch's rows taken with the ops in Rust equal `apply` per row; a missing row is "" before
+    the ops."""
     import forebay
     from forebay.text import StringColumn, _ops, apply
 

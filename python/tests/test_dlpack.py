@@ -1,6 +1,6 @@
-"""Pipeline.to_dlpack / to_numpy: batches without an array library. Batch arrays are forebay's own device
-tensors (DLPack producers, or raw pointers through GpuTensor.export) or host NumPy copies; they must equal
-to_torch's. GPU part: FOREBAY_GPU_TESTS=1 and an NVIDIA GPU."""
+"""Pipeline.to_dlpack / to_numpy: batches without an array library. Batch arrays are forebay's own
+device tensors (DLPack producers, or raw pointers through GpuTensor.export) or host NumPy copies;
+they must equal to_torch's. GPU part: FOREBAY_GPU_TESTS=1 and an NVIDIA GPU."""
 
 import os
 import subprocess
@@ -78,7 +78,7 @@ def test_dlpack_batches_equal_torch(tmp_path):
     t = got[0]["image"]
     assert isinstance(t, _forebay.GpuTensor) and t.dtype == "uint8" and t.shape == [8, 3, 48, 48]
     assert t.strides is None and t.device == 0 and t.nbytes == 8 * 3 * 48 * 48
-    # Labels come from the lane on the GPU, as the images do; the per-item metadata is NumPy on the host.
+    # Labels come from the lane on the GPU, like the images; per-item metadata is NumPy on the host.
     assert isinstance(got[0]["label"], _forebay.GpuTensor) and got[0]["label"].dtype == "int64"
     assert isinstance(got[0]["row"], np.ndarray)
     # Any DLPack consumer: torch here (consumes the tensor, once).
@@ -151,8 +151,8 @@ def test_numpy_batches_equal_torch(tmp_path):
 
 @gpu
 def test_numpy_needs_no_torch(tmp_path):
-    """to_numpy / to_dlpack iterate, forebay's own GPU stages included, with torch and JAX unimportable (the only
-    mandatory dependency is NumPy)."""
+    """to_numpy / to_dlpack iterate, forebay's own GPU stages included, with torch and JAX
+    unimportable (the only mandatory dependency is NumPy)."""
     root = _folder(tmp_path)
     code = f"""
 import sys
@@ -165,7 +165,7 @@ _, b = next(it)
 it.close()
 assert b["image"].shape == (8, 3, 48, 48) and b["image"].dtype == "float32", b["image"]
 print("ok")
-"""
+"""  # noqa: E501
     r = subprocess.run(
         [sys.executable, "-c", code],
         capture_output=True,
@@ -178,7 +178,8 @@ print("ok")
 
 @gpu
 def test_a_stage_reads_labels_in_place():
-    """A stage reading a lane GPU tensor it does not replace (mixup's labels) borrows it: the batch still has it."""
+    """A stage reading a lane GPU tensor it does not replace (mixup's labels) borrows it: the batch
+    still has it."""
     with tempfile.TemporaryDirectory() as d:
         root = _folder(__import__("pathlib").Path(d), n=16)
         p = (

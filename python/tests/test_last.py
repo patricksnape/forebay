@@ -1,5 +1,7 @@
-"""Plan(last=): an epoch's last step under WRAP (carry on into the next epoch), DROP (skip it) and PARTIAL (a smaller
-last batch: every item exactly once). Batches carry their items' epoch. CPU lanes always; the GPU lane with
+"""Plan(last=): an epoch's last step under WRAP, DROP and PARTIAL.
+
+WRAP carries on into the next epoch, DROP skips it and PARTIAL makes a smaller last batch (every
+item exactly once). Batches carry their items' epoch. CPU lanes always; the GPU lane with
 FOREBAY_GPU_TESTS=1."""
 
 import os
@@ -107,7 +109,7 @@ def test_wrap_carries_on_and_reports_epochs(root):
 
 
 def test_partial_data_parallel_shares(root):
-    """Real items are a prefix of the global step: rank shares of the last 5 items with 4 ranks of 2."""
+    """Real items are a prefix of the global step: rank shares of the last 5 items, 4 ranks of 2."""
     sizes = []
     for r in range(4):
         got = _epoch(_pipe(root, fb.Last.PARTIAL, world_size=4, rank=r), 1)
@@ -221,8 +223,9 @@ def test_python_draw_is_per_use_whatever_the_threads(root):
 
 
 def test_python_draw_is_the_key_a_lane_gives_the_use(root):
-    """A `.python` sample's `draw` is the `batch["draw"]` the image lane gives the same use of the same plan, and
-    another plan seed gives other keys."""
+    """A `.python` sample's `draw` is the `batch["draw"]` the image lane gives the same use.
+
+    That is for the same plan; another plan seed gives other keys."""
 
     def keys(pipe_of):
         out = {}

@@ -1,5 +1,6 @@
-"""Decode lanes (`forebay.Tensor(column)`, `forebay.Tensor(column, decoder=forebay.Decoder(...))`): the registry,
-the point-cloud and npy decoders, ragged and nullable outputs, whole-example failure, ranks, threads and resume."""
+"""Decode lanes (`forebay.Tensor(column)`, `forebay.Tensor(column, decoder=forebay.Decoder(...))`):
+the registry, the point-cloud and npy decoders, ragged and nullable outputs, whole-example failure,
+ranks, threads and resume."""
 
 from __future__ import annotations
 
@@ -336,10 +337,9 @@ def _io(summary: str) -> tuple[int, float]:
 
 
 def test_the_coalescing_gap_is_the_transports_unless_tuned(tmp_path: Path) -> None:
-    # 256 rows of 8 KiB in one local file, shuffled: rows of a step lie ~128 KiB apart, beyond a local file's
-    # 16 KiB gap, so an epoch reads about the rows' bytes; a 4 MiB gap merges each step into one read of most of
-    # the file (steps past the epoch are read ahead too, as many as the lane's timing allows, so the merged count
-    # is bounded loosely).
+    # 256 shuffled 8 KiB rows in one local file: a step's rows lie ~128 KiB apart, beyond the local
+    # 16 KiB gap, so an epoch reads about the rows' bytes; a 4 MiB gap merges each step into one
+    # read of most of the file. Read-ahead past the epoch varies with timing, so bounds are loose.
     data = [np.full((2048,), r, np.float32) for r in range(256)]
     writer.write(
         str(tmp_path / "ds"),
@@ -367,7 +367,7 @@ def test_a_decode_lane_runs_alone_or_with_fields(clouds: str) -> None:
         forebay.Pipeline(plan, clouds_, forebay.Python(lambda s: s))
     with pytest.raises(ValueError, match="a Python source joins no other engine"):
         forebay.Pipeline(plan, forebay.Python(lambda s: s), clouds_)
-    # (a copy of the decoded column's stored bytes beside it: two decode lanes on the same rows, one join)
+    # The decoded column's stored bytes beside it: two decode lanes on the same rows, one join.
     both = forebay.Pipeline(plan, clouds_, forebay.Bytes("raw")).to_numpy().batch_at(0)
     alone = forebay.Pipeline(plan, forebay.Bytes("raw")).to_numpy().batch_at(0)
     np.testing.assert_array_equal(both["row"], alone["row"])
@@ -434,8 +434,8 @@ def _host(b: dict[str, Any]) -> dict[str, np.ndarray]:
 def test_gpu_outputs_equal_the_cpu_lanes_whatever_pinned_memory_holds(
     tmp_path: Path, corrupt: str, pinned_mb: float | None
 ) -> None:
-    # (default staging: every step decodes into pinned memory; 0: none fits, every step goes through pageable memory;
-    # 1 MiB: some steps fit, the rest do not, while steps decoded ahead hold it)
+    # Default staging: every step decodes into pinned memory; 0: every step goes through pageable
+    # memory; 1 MiB: some steps fit, the rest do not while steps decoded ahead hold it.
     rng = np.random.default_rng(1)
     rows = [
         rng.standard_normal((int(n), 64)).astype(np.float32).tobytes()

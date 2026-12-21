@@ -1,4 +1,5 @@
-"""index.files / index.table record local images' width and height from their headers, so batches report crops."""
+"""index.files / index.table record local images' width and height from their headers, so batches
+report crops."""
 
 import io
 import os

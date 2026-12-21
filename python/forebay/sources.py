@@ -2,15 +2,19 @@
 
 ```python
 pipe = forebay.Pipeline(plan, forebay.Image(), forebay.Fields("label"))
-pipe = forebay.Pipeline(plan, forebay.Image("img1"), forebay.Image("img2"),
-                        forebay.Tensor("flow", role=forebay.Role.VECTOR_FIELD, belongs_to="img1"))
+pipe = forebay.Pipeline(
+    plan,
+    forebay.Image("img1"),
+    forebay.Image("img2"),
+    forebay.Tensor("flow", role=forebay.Role.VECTOR_FIELD, belongs_to="img1"),
+)
 ```
 
-A source says what a column is (an image, a video, audio, tokens, an array) and how to decode the piece of each row
-the plan names. Which samples exist and which piece of which row each one is belongs to the plan
-(`Plan(units=)`); how the bytes decode is the column's format, recorded in the dataset when it was indexed or
-written. When the pipeline is put together, each source checks that it can read the plan's unit, and every source
-reads at the same address.
+A source says what a column is (an image, a video, audio, tokens, an array) and how to decode the
+piece of each row the plan names. Which samples exist and which piece of which row each one is
+belongs to the plan (`Plan(units=)`); how the bytes decode is the column's format, recorded in the
+dataset when it was indexed or written. When the pipeline is put together, each source checks that
+it can read the plan's unit, and every source reads at the same address.
 
 | Source | Reads | Units |
 |---|---|---|
@@ -18,8 +22,8 @@ reads at the same address.
 | [`Video`][forebay.Video] | clips of videos, with their audio | `Clips` |
 | [`Audio`][forebay.Audio] | audio | `Rows`, `Spans` |
 | [`Tokens`][forebay.Tokens] | a token stream | `TokenWindows` |
-| [`Text`][forebay.Text] | strings, and their tokens | `Rows`, `Clips` (of videos), `Spans`, `Boxes`, `Grid` |
-| [`Tensor`][forebay.Tensor] | arrays: raw, compressed, `.npy`, volumes | `Rows`, `Clips`, `Spans`, `Boxes` |
+| [`Text`][forebay.Text] | strings, tokens | `Rows`, video `Clips`, `Spans`, `Boxes`, `Grid` |
+| [`Tensor`][forebay.Tensor] | raw/FBZC/`.npy` arrays, volumes | `Rows`, `Clips`, `Spans`, `Boxes` |
 | [`Fields`][forebay.Fields] | the dataset's scalar and list columns | any |
 | [`Bytes`][forebay.Bytes] | a column's stored bytes | `Rows`, `Spans`, `Boxes` |
 | [`Python`][forebay.Python] | your own per-sample function | `Rows` |
@@ -94,9 +98,10 @@ def _name(name: str | None, what: str) -> None:
 class Tiles:
     """Resize each of a row's images and split it into square tiles, for `Image(select=)`.
 
-    This is how vision-language processors (Idefics3, SmolVLM) cut images: the tiles in row-major order, then the
-    whole image resized to one tile. The column holds the containers `forebay.index.tokenize(column=
-    forebay.index.Chat(images=))` writes. Tiling does not change the number of samples.
+    This is how vision-language processors (Idefics3, SmolVLM) cut images: the tiles in row-major
+    order, then the whole image resized to one tile. The column holds the containers
+    `forebay.index.tokenize(column=forebay.index.Chat(images=))` writes. Tiling does not change the
+    number of samples.
 
     Args:
         side: The tile's side, in pixels.
@@ -121,30 +126,35 @@ class Image:
     )
     ```
 
-    The column's format (JPEG, PNG, WebP, AVIF, TIFF, JPEG 2000, FBZC) is detected per image. Images keep their
-    stored size unless a [`transform`][forebay.Pipeline.transform] chain starts with a sizing transform such as
-    `forebay.Resize` or `forebay.RandomResizedCrop`, which runs inside the decoder. Read a second image column, such
-    as a mask, with another `Image`. Under `Plan(units=forebay.Clips(...))` the rows are frames, and each sample is a
-    clip `(B, T, 3, H, W)`. The [Images guide](../guides/images.md) covers decoders, buckets, pairs and 16-bit
-    images.
+    The column's format (JPEG, PNG, WebP, AVIF, TIFF, JPEG 2000, FBZC) is detected per image. Images
+    keep their stored size unless a [`transform`][forebay.Pipeline.transform] chain starts with a
+    sizing transform such as `forebay.Resize` or `forebay.RandomResizedCrop`, which runs inside the
+    decoder. Read a second image column, such as a mask, with another `Image`. Under
+    `Plan(units=forebay.Clips(...))` the rows are frames, and each sample is a clip
+    `(B, T, 3, H, W)`. The [Images guide](../guides/images.md) covers decoders, buckets, pairs and
+    16-bit images.
 
     Args:
         column: The image column.
         name: Its key in the batch. `None`: the column's name.
-        role: `Role.IMAGE`, or `Role.MASK` for label maps that follow another image (resized by nearest neighbour).
+        role: `Role.IMAGE`, or `Role.MASK` for label maps that follow another image (resized by
+            nearest neighbour).
         belongs_to: With `Role.MASK`: the image it follows, by its name.
-        format: `ImageFormat.AUTO` detects each image's format; `FBZC` reads images forebay stored losslessly.
-        decompress: Where FBZC images are decompressed. `AUTO` uses the GPU when nvCOMP is installed.
-        jpeg: The JPEG decoder. `Jpeg.CPU` uses the decode threads, `GPU` nvJPEG, and `HARDWARE` sends a share of
-            each batch to the GPU's JPEG engine. JPEGs nvJPEG cannot decode go to the CPU.
+        format: `ImageFormat.AUTO` detects each image's format; `FBZC` reads images forebay stored
+            losslessly.
+        decompress: Where FBZC images are decompressed. `AUTO` uses the GPU when nvCOMP is
+            installed.
+        jpeg: The JPEG decoder. `Jpeg.CPU` uses the decode threads, `GPU` nvJPEG, and `HARDWARE`
+            sends a share of each batch to the GPU's JPEG engine. JPEGs nvJPEG cannot decode go to
+            the CPU.
         jpeg_share: With `Jpeg.HARDWARE`, the fraction of images sent to the JPEG engine.
         resize_on: Where images are resized. `ResizeOn.AUTO` uses the output device.
         dct_scaling: Let the CPU JPEG decoder shrink large images while decoding, which is faster.
         pixels: Other channels or data types than 8-bit RGB ([`Pixels`][forebay.Pixels]).
         jpeg2000: The JPEG 2000 decoder. `Jpeg2000.GPU` uses nvJPEG2000 and needs a CUDA output.
         tiff: The TIFF decoder. `Tiff.GPU` uses nvTIFF and needs a CUDA output.
-        select: Cut each row's images into tiles ([`Tiles`][forebay.Tiles]): a vision-language model's images,
-            delivered ragged over tiles.
+        select: Cut each row's images into tiles ([`Tiles`][forebay.Tiles]): a vision-language
+            model's images, delivered ragged over tiles.
 
     Raises:
         TypeError: An option has the wrong type.
@@ -190,7 +200,8 @@ class Image:
         _role(self.role, self.belongs_to, "Image", self.key)
         if self.role not in (Role.IMAGE, Role.MASK):
             raise ValueError(
-                f"forebay.Image({self.column!r}, role={self.role}): an image column is an image or a mask"
+                f"forebay.Image({self.column!r}, role={self.role}): "
+                "an image column is an image or a mask"
             )
         check_option(self.select, (Tiles, type(None)), "Image(select=)")
 
@@ -202,7 +213,9 @@ class Image:
 
 @dataclass(frozen=True)
 class ClipAudio:
-    """The audio of each clip, for `Video(audio=)`: `batch["audio"]`, float32 `(B, channels, samples)`.
+    """The audio of each clip, for `Video(audio=)`.
+
+    It arrives as `batch["audio"]`, float32 `(B, channels, samples)`.
 
     Args:
         rate: The sample rate to resample to.
@@ -225,7 +238,9 @@ class ClipAudio:
 
 @dataclass(frozen=True)
 class Video:
-    """Read the clips the plan names from a column of videos: `batch["video"]`, uint8 RGB `(B, T, 3, H, W)`.
+    """Read the clips the plan names from a column of videos.
+
+    They arrive as `batch["video"]`, uint8 RGB `(B, T, 3, H, W)`.
 
     ```python
     plan = forebay.Plan(ds, global_batch_size=8, seed=0, units=forebay.Clips(frames=16, fps=8))
@@ -234,20 +249,22 @@ class Video:
     )
     ```
 
-    Each clip's frames, start included, are the plan's (`Plan(units=forebay.Clips(...))`); the source decodes that
-    span, seeking to the nearest keyframe. Frames keep their stored size unless a transform chain starts with
-    `forebay.Resize`. Read a second camera with another `Video` of its column, each camera with a `name` of its own:
-    every camera reads the same clips, its clip arriving as `batch[name]` and its own frames, crops and audio as
-    `batch[forebay.keys.camera_key(name, key)]`. The [Video guide](../guides/video.md) shows each way to sample
-    frames.
+    Each clip's frames, start included, are the plan's (`Plan(units=forebay.Clips(...))`); the
+    source decodes that span, seeking to the nearest keyframe. Frames keep their stored size unless
+    a transform chain starts with `forebay.Resize`. Read a second camera with another `Video` of its
+    column, each camera with a `name` of its own: every camera reads the same clips, its clip
+    arriving as `batch[name]` and its own frames, crops and audio as
+    `batch[forebay.keys.camera_key(name, key)]`. The [Video guide](../guides/video.md) shows each
+    way to sample frames.
 
     Args:
         column: The video column.
         name: The clip's key in the batch. `None`: `"video"`.
-        decode: The decoder: `VideoDecode.AUTO` uses NVDEC and CPU workers together for a CUDA output and the CPU
-            otherwise.
+        decode: The decoder: `VideoDecode.AUTO` uses NVDEC and CPU workers together for a CUDA
+            output and the CPU otherwise.
         audio: Also read each clip's audio ([`ClipAudio`][forebay.ClipAudio]).
-        manifest_path: A manifest file of the videos' media indexes, when they are not stored with the dataset.
+        manifest_path: A manifest file of the videos' media indexes, when they are not stored with
+            the dataset.
 
     Raises:
         TypeError: An option has the wrong type."""
@@ -271,17 +288,18 @@ class Video:
 
 @dataclass(frozen=True)
 class Audio:
-    """Read a column of audio: `batch["audio"]`, float32, and `batch["length"]`, each sample's length in samples.
+    """Read a column of audio: `batch["audio"]`, float32.
 
-    The audio is `(B, samples)`, or `(B, 2, samples)` in stereo.
+    The audio is `(B, samples)`, or `(B, 2, samples)` in stereo; `batch["length"]` holds each
+    sample's length in samples.
 
     ```python
     plan = forebay.Plan(ds, global_batch_size=32, seed=0, units=forebay.Spans(seconds=4.0))
     pipe = forebay.Pipeline(plan, forebay.Audio(rate=16000))
     ```
 
-    Under `Rows` each sample is a whole row (up to `Spans(max_seconds=)` of the default); under `Spans` the plan's
-    span. The [Audio guide](../guides/audio.md) covers buckets and budgets.
+    Under `Rows` each sample is a whole row (up to `Spans(max_seconds=)` of the default); under
+    `Spans` the plan's span. The [Audio guide](../guides/audio.md) covers buckets and budgets.
 
     Args:
         column: The audio column.
@@ -317,8 +335,9 @@ class Tokens:
     pipe = forebay.Pipeline(plan, forebay.Tokens(documents=forebay.Documents(position_ids=True)))
     ```
 
-    Which documents go into each window, and where it is cut, is the plan (`TokenWindows`); what to deliver with the
-    tokens is this source. The [Language models guide](../guides/language-models.md) has each layout.
+    Which documents go into each window, and where it is cut, is the plan (`TokenWindows`); what to
+    deliver with the tokens is this source. The
+    [Language models guide](../guides/language-models.md) has each layout.
 
     Args:
         name: The tokens' key in the batch. `None`: `"tokens"`.
@@ -328,7 +347,8 @@ class Tokens:
         loss_mask: Deliver `batch["loss_mask"]`: 0 on padding and, for chat datasets, on the prompt.
 
     Raises:
-        ValueError: The dtype is not an integer id type, or options that exclude each other are combined."""
+        ValueError: The dtype is not an integer id type, or options that exclude each other are
+            combined."""
 
     name: str | None = None
     dtype: DType = DType.INT64
@@ -352,7 +372,8 @@ class Tokens:
             raise ValueError("forebay.Tokens: Documents(eos=) and FIM(eos=) differ")
         if self.loss_mask and f is not None:
             raise ValueError(
-                "forebay.Tokens: loss_mask and fim together: the rewrite moves the ids the mask covers"
+                "forebay.Tokens: loss_mask and fim together: "
+                "the rewrite moves the ids the mask covers"
             )
 
 
@@ -362,40 +383,50 @@ class Tensor:
 
     ```python
     forebay.Pipeline(plan, forebay.Tensor("emb"), forebay.Fields("label"))
-    forebay.Pipeline(plan, forebay.Tensor("image", intensity=(-57, 164, 0, 1)),
-                     forebay.Tensor("label", role=forebay.Role.MASK, belongs_to="image"))   # under Plan(units=Boxes)
+    # under Plan(units=Boxes)
+    forebay.Pipeline(
+        plan,
+        forebay.Tensor("image", intensity=(-57, 164, 0, 1)),
+        forebay.Tensor("label", role=forebay.Role.MASK, belongs_to="image"),
+    )
     ```
 
-    The dtype and shape come from the column's [`Kind`][forebay.kinds.Kind], recorded when the dataset was indexed
-    or written (raw tensors, FBZC-compressed ones, `.npy` files, a volume's chunked arrays). A column whose rows
-    differ in length (`Kind` shape `(None, ...)`) arrives as values plus offsets: `batch[column]` holds every
-    sample's rows end to end and `batch[forebay.keys.offsets_of(column)]` where each starts; `pad=n` delivers
-    `(B, n, ...)` padded with zeros instead, with `batch[forebay.keys.length_of(column)]`. Under `Boxes` every tensor
-    of a volume is cut by the plan's box; under `Clips` a tensor with a `rate` is cut to the clip's span.
+    The dtype and shape come from the column's [`Kind`][forebay.kinds.Kind], recorded when the
+    dataset was indexed or written (raw tensors, FBZC-compressed ones, `.npy` files, a volume's
+    chunked arrays). A column whose rows differ in length (`Kind` shape `(None, ...)`) arrives as
+    values plus offsets: `batch[column]` holds every sample's rows end to end and
+    `batch[forebay.keys.offsets_of(column)]` where each starts; `pad=n` delivers `(B, n, ...)`
+    padded with zeros instead, with `batch[forebay.keys.length_of(column)]`. Under `Boxes` every
+    tensor of a volume is cut by the plan's box; under `Clips` a tensor with a `rate` is cut to the
+    clip's span.
 
     Args:
         column: The column.
         name: Its key in the batch. `None`: the column's name.
-        dtype: The element type. `None` takes the column's `Kind`; given, it must match it (or the column records
-            none).
-        shape: One item's shape. `None` takes the column's `Kind`. Under a media plan, `None` marks each axis that
-            varies with the sample's key, sized by `sizes`.
+        dtype: The element type. `None` takes the column's `Kind`; given, it must match it (or the
+            column records none).
+        shape: One item's shape. `None` takes the column's `Kind`. Under a media plan, `None` marks
+            each axis that varies with the sample's key, sized by `sizes`.
         pad: Deliver a column of rows of different lengths padded to `pad` rows.
         decompress: Where FBZC-compressed items are decompressed.
-        rate: Under `Clips`: the column's rows per second of the video; each clip reads the rows of its span.
+        rate: Under `Clips`: the column's rows per second of the video; each clip reads the rows of
+            its span.
         seconds: With `rate`, the span each clip reads, in seconds (`None`: the clip's).
-        intensity: Under `Boxes`: map values linearly from `(a_min, a_max)` to `(b_min, b_max)`, with an optional
-            fifth `clip` flag (MONAI's `ScaleIntensityRange`).
+        intensity: Under `Boxes`: map values linearly from `(a_min, a_max)` to `(b_min, b_max)`,
+            with an optional fifth `clip` flag (MONAI's `ScaleIntensityRange`).
         pad_value: Under `Boxes`: the value outside the volume.
-        sizes: Under a media plan: per `None` axis of `shape`, the column holding each row's length on that axis.
-        decoder: A decoder of this build for a column whose format has no `Kind` codec, such as PLY point clouds
-            ([`Decoder`][forebay.Decoder]).
-        role: How the column follows its image's geometry: `Role.MASK`, `DEPTH`, `VECTOR_FIELD`, `POINTS`,
-            `BOXES`, ..., or `Role.IMAGE` for an array that is an image (a CT volume).
-        rows: Beside clips of frame rows (`Clips(group=)`): read the column at the row another column names
-            ([`RowAt`][forebay.RowAt]), such as a pair's flow stored once on another pass's row.
-        belongs_to: With a following role: the image it belongs to, by its name. With `Role.NONE`: a follower this
-            column is a companion of (one element per element of it, such as the classes of the boxes).
+        sizes: Under a media plan: per `None` axis of `shape`, the column holding each row's length
+            on that axis.
+        decoder: A decoder of this build for a column whose format has no `Kind` codec, such as PLY
+            point clouds ([`Decoder`][forebay.Decoder]).
+        role: How the column follows its image's geometry: `Role.MASK`, `DEPTH`, `VECTOR_FIELD`,
+            `POINTS`, `BOXES`, ..., or `Role.IMAGE` for an array that is an image (a CT volume).
+        rows: Beside clips of frame rows (`Clips(group=)`): read the column at the row another
+            column names ([`RowAt`][forebay.RowAt]), such as a pair's flow stored once on another
+            pass's row.
+        belongs_to: With a following role: the image it belongs to, by its name. With `Role.NONE`: a
+            follower this column is a companion of (one element per element of it, such as the
+            classes of the boxes).
 
     Raises:
         TypeError: An option has the wrong type.
@@ -456,7 +487,7 @@ class Fields:
 
     ```python
     forebay.Pipeline(plan, forebay.Image(), forebay.Fields("label", "quality"))
-    forebay.Pipeline(plan, forebay.Fields("price", "label"))                # tabular data: fields alone
+    forebay.Pipeline(plan, forebay.Fields("price", "label"))  # tabular data: fields alone
     ```
 
     | column | in the batch | missing values |
@@ -464,15 +495,16 @@ class Fields:
     | integer, bool | the stored type | 0, and True in `batch[forebay.keys.is_null_of(name)]` |
     | floating point | the stored type | NaN |
     | string | int64 codes, numbering the sorted values | -1 |
-    | list of numbers | all samples' lists, end to end, and `batch[forebay.keys.offsets_of(name)]` | an empty list |
+    | number list | the lists end to end, and `batch[forebay.keys.offsets_of(name)]` | empty list |
 
-    int8, uint32 and uint64 columns are widened to int16, int64 and int64, and numbers from annotations are float64.
-    To turn a code back into its string, use `forebay.attributes(ds).names[name][code]`.
+    int8, uint32 and uint64 columns are widened to int16, int64 and int64, and numbers from
+    annotations are float64. To turn a code back into its string, use
+    `forebay.attributes(ds).names[name][code]`.
 
     Args:
         *names: The columns, each its own key in the batch.
-        rows: Read each column at the sample's neighbour rows ([`RowOffsets`][forebay.RowOffsets]): `(B,
-            len(deltas), ...)`, with the padding mask `batch[forebay.keys.is_pad_of(name)]`.
+        rows: Read each column at the sample's neighbour rows ([`RowOffsets`][forebay.RowOffsets]):
+            `(B, len(deltas), ...)`, with the padding mask `batch[forebay.keys.is_pad_of(name)]`.
         name: For one column: its key in the batch, when not the column's name.
 
     Raises:
@@ -491,8 +523,8 @@ class Fields:
         _name(name, "Fields")
         if name is not None and len(names) > 1:
             raise ValueError(
-                f"forebay.Fields{names}: name= is the key of one column; read the others with a Fields "
-                "of their own"
+                f"forebay.Fields{names}: name= is the key of one column; "
+                "read the others with a Fields of their own"
             )
         object.__setattr__(self, "names", tuple(names))
         object.__setattr__(self, "rows", rows)
@@ -528,8 +560,8 @@ class Bytes:
         _name(name, "Bytes")
         if name is not None and len(columns) > 1:
             raise ValueError(
-                f"forebay.Bytes{columns}: name= is the key of one column; read the others with a Bytes "
-                "of their own"
+                f"forebay.Bytes{columns}: name= is the key of one column; "
+                "read the others with a Bytes of their own"
             )
         object.__setattr__(self, "columns", tuple(columns))
         object.__setattr__(self, "name", name)
@@ -542,30 +574,37 @@ class Bytes:
 
 @dataclass(frozen=True, init=False)
 class Text:
-    """Read a column of text, through text ops and an optional tokenizer: `batch[name]`, a list of strings.
+    """Read a column of text, through text ops and an optional tokenizer.
+
+    It arrives as `batch[name]`, a list of strings.
 
     ```python
     tokenizer = forebay.text.Tokenizer("bert-base-cased", max_length=77)
-    pipe = forebay.Pipeline(plan, forebay.Image(),
-                            forebay.Text("caption", forebay.text.CaptionDropout(0.1), tokenizer=tokenizer))
+    pipe = forebay.Pipeline(
+        plan,
+        forebay.Image(),
+        forebay.Text("caption", forebay.text.CaptionDropout(0.1), tokenizer=tokenizer),
+    )
     for step, batch in pipe.epoch(0):
         captions, ids = batch["caption"], batch[forebay.keys.tokens_of("caption")]
     ```
 
-    Each sample's text is its row's, after the ops, which draw from the sample's draw key: the same text for any rank
-    layout, thread count or resume. A column of lists of strings (several captions per row) arrives as each row's
-    items joined by newlines, the separator `forebay.text.Choice` and `Longest` split alternatives on. With a
-    tokenizer, the tokens are `batch[forebay.keys.tokens_of(name)]`: a `forebay.text.Tokenizer` runs in Rust
-    without holding Python's GIL and declares its output, int64 `(B, max_length)`; a tokenizer written in Python
+    Each sample's text is its row's, after the ops, which draw from the sample's draw key: the same
+    text for any rank layout, thread count or resume. A column of lists of strings (several captions
+    per row) arrives as each row's items joined by newlines, the separator `forebay.text.Choice` and
+    `Longest` split alternatives on. With a tokenizer, the tokens are
+    `batch[forebay.keys.tokens_of(name)]`: a `forebay.text.Tokenizer` runs in Rust without holding
+    Python's GIL and declares its output, int64 `(B, max_length)`; a tokenizer written in Python
     declares nothing (its output is unknown until it runs), and runs in worker processes with
     `forebay.Tuning(text={forebay.keys.tokens_of(name): forebay.tuning.Text(workers=4)})`. The
     [Text guide](../guides/text.md) has each op.
 
     Args:
         column: The string column.
-        *ops: Text ops from `forebay.text`, such as `TagShuffle` or `CaptionDropout`, applied in order.
-        tokenizer: A `forebay.text.Tokenizer`, or a function from a list of strings to an array. `None` delivers
-            the strings alone.
+        *ops: Text ops from `forebay.text`, such as `TagShuffle` or `CaptionDropout`, applied in
+            order.
+        tokenizer: A `forebay.text.Tokenizer`, or a function from a list of strings to an array.
+            `None` delivers the strings alone.
         name: The text's key in the batch. `None`: the column's name.
 
     Raises:
@@ -584,8 +623,8 @@ class Text:
         for o in ops:
             if not isinstance(o, _OPS):
                 raise TypeError(
-                    f"forebay.Text({column!r}): {o!r} is not a text op (forebay.text.Choice, Longest, "
-                    "TagShuffle, TagDropout or CaptionDropout)"
+                    f"forebay.Text({column!r}): {o!r} is not a text op "
+                    "(forebay.text.Choice, Longest, TagShuffle, TagDropout or CaptionDropout)"
                 )
         _name(name, "Text")
         object.__setattr__(self, "column", column)
@@ -610,16 +649,19 @@ class Python:
     forebay.Pipeline(plan, forebay.Python(load, columns=["note"]))
     ```
 
-    The function runs on threads under the GIL, once per sample. Its results are collated into batches.
+    The function runs on threads under the GIL, once per sample. Its results are collated into
+    batches.
 
     Args:
-        fn: Called with each [`Sample`][forebay.python_stage.Sample]; returns a dict of arrays or numbers.
+        fn: Called with each [`Sample`][forebay.python_stage.Sample]; returns a dict of arrays or
+            numbers.
         columns: The blob columns to read for it. `None` reads none.
         collate: Combine a batch's results yourself, instead of stacking each key.
         device: The device the collated arrays go to.
         on_error: What happens when the function raises.
         blobs: How a sample's blobs are passed: views into the read buffers, or copies.
-        worker_init: Called once per thread with a [`Worker`][forebay.python_stage.Worker], to set up state.
+        worker_init: Called once per thread with a [`Worker`][forebay.python_stage.Worker], to set
+            up state.
 
     Raises:
         TypeError: An option has the wrong type."""
@@ -641,7 +683,9 @@ class Python:
 
 @dataclass(frozen=True)
 class Target:
-    """What a key a `.map` adds is, for `Pipeline.map(targets=)`: its role and the image it belongs to.
+    """What a key a `.map` adds is, for `Pipeline.map(targets=)`.
+
+    It gives the key's role and the image it belongs to.
 
     ```python
     pipe = forebay.Pipeline(plan, forebay.Image()).map(
@@ -651,14 +695,15 @@ class Target:
     )
     ```
 
-    The same pair a source declares with `role=` and `belongs_to=`: a follower moves with its image's transforms,
-    and stages such as `Pipeline.mosaic` and `Pipeline.heatmaps` find it by its role.
+    The same pair a source declares with `role=` and `belongs_to=`: a follower moves with its
+    image's transforms, and stages such as `Pipeline.mosaic` and `Pipeline.heatmaps` find it by its
+    role.
 
     Args:
-        role: How the key follows its image's geometry (`Role.MASK`, `BOXES`, `POINTS`, ...), `Role.IMAGE` for an
-            image, or `Role.NONE` for a companion of a follower.
-        belongs_to: With a following role: the image it belongs to. With `Role.NONE`: the follower it is a
-            companion of (one element per element of it, such as the classes of the boxes).
+        role: How the key follows its image's geometry (`Role.MASK`, `BOXES`, `POINTS`, ...),
+            `Role.IMAGE` for an image, or `Role.NONE` for a companion of a follower.
+        belongs_to: With a following role: the image it belongs to. With `Role.NONE`: the follower
+            it is a companion of (one element per element of it, such as the classes of the boxes).
 
     Raises:
         TypeError: `role` is not a `forebay.Role`.
@@ -685,7 +730,8 @@ SOURCES = (Image, Video, Audio, Tokens, Text, Tensor, Fields, Bytes, Python)
 def keys(s: Any) -> tuple[str, ...]:
     """The batch keys source `s` names.
 
-    Its `name` (or default) for a source of one column, each column's key for `Fields` and `Bytes`, the text and its tokens for `Text`, none for `Python` (its function's)."""
+    Its `name` (or default) for a source of one column, each column's key for `Fields` and `Bytes`,
+    the text and its tokens for `Text`, none for `Python` (its function's)."""
     from forebay.keys import tokens_of
 
     if isinstance(s, (Fields, Bytes)):
@@ -700,8 +746,8 @@ def keys(s: Any) -> tuple[str, ...]:
 def declared(sources: Sequence[Any], by_key: bool = False) -> list[Any]:
     """The `forebay._declare.Source` of each image, follower and companion among `sources`.
 
-    By dataset column (priming resizes columns), or by batch key with `by_key` (a pipeline's stages move keys);
-    `belongs_to=` names a source by its batch key either way."""
+    By dataset column (priming resizes columns), or by batch key with `by_key` (a pipeline's stages
+    move keys); `belongs_to=` names a source by its batch key either way."""
     from forebay import _declare
 
     column = {s.key: s.column for s in sources if isinstance(s, (Image, Tensor, Video))}

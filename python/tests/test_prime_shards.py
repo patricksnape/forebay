@@ -1,4 +1,5 @@
-"""Priming as shard / run / commit: the same dataset as prime, resume, refusals, blobs shared across shards."""
+"""Priming as shard / run / commit: the same dataset as prime, resume, refusals, blobs shared across
+shards."""
 
 import os
 
@@ -76,7 +77,7 @@ def test_blob_shared_across_shards_is_written_once(tmp_path):
     assert np.array_equal(_pixels(ds, 12), _pixels(p, 12))
     files = sorted(os.listdir(tmp_path / "p" / "data"))
     assert len(files) == 12
-    # The second half's rows point into the first half's files: their own files hold only null slots.
+    # The second half's rows point into the first half's files: their own hold only null slots.
     sizes = [os.path.getsize(tmp_path / "p" / "data" / f) for f in files]
     assert max(sizes[6:]) < min(sizes[:6]) / 4
 

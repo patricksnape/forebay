@@ -2,17 +2,20 @@
 
 Each is an image, a follower of one, or a companion of a follower.
 
-`forebay.Image(...)` and `forebay.Tensor(..., role=, belongs_to=)` carry them (`forebay.sources.declared`).
-They need no pipeline: training reads them as its targets ([`targets`][forebay._declare.targets]) and priming takes
-the same ones (`forebay.prime(..., sources=)`), so a resize at prime time reaches every follower of an image exactly
-once, in its image's frame.
+`forebay.Image(...)` and `forebay.Tensor(..., role=, belongs_to=)` carry them
+(`forebay.sources.declared`). They need no pipeline: training reads them as its targets
+([`targets`][forebay._declare.targets]) and priming takes the same ones
+(`forebay.prime(..., sources=)`), so a resize at prime time reaches every follower of an image
+exactly once, in its image's frame.
 
-A companion (`Role.NONE` with `belongs_to=` a follower, such as the classes of the boxes) has one element per element
-of its follower in every sample: when a stage drops or reorders the follower's elements, its companions move with
-them ([`check_aligned`][forebay._declare.check_aligned] checks the counts per row from the manifest). Stages find
-their columns by role: [`mosaic`][forebay._declare.mosaic] moves the image's `BOXES` follower and its companions, and
-[`heatmaps`][forebay._declare.heatmaps] draws the image's points with the coordinates their role says, and
-[`follow_crops`][forebay._declare.follow_crops] moves an image's followers with the plan's crop box and its jitter."""
+A companion (`Role.NONE` with `belongs_to=` a follower, such as the classes of the boxes) has one
+element per element of its follower in every sample: when a stage drops or reorders the follower's
+elements, its companions move with them ([`check_aligned`][forebay._declare.check_aligned] checks
+the counts per row from the manifest). Stages find their columns by role:
+[`mosaic`][forebay._declare.mosaic] moves the image's `BOXES` follower and its companions, and
+[`heatmaps`][forebay._declare.heatmaps] draws the image's points with the coordinates their role
+says, and [`follow_crops`][forebay._declare.follow_crops] moves an image's followers with the plan's
+crop box and its jitter."""
 
 from __future__ import annotations
 
@@ -51,13 +54,16 @@ class Source:
 
     Args:
         column: The dataset column.
-        role: `Role.IMAGE` for an image, a following role for a column that follows one, `Role.NONE` otherwise.
-        belongs_to: The image a following role belongs to (required for one); with `Role.NONE`, the follower this
-            column is a companion of (one element per element of it); none for an image.
+        role: `Role.IMAGE` for an image, a following role for a column that follows one, `Role.NONE`
+            otherwise.
+        belongs_to: The image a following role belongs to (required for one); with `Role.NONE`, the
+            follower this column is a companion of (one element per element of it); none for an
+            image.
 
     Raises:
         TypeError: `role` is not a `forebay.Role`.
-        ValueError: A following role names no image, an image names something, or a column names itself."""
+        ValueError: A following role names no image, an image names something, or a column names
+            itself."""
 
     column: str
     role: Role = Role.NONE
@@ -67,8 +73,8 @@ class Source:
         check_option(self.role, (Role,), "Source(role=)")
         if self.role in FOLLOWING and not self.belongs_to:
             raise ValueError(
-                f"Source({self.column!r}, role={self.role}): a following role needs belongs_to= (the "
-                "image it follows)"
+                f"Source({self.column!r}, role={self.role}): a following role needs belongs_to= "
+                "(the image it follows)"
             )
         if self.role is Role.IMAGE and self.belongs_to is not None:
             raise ValueError(
@@ -97,9 +103,9 @@ def by_column(sources: Iterable[Source]) -> dict[str, Source]:
     """The declarations by column, checked together.
 
     Raises:
-        ValueError: A column is declared twice, a follower belongs to a column not declared an image, or a
-            companion to a column not declared a follower (a companion of a companion would make a chain, or a
-            cycle)."""
+        ValueError: A column is declared twice, a follower belongs to a column not declared an
+            image, or a companion to a column not declared a follower (a companion of a companion
+            would make a chain, or a cycle)."""
     out: dict[str, Source] = {}
     for s in sources:
         if s.column in out:
@@ -111,13 +117,14 @@ def by_column(sources: Iterable[Source]) -> dict[str, Source]:
         to = out.get(s.belongs_to)
         if s.role in FOLLOWING and (to is None or to.role is not Role.IMAGE):
             raise ValueError(
-                f"sources: {s.column!r} belongs to {s.belongs_to!r}, which is not declared an image "
-                f"(images: {sorted(c for c, x in out.items() if x.role is Role.IMAGE)})"
+                f"sources: {s.column!r} belongs to {s.belongs_to!r}, which is not declared an "
+                f"image (images: {sorted(c for c, x in out.items() if x.role is Role.IMAGE)})"
             )
         if s.role not in FOLLOWING and (to is None or to.role not in FOLLOWING):
             raise ValueError(
-                f"sources: companion {s.column!r} belongs to {s.belongs_to!r}, which is not declared a "
-                f"follower (followers: {sorted(c for c, x in out.items() if x.role in FOLLOWING)}); a "
+                f"sources: companion {s.column!r} belongs to {s.belongs_to!r}, which is not "
+                "declared a follower (followers: "
+                f"{sorted(c for c, x in out.items() if x.role in FOLLOWING)}); a "
                 "companion belongs to a follower, never to another companion"
             )
     return out
@@ -135,7 +142,8 @@ def companions(sources: Iterable[Source]) -> dict[str, tuple[str, ...]]:
 def _row_lengths(ds: Dataset | Pack, column: str) -> np.ndarray:
     """Each row's element count of `column`.
 
-    A list column's lengths, or a tensor column's rows (its bytes over the bytes of one row of its kind's shape).
+    A list column's lengths, or a tensor column's rows (its bytes over the bytes of one row of its
+    kind's shape).
 
     Raises:
         ValueError: The column is neither."""
@@ -153,7 +161,8 @@ def _row_lengths(ds: Dataset | Pack, column: str) -> np.ndarray:
     k = _kinds_of(ds).get(column)
     if k is None or k.dtype is None or not k.shape:
         raise ValueError(
-            f"companions: {column!r} is neither a list column nor a tensor column with a recorded kind"
+            f"companions: {column!r} is neither a list column nor a tensor column with a "
+            "recorded kind"
         )
     endpoint = getattr(ds, "endpoint", None)
     version = M.manifest_path(ds._root.rstrip("/") + "/_forebay", endpoint)
@@ -167,9 +176,10 @@ def _row_lengths(ds: Dataset | Pack, column: str) -> np.ndarray:
 
 
 def check_aligned(ds: Dataset | Pack, sources: Iterable[Source]) -> None:
-    """Check, row by row from the manifest, that every companion has as many elements as its follower.
+    """Check row by row from the manifest that each companion has as many elements as its follower.
 
-    Equal totals are not enough: boxes of counts (0, 2) and classes of counts (1, 1) are refused at row 0.
+    Equal totals are not enough: boxes of counts (0, 2) and classes of counts (1, 1) are refused at
+    row 0.
 
     Raises:
         ValueError: A row's counts differ (the message names the first such row and both counts)."""
@@ -181,8 +191,8 @@ def check_aligned(ds: Dataset | Pack, sources: Iterable[Source]) -> None:
             if len(bad):
                 r = int(bad[0])
                 raise ValueError(
-                    f"companions: row {r} has {int(n[r])} elements of {follower!r} but {int(m[r])} of "
-                    f"its companion {c!r} ({len(bad)} rows differ)"
+                    f"companions: row {r} has {int(n[r])} elements of {follower!r} but "
+                    f"{int(m[r])} of its companion {c!r} ({len(bad)} rows differ)"
                 )
 
 
@@ -195,8 +205,8 @@ def _only(sources: Iterable[Source], image: str, roles: frozenset[Role], what: s
     if len(found) != 1:
         names = ", ".join(f"{s.column!r} ({s.role})" for s in found) or "none"
         raise ValueError(
-            f"{what}: needs one follower of {image!r} with role {' or '.join(sorted(str(r) for r in roles))}"
-            f"; found {names}"
+            f"{what}: needs one follower of {image!r} with role "
+            f"{' or '.join(sorted(str(r) for r in roles))}; found {names}"
         )
     return found[0]
 
@@ -206,7 +216,7 @@ COORDS = {Role.POINTS: Coords.CONTINUOUS, Role.POINTS_INDEX: Coords.INDEX}
 
 
 def heatmaps(hm: Heatmaps, sources: Iterable[Source]) -> HeatmapStage:
-    """The heatmaps stage of `hm.image`'s points follower, in the coordinates the follower's role says.
+    """The heatmaps stage of `hm.image`'s points follower, in the coordinates its role says.
 
     Raises:
         ValueError: The image (`hm.image`) has no points follower, or several."""
@@ -219,10 +229,10 @@ def heatmaps(hm: Heatmaps, sources: Iterable[Source]) -> HeatmapStage:
 def follow_crops(
     sources: Iterable[Source], image: str = "image", crop_key: str = "crop"
 ) -> FollowCrops:
-    """The stage that moves `image`'s followers with the crops its engine reports (`batch[crop_key]`).
+    """The stage that moves `image`'s followers with its engine's crops (`batch[crop_key]`).
 
-    The crops are the plan's crop box with its jitter, then the decoder's resize; the followers move natively (the
-    geometric executor), on the host or the device.
+    The crops are the plan's crop box with its jitter, then the decoder's resize; the followers move
+    natively (the geometric executor), on the host or the device.
 
     Raises:
         ValueError: `image` has no followers."""
@@ -241,11 +251,12 @@ def follow_crops(
 def mosaic(m: Mosaic, sources: Iterable[Source], image: str = "image") -> MosaicStage:
     """The mosaic stage of `image`'s boxes follower.
 
-    Its companions move with the boxes, and `kept_of(boxes)` gives each kept box's source slot and index there (for
-    maps that carry more per box, such as polygons).
+    Its companions move with the boxes, and `kept_of(boxes)` gives each kept box's source slot and
+    index there (for maps that carry more per box, such as polygons).
 
     Raises:
-        ValueError: The image has no boxes follower, or several, or no companion to carry as the classes."""
+        ValueError: The image has no boxes follower, or several, or no companion to carry as the
+            classes."""
     from forebay.mosaic import MosaicStage
 
     srcs = list(sources)

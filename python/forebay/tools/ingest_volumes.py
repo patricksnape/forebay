@@ -7,8 +7,8 @@ e.g. CT / MRI segmentation (NIfTI via nibabel, or numpy arrays).
     forebay.tools.ingest_volumes.ingest(dataset_dir, [(image, label), ...], preprocess=fn)
 
 One row per case. Blob columns:
-- `image`: the volume ([C,] D, H, W) as a grid of chunk^3 chunks (edge chunks their real size), chunk
-  order d-h-w, each chunk [C, d, h, w] an independent FBZC blob (exact; shuffle filter for
+- `image`: the volume ([C,] D, H, W) as a grid of chunk^3 chunks (edge chunks their real size),
+  chunk order d-h-w, each chunk [C, d, h, w] an independent FBZC blob (exact; shuffle filter for
   multi-byte dtypes), so a patch reads only the chunks it touches.
 - `label`: the label map (uint8) on the same grid.
 - `patch_index` (FBVI): dtypes, shape, chunk shape, every chunk's end offset in `image` and `label`,
@@ -54,8 +54,8 @@ def _load(x: str | NDArray) -> NDArray:
         return x
     import nibabel as nib
 
-    # (nibabel types load() as FileBasedImage, which lacks the NIfTI images' dataobj; without nibabel installed, as in
-    # CI, the module is untyped and the ignore is unused)
+    # (nibabel types load() as FileBasedImage, which lacks dataobj; without nibabel, as in CI,
+    # the ignore is unused)
     a: NDArray = np.asanyarray(nib.load(x).dataobj)  # type: ignore[attr-defined, unused-ignore]
     return a
 
@@ -78,20 +78,20 @@ def encode_case(
     frame_kb: int = 64,
     image_threshold: float | None = None,
 ) -> tuple[bytes, bytes, bytes]:
-    """Encode one case, an image volume and its label volume, as the three blobs that `ingest_volumes` stores.
+    """Encode one case (image and label volumes) as the three blobs `ingest_volumes` stores.
 
     Args:
         image: The image volume.
         label: The label volume.
         chunk: The side of each cubic chunk, in voxels.
         level: The zstd level.
-        frame_kb: The FBZC frame size of each chunk's blobs, in KiB. The frames are independent zstd frames: smaller
-            ones give GPU decompression with nvCOMP more parallel work (see `patches(decompress=forebay.Decompress.GPU)`),
-            and larger ones compress slightly better.
-        image_threshold: If set, background patch centres are restricted to voxels with label 0 and some channel
-            above this value, as MONAI's `RandCropByPosNegLabel` does with `image_key` and `image_threshold`, so that
-            no patch is centred in air. The centres are stored as runs of the linear voxel index, a few hundred KB
-            rather than a list of voxels.
+        frame_kb: The FBZC frame size of each chunk's blobs, in KiB. The frames are independent zstd
+            frames: smaller ones give GPU decompression with nvCOMP more parallel work (see
+            `patches(decompress=forebay.Decompress.GPU)`), and larger ones compress slightly better.
+        image_threshold: If set, background patch centres are restricted to voxels with label 0 and
+            some channel above this value, as MONAI's `RandCropByPosNegLabel` does with `image_key`
+            and `image_threshold`, so that no patch is centred in air. The centres are stored as
+            runs of the linear voxel index, a few hundred KB rather than a list of voxels.
 
     Returns:
         `(image blob, label blob, index blob)`."""
@@ -194,7 +194,7 @@ def ingest(
     image_threshold: float | None = None,
     verbose: bool = True,
 ) -> str:
-    """Write `cases` ((image, label[, name]) of paths or arrays, streamed) as the dataset `dataset_dir`.
+    """Write `cases` ((image, label[, name]) of paths or arrays, streamed) as `dataset_dir`.
 
     The dataset is written with `forebay.writer`; `verbose` prints each case."""
     from forebay import writer as fl
@@ -225,7 +225,8 @@ def ingest(
             rows.append((i, str(name), list(map(int, shp)), int(np.max(lab)), a, b, x))
             if verbose:
                 print(
-                    f"  {name}: {shp} -> {len(a) / 2**20:.1f} MB image, {len(x) / 2**10:.0f} KB index",
+                    f"  {name}: {shp} -> {len(a) / 2**20:.1f} MB image, "
+                    f"{len(x) / 2**10:.0f} KB index",
                     flush=True,
                 )
             if len(rows) == rows_per_batch:
@@ -235,7 +236,7 @@ def ingest(
             yield dict(zip(sch, (list(col) for col in zip(*rows))))
 
     # (one volume per record batch: a patch read touches one row's chunks)
-    # (the image and label are chunked arrays: their kind routes a Tensor of them on boxes to the box engine)
+    # (this kind routes a Tensor of them on boxes to the box engine)
     chunked = Kind(Codec.VOLUME)
     fl.write(
         out,

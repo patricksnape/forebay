@@ -1,4 +1,6 @@
-"""WebP, TIFF and JPEG 2000 through the image lane: indexed, recognised, and decoded exactly when stored losslessly."""
+"""WebP, TIFF and JPEG 2000 through the image lane.
+
+They are indexed, recognised, and decoded exactly when stored losslessly."""
 
 import os
 
@@ -94,7 +96,7 @@ def test_sixteen_bit_and_grey_tiffs_decode_as_8_bit_rgb(tmp_path):
 
 
 def test_a_batch_larger_than_the_read_arena_does_not_stall(tmp_path):
-    """A batch's reads stay resident until it decodes: the arena holds them however small it is configured."""
+    """A batch's reads stay resident until it decodes: the arena holds them however small it is."""
     rng = np.random.default_rng(1)
     d = tmp_path / "big" / "a"
     d.mkdir(parents=True)

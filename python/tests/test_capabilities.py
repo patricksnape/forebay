@@ -1,5 +1,5 @@
-"""fb.capabilities() / fb.gpu_available() / python -m forebay: what the install can do. The GPU part needs
-FOREBAY_GPU_TESTS=1."""
+"""fb.capabilities() / fb.gpu_available() / python -m forebay: what the install can do. The GPU part
+needs FOREBAY_GPU_TESTS=1."""
 
 import os
 import subprocess
@@ -18,7 +18,10 @@ gpu = pytest.mark.skipif(
 
 
 def test_no_visible_gpu():
-    code = "import forebay as fb; c = fb.capabilities(); print(fb.gpu_available(), c.gpu, len(c.gpus), c.problems)"
+    code = (
+        "import forebay as fb; c = fb.capabilities(); "
+        "print(fb.gpu_available(), c.gpu, len(c.gpus), c.problems)"
+    )
     r = subprocess.run(
         [sys.executable, "-c", code],
         capture_output=True,

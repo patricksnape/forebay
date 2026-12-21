@@ -1,5 +1,6 @@
-"""forebay.trace's spans of the planner, the shared feeds, the join and the Python per-batch work, each found in a
-trace of a pipeline that runs it."""
+"""forebay.trace's spans of the planner, the shared feeds, the join and the Python per-batch work.
+
+Each is found in a trace of a pipeline that runs it."""
 
 from __future__ import annotations
 

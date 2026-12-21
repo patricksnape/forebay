@@ -1,10 +1,11 @@
-"""The box engine joins the other sources of its unit through the one coordinator: patches beside their volume's
-tensor and raw byte columns, and a grid's windows with their origins, with the dataset fields of each box's
-row. Each joined output is checked against its source decoded alone, slot by slot; failed boxes are replaced in
-every source at once, on the host and on the GPU (the box engine's chunks decompressed on the CPU or with nvCOMP).
+"""The box engine joins the other sources of its unit through the one coordinator: patches beside
+their volume's tensor and raw byte columns, and a grid's windows with their origins, with the
+dataset fields of each box's row. Each joined output is checked against its source decoded alone,
+slot by slot; failed boxes are replaced in every source at once, on the host and on the GPU (the box
+engine's chunks decompressed on the CPU or with nvCOMP).
 
-Volume r is a 12^3 image of value r (int16) with a label of r % 3 at every odd voxel, beside a tensor `meta` of
-(r, -r) and a blob `note` of b"vol r"."""
+Volume r is a 12^3 image of value r (int16) with a label of r % 3 at every odd voxel, beside a
+tensor `meta` of (r, -r) and a blob `note` of b"vol r"."""
 
 from __future__ import annotations
 
@@ -134,8 +135,9 @@ CASES = [
 def test_patches_join_their_rows_tensor_and_bytes(
     vols: str, device: str, decompress: forebay.Decompress
 ) -> None:
-    """Patches beside their volume's tensor and raw byte columns join natively: the patches are the ones the box
-    engine delivers alone (same boxes, same voxels), and every other output is the box's row's."""
+    """Patches beside their volume's tensor and raw byte columns join natively: the patches are the
+    ones the box engine delivers alone (same boxes, same voxels), and every other output is the
+    box's row's."""
     forebay._forebay.inject_failures(decode_rows=[])
     alone = _steps(_out(_patches(vols, forebay.Fields("label_max"), decompress=decompress), device))
     joined = _steps(
@@ -174,8 +176,9 @@ def test_patches_join_their_rows_tensor_and_bytes(
 def test_a_failed_box_is_replaced_in_every_joined_source(
     vols: str, device: str, decompress: forebay.Decompress
 ) -> None:
-    """A box whose chunks fail takes another box of its step in every source: the patches as the engine alone
-    replaces them, and the tensor, bytes and fields of the substitute's row, counted once."""
+    """A box whose chunks fail takes another box of its step in every source: the patches as the
+    engine alone replaces them, and the tensor, bytes and fields of the substitute's row, counted
+    once."""
     forebay._forebay.inject_failures(decode_rows=list(BAD))
     try:
         alone = _steps(
@@ -206,8 +209,8 @@ def test_a_failed_box_is_replaced_in_every_joined_source(
 
 @gpu
 def test_a_box_join_on_the_gpu_delivers_the_host_joins_batches(vols: str) -> None:
-    """Joined on the GPU (patches decompressed by nvCOMP, failures replaced on the device), every output equals the
-    host join's."""
+    """Joined on the GPU (patches decompressed by nvCOMP, failures replaced on the device), every
+    output equals the host join's."""
     forebay._forebay.inject_failures(decode_rows=list(BAD))
     try:
 
@@ -238,7 +241,8 @@ def test_a_box_join_on_the_gpu_delivers_the_host_joins_batches(vols: str) -> Non
 
 
 def test_a_partial_epoch_end_joins_on_its_real_boxes(vols: str) -> None:
-    """At a Last.PARTIAL epoch's end the joined box step holds only its real boxes, in every source."""
+    """At a Last.PARTIAL epoch's end the joined box step holds only its real boxes, in every
+    source."""
     p = _patches(
         vols,
         forebay.Tensor("meta"),
@@ -256,8 +260,8 @@ def test_a_partial_epoch_end_joins_on_its_real_boxes(vols: str) -> None:
 
 
 def test_a_window_plan_joins_boxes_with_their_rows(vols: str) -> None:
-    """On a window plan (each volume read whole once for its boxes) the joined sources share the plan's one window
-    plan and deliver the boxes the engine delivers alone."""
+    """On a window plan (each volume read whole once for its boxes) the joined sources share the
+    plan's one window plan and deliver the boxes the engine delivers alone."""
     window = forebay.StorageWindow(reuse=2, pool_mb=1, block_mb=1)
     alone = _steps(_out(_patches(vols, window=window), "cpu"))
     joined = _steps(
@@ -308,8 +312,8 @@ def _windows(ds: str, *sources: Any, batch: int = 4, **plan: Any) -> forebay.Pip
 
 @pytest.mark.parametrize("device", ["cpu", pytest.param("cuda", marks=gpu)])
 def test_windows_come_with_their_origins(grid: tuple[str, np.ndarray], device: str) -> None:
-    """A grid's windows with their origins as fields: each window cut from the array at its origin, every window
-    of the grid once."""
+    """A grid's windows with their origins as fields: each window cut from the array at its origin,
+    every window of the grid once."""
     ds, values = grid
     pipe = _windows(
         ds, forebay.Fields("origin_t", "origin_y", "origin_x"), last=forebay.Last.PARTIAL

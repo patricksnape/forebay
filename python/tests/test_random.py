@@ -1,4 +1,5 @@
-"""forebay.random: the keyed generator every stage draws from, bit-exact with Rust and Triton (CPU only)."""
+"""forebay.random: the keyed generator every stage draws from, bit-exact with Rust and Triton (CPU
+only)."""
 
 import numpy as np
 import pytest
@@ -8,7 +9,8 @@ from forebay import random as R
 
 
 def test_uniform_golden_values():
-    """The values the Rust test `uniform_matches_python` asserts (forebay_plan::augment::uniform)."""
+    """The values the Rust test `uniform_matches_python` asserts
+    (forebay_plan::augment::uniform)."""
     assert R.uniform(7, 3, 1) == 0.6623042795728038
     assert R.uniform(0, 1, 0) == 0.5676123378002089
     assert R.uniform(2**64 - 1, 48, 2) == 0.45747104891009926
@@ -80,7 +82,7 @@ def test_random_draws_are_its_keys_and_count_only():
     np.testing.assert_array_equal(
         b.uniform(size=5), x
     )  # (the same keys and count: the same values)
-    # A batch row is the sample's own Random, and draw n is uniform(draw, RANDOM_OP + n // 256, n % 256).
+    # A batch row is the sample's Random; draw n is uniform(draw, RANDOM_OP + n // 256, n % 256).
     one = R.Random(int(keys[7]))
     first = one.uniform(size=5)
     np.testing.assert_array_equal(first, x[7])

@@ -30,23 +30,24 @@ pipe = forebay.Pipeline(
 )
 ```
 
-Layout: `DATASET_DIR/data/` holds the media as Arrow IPC files, rows in the order they are read (`order`:
-`forebay.options.PrimeOrder.STORAGE`, an attribute to group by (e.g. `"scene"`), row indices, or a `Pipeline`: its
-epoch-0 first-use order), `group_rows` rows per record batch with each column of a batch one contiguous range. A
-blob several rows use (a Sintel frame two pairs share, one flow field the clean and final passes share) is stored
-once, at its first use; the other uses' slots are null. `DATASET_DIR/_forebay` is the logical manifest: the dataset's rows
-(in the new order) pointing at those blobs, their scalar columns and kinds, and `source_row` (each row's row in the
-original dataset: `forebay.source_rows` maps `batch["row"]` back for side tables keyed by it). `DATASET_DIR` may be
-local or
-`s3://` (`endpoint=`).
+Layout: `DATASET_DIR/data/` holds the media as Arrow IPC files, rows in the order they are read
+(`order`: `forebay.options.PrimeOrder.STORAGE`, an attribute to group by (e.g. `"scene"`), row
+indices, or a `Pipeline`: its epoch-0 first-use order), `group_rows` rows per record batch with each
+column of a batch one contiguous range. A blob several rows use (a Sintel frame two pairs share, one
+flow field the clean and final passes share) is stored once, at its first use; the other uses' slots
+are null. `DATASET_DIR/_forebay` is the logical manifest: the dataset's rows (in the new order)
+pointing at those blobs, their scalar columns and kinds, and `source_row` (each row's row in the
+original dataset: `forebay.source_rows` maps `batch["row"]` back for side tables keyed by it).
+`DATASET_DIR` may be local or `s3://` (`endpoint=`).
 
-Transcodes per column, run on a worker pool: `forebay.writer.Image(codec, short_side / max_side, quality)` (JPEG /
-PNG / FBZC, downscaled to training resolution: masks nearest and lossless only;
-`forebay.writer.Image(forebay.Codec.FBZC)`: exact, GPU-decodable), `forebay.writer.Video(gop, short_side, encoder)`
-(H.264 with a measured GOP, see `forebay.gop`; its media index is rebuilt). Kinds and width / height (/ fps /
-duration_s) scalars follow. `verify=K` decodes K sampled rows from the source and the primed dataset and compares
-them (bytes for untouched columns, pixels for lossless transcodes, PSNR for lossy ones): `report.verify`; a failure
-publishes nothing (`VerifyFailed`). `dry_run=True` only returns the cost report (rows, unique blobs, bytes vs the
+Transcodes per column, run on a worker pool: `forebay.writer.Image(codec, short_side / max_side,
+quality)` (JPEG / PNG / FBZC, downscaled to training resolution: masks nearest and lossless only;
+`forebay.writer.Image(forebay.Codec.FBZC)`: exact, GPU-decodable), `forebay.writer.Video(gop,
+short_side, encoder)` (H.264 with a measured GOP, see `forebay.gop`; its media index is rebuilt).
+Kinds and width / height (/ fps / duration_s) scalars follow. `verify=K` decodes K sampled rows
+from the source and the primed dataset and compares them (bytes for untouched columns, pixels for
+lossless transcodes, PSNR for lossy ones): `report.verify`; a failure publishes nothing
+(`VerifyFailed`). `dry_run=True` only returns the cost report (rows, unique blobs, bytes vs the
 source, duplication)."""
 
 from __future__ import annotations
@@ -104,7 +105,9 @@ class Letterbox:
     out: tuple[int, int]
 
     def size(self, h: int, w: int) -> tuple[int, int]:
-        """Return the stored `(h, w)` of an `h` x `w` source image (parity of `out`, so centring offsets are whole pixels)."""
+        """Return the stored `(h, w)` of an `h` x `w` source image.
+
+        Sizes keep the parity of `out`, so centring offsets are whole pixels."""
         (rh, rw), (oh, ow) = self.resize, self.out
         sc = min(rw / w, rh / h)
         return (rh if rh / h <= rw / w else _parity(h * sc, oh)), (
@@ -124,7 +127,9 @@ class ShortSide:
     out: tuple[int, int]
 
     def size(self, h: int, w: int) -> tuple[int, int]:
-        """Return the stored `(h, w)` of an `h` x `w` source image (parity of `out`, so centring offsets are whole pixels)."""
+        """Return the stored `(h, w)` of an `h` x `w` source image.
+
+        Sizes keep the parity of `out`, so centring offsets are whole pixels."""
         n, (oh, ow) = self.short, self.out
         sc = n / min(h, w)
         return (n if h <= w else _parity(h * sc, oh)), (n if w < h else _parity(w * sc, ow))
@@ -165,7 +170,10 @@ Geometry: TypeAlias = Letterbox | ShortSide | Squash | Whole
 
 
 EngineChange: TypeAlias = dict[str, Any]
-"""Image engine fields that change when it reads a primed dataset: `format` (`ImageFormat`) or `tensor` (the engine's output shape, `store=OUTPUT`); applied with `dataclasses.replace`, so the values are per field."""
+"""Image engine fields that change when it reads a primed dataset.
+
+`format` (`ImageFormat`) or `tensor` (the engine's output shape, `store=OUTPUT`); applied with
+`dataclasses.replace`, so the values are per field."""
 
 
 class PrimeKwargs(TypedDict, total=False):
@@ -188,27 +196,31 @@ class PrimeReport:
 
     [`forebay.prime`][forebay.prime] and [`prime_for`][forebay.priming.prime_for] return it.
 
-    A value that several rows share is stored once, so the report distinguishes references from unique values.
+    A value that several rows share is stored once, so the report distinguishes references from
+    unique values.
 
     Args:
         rows: The rows in the primed dataset.
         columns: The columns that were primed.
         unique_blobs: The number of unique values written.
         blob_refs: The number of references to them: rows multiplied by columns.
-        source_bytes: The size of all referenced values in the source, counting shared ones each time.
+        source_bytes: The size of all referenced values in the source, counting shared ones each
+            time.
         unique_bytes: The size of the unique values in the source.
         out_bytes: The size of the unique values as written, after re-encoding. 0 for a dry run.
-        stored_bytes: The size of the files on disk. It is larger than `out_bytes`, most of all when small values
-            are stored in small row groups. 0 for a dry run.
-        estimated_out_bytes: A dry run's estimate of `out_bytes`. It re-encodes a sample of the images, and counts
-            videos at their source size.
+        stored_bytes: The size of the files on disk. It is larger than `out_bytes`, most of all when
+            small values are stored in small row groups. 0 for a dry run.
+        estimated_out_bytes: A dry run's estimate of `out_bytes`. It re-encodes a sample of the
+            images, and counts videos at their source size.
         estimated_stored_bytes: A dry run's estimate of `stored_bytes`.
         transcoded: How each re-encoded column was encoded.
         dataset_dir: The primed dataset's location.
         gop: For videos, the measurements behind the chosen keyframe interval.
-        pipeline: From `prime_for`, the pipeline that reads the primed dataset. `None` after a dry run.
+        pipeline: From `prime_for`, the pipeline that reads the primed dataset. `None` after a dry
+            run.
         notes: What was chosen, and why.
-        verify: The result of checking each column against the source. `None` if `verify` was 0."""
+        verify: The result of checking each column against the source. `None` if `verify` was
+            0."""
 
     rows: int
     columns: list[str]
@@ -228,7 +240,9 @@ class PrimeReport:
     verify: dict[str, dict[str, int | str | bool | float]] | None = None
 
     def text(self) -> str:
-        """Return the report as text: sharing, bytes before and after, transcodes, notes and verification."""
+        """Return the report as text.
+
+        It covers sharing, bytes before and after, transcodes, notes and verification."""
 
         def g(b: float) -> str:
             for unit, shift in (("GiB", 30), ("MiB", 20), ("KiB", 10)):
@@ -237,17 +251,23 @@ class PrimeReport:
             return f"{b:.0f} B"
 
         s = (
-            f"prime: {self.rows} rows x {self.columns}: {self.blob_refs} blob references -> {self.unique_blobs} unique "
-            f"({self.blob_refs / max(self.unique_blobs, 1):.2f}x shared); referenced {g(self.source_bytes)}, unique "
+            f"prime: {self.rows} rows x {self.columns}: {self.blob_refs} blob references -> "
+            f"{self.unique_blobs} unique "
+            f"({self.blob_refs / max(self.unique_blobs, 1):.2f}x shared); referenced "
+            f"{g(self.source_bytes)}, unique "
             f"{g(self.unique_bytes)}"
         )
         if self.out_bytes:
-            s += f", written {g(self.out_bytes)} ({self.out_bytes / max(self.unique_bytes, 1):.2f}x of unique)"
+            s += (
+                f", written {g(self.out_bytes)} "
+                f"({self.out_bytes / max(self.unique_bytes, 1):.2f}x of unique)"
+            )
         if self.stored_bytes:
             s += f", stored {g(self.stored_bytes)} with framing"
         if self.estimated_stored_bytes:
             s += (
-                f", estimated {g(self.estimated_out_bytes)} written, {g(self.estimated_stored_bytes)} stored "
+                f", estimated {g(self.estimated_out_bytes)} written, "
+                f"{g(self.estimated_stored_bytes)} stored "
                 "with framing"
             )
         s += f"; transcoded {self.transcoded}" if self.transcoded else ""
@@ -259,7 +279,10 @@ class PrimeReport:
                 if "psnr_mean" in v
                 else ""
             )
-            s += f"\nverify {c}: {v['rows']} rows, {v['mode']}: {'ok' if v['ok'] else 'FAILED'}{extra}"
+            s += (
+                f"\nverify {c}: {v['rows']} rows, {v['mode']}: "
+                f"{'ok' if v['ok'] else 'FAILED'}{extra}"
+            )
         for c, r in (self.gop or {}).items():
             s += f"\n{c}: " + r.text()
         return s
@@ -277,7 +300,8 @@ def _order(
         return np.arange(n)
     if order is PrimeOrder.PLAN:
         raise ValueError(
-            "order=forebay.options.PrimeOrder.PLAN: pass the Pipeline (order=pipe) whose epoch-0 order to prime"
+            "order=forebay.options.PrimeOrder.PLAN: pass the Pipeline (order=pipe) whose epoch-0 "
+            "order to prime"
         )
     if isinstance(order, str):
         if any(order == o.value for o in PrimeOrder) and order not in rows_tbl:
@@ -289,17 +313,18 @@ def _order(
     )
 
 
-#: Samples per plan view while `_plan_order` walks an epoch: its memory is bounded by this, not the epoch.
+#: Samples per plan view while `_plan_order` walks an epoch, bounding its memory.
 _ORDER_CHUNK = 1 << 20
 
 
 def _plan_order(pipe: "Pipeline", n: int) -> I64:
     """Rows in the order the plan's epoch 0 reads them (first use), then the never-used ones.
 
-    The global sequence, whichever rank asks: the plan with one rank, whose steps hold every rank's samples, so
-    every rank lays out the same prime. The engine planner walks the epoch `_ORDER_CHUNK` samples at a time in Rust,
-    with a bit per row for the rows already placed (patch and Python-stage pipelines: their plan views, with a byte
-    per row), so memory is the order itself plus a chunk."""
+    The global sequence, whichever rank asks: the plan with one rank, whose steps hold every rank's
+    samples, so every rank lays out the same prime. The engine planner walks the epoch
+    `_ORDER_CHUNK` samples at a time in Rust, with a bit per row for the rows already placed (patch
+    and Python-stage pipelines: their plan views, with a byte per row), so memory is the order
+    itself plus a chunk."""
     from dataclasses import replace
 
     whole = replace(pipe, plan=replace(pipe.plan, world_size=1, rank=0))
@@ -358,17 +383,18 @@ def _resizes(spec: "writer.Image | Video") -> bool:
     )
 
 
-#: The array layouts priming resizes a coordinate follower in: values per point or box, in float32.
+#: Coordinate followers priming resizes: float32 values per point or box.
 _COORDS = {Role.POINTS: 2, Role.POINTS_INDEX: 2, Role.BOXES: 4}
 
 
 def _follow_job(
     data: bytes, role: Role, follow: tuple[int, int, int, int]
 ) -> tuple[bytes, dict[str, int]]:
-    """Resize one follower with its image: from the image's frame (width, height) to its size (width, height).
+    """Resize one follower with its image: from the image's frame (width, height) to its size.
 
-    A mask is resampled (nearest neighbour) to the image's size and stored as PNG; points and boxes (float32 x, y
-    pairs) are scaled, points of pixel indexes about pixel centres."""
+    The size is also (width, height). A mask is resampled (nearest neighbour) to the image's size
+    and stored as PNG; points and boxes (float32 x, y pairs) are scaled, points of pixel indexes
+    about pixel centres."""
     from forebay import _forebay
 
     fw, fh, sw, sh = follow
@@ -393,13 +419,14 @@ def _follow_plan(
 ) -> tuple[I64 | None, dict[str, str], dict[str, Role]]:
     """Each follower blob's resize from the declared sources.
 
-    Returns its image's frame and size, packed per blob (-1: not a follower of a resized image); each resized
-    follower's image; and each declared column's role.
+    Returns its image's frame and size, packed per blob (-1: not a follower of a resized image);
+    each resized follower's image; and each declared column's role.
 
     Raises:
-        ValueError: The resize is ambiguous: a resized column not declared an image, a follower given a transcode of
-            its own, an image whose size the manifest does not record, a follower value shared by rows whose images
-            resize differently, or a follower priming cannot resize."""
+        ValueError: The resize is ambiguous: a resized column not declared an image, a follower
+            given a transcode of its own, an image whose size the manifest does not record, a
+            follower value shared by rows whose images resize differently, or a follower priming
+            cannot resize."""
     from forebay import _declare, _forebay
     from forebay._shards import pack_follow
 
@@ -408,20 +435,21 @@ def _follow_plan(
         if _resizes(t) and (c not in decl or decl[c].role is not Role.IMAGE):
             if c in decl and decl[c].belongs_to is not None:
                 raise ValueError(
-                    f"prime: {c!r} follows {decl[c].belongs_to!r}: it takes its image's resize, so give "
-                    "it no transcode of its own"
+                    f"prime: {c!r} follows {decl[c].belongs_to!r}: it takes its image's resize, "
+                    "so give it no transcode of its own"
                 )
             what = f"declared {decl[c].role}" if c in decl else "not declared"
             raise ValueError(
                 f"prime: transcode resizes {c!r}, {what}: a resize needs its image declared, and a "
-                "follower takes its image's resize (forebay.Image, forebay.Tensor(role=, belongs_to=))"
+                "follower takes its image's resize "
+                "(forebay.Image, forebay.Tensor(role=, belongs_to=))"
             )
     follow = np.full(n_blobs, -1, np.int64)
     follows: dict[str, str] = {}
     for (
         c,
         d,
-    ) in decl.items():  # (a companion's values do not change with a resize: it is copied as it is)
+    ) in decl.items():  # (a companion is copied as it is: a resize does not change it)
         if (
             d.role not in _declare.FOLLOWING
             or d.belongs_to is None
@@ -431,8 +459,8 @@ def _follow_plan(
         image = d.belongs_to
         if c in transcode:
             raise ValueError(
-                f"prime: {c!r} follows {image!r}, which is resized: it takes its image's resize, so give "
-                "it no transcode of its own"
+                f"prime: {c!r} follows {image!r}, which is resized: it takes its image's resize, "
+                "so give it no transcode of its own"
             )
         if c not in cols or image not in cols:
             raise ValueError(f"prime: {c!r} follows {image!r}: copy both columns")
@@ -445,13 +473,13 @@ def _follow_plan(
                 or (k.shape is not None and k.shape[-1] != _COORDS[d.role])
             ):
                 raise ValueError(
-                    f"prime: {c!r} ({d.role}) is resized as float32 RAW arrays of {_COORDS[d.role]} "
-                    f"values per item (forebay.kinds.set_kinds); its kind is {k}"
+                    f"prime: {c!r} ({d.role}) is resized as float32 RAW arrays of "
+                    f"{_COORDS[d.role]} values per item (forebay.kinds.set_kinds); its kind is {k}"
                 )
         elif d.role is not Role.MASK:
             raise ValueError(
-                f"prime: resizing a {d.role} follower ({c!r}) is not supported; masks, points and boxes "
-                "are"
+                f"prime: resizing a {d.role} follower ({c!r}) is not supported; masks, points and "
+                "boxes are"
             )
         names = _forebay.size_columns(image, list(rows_tbl))
         if names is None:
@@ -482,7 +510,9 @@ def _follow_plan(
 
 
 def _image_job(data: bytes, spec: writer.Image, role: Role) -> tuple[bytes, dict[str, int]]:
-    """Transcode one image (forebay_codec::image::transcode, in Rust: decode, resize, encode; the GIL is released)."""
+    """Transcode one image: decode, resize, encode.
+
+    Runs `forebay_codec::image::transcode` in Rust with the GIL released."""
     from forebay import _forebay
 
     mask = role is Role.MASK
@@ -528,8 +558,9 @@ def prime(
 ) -> PrimeReport:
     """Write a copy of a dataset in the order that training reads it, optionally re-encoded.
 
-    Reads that were scattered become large and sequential. To let forebay choose the order, sizes and formats for a
-    pipeline, use [`prime_for`][forebay.priming.prime_for]. Use `prime` to choose them yourself:
+    Reads that were scattered become large and sequential. To let forebay choose the order, sizes
+    and formats for a pipeline, use [`prime_for`][forebay.priming.prime_for]. Use `prime` to choose
+    them yourself:
 
     ```python
     fbzc = forebay.writer.Image(forebay.Codec.FBZC)
@@ -542,57 +573,59 @@ def prime(
     ```
 
     The result is an ordinary dataset, which `forebay.Dataset` opens. Its rows have new numbers;
-    [`forebay.source_rows`][forebay.source_rows] maps them to the original ones. Values that several rows share are
-    stored once. If priming is interrupted, the same call continues where it stopped, as long as the source has not
-    changed. See [Priming](../concepts/priming.md).
+    [`forebay.source_rows`][forebay.source_rows] maps them to the original ones. Values that several
+    rows share are stored once. If priming is interrupted, the same call continues where it stopped,
+    as long as the source has not changed. See [Priming](../concepts/priming.md).
 
     Args:
         source: The dataset to copy.
         dataset_dir: The directory, or `s3://` prefix, to write the copy to.
-        order: The order of the rows: a pipeline whose first epoch to follow, a column to group by, a list of all row
-            numbers, or `PrimeOrder.STORAGE` to keep the order.
+        order: The order of the rows: a pipeline whose first epoch to follow, a column to group by,
+            a list of all row numbers, or `PrimeOrder.STORAGE` to keep the order.
         columns: The columns to copy. `None` copies all of them.
-        transcode: How to re-encode columns, as `{column: forebay.writer.Image(...)}` or `forebay.writer.Video(...)`.
-            Other columns are copied unchanged.
-        group_rows: How many rows to store together. Match it to how the plan reads: the block size for
-            `forebay.Blocks`, or 1 if each row is read on its own.
-        file_mb: The target size of each file, in MiB. `None` means 1024 on local disk, and 256 in an object store,
-            where a file is held in memory until it is uploaded.
+        transcode: How to re-encode columns, as `{column: forebay.writer.Image(...)}` or
+            `forebay.writer.Video(...)`. Other columns are copied unchanged.
+        group_rows: How many rows to store together. Match it to how the plan reads: the block size
+            for `forebay.Blocks`, or 1 if each row is read on its own.
+        file_mb: The target size of each file, in MiB. `None` means 1024 on local disk, and 256 in
+            an object store, where a file is held in memory until it is uploaded.
         dry_run: Only report what would be written, and estimate its size.
         endpoint: The URL of an S3-compatible service. `None` uses the source's.
         rows: Copy only these rows. `None` copies all of them.
         temp_dir: A directory for temporary files. `None` uses the system's.
-        verify: How many rows to decode from both datasets and compare. Copies and lossless encodings must match
-            exactly, and lossy ones must reach a PSNR of 30 dB. If they do not, the new version is not published. 0
-            skips this.
-        workers: The number of threads that re-encode. `None` uses the video transcode's `workers`, or 8.
-        passes: 1 reads each value when it is written. 2 first reads the source in its stored order, which is faster
-            when the source is slow to respond. `None` chooses by measuring the source.
+        verify: How many rows to decode from both datasets and compare. Copies and lossless
+            encodings must match exactly, and lossy ones must reach a PSNR of 30 dB. If they do not,
+            the new version is not published. 0 skips this.
+        workers: The number of threads that re-encode. `None` uses the video transcode's `workers`,
+            or 8.
+        passes: 1 reads each value when it is written. 2 first reads the source in its stored order,
+            which is faster when the source is slow to respond. `None` chooses by measuring the
+            source.
 
-        sources: The pipeline's sources whose geometry a resize changes: `forebay.Image` columns and the
-            followers that belong to them (`forebay.Tensor(column, role=, belongs_to=)`, or a mask `forebay.Image`).
-            Each follower of a resized image is resized with it, once, in its image's frame.
+        sources: The pipeline's sources whose geometry a resize changes: `forebay.Image` columns and
+            the followers that belong to them (`forebay.Tensor(column, role=, belongs_to=)`, or a
+            mask `forebay.Image`). Each follower of a resized image is resized with it, once, in its
+            image's frame.
 
     Returns:
         The report.
 
     Raises:
-        VerifyFailed: The primed data does not match the source. The output keeps its previous version.
+        VerifyFailed: The primed data does not match the source. The output keeps its previous
+            version.
         RuntimeError: A source file changed during priming.
         TypeError: An option has the wrong type.
-        ValueError: `order` is neither a column nor a complete list of rows, a column cannot be re-encoded as asked,
-            or `dataset_dir` is not writable storage."""
+        ValueError: `order` is neither a column nor a complete list of rows, a column cannot be
+            re-encoded as asked, or `dataset_dir` is not writable storage."""
     from forebay import Dataset, Pack
 
     if not isinstance(source, (Dataset, Pack)):
         raise TypeError(
-            f"prime(source=): a forebay.Dataset or forebay.Pack, not {type(source).__name__} (open a "
-            "directory as forebay.Dataset(dataset_dir))"
+            f"prime(source=): a forebay.Dataset or forebay.Pack, not {type(source).__name__} "
+            "(open a directory as forebay.Dataset(dataset_dir))"
         )
     src, out = source, dataset_dir
-    if (
-        file_mb is None
-    ):  # (a file is built in memory before it is written; on a store it is also held while it uploads)
+    if file_mb is None:  # (a file is built in memory; on a store it is held until uploaded)
         file_mb = 256 if "://" in out and not out.startswith("file://") else 1024
     out = location(out)
     from forebay import Pipeline
@@ -616,8 +649,8 @@ def prime(
         check_option(v, (writer.Image, Video), f"prime(transcode={{{c!r}: ...}})")
         if isinstance(v, Video) and v.fps is not None:
             raise ValueError(
-                f"prime(transcode={{{c!r}: forebay.writer.Video(fps=)}}): fps is the frame rate of arrays "
-                "a Writer encodes; a re-encode keeps the video's own"
+                f"prime(transcode={{{c!r}: forebay.writer.Video(fps=)}}): fps is the frame rate "
+                "of arrays a Writer encodes; a re-encode keeps the video's own"
             )
     ks = _kinds_at(src_uri, endpoint)
     role = {c: Role.IMAGE for c in cols}  # (the declared sources say otherwise: `_follow_plan`)
@@ -629,8 +662,8 @@ def prime(
             and k.codec in (Codec.RAW, Codec.NPY, Codec.UTF8, Codec.H264, Codec.HEVC)
         ):
             raise ValueError(
-                f"transcode {c}: forebay.writer.Image on a {k.codec} column (images and masks only; "
-                "forebay.kinds.set_kinds if the kind is wrong)"
+                f"transcode {c}: forebay.writer.Image on a {k.codec} column "
+                "(images and masks only; forebay.kinds.set_kinds if the kind is wrong)"
             )
     perm = (
         _plan_order(order, n_src) if isinstance(order, Pipeline) else _order(rows_tbl, order, n_src)
@@ -657,7 +690,8 @@ def prime(
             pipe = v.pipeline or (order if isinstance(order, Pipeline) else None)
             if pipe is None:
                 raise ValueError(
-                    f"transcode {c}: forebay.writer.Video(gop=forebay.options.Gop.PER_VIDEO) needs pipeline= (or order=pipe)"
+                    f"transcode {c}: forebay.writer.Video(gop=forebay.options.Gop.PER_VIDEO) "
+                    "needs pipeline= (or order=pipe)"
                 )
             pv_work.append(tempfile.mkdtemp(prefix="forebay-pergop-", dir=temp_dir))
             pv_report, probes[c] = choose_per_video(
@@ -669,7 +703,8 @@ def prime(
             pipe = v.pipeline or (order if isinstance(order, Pipeline) else None)
             if pipe is None:
                 raise ValueError(
-                    f"transcode {c}: forebay.writer.Video(gop=forebay.options.Gop.AUTO) needs pipeline= (or order=pipe)"
+                    f"transcode {c}: forebay.writer.Video(gop=forebay.options.Gop.AUTO) "
+                    "needs pipeline= (or order=pipe)"
                 )
             gop_report = choose_gop(
                 pipe,
@@ -696,7 +731,7 @@ def prime(
     from forebay import sources as _src
 
     decl = _src.declared(sources)
-    if decl:  # (the declared sources: every follower of a resized image is resized with it, once)
+    if decl:  # (every follower of a resized image is resized with it, once)
         follow_blobs, follows, declared = _follow_plan(
             decl, transcode, rows_tbl, perm, cols, refs, len(bt.len), ks
         )
@@ -815,7 +850,7 @@ def prime(
 
     def check(staged: M.Staged) -> None:  # (on the version before it is published)
         if verify:
-            # (followers resized with their image are not re-encodes of their own: the image's check covers the resize)
+            # (resized followers are not checked: their image's check covers the resize)
             rep.verify = _verify(
                 rows_tbl,
                 uri_of,
@@ -841,10 +876,11 @@ def prime(
 
 @dataclass(frozen=True)
 class _Frame:
-    """The frame a resized image's followers map back to: the image's size in the first source, per row.
+    """The frame a resized image's followers map back to: the image's size in the first source.
 
-    A follower's coordinates in the primed dataset scale back to that source by `width / <image width>` and
-    `height / <image height>` (the primed sizes the manifest records).
+    The size is per row. A follower's coordinates in the primed dataset scale back to that source
+    by `width / <image width>` and `height / <image height>` (the primed sizes the manifest
+    records).
 
     Attributes:
         followers: The columns resized with the image.
@@ -859,7 +895,8 @@ class _Frame:
 def _provenance(ds: "str | Dataset", endpoint: str | None = None) -> dict[str, _Frame]:
     """Return what priming recorded about each image it resized with its followers.
 
-    Priming a primed dataset again keeps the first source's frame, so coordinates are never scaled twice.
+    Priming a primed dataset again keeps the first source's frame, so coordinates are never scaled
+    twice.
 
     Args:
         ds: The primed dataset, or its location.
@@ -891,7 +928,9 @@ def _provenance(ds: "str | Dataset", endpoint: str | None = None) -> dict[str, _
 
 
 def _provenance_table(frames: Mapping[str, _Frame]) -> bytes:
-    """The provenance table of a version (`M.PROVENANCE_FILE`): two columns per image, its followers in metadata."""
+    """The provenance table of a version (`M.PROVENANCE_FILE`).
+
+    It has two columns per image, and the image's followers in its metadata."""
     import json
 
     cols: dict[str, I64] = {}
@@ -906,8 +945,8 @@ def _provenance_table(frames: Mapping[str, _Frame]) -> bytes:
 class VerifyFailed(RuntimeError):
     """Raised when primed data does not match its source.
 
-    The new version is not published, and the output keeps its previous version. The files that were written stay in
-    `out`, so that you can inspect them.
+    The new version is not published, and the output keeps its previous version. The files that
+    were written stay in `out`, so that you can inspect them.
 
     Attributes:
         report: The [`PrimeReport`][forebay.priming.PrimeReport], including the result of the check.
@@ -917,12 +956,12 @@ class VerifyFailed(RuntimeError):
         self.report = report
         self.columns = list(columns)
         super().__init__(
-            f"prime {report.dataset_dir}: verify failed for {self.columns}; the version in {version_dir} was "
-            f"not published\n{report.text()}"
+            f"prime {report.dataset_dir}: verify failed for {self.columns}; the version in "
+            f"{version_dir} was not published\n{report.text()}"
         )
 
 
-#: Unique blobs per transcoded image column that a dry run transcodes to estimate the output size.
+#: Unique blobs per transcoded image column a dry run transcodes to estimate the output size.
 ESTIMATE_SAMPLE = 32
 
 
@@ -951,10 +990,11 @@ def _blob_table(
 ) -> _Blobs:
     """The unique blobs of the primed rows `perm`, and each row's blob per column.
 
-    Blobs are numbered in first-use order: rows in the new order, a row's columns together. A blob is its bytes'
-    range and its transcode (not its column: a frame used as img2 and as the next pair's img1 is one blob; a raw and
-    a transcoded copy of the same bytes are two). A video's index column is rebuilt from its video's new encode, so
-    it is keyed by that video's blob. Computed in Rust (`forebay_plan::prime::blob_table`) on the arrays in place."""
+    Blobs are numbered in first-use order: rows in the new order, a row's columns together. A blob
+    is its bytes' range and its transcode (not its column: a frame used as img2 and as the next
+    pair's img1 is one blob; a raw and a transcoded copy of the same bytes are two). A video's index
+    column is rebuilt from its video's new encode, so it is keyed by that video's blob. Computed in
+    Rust (`forebay_plan::prime::blob_table`) on the arrays in place."""
     from forebay import _forebay
 
     groups: dict[str, int] = {}
@@ -1004,9 +1044,10 @@ def _estimate(
 ) -> None:
     """Fill a dry run's `estimated_out_bytes` and `estimated_stored_bytes`.
 
-    Copied columns are exact. A transcoded image column is scaled by the size ratio of up to `ESTIMATE_SAMPLE`
-    of its blobs, transcoded here. Video columns count at their source size (an encode per sample would take
-    too long). The framing is `_shards.framing_bytes` over the shards `prime` would cut."""
+    Copied columns are exact. A transcoded image column is scaled by the size ratio of up to
+    `ESTIMATE_SAMPLE` of its blobs, transcoded here. Video columns count at their source size (an
+    encode per sample would take too long). The framing is `_shards.framing_bytes` over the shards
+    `prime` would cut."""
     from forebay.writer import Video
 
     out = 0.0
@@ -1046,7 +1087,9 @@ def _estimate(
 
 
 def _source_version(src_uri: str, endpoint: str | None) -> str:
-    """The source manifest's current version: its penstock's name (a re-index is a new one; numbers are not reused)."""
+    """The source manifest's current version: its penstock's name.
+
+    A re-index is a new one; numbers are not reused."""
     d = M.manifest_path(src_uri.rstrip("/") + "/_forebay", endpoint)
     return d.rstrip("/").rsplit("/", 1)[-1]
 
@@ -1064,7 +1107,9 @@ def _psnr(a: NDArray, b: NDArray) -> float:
 
 
 def _video_frames(data: bytes, k: int, size: tuple[int, int] | None = None) -> list[NDArray]:
-    """The first `k` frames of the video in `data` as RGB `[H, W, 3]`, area-resized to `size` `(width, height)`."""
+    """The first `k` frames of the video in `data` as RGB `[H, W, 3]`.
+
+    They are area-resized to `size` `(width, height)`."""
     from forebay import _forebay
 
     return [
@@ -1118,7 +1163,9 @@ def _verify(
     k: int,
     endpoint: str | None,
 ) -> dict[str, dict[str, int | str | bool | float]]:
-    """Compare k sampled rows of the primed dataset with the source, per column (see the module doc)."""
+    """Compare k sampled rows of the primed dataset with the source, per column.
+
+    See the module doc."""
     from forebay.writer import Video
     from forebay.tools.union import _objects_at, _read_manifest
 
@@ -1188,9 +1235,9 @@ def on_rows_of(pipe: "Pipeline", src: "Dataset") -> "Pipeline":
     """Return `pipe` reading dataset `src`, a primed dataset of its source or a sample of one.
 
     The per-row inputs keyed by the source's rows (the plan's weights tuple, an image engine's
-    `bucket_of` list, a video engine's per-video buckets and crop boxes, a `UnitTable`'s videos) follow their
-    rows (`forebay.source_rows`), so they stay attached to the same samples. Boxes in source pixels (video crop
-    boxes, unit boxes) are scaled to each primed video's size.
+    `bucket_of` list, a video engine's per-video buckets and crop boxes, a `UnitTable`'s videos)
+    follow their rows (`forebay.source_rows`), so they stay attached to the same samples. Boxes in
+    source pixels (video crop boxes, unit boxes) are scaled to each primed video's size.
 
     Args:
         pipe: The pipeline over the original dataset.
@@ -1270,7 +1317,9 @@ def on_rows_of(pipe: "Pipeline", src: "Dataset") -> "Pipeline":
 def _video_scales(
     source: "Dataset | Pack", primed: "Dataset", rows: I64, column: str
 ) -> list[tuple[float, float]]:
-    """Per primed row: (primed width / source width, primed height / source height) of video column `column`; 1 where unknown."""
+    """Per primed row: (primed width / source width, primed height / source height).
+
+    Of video column `column`; 1 where unknown."""
     from forebay import _forebay
     from forebay.annotations import attributes
 
@@ -1312,19 +1361,20 @@ def _lane_geometry(im: "_Image") -> Geometry | None:
 def plan_prime(
     pipe: "Pipeline", codec: Codec | None = None, store: PrimeStore = PrimeStore.COMPACT
 ) -> "tuple[dict[str, writer.Image | Video], dict[str, EngineChange], list[str]]":
-    """Return what [`prime_for`][forebay.priming.prime_for] would choose for a pipeline, without writing anything.
+    """Return what [`prime_for`][forebay.priming.prime_for] would choose, without writing anything.
 
     [What prime_for chooses](../concepts/priming.md#what-prime_for-chooses) explains the choices.
 
     Args:
         pipe: The pipeline.
-        codec: The image format. `None` uses FBZC if nvCOMP is installed. Without it, JPEG for a lossy source and
-            PNG for a lossless one.
-        store: Whether to store encoded images (`PrimeStore.COMPACT`) or decoded and resized ones (`OUTPUT`).
+        codec: The image format. `None` uses FBZC if nvCOMP is installed. Without it, JPEG for a
+            lossy source and PNG for a lossless one.
+        store: Whether to store encoded images (`PrimeStore.COMPACT`) or decoded and resized ones
+            (`OUTPUT`).
 
     Returns:
-        `(specs, engine, notes)`: how each column would be re-encoded, the settings of the image engine that would
-        change, and the reasons.
+        `(specs, engine, notes)`: how each column would be re-encoded, the settings of the image
+        engine that would change, and the reasons.
 
     Raises:
         ValueError: `store` is `OUTPUT`, and the pipeline has random crops or a resize other than
@@ -1346,26 +1396,28 @@ def plan_prime(
         assert im.size is not None
         oh, ow = im.size
         g = _lane_geometry(im)
-        # The default codec keeps a lossless source lossless: FBZC with nvCOMP, else PNG (JPEG only when the
-        # source already is lossy, or when `codec` asks for it).
+        # Keep a lossless source lossless: FBZC with nvCOMP, else PNG (JPEG only for a lossy source
+        # or when `codec` asks).
         col_codec = codec or (
             Codec.FBZC if nvcomp else Codec.JPEG if im.column in lossy else Codec.PNG
         )
         side = max(256, 32 * round(1.43 * min(oh, ow) / 32))
         short_edge = None
         if im.crop is Crop.SHORT_EDGE and im.crop_resize is not None:
-            # (detectron2 / YOLO resizes: the short side to one of the choices, the long side capped:
-            # stored at the largest the lane can ask for, never more)
+            # (detectron2 / YOLO short-side choices, long side capped: store the largest it can ask)
             short_edge = (int(max(im.crop_resize[:-2])), int(im.crop_resize[-2]))
         if store is PrimeStore.OUTPUT:
             if g is None:
                 raise ValueError(
-                    f"store=forebay.options.PrimeStore.OUTPUT: {im.column} has random crops (only deterministic engines)"
+                    f"store=forebay.options.PrimeStore.OUTPUT: {im.column} has random crops "
+                    "(only deterministic engines)"
                 )
             if im.interpolation is not Interpolation.AREA:
                 raise ValueError(
-                    f"store=forebay.options.PrimeStore.OUTPUT: {im.column} resizes with {im.interpolation}, and priming "
-                    "resizes by area averaging, so the stored tensors would not be the engine's. Use "
+                    f"store=forebay.options.PrimeStore.OUTPUT: {im.column} resizes with "
+                    f"{im.interpolation}, and priming "
+                    "resizes by area averaging, so the stored tensors would not be the engine's. "
+                    "Use "
                     "interpolation=forebay.Interpolation.AREA on the sizing transform, or "
                     "store=forebay.options.PrimeStore.COMPACT"
                 )
@@ -1385,7 +1437,8 @@ def plan_prime(
             spec, why = writer.Image(col_codec, geometry=g, quality=95), ""
             if im.interpolation is not Interpolation.AREA:
                 why = (
-                    f" (area resize: pixels differ slightly from the engine's {im.interpolation.value}; "
+                    " (area resize: pixels differ slightly from the engine's "
+                    f"{im.interpolation.value}; "
                     "interpolation=forebay.Interpolation.AREA matches)"
                 )
         else:
@@ -1435,7 +1488,8 @@ def _lossy_columns(pipe: "Pipeline") -> set[str]:
 def _sniff_codecs(src: "Dataset | Pack", cols: Sequence[str], samples: int = 8) -> dict[str, Codec]:
     """Each column's image codec, from the first bytes of `samples` evenly spaced blobs.
 
-    JPEG, PNG, WebP, AVIF, TIFF or JPEG 2000 when every sample agrees; absent otherwise (mixed, unknown, or unreadable)."""
+    JPEG, PNG, WebP, AVIF, TIFF or JPEG 2000 when every sample agrees; absent otherwise (mixed,
+    unknown, or unreadable)."""
     from forebay.tools.union import _objects_at, _read_manifest
 
     def codec_of(head: bytes) -> Codec | None:
@@ -1483,12 +1537,13 @@ def _sniff_codecs(src: "Dataset | Pack", cols: Sequence[str], samples: int = 8) 
 
 
 def _video_short_side(pipe: "Pipeline", vd: "_Video") -> int | None:
-    """The short side a primed video needs for engine `vd`, or None (the source size: nothing would shrink).
+    """The short side a primed video needs for engine `vd`, or None (the source size).
 
-    Per video: the source resolution at which its region (its crop box, else the whole frame) maps to its output
-    size (its bucket's, else `size`) one to one, with 1.43x headroom for random crop jitter or unit boxes; the
-    largest over the videos (the encode never scales a smaller video up). Without the videos' sizes in the
-    manifest: the largest output side, with the headroom when cropping."""
+    None when nothing would shrink. Per video: the source resolution at which its region (its crop
+    box, else the whole frame) maps to its output size (its bucket's, else `size`) one to one, with
+    1.43x headroom for random crop jitter or unit boxes; the largest over the videos (the encode
+    never scales a smaller video up). Without the videos' sizes in the manifest: the largest output
+    side, with the headroom when cropping."""
     from forebay import _forebay
     from forebay.annotations import attributes
     from forebay.options import VideoCrop
@@ -1529,8 +1584,8 @@ def _video_short_side(pipe: "Pipeline", vd: "_Video") -> int | None:
 def _group_rows_for(pipe: "Pipeline") -> int:
     """Rows per row group for `pipe`'s read unit.
 
-    A block's rows (`Blocks`, `Runs`), 1 for item reads (a global shuffle), 1024 for sequential reads, and 64
-    for window plans (they read blocks of `block_mb`)."""
+    A block's rows (`Blocks`, `Runs`), 1 for item reads (a global shuffle), 1024 for sequential
+    reads, and 64 for window plans (they read blocks of `block_mb`)."""
     from forebay.options import Blocks, Runs, Shuffle
 
     sh = pipe.plan.shuffle
@@ -1544,7 +1599,9 @@ def _group_rows_for(pipe: "Pipeline") -> int:
 
 
 def _read_columns(pipe: "Pipeline") -> list[str] | None:
-    """The blob columns `pipe`'s engines read; `None` (prime every column) for a patches engine or an unscoped `.python`."""
+    """The blob columns `pipe`'s engines read.
+
+    `None` (prime every column) for a patches engine or an unscoped `.python`."""
     if pipe._patches is not None or (pipe._python is not None and pipe._python.columns is None):
         return None
     cols: list[str] = []
@@ -1656,15 +1713,16 @@ def choose_codec(
     dataset_dir: str | None = None,
     endpoint: str | None = None,
 ) -> tuple[Codec, list[tuple[Codec, float, float]]]:
-    """Choose the image codec for `prime_for`, measured on this machine and, for a remote output, on its store.
+    """Choose the image codec for `prime_for`, measured here and, for a remote output, on its store.
 
     `sample` rows are primed in each candidate and `pipe` is run on each. GPU FBZC decompression vs
     CPU / GPU JPEG decode: which is faster depends on the GPU, the cores and the image sizes. On an
     8 GB RTX 2060 SUPER with 12 cores, ImageNet random crops ran 11.9k/s from JPEG and 6.3k/s from
     FBZC. When `dataset_dir` is on a remote store, the samples are written there (under
-    `<dataset_dir>/_forebay/prime/codec-sample/`, deleted afterwards) and read back from it, so a codec's bytes cost what
-    the store charges for them: FBZC is several times JPEG's size, and measured on local disk it was chosen for an
-    S3 output that it made 2.5 times slower to read. The choice is the fastest; the smaller one within 3%.
+    `<dataset_dir>/_forebay/prime/codec-sample/`, deleted afterwards) and read back from it, so a
+    codec's bytes cost what the store charges for them: FBZC is several times JPEG's size, and
+    measured on local disk it was chosen for an S3 output that it made 2.5 times slower to read. The
+    choice is the fastest; the smaller one within 3%.
 
     Args:
         pipe: The pipeline to run on each primed dataset.
@@ -1672,7 +1730,8 @@ def choose_codec(
         sample: Dataset rows primed per candidate.
         batches: Batches measured per candidate.
         temp_dir: Scratch directory (default: the system temp directory).
-        dataset_dir: The prime's output. On a remote store (`s3://`, `http(s)://`), the samples are measured there.
+        dataset_dir: The prime's output. On a remote store (`s3://`, `http(s)://`), the samples
+            are measured there.
         endpoint: The store's endpoint override, for a remote `dataset_dir`.
 
     Returns:
@@ -1742,34 +1801,35 @@ def prime_for(
     fast = report.pipeline  # the same pipeline, reading the copy
     ```
 
-    Rows are stored in the order the pipeline reads them, and images and videos at the resolution it needs. Where
-    several formats are possible, forebay measures which one is faster on this machine.
+    Rows are stored in the order the pipeline reads them, and images and videos at the resolution it
+    needs. Where several formats are possible, forebay measures which one is faster on this machine.
 
-    Prime before a long run, when [`Pipeline.explain`][forebay.Pipeline.explain] shows that decoding or small reads
-    hold training back. The copy suits only pipelines with the same output size and crops. See
-    [Priming](../concepts/priming.md).
+    Prime before a long run, when [`Pipeline.explain`][forebay.Pipeline.explain] shows that
+    decoding or small reads hold training back. The copy suits only pipelines with the same output
+    size and crops. See [Priming](../concepts/priming.md).
 
     Args:
         pipe: The pipeline to prime for.
         dataset_dir: The directory, or `s3://` prefix, to write to.
-        codec: The image format. `None` uses FBZC if the source is lossless, and otherwise the faster of JPEG and
-            FBZC.
-        verify: How many rows to compare with the source, as for [`forebay.prime`][forebay.prime]. If the pipeline
-            has no random crops, its output is also compared before and after. A failure withdraws the new version.
-            0 skips this.
-        frames: For FBZC, the size of each separately compressed frame, in KiB. `None` measures the best one for
-            this GPU.
-        store: `PrimeStore.COMPACT` stores encoded images. `OUTPUT` stores the decoded and resized images, which
-            need no decoding but take about 2.5 times the space of FBZC. It needs a pipeline without random crops,
-            and a resize with `Interpolation.AREA`.
-        **kw: Other arguments of [`forebay.prime`][forebay.prime], such as `dry_run`, `rows` or `workers`. By
-            default, only the columns that the pipeline reads are copied.
+        codec: The image format. `None` uses FBZC if the source is lossless, and otherwise the
+            faster of JPEG and FBZC.
+        verify: How many rows to compare with the source, as for [`forebay.prime`][forebay.prime].
+            If the pipeline has no random crops, its output is also compared before and after. A
+            failure withdraws the new version. 0 skips this.
+        frames: For FBZC, the size of each separately compressed frame, in KiB. `None` measures the
+            best one for this GPU.
+        store: `PrimeStore.COMPACT` stores encoded images. `OUTPUT` stores the decoded and resized
+            images, which need no decoding but take about 2.5 times the space of FBZC. It needs a
+            pipeline without random crops, and a resize with `Interpolation.AREA`.
+        **kw: Other arguments of [`forebay.prime`][forebay.prime], such as `dry_run`, `rows` or
+            `workers`. By default, only the columns that the pipeline reads are copied.
 
     Returns:
         The report. Its `pipeline` reads the copy, and its `notes` explain the choices.
 
     Raises:
-        VerifyFailed: The primed data does not match the source. The output keeps its previous version.
+        VerifyFailed: The primed data does not match the source. The output keeps its previous
+            version.
         TypeError: An option has the wrong type.
         ValueError: `store` is `OUTPUT` for a pipeline that does not support it."""
     dataset_dir = location(dataset_dir)
@@ -1812,7 +1872,8 @@ def prime_for(
             + ", ".join(
                 f"{c.name} {r:.0f}/s {b / 1e3:.0f} KB/row (~{b * n / 1e9:.1f} GB"
                 + (
-                    f", {'fits' if b * n < 0.8 * cache else 'exceeds'} page cache {cache / 1e9:.0f} GB"
+                    f", {'fits' if b * n < 0.8 * cache else 'exceeds'} page cache "
+                    f"{cache / 1e9:.0f} GB"
                     if cache
                     else ""
                 )
@@ -1838,7 +1899,7 @@ def prime_for(
             assert isinstance(sp, writer.Image)
             specs[c] = replace(sp, chunk_kb=kb)
     if kw.get("columns") is None:
-        # Only the columns the pipeline reads: a column it skips would sit between every primed row's bytes.
+        # A column the pipeline skips would sit between every primed row's bytes.
         read = _read_columns(pipe)
         if read is not None:
             kw["columns"] = read
@@ -1858,7 +1919,7 @@ def prime_for(
     if kw.get("dry_run"):  # (nothing was written: no primed dataset to open, check or describe)
         rep.notes = notes
         return rep
-    # (the version this call published, taken now: withdrawn if the loader check fails or cannot run)
+    # (this call's version, withdrawn if the loader check fails or cannot run)
     published = M.manifest_path(location(dataset_dir).rstrip("/") + "/_forebay", kw.get("endpoint"))
     try:
         rep.pipeline = primed_pipeline(
@@ -1885,12 +1946,13 @@ def _check_loader(
     store: PrimeStore,
     k: int,
 ) -> list[str]:
-    """Compare the training loader's output on the source with the primed pipeline's, for `k` sampled rows.
+    """Compare the training loader's output on the source with the primed pipeline's.
 
-    Deterministic image engines only (a random crop draws differently on each); flips are off for the check. Both
-    pipelines run on the training pipeline's device, rows matched by their source row. The result goes into
-    `rep.verify[column]` as `loader_rows`, `loader_max_abs`, `loader_mean_abs` (on the 0-255 scale) and, for a lossy
-    codec, `loader_psnr`. The engine's output must be byte-identical for `store=OUTPUT` and for lossless codecs with an
+    For `k` sampled rows. Deterministic image engines only (a random crop draws differently on
+    each); flips are off for the check. Both pipelines run on the training pipeline's device, rows
+    matched by their source row. The result goes into `rep.verify[column]` as `loader_rows`,
+    `loader_max_abs`, `loader_mean_abs` (on the 0-255 scale) and, for a lossy codec, `loader_psnr`.
+    The engine's output must be byte-identical for `store=OUTPUT` and for lossless codecs with an
     area resize; a lossy codec must stay above 30 dB.
 
     Returns:
@@ -2018,7 +2080,8 @@ def _check_loader(
 class Shard:
     """One task of a prime that runs on several machines. Pass it to [`run`][forebay.priming.run].
 
-    Most tasks write one file of the primed dataset. With two passes, earlier tasks prepare the data for them.
+    Most tasks write one file of the primed dataset. With two passes, earlier tasks prepare the data
+    for them.
 
     Attributes:
         dataset_dir: The primed dataset's location.
@@ -2028,7 +2091,8 @@ class Shard:
         fingerprint: Identifies the prime that the task belongs to.
         gpu: Whether the task needs a GPU, to encode video.
         endpoint: The URL of an S3-compatible service.
-        stage: Whether the task prepares data for others, in a prime with two passes. It writes no rows itself."""
+        stage: Whether the task prepares data for others, in a prime with two passes. It writes no
+            rows itself."""
 
     dataset_dir: str
     index: int
@@ -2075,10 +2139,11 @@ def _stage_list(spec: _shards.Spec, only: set[int]) -> list[Shard]:
 def _choose_passes(spec: _shards.Spec) -> int:
     """Choose one pass or two from what the source's reads cost, measured on it.
 
-    One pass reads each shard's blobs where they are: its merged ranges (`_shards._read_blobs`) each pay the
-    store's latency. Two passes read the source in storage order, but write the transcoded blobs once more and read
-    them back. Five tiny reads measure the latency and one of 8 MiB the bandwidth; two passes win when the latency
-    of the scattered reads exceeds the extra traffic's time. A local source is always one pass."""
+    One pass reads each shard's blobs where they are: its merged ranges (`_shards._read_blobs`) each
+    pay the store's latency. Two passes read the source in storage order, but write the transcoded
+    blobs once more and read them back. Five tiny reads measure the latency and one of 8 MiB the
+    bandwidth; two passes win when the latency of the scattered reads exceeds the extra traffic's
+    time. A local source is always one pass."""
     import time
 
     remote = [
@@ -2103,7 +2168,7 @@ def _choose_passes(spec: _shards.Spec) -> int:
     _table.get_range(uri, 0, n, spec.endpoint)
     bandwidth = n / max(time.perf_counter() - t - latency, 1e-6)
 
-    # Ranged reads per pass: one pass merges each shard's blobs in source order; staging reads them all in order.
+    # Ranged reads: one pass merges each shard's blobs in source order; staging reads all in order.
     def runs(us: I64) -> int:
         o, a = spec.b_obj[us], spec.b_off[us]
         order = np.lexsort((a, o))
@@ -2138,13 +2203,16 @@ def shard(source: "Pipeline | Dataset | Pack", dataset_dir: str, **kw: Any) -> l
     forebay.priming.commit("s3://lake/primed")
     ```
 
-    On a single machine, [`prime`][forebay.prime] and [`prime_for`][forebay.priming.prime_for] do all of this.
+    On a single machine, [`prime`][forebay.prime] and [`prime_for`][forebay.priming.prime_for] do
+    all of this.
 
     Args:
-        source: A pipeline, to prime as `prime_for` does, or a dataset, to prime as `forebay.prime` does.
-        dataset_dir: The directory, or `s3://` prefix, to write to. The plan is saved there, so the other steps need only
-            this.
-        **kw: Further arguments for `prime_for` or `forebay.prime`, such as `codec`, `columns` or `file_mb`.
+        source: A pipeline, to prime as `prime_for` does, or a dataset, to prime as `forebay.prime`
+            does.
+        dataset_dir: The directory, or `s3://` prefix, to write to. The plan is saved there, so the
+            other steps need only this.
+        **kw: Further arguments for `prime_for` or `forebay.prime`, such as `codec`, `columns` or
+            `file_mb`.
 
     Returns:
         The tasks that can run first."""
@@ -2162,8 +2230,8 @@ def shard(source: "Pipeline | Dataset | Pack", dataset_dir: str, **kw: Any) -> l
 def pending(dataset_dir: str, endpoint: str | None = None) -> list[Shard]:
     """Return the tasks that can run now, for a prime started with [`shard`][forebay.priming.shard].
 
-    The tasks can run at the same time. With two passes, call this again after the first round. An empty list means
-    that [`commit`][forebay.priming.commit] can run.
+    The tasks can run at the same time. With two passes, call this again after the first round. An
+    empty list means that [`commit`][forebay.priming.commit] can run.
 
     Args:
         dataset_dir: The primed dataset's location.
@@ -2186,7 +2254,8 @@ def run(shard: Shard, workers: int | None = None, temp_dir: str | None = None) -
     It is safe to run a task again. If it was already done, nothing happens.
 
     Args:
-        shard: The task, from [`shard`][forebay.priming.shard] or [`pending`][forebay.priming.pending].
+        shard: The task, from [`shard`][forebay.priming.shard] or
+            [`pending`][forebay.priming.pending].
         workers: The number of threads that re-encode.
         temp_dir: A directory for temporary files.
 
@@ -2195,7 +2264,8 @@ def run(shard: Shard, workers: int | None = None, temp_dir: str | None = None) -
 
     Raises:
         ValueError: The task belongs to an earlier prime of the same output.
-        RuntimeError: A task of the second pass ran before the first pass was complete, or a source file changed."""
+        RuntimeError: A task of the second pass ran before the first pass was complete, or a source
+            file changed."""
     spec = _shards.load_task(
         shard.dataset_dir, shard.endpoint, shard.index, shard.stage
     )  # (its own slice of the plan)
@@ -2222,8 +2292,8 @@ def run(shard: Shard, workers: int | None = None, temp_dir: str | None = None) -
 def commit(dataset_dir: str, endpoint: str | None = None) -> "Dataset":
     """Publish a primed dataset, once all of its tasks have run.
 
-    It first checks that every file is complete and that the source has not changed. Until it finishes, readers see
-    the previous version of the dataset.
+    It first checks that every file is complete and that the source has not changed. Until it
+    finishes, readers see the previous version of the dataset.
 
     Args:
         dataset_dir: The primed dataset's location.
@@ -2248,7 +2318,9 @@ def _out_uri(out: str) -> str:
 
 
 MIN_DIVERSITY = 0.97
-"""Label diversity (distinct labels per batch vs i.i.d. sampling) a block plan for a primed dataset must keep."""
+"""Label diversity a block plan for a primed dataset must keep.
+
+Distinct labels per batch vs i.i.d. sampling."""
 
 
 def _mem_available_mb() -> int:
@@ -2260,28 +2332,31 @@ def _mem_available_mb() -> int:
 def block_plan(
     pipe: "Pipeline", min_diversity: float = MIN_DIVERSITY
 ) -> "tuple[StorageWindow, TradeoffRow] | None":  # (the Window, its Tradeoffs row)
-    """Choose a window plan that reads `pipe`'s primed dataset in whole blocks, or keep the pipeline's own plan.
+    """Choose a window plan that reads `pipe`'s primed dataset in whole blocks, or keep its plan.
 
-    A primed dataset is laid out for its pipeline, and reading it item by item wastes that layout: on the zoo's
-    primes, item reads cost 0.95 to 1.0 GET requests per image, where whole blocks need 0.01 to 0.17. With
-    `reuse=1`, every sample is still used exactly once per epoch. Only the order changes: blocks are read in a fresh
-    random order each epoch, and items are shuffled within a resident pool, so a batch mixes fewer distant rows.
+    A primed dataset is laid out for its pipeline, and reading it item by item wastes that layout:
+    on the zoo's primes, item reads cost 0.95 to 1.0 GET requests per image, where whole blocks need
+    0.01 to 0.17. With `reuse=1`, every sample is still used exactly once per epoch. Only the order
+    changes: blocks are read in a fresh random order each epoch, and items are shuffled within a
+    resident pool, so a batch mixes fewer distant rows.
 
-    The candidates are compared with `Pipeline.tradeoffs`, without reading data. The choice is the candidate with
-    the fewest GET requests per sample whose label diversity stays at least `min_diversity` of independent
-    sampling in every window `Pipeline.diversity` plans, through the first epochs and across the ranks. A dataset without labels gives no way to judge mixing, so it gets the smallest pool that holds at
-    least 8 blocks; primes are laid out in shuffled order, so small pools still mix. Pools are sized to the
-    available memory, because the arena of four pools stays resident (CLIP's 1 GB pool held about 5 GB), and a
-    block plan must at least halve the requests to be chosen.
+    The candidates are compared with `Pipeline.tradeoffs`, without reading data. The choice is the
+    candidate with the fewest GET requests per sample whose label diversity stays at least
+    `min_diversity` of independent sampling in every window `Pipeline.diversity` plans, through the
+    first epochs and across the ranks. A dataset without labels gives no way to judge mixing, so it
+    gets the smallest pool that holds at least 8 blocks; primes are laid out in shuffled order, so
+    small pools still mix. Pools are sized to the available memory, because the arena of four pools
+    stays resident (CLIP's 1 GB pool held about 5 GB), and a block plan must at least halve the
+    requests to be chosen.
 
     Args:
         pipe: The pipeline reading the primed dataset.
         min_diversity: The label diversity the plan must keep, as a share of independent sampling.
 
     Returns:
-        `(window, row)`: the window and its row of the `Tradeoffs` comparison. `None` when the pipeline already has
-        a window plan or a rule, reads video, patches, audio, decoded columns or Python samples, or no block plan
-        qualifies.
+        `(window, row)`: the window and its row of the `Tradeoffs` comparison. `None` when the
+        pipeline already has a window plan or a rule, reads video, patches, audio, decoded columns
+        or Python samples, or no block plan qualifies.
     """
     import forebay
     from forebay.tradeoffs import tradeoffs
@@ -2333,9 +2408,9 @@ def describe_prime_plan(bp: "tuple[StorageWindow | None, TradeoffRow, Mapping[st
     """Describe `primed_pipeline`'s read-plan choice in one line (`prime_for` notes).
 
     Args:
-        bp: The choice, as stored in the primed pipeline's `_prime_plan`: the `StorageWindow` (or `None` for
-            item reads), its `Tradeoffs` row, and the measured samples/s per plan (empty if not
-            measured).
+        bp: The choice, as stored in the primed pipeline's `_prime_plan`: the `StorageWindow` (or
+            `None` for item reads), its `Tradeoffs` row, and the measured samples/s per plan (empty
+            if not measured).
     """
     w, row, rates = bp
     div = "n/a (no labels)" if row["diversity"] is None else f"{row['diversity']:.3f} of i.i.d."
@@ -2347,12 +2422,15 @@ def describe_prime_plan(bp: "tuple[StorageWindow | None, TradeoffRow, Mapping[st
     if w is None:
         return (
             f"reads: item by item (~1 GET per sample) kept:{meas} blocks would need "
-            f"{row['gets_per_sample']:.3f} GETs per sample (label diversity {div}): use reads=forebay.Reads.BLOCKS "
+            f"{row['gets_per_sample']:.3f} GETs per sample (label diversity {div}): "
+            "use reads=forebay.Reads.BLOCKS "
             "on object storage"
         )
     return (
-        f"reads: block plan StorageWindow(reuse=1, pool_mb={w.pool_mb}, block_mb={w.block_mb}):{meas} "
-        f"{row['gets_per_sample']:.3f} GETs per sample, label diversity {div} (the order changes; each "
+        f"reads: block plan StorageWindow(reuse=1, pool_mb={w.pool_mb}, "
+        f"block_mb={w.block_mb}):{meas} "
+        f"{row['gets_per_sample']:.3f} GETs per sample, label diversity {div} "
+        "(the order changes; each "
         "sample still once per epoch)"
     )
 
@@ -2365,24 +2443,26 @@ def primed_pipeline(
     store: PrimeStore | None = None,
     reads: Reads = Reads.AUTO,
 ) -> "Pipeline":
-    """Return `pipe` reading the dataset that `prime_for(pipe, dataset_dir)` wrote, with its engines switched to the primed encodings.
+    """Return `pipe` reading the dataset that `prime_for(pipe, dataset_dir)` wrote.
 
-    The engines change as `plan_prime` decided. The choice of read plan is stored in the returned pipeline's
-    `_prime_plan`, as `(window or None, its tradeoffs row, {plan: samples/s} when measured)`.
+    Its engines switch to the primed encodings, as `plan_prime` decided. The choice of read plan is
+    stored in the returned pipeline's `_prime_plan`, as
+    `(window or None, its tradeoffs row, {plan: samples/s} when measured)`.
 
     Args:
         pipe: The pipeline the primed dataset was made for.
         dataset_dir: The primed dataset.
         codec: The primed dataset's image codec. `None` reads it from the primed dataset's kinds.
         endpoint: The object-store endpoint of `dataset_dir`.
-        store: The `forebay.options.PrimeStore` of the primed dataset. `None` reads it from the kinds, where raw image
-            columns mean an output prime.
-        reads: How to read the primed dataset when `pipe` has no window plan of its own. `forebay.Reads.BLOCKS` reads
-            whole blocks, through `block_plan`'s window plan with reuse 1. `ITEMS` reads item by item. `AUTO` uses
-            blocks on object storage, where requests dominate, and, for a local dataset, whichever of the two
-            measures faster on this machine over about 2 x 40 batches. From the page cache, item reads cost little
-            and the window path's overhead can make it slower: CLIP's prime read 13.0k samples/s item by item and
-            11.3k in blocks.
+        store: The `forebay.options.PrimeStore` of the primed dataset. `None` reads it from the
+            kinds, where raw image columns mean an output prime.
+        reads: How to read the primed dataset when `pipe` has no window plan of its own.
+            `forebay.Reads.BLOCKS` reads whole blocks, through `block_plan`'s window plan with
+            reuse 1. `ITEMS` reads item by item. `AUTO` uses blocks on object storage, where
+            requests dominate, and, for a local dataset, whichever of the two measures faster on
+            this machine over about 2 x 40 batches. From the page cache, item reads cost little and
+            the window path's overhead can make it slower: CLIP's prime read 13.0k samples/s item by
+            item and 11.3k in blocks.
 
     Returns:
         The pipeline over the primed dataset.
@@ -2407,8 +2487,8 @@ def primed_pipeline(
             else PrimeStore.COMPACT
         )
     if codec is None:
-        # The primed dataset's own image codec (prime_for measures JPEG or FBZC; forebay.prime keeps a lossless
-        # source's PNG), not plan_prime's default, which would open it as another codec and fail every item.
+        # The primed dataset's own codec, not plan_prime's default, which could differ and fail
+        # every item.
         cols = [x.column for x in (pipe._image, *pipe._more_images) if x is not None]
         got = {
             ks[c].codec
@@ -2439,7 +2519,7 @@ def primed_pipeline(
     p2 = replace(
         p2, _more_images=tuple(replace(m, **lane.get(m.column, {})) for m in p2._more_images)
     )
-    # (Shuffle.NONE: storage order is the point, and a block plan reorders it; its reads are sequential anyway)
+    # (Shuffle.NONE reads storage order sequentially; a block plan would reorder it)
     if reads is not Reads.ITEMS and p2.plan.shuffle is not Shuffle.NONE:
         bp = block_plan(p2)
         if bp is not None:
@@ -2462,8 +2542,9 @@ def primed_pipeline(
 def _for_measuring(p: "Pipeline") -> "Pipeline":
     """`p` as a measurement should run it: on its output device.
 
-    A pipeline without one yet (no `to_torch` call) that uses GPU-only image options (GPU resize or JPEG decode, GPU
-    decompression, a GPU pool) runs on `cuda:0`, since it can only run on a GPU; any other runs as it is."""
+    A pipeline without one yet (no `to_torch` call) that uses GPU-only image options (GPU resize or
+    JPEG decode, GPU decompression, a GPU pool) runs on `cuda:0`, since it can only run on a GPU;
+    any other runs as it is."""
     if p._device is not None:
         return p
     try:

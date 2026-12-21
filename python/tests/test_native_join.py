@@ -1,7 +1,9 @@
-"""Images beside a tensor are one native join: one plan's groups, failures settled once across both lanes.
+"""Images beside a tensor are one native join: one plan's groups, failures settled once across both
+lanes.
 
-Every row r holds an image of grey level r and a tensor of value r, so slot i of a batch is one example exactly when
-its pixels, tensor, label and row agree. Rows in BAD fail: their image read (injected) or their tensor (truncated).
+Every row r holds an image of grey level r and a tensor of value r, so slot i of a batch is one
+example exactly when its pixels, tensor, label and row agree. Rows in BAD fail: their image read
+(injected) or their tensor (truncated).
 """
 
 from __future__ import annotations
@@ -103,7 +105,8 @@ def _bad_uses(pipe: forebay.Pipeline, epochs: int) -> int:
 
 @pytest.mark.parametrize("device", DEVICES)
 def test_every_slot_is_one_example_and_each_failure_counts_once(rows: str, device: str) -> None:
-    """Row 11 fails in both lanes: it counts once. The steps and positions are the plan's, failures or not."""
+    """Row 11 fails in both lanes: it counts once. The steps and positions are the plan's, failures
+    or not."""
     pipe = _pipe(rows, device)
     got = _run(pipe)
     assert sum(f for _, _, f in got) == _bad_uses(pipe, 2)
@@ -171,8 +174,9 @@ def test_a_cancelled_loop_reopens_on_the_same_pipeline(rows: str) -> None:
 
 
 def test_an_empty_rank_advances_with_the_others(rows: str) -> None:
-    """Thirty rows in global batches of 12 on two ranks: the last step holds 6 real examples, all on rank 0, so rank
-    1's last batch is empty; both ranks deliver the same steps, and every real slot is delivered once."""
+    """Thirty rows in global batches of 12 on two ranks: the last step holds 6 real examples, all on
+    rank 0, so rank 1's last batch is empty; both ranks deliver the same steps, and every real slot
+    is delivered once."""
     got = [
         _run(_pipe(rows, "cpu", world=2, rank=r, batch=12, last=forebay.Last.PARTIAL), epochs=1)
         for r in (0, 1)
@@ -185,7 +189,8 @@ def test_an_empty_rank_advances_with_the_others(rows: str) -> None:
 
 
 def test_a_closed_lane_frees_its_engine_and_refuses_calls(rows: str) -> None:
-    """`close()` frees each lane's engine at once (not when a reference cycle is collected): later calls raise."""
+    """`close()` frees each lane's engine at once (not when a reference cycle is collected): later
+    calls raise."""
     pipe = _pipe(rows, "cpu")
     lanes: list[Any] = []
     feed = forebay._forebay.JoinFeed(2)

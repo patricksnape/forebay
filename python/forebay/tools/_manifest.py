@@ -1,9 +1,10 @@
 """Shared helpers for the indexing tools: URIs, listing, ranged file objects and manifest writing.
 
-A forebay manifest (rows.arrow, objects.arrow, fragments.arrow, meta.arrow, columns.arrow under <dataset>/_forebay)
-names objects relative to the store root of the dataset URI (forebay_manifest::store_root): local
-paths without the leading '/', s3:// keys within the bucket, http(s):// URL paths. Every
-object of one dataset lives in the dataset's store (one transport per dataset).
+A forebay manifest (rows.arrow, objects.arrow, fragments.arrow, meta.arrow, columns.arrow under
+<dataset>/_forebay) names objects relative to the store root of the dataset URI
+(forebay_manifest::store_root): local paths without the leading '/', s3:// keys within the bucket,
+http(s):// URL paths. Every object of one dataset lives in the dataset's store (one transport per
+dataset).
 """
 
 from __future__ import annotations
@@ -50,7 +51,7 @@ def split(uri: str) -> tuple[str, str, str]:
 
 
 def _slashes(key: str) -> str:
-    """A local key with '/' separators (manifests name objects with '/'; Windows' own separator differs)."""
+    """A local key with '/' separators (manifests name objects with '/', unlike Windows)."""
     return key.replace(os.sep, "/") if os.sep != "/" else key
 
 
@@ -150,9 +151,10 @@ class _Ranged(io.RawIOBase):
 def _locations(name: str, o: Any, off: Any, lens: NDArray, n_objects: int) -> dict[str, NDArray]:
     """Blob column `name`'s location columns in their compact stored form.
 
-    `_object` is left out when every row's object is the row's own (files indexed in place, in row order), and
-    `_offset` when every value starts its object; otherwise `_offset` is 32-bit when every offset fits. Readers
-    rebuild the full columns (`widen_rows`; the Rust manifest reads the stored form directly)."""
+    `_object` is left out when every row's object is the row's own (files indexed in place, in row
+    order), and `_offset` when every value starts its object; otherwise `_offset` is 32-bit when
+    every offset fits. Readers rebuild the full columns (`widen_rows`; the Rust manifest reads the
+    stored form directly)."""
     o, off = np.asarray(o, np.int64), np.asarray(off, np.int64)
     out: dict[str, NDArray] = {}
     if not (n_objects == len(o) and np.array_equal(o, np.arange(len(o)))):
@@ -164,7 +166,7 @@ def _locations(name: str, o: Any, off: Any, lens: NDArray, n_objects: int) -> di
 
 
 def _narrow(col: Any) -> Any:
-    """An int64 column as int32 when every value fits (codes, sizes, counts): half the stored and mapped bytes."""
+    """An int64 column as int32 when every value fits (codes, sizes, counts): half the bytes."""
     if not (isinstance(col, np.ndarray) and col.dtype == np.int64):
         return col
     present = np.ma.compressed(col) if isinstance(col, np.ma.MaskedArray) else col
@@ -182,9 +184,9 @@ def widen_rows(
 ) -> dict[str, Any]:
     """`rows` (a manifest's rows.arrow columns) with the compact stored forms rebuilt, in place.
 
-    Each blob column gets its full `_object` (uint32), `_offset` (uint64) and `_len` columns, and an int32 column
-    becomes int64 unless it was written as int32 (`dtypes`: `read_meta`'s), so every column has the dtype it was
-    written with."""
+    Each blob column gets its full `_object` (uint32), `_offset` (uint64) and `_len` columns, and an
+    int32 column becomes int64 unless it was written as int32 (`dtypes`: `read_meta`'s), so every
+    column has the dtype it was written with."""
     n = len(next(iter(rows.values()))) if rows else 0
     for c in blob_columns:
         if f"{c}_len" not in rows:  # (grouped: the locations are in the index)
@@ -206,7 +208,8 @@ def read_rows(manifest_path: str, endpoint: str | None = None) -> _table.Table:
     """A manifest's rows as one table.
 
     rows.arrow (locations, numeric / category columns) with text.arrow's columns added
-    (high-cardinality strings). The way to read a manifest's table: the files' split is a storage detail."""
+    (high-cardinality strings). The way to read a manifest's table: the files' split is a storage
+    detail."""
     d = current(manifest_path, endpoint)
     rows = _table.read(d + "/rows.arrow", endpoint)
     rows.pop("_row", None)  # (a grouped manifest's row number: its locations come from the index)
@@ -223,8 +226,8 @@ def read_rows(manifest_path: str, endpoint: str | None = None) -> _table.Table:
 def blob_bytes(manifest_path: str, endpoint: str | None = None) -> int:
     """The total of the manifest's blob lengths: its `_len` columns alone, not the whole table.
 
-    A grouped manifest keeps its lengths in its location index, which is read instead. A local manifest is
-    summed in Rust, over its memory-mapped columns."""
+    A grouped manifest keeps its lengths in its location index, which is read instead. A local
+    manifest is summed in Rust, over its memory-mapped columns."""
     if "://" not in manifest_path or manifest_path.startswith("file://"):
         from forebay import _forebay
 
@@ -252,7 +255,7 @@ def blob_bytes(manifest_path: str, endpoint: str | None = None) -> int:
 def read_text_table(
     manifest_path: str, endpoint: str | None = None, columns: Sequence[str] | None = None
 ) -> _table.Table | None:
-    """The manifest's text.arrow as a table (the named columns), or None if the manifest has none."""
+    """The manifest's text.arrow as a table (the named columns), or None if it has none."""
     try:
         return _table.read(current(manifest_path, endpoint) + "/" + TEXT_FILE, endpoint, columns)
     except FileNotFoundError:
@@ -268,7 +271,7 @@ def deflated_name(zip_object: str, offset: int, length: int) -> str:
 
 
 def open_ranged(uri: str, endpoint: str | None = None, block: int = 1 << 20) -> IO[bytes]:
-    """A seekable binary file over `uri` (local, s3, http), read with ranged requests of at least `block` bytes.
+    """A seekable binary file over `uri` (local, s3, http), read in ranges of `block` bytes or more.
 
     A deflated zip member's virtual name (deflated_name) opens its inflated
     bytes."""
@@ -309,16 +312,17 @@ def object_name(uri: str) -> str:
     return (_slashes(key) if s == "file" else key).lstrip("/")
 
 
-#: High-cardinality string columns (captions, prompts, transcripts, paths) live here, zstd-compressed
-#: (~3x smaller at rest and on the wire); rows.arrow keeps the location / numeric / category columns
-#: uncompressed so readers can memory-map it zero-copy. Readers merge the two (old manifests have no
-#: text.arrow: everything is in rows.arrow).
+#: High-cardinality string columns (captions, prompts, paths), zstd-compressed (~3x smaller);
+#: rows.arrow stays uncompressed so readers can memory-map it. Readers merge the two (a manifest
+#: without text.arrow has everything in rows.arrow).
 TEXT_FILE = "text.arrow"
 TEXT_BATCH = 65536
 
 
 def is_text_column(a: Any) -> bool:
-    """A string column of mostly distinct values (not a category), or lists of strings: stored in text.arrow."""
+    """Whether a column belongs in text.arrow.
+
+    That is a string column of mostly distinct values (not a category), or lists of strings."""
     if isinstance(a, np.ndarray) and a.dtype.kind not in "OUS" or len(a) == 0:
         return False
     vals = list(a)
@@ -334,9 +338,9 @@ def is_text_column(a: Any) -> bool:
 def _scalar(v: Any) -> Any:
     """A manifest scalar column as a table column.
 
-    From a list, NumPy array (masked: nulls) or Arrow array of numbers, booleans or strings: integers or
-    booleans with missing values become a masked int64 or bool array (exact values, nulls masked), floats with
-    missing values float64 with NaN, strings stay strings."""
+    From a list, NumPy array (masked: nulls) or Arrow array of numbers, booleans or strings:
+    integers or booleans with missing values become a masked int64 or bool array (exact values,
+    nulls masked), floats with missing values float64 with NaN, strings stay strings."""
     if hasattr(v, "to_pylist"):  # (an Arrow array from a caller that has pyarrow)
         v = v.to_pylist()
     if isinstance(v, np.ndarray) and v.dtype != object:
@@ -349,8 +353,8 @@ def _scalar(v: Any) -> Any:
         # (lists of strings: several captions per row; lists that are all empty hold numbers)
         if any(len(x) for x in present) and all(isinstance(y, str) for x in present for y in x):
             return [None if x is None else [str(y) for y in x] for x in vals]
-        # lists of numbers (boxes, keyframes, histories), all of the dtype of those that hold values (an empty list
-        # or a missing one, float64 to NumPy, widens no int64 list)
+        # lists of numbers, all of the non-empty ones' dtype (an empty or missing list, float64 to
+        # NumPy, widens no int64 list)
         held = [a.dtype for a in (np.asarray(x) for x in present) if a.size]
         dt = np.result_type(*held) if held else None
         return [np.asarray([] if x is None else x, dtype=dt) for x in vals]
@@ -373,11 +377,11 @@ COLUMNS_FILE = "columns.arrow"
 #: Kind corrections recorded by `forebay.kinds.set_kinds` (the manifest is untouched).
 KINDS_FILE = "kinds.arrow"
 
-#: A primed version's provenance (`forebay.priming._provenance`): per resized image, the frame its followers map
-#: back to, per row.
+#: A primed version's provenance (`forebay.priming._provenance`): per row, the frame a resized
+#: image's followers map back to.
 PROVENANCE_FILE = "provenance.arrow"
 
-#: Version 3: a blob column's locations are `<column>_object`, `_offset` and `_len` (`_base` and `_rel` grouped).
+#: Version 3: blob locations are `<column>_object`, `_offset` and `_len` (`_base`, `_rel` grouped).
 FORMAT_VERSION = 3
 
 #: The location columns of a blob column, `<column>_<suffix>` (`locator_columns`).
@@ -385,15 +389,15 @@ LOCATORS = ("object", "offset", "len")
 
 
 def locator_columns(blob_columns: Iterable[str]) -> list[str]:
-    """The rows.arrow columns that may hold the locations of `blob_columns`: `<column>_object`, `_offset`, `_len`."""
+    """The rows.arrow columns that may locate `blob_columns`: `<col>_object`, `_offset`, `_len`."""
     return [f"{c}_{x}" for c in blob_columns for x in LOCATORS]
 
 
 def encode_kinds(kinds: Mapping[str, JSON | None]) -> dict[str, Any]:
     """Columns of a kinds table (name, codec, dtype, ndim, shape) from `{column: Kind.as_dict()}`.
 
-    A shape is a list and its `ndim`; ndim -1 is no shape (a scalar tensor is ndim 0). A ragged first axis (None) is
-    a null item."""
+    A shape is a list and its `ndim`; ndim -1 is no shape (a scalar tensor is ndim 0). A ragged
+    first axis (None) is a null item."""
     names = list(kinds)
     ks = [kinds[c] or {} for c in names]
 
@@ -415,7 +419,9 @@ def encode_kinds(kinds: Mapping[str, JSON | None]) -> dict[str, Any]:
 
 
 def decode_kinds(t: Mapping[str, Any]) -> dict[str, JSON]:
-    """`{column: Kind.as_dict()}` from a kinds table (`encode_kinds`'s inverse); rows without a codec are skipped."""
+    """`{column: Kind.as_dict()}` from a kinds table (`encode_kinds`'s inverse).
+
+    Rows without a codec are skipped."""
     out: dict[str, JSON] = {}
     shapes = _table.tolist(t["shape"])
     for i, c in enumerate(_table.tolist(t["name"])):
@@ -434,9 +440,9 @@ def decode_kinds(t: Mapping[str, Any]) -> dict[str, JSON]:
 def row_key_digest(columns: Mapping[str, Any]) -> str | None:
     """The digest of the rows' keys (`source`, else `id`), recorded when a manifest is written.
 
-    A checkpoint's plan fingerprint names the dataset by it (`forebay._resume`), so resuming reads one value of
-    the manifest instead of hashing every key. Equal to `forebay.annotations._fingerprint` of `forebay.row_keys`;
-    None without a key column."""
+    A checkpoint's plan fingerprint names the dataset by it (`forebay._resume`), so resuming reads
+    one value of the manifest instead of hashing every key. Equal to
+    `forebay.annotations._fingerprint` of `forebay.row_keys`; None without a key column."""
     import hashlib
 
     for c in ("source", "id"):
@@ -451,9 +457,9 @@ def row_key_digest(columns: Mapping[str, Any]) -> str | None:
 def files_stamp(dataset_uri: str, objects: Sequence[str]) -> str | None:
     """A digest of a local dataset's objects as they are now: each one's size and modification time.
 
-    Recorded with a manifest version, so a version written again over files rewritten in place (same names, same
-    sizes) is still told apart from the one before (`forebay._resume.data_identity`). None for other stores (an
-    object's size and time there would cost a request each)."""
+    Recorded with a manifest version, so a version written again over files rewritten in place (same
+    names, same sizes) is still told apart from the one before (`forebay._resume.data_identity`).
+    None for other stores (an object's size and time there would cost a request each)."""
     import hashlib
 
     if split(dataset_uri)[0] != "file" or not objects:
@@ -494,12 +500,12 @@ def encode_meta(meta: Mapping[str, Any]) -> tuple[bytes, bytes]:
     return _table.encode(m), _table.encode(cols)
 
 
-#: A manifest version: `_forebay/vNNNNNNNN.penstock`, one file holding all of the version's tables (see
-#: forebay_manifest::penstock). The newest version is the highest number.
+#: A manifest version: `_forebay/vNNNNNNNN.penstock`, one file holding all of the version's tables
+#: (see forebay_manifest::penstock). The newest version is the highest number.
 PENSTOCK = re.compile(r"^v(\d{8})\.penstock$")
-#: A writer claims version number N with `_forebay/vNNNNNNNN.claim` (created only if absent) before it writes the
-#: version, so two writers never take one number and a number is never used twice (a withdrawn version keeps its
-#: claim): a reader can cache a version file by its name.
+#: A writer claims version N with `_forebay/vNNNNNNNN.claim` (created only if absent) before writing
+#: it, so a number is never used twice (a withdrawn version keeps its claim): readers can cache a
+#: version file by name.
 CLAIM = re.compile(r"^v(\d{8})\.claim$")
 
 
@@ -520,12 +526,12 @@ def _numbered(names: Iterable[str], *patterns: re.Pattern[str]) -> list[int]:
 
 
 def _slashes_local(p: str) -> str:
-    """A local path with `/` separators (Windows accepts them), so versions split on `/` everywhere."""
+    """A local path with `/` separators (Windows accepts them): versions split on `/` everywhere."""
     return p.replace("\\", "/") if os.sep == "\\" and "://" not in p else p
 
 
 def versions(dest: str, endpoint: str | None = None) -> list[int]:
-    """Return the published manifest versions under the `_forebay` directory `dest` (empty: no manifest)."""
+    """Return the published manifest versions in the `_forebay` directory `dest` (empty: none)."""
     return _numbered(_names(dest, endpoint), PENSTOCK)
 
 
@@ -550,8 +556,8 @@ def _pin_key(d: str) -> str:
 def pinned(dest: str, version_dir: str) -> Generator[None]:
     """Within the block, Python readers of the `_forebay` directory `dest` see `version_dir`.
 
-    That is a version not yet published (`stage_manifest`): its side tables are written and it is checked before
-    its root makes it current.
+    That is a version not yet published (`stage_manifest`): its side tables are written and it is
+    checked before its root makes it current.
 
     Only Python readers follow the pin; the engine reads the published version."""
     token = _PINNED.set({**_PINNED.get(), _pin_key(dest): _slashes_local(version_dir).rstrip("/")})
@@ -562,9 +568,10 @@ def pinned(dest: str, version_dir: str) -> Generator[None]:
 
 
 def manifest_path(dest: str, endpoint: str | None = None) -> str:
-    """Return the current manifest version: the newest penstock under the `_forebay` directory `dest`.
+    """Return the current manifest version: the newest penstock in the `_forebay` directory `dest`.
 
-    Its tables read as `<that>/rows.arrow` and so on (see `forebay._table`), or the staged version `pinned` names.
+    Its tables read as `<that>/rows.arrow` and so on (see `forebay._table`), or the staged version
+    `pinned` names.
 
     Raises:
         FileNotFoundError: `dest` holds no manifest."""
@@ -584,7 +591,7 @@ def manifest_path(dest: str, endpoint: str | None = None) -> str:
 
 
 def current(d: str, endpoint: str | None = None) -> str:
-    """Return `d` if it is a version (a penstock), else the current version under the `_forebay` directory `d`."""
+    """Return `d` if it is a version (a penstock), else `manifest_path(d)`: its current version."""
     d = _slashes_local(d).rstrip("/")
     return d if d.endswith(".penstock") else manifest_path(d, endpoint)
 
@@ -595,11 +602,12 @@ def read_meta(dest: str, endpoint: str | None = None) -> JSON:
     `dest` is the `_forebay` directory, or a version.
 
     Returns:
-        `{format_version, dataset_uri, dataset_version, rows, builder, blob_columns, scalar_columns, text_columns,
-        category_columns, kinds, dtypes, row_keys, files}` (`category_columns`: string columns declared categories,
-        `stage_manifest(categories=)`; `dtypes`: each number or bool scalar column's dtype as written, which
-        rows.arrow may store narrower; `row_keys`: the rows' key digest, `row_key_digest`; `files`: the objects'
-        sizes and modification times when it was written, `files_stamp`, for a local dataset).
+        `{format_version, dataset_uri, dataset_version, rows, builder, blob_columns, scalar_columns,
+        text_columns, category_columns, kinds, dtypes, row_keys, files}` (`category_columns`: string
+        columns declared categories, `stage_manifest(categories=)`; `dtypes`: each number or bool
+        scalar column's dtype as written, which rows.arrow may store narrower; `row_keys`: the rows'
+        key digest, `row_key_digest`; `files`: the objects' sizes and modification times when it was
+        written, `files_stamp`, for a local dataset).
 
     Raises:
         FileNotFoundError: No manifest there."""
@@ -608,7 +616,8 @@ def read_meta(dest: str, endpoint: str | None = None) -> JSON:
     version = int(m["format_version"][0])
     if version != FORMAT_VERSION:
         raise ValueError(
-            f"{dest}: manifest format version {version}: this forebay reads version {FORMAT_VERSION} "
+            f"{dest}: manifest format version {version}: "
+            f"this forebay reads version {FORMAT_VERSION} "
             "(index the dataset again, or prime it again)"
         )
     c = _table.read(f"{dest}/{COLUMNS_FILE}", endpoint)
@@ -632,17 +641,17 @@ def read_meta(dest: str, endpoint: str | None = None) -> JSON:
     }
 
 
-#: Grouped location index (see `write_manifest(group_rows=)`): per group and blob column the chunk's object and base
-#: offset; `index.arrow` lists the parts holding each row's offset within its chunk and its length.
+#: Grouped location index (`write_manifest(group_rows=)`): per group and blob column the chunk's
+#: object and base offset; `index.arrow` lists the parts holding each row's offset and length.
 GROUPS_FILE = "groups.arrow"
 INDEX_FILE = "index.arrow"
-#: Rows per index part (a multiple of the group size): a reader loads a part when it first reaches its rows.
+#: Rows per index part (a multiple of the group size); a reader loads a part when it reaches it.
 PART_ROWS = 1 << 20
 
 
 @dataclass
 class GroupedIndex:
-    """`grouped_index`'s tables: per group, and per part (first row, per-row table, shared rows or None)."""
+    """`grouped_index`'s tables: per group, and per part (first row, rows, shared rows or None)."""
 
     groups: dict[str, Any]
     parts: list[tuple[int, dict[str, Any], "dict[str, Any] | None"]]
@@ -653,10 +662,11 @@ def grouped_index(
 ) -> GroupedIndex:
     """Encode per-row locations as a per-group index and per-row parts.
 
-    Per group and column: the object of the group's first row and the smallest offset of the group's rows in that
-    object (the chunk's base). Per row: its offset from the base (u32) and its length (u32). A row whose value is
-    in another object or more than 4 GiB past the base (a value shared with an earlier group) is listed in its
-    part's shared table with its absolute location instead (its rel and len are 0)."""
+    Per group and column: the object of the group's first row and the smallest offset of the group's
+    rows in that object (the chunk's base). Per row: its offset from the base (u32) and its length
+    (u32). A row whose value is in another object or more than 4 GiB past the base (a value shared
+    with an earlier group) is listed in its part's shared table with its absolute location instead
+    (its rel and len are 0)."""
     starts = np.arange(0, n, group_rows, dtype=np.int64)
     gid = np.repeat(np.arange(len(starts)), np.diff(np.append(starts, n)))
     groups: dict[str, Any] = {"first_row": starts.astype(np.uint64)}
@@ -772,24 +782,27 @@ def stage_manifest(
 ) -> "Staged":
     """Write a manifest version as a penstock, not yet published (`publish` makes it a version).
 
-    blobs: {column: (object index list, offset list, length list)}; scalars:
-    {column: list} (ints, floats, strings); objects: store-relative names. Published to `out`, else
-    <dataset>/_forebay (s3: written to the bucket; http datasets need `out`, then serve it there).
-    The penstock is staged on local disk: `_forebay/staging/<random>.penstock` for a local dataset, else in
+    blobs: {column: (object index list, offset list, length list)}; scalars: {column: list} (ints,
+    floats, strings); objects: store-relative names. Published to `out`, else <dataset>/_forebay
+    (s3: written to the bucket; http datasets need `out`, then serve it there). The penstock is
+    staged on local disk: `_forebay/staging/<random>.penstock` for a local dataset, else in
     `temp_dir` (default: the system temp directory). Readers see the old version until `publish`.
 
     `carry`: the version whose kind corrections and annotation sets the new version keeps (see
-    `forebay.annotations.carried`): `True` (the default) carries those of the output's current version, if any; a
-    penstock URI (on `carry_endpoint`) carries another dataset's, as priming does; `None` carries nothing.
+    `forebay.annotations.carried`): `True` (the default) carries those of the output's current
+    version, if any; a penstock URI (on `carry_endpoint`) carries another dataset's, as priming
+    does; `None` carries nothing.
 
-    `group_rows`: the rows are stored in groups of that many (primed and written datasets): locations are kept as
-    a per-group index (`groups.arrow`) plus per-row offsets within each group's chunk in parts that readers load
-    when they reach them (`index/`), instead of per-row object / offset / length columns in rows.arrow.
+    `group_rows`: the rows are stored in groups of that many (primed and written datasets):
+    locations are kept as a per-group index (`groups.arrow`) plus per-row offsets within each
+    group's chunk in parts that readers load when they reach them (`index/`), instead of per-row
+    object / offset / length columns in rows.arrow.
 
-    `categories`: string columns declared categories (a path template's fields, `writer.Category`), recorded with
-    the role `category`: attributes however many distinct values they have. `texts`: string columns declared text
-    (`writer.Text`), stored in text.arrow however few distinct values they have. Other string columns are
-    categories when at most half their values are distinct (`is_text_column`).
+    `categories`: string columns declared categories (a path template's fields, `writer.Category`),
+    recorded with the role `category`: attributes however many distinct values they have. `texts`:
+    string columns declared text (`writer.Text`), stored in text.arrow however few distinct values
+    they have. Other string columns are categories when at most half their values are distinct
+    (`is_text_column`).
 
     `extra`: further tables of the version, by name (a primed version's `PROVENANCE_FILE`).
 
@@ -880,10 +893,11 @@ def stage_manifest(
 def _read_root(dataset_uri: str, out: str | None) -> str:
     """The root a manifest published to `out` is read under, its objects named from there.
 
-    A manifest published beside the data (`out` None, or `<dataset>/_forebay`) is read under the dataset. One
-    published elsewhere in the same store is read under its own root (`out` without its `_forebay`): its objects lie
-    outside that root, so readers take their names as they are, rather than rebasing them as a moved dataset's. One
-    published elsewhere to be served later at the dataset (an http dataset's `out`) keeps the dataset's."""
+    A manifest published beside the data (`out` None, or `<dataset>/_forebay`) is read under the
+    dataset. One published elsewhere in the same store is read under its own root (`out` without its
+    `_forebay`): its objects lie outside that root, so readers take their names as they are, rather
+    than rebasing them as a moved dataset's. One published elsewhere to be served later at the
+    dataset (an http dataset's `out`) keeps the dataset's."""
     if out is None:
         return dataset_uri
     o = _slashes_local(out).rstrip("/")
@@ -894,11 +908,12 @@ def _read_root(dataset_uri: str, out: str | None) -> str:
 
 @dataclass(frozen=True)
 class Staged:
-    """A manifest version written as a penstock on local disk and not yet published: readers do not see it.
+    """A manifest version staged as a local penstock, not yet published: readers do not see it.
 
     Attributes:
         base: The `_forebay` directory it will be published to.
-        path: The staged penstock (a local file). `pinned(base, path)` lets Python readers check it first.
+        path: The staged penstock (a local file). `pinned(base, path)` lets Python readers check it
+            first.
         rows: Its rows.
         builder: What wrote it.
         endpoint: The object-store endpoint."""
@@ -916,11 +931,11 @@ class Staged:
 
 
 def publish(staged: Staged) -> str:
-    """Make a staged version current: claim the next version number, then write `vNNNNNNNN.penstock`.
+    """Make a staged version current: claim the next version number, write `vNNNNNNNN.penstock`.
 
-    The claim (`vNNNNNNNN.claim`, created only if absent) is the commit point between writers: of two racing for
-    a number, the second takes the next. Readers see the version once its penstock exists, which happens at
-    once: a rename on a local disk, a completed upload on an object store.
+    The claim (`vNNNNNNNN.claim`, created only if absent) is the commit point between writers: of
+    two racing for a number, the second takes the next. Readers see the version once its penstock
+    exists, which happens at once: a rename on a local disk, a completed upload on an object store.
 
     Returns:
         The published penstock's URI."""
@@ -989,12 +1004,13 @@ def amend(
 ) -> str:
     """Add or replace tables of a manifest version.
 
-    `remove` drops tables first: a name, or a prefix ending in `/` (an annotation set's earlier version).
+    `remove` drops tables first: a name, or a prefix ending in `/` (an annotation set's earlier
+    version).
 
-    `dest` is a `_forebay` directory, or a version. A staged version (a local penstock not yet published, such as
-    the one `pinned` names) is rewritten in place. A published version never changes: the newest version's tables
-    and `add` are published as the next version. If another writer publishes first, the amendment is applied to
-    that version instead, so no change is lost.
+    `dest` is a `_forebay` directory, or a version. A staged version (a local penstock not yet
+    published, such as the one `pinned` names) is rewritten in place. A published version never
+    changes: the newest version's tables and `add` are published as the next version. If another
+    writer publishes first, the amendment is applied to that version instead, so no change is lost.
 
     Returns:
         The version that holds the tables."""
@@ -1026,7 +1042,7 @@ def amend(
         if _claim(base, number, endpoint):
             if versions(base, endpoint) == before:
                 return _place(staged, number)
-            # (another version was published meanwhile: give the unused number back and amend that one)
+            # (another version was published meanwhile: release the number and amend that one)
             _table.delete(f"{base}/v{number:08d}.claim", endpoint)
         os.remove(path)
     raise RuntimeError(f"{base}: 16 versions were published during this amendment; try again")
@@ -1047,7 +1063,7 @@ def prune(
     dry_run: bool = False,
     endpoint: str | None = None,
 ) -> list[tuple[str, int]]:
-    """Delete old manifest versions of a dataset and what only they used (see `forebay.Dataset.prune`).
+    """Delete a dataset's old manifest versions and what only they used (`forebay.Dataset.prune`).
 
     Returns:
         `(uri, bytes)` of each object deleted (or, with `dry_run`, that would be)."""
@@ -1064,7 +1080,7 @@ def prune(
     now = time.time_ns()
     kept = set(published[-keep:])
     for i, v in enumerate(published[:-keep]):
-        # (a version stays until its successor has been current for min_age: a job may still be reading it)
+        # (kept until its successor has been current for min_age: a job may still be reading it)
         successor = published[i + 1]
         if now - listed[f"v{successor:08d}.penstock"][1] < min_age_s * 1e9:
             kept.add(v)
@@ -1087,8 +1103,8 @@ def prune(
                 pass
         return names
 
-    # Media forebay wrote into the dataset (primed and written data, label tables) that no kept version uses. Files
-    # indexed in place are never deleted: only `<dataset>/data/` and `<dataset>/labels/` are considered.
+    # Media forebay wrote that no kept version uses. Files indexed in place are never deleted: only
+    # `<dataset>/data/` and `<dataset>/labels/` are considered.
     if gone:
         live = {_object_uri(root, o) for o in used(kept, "objects.arrow", "path")}
         for o in sorted({_object_uri(root, o) for o in used(gone, "objects.arrow", "path")} - live):
@@ -1192,7 +1208,7 @@ def write_indexed(
     rows: int | None = None,
     categories: Sequence[str] = (),
 ) -> "Indexed":
-    """`write_manifest`, returning what an indexer gives its caller: the dataset and the published version."""
+    """`write_manifest`, returning an indexer's result: the dataset and the published version."""
     from forebay.tools._indexed import indexed
 
     path = write_manifest(
@@ -1230,7 +1246,7 @@ def _version_members(
     categories: Sequence[str],
     index: "GroupedIndex | None" = None,
 ) -> dict[str, bytes]:
-    """One manifest version's tables, `{member name: Arrow IPC bytes}`, in the order the penstock stores them."""
+    """One manifest version's tables, `{member name: Arrow IPC bytes}`, in the penstock's order."""
     members: dict[str, bytes] = {}
 
     def put(name: str, data: bytes) -> None:

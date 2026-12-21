@@ -1,4 +1,5 @@
-"""Dataset.prune: delete old manifest versions and what only they used, keeping recent ones that a job may still read."""
+"""Dataset.prune: delete old manifest versions and what only they used, keeping recent ones that a
+job may still read."""
 
 import datetime
 import os

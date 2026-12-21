@@ -1,10 +1,11 @@
-"""A media plan's steps delivered by the engines: the image engine reads its image steps and the video engine its
-clip steps, each batch one key (frames, height, width) of that key's batch size, on the CPU and on CUDA.
+"""A media plan's steps delivered by the engines: the image engine reads its image steps and the
+video engine its clip steps, each batch one key (frames, height, width) of that key's batch size, on
+the CPU and on CUDA.
 
-Checked against independent references: the plan's view (which rows each rank's slots hold, their real slots and
-weights), ffmpeg's own decode of every video (each delivered frame shows the source frame it names, spaced at the
-clip's rate) and PIL's decode of every image. A pipeline started at any step (a resume) and the other rank deliver
-the plan's rows of their steps."""
+Checked against independent references: the plan's view (which rows each rank's slots hold, their
+real slots and weights), ffmpeg's own decode of every video (each delivered frame shows the source
+frame it names, spaced at the clip's rate) and PIL's decode of every image. A pipeline started at
+any step (a resume) and the other rank deliver the plan's rows of their steps."""
 
 from __future__ import annotations
 
@@ -44,8 +45,8 @@ def _level(r: int, k: int) -> int:
 
 @pytest.fixture(scope="module")
 def ds(tmp_path_factory: pytest.TempPathFactory) -> str:
-    """40 rows: every third a video of 7 to 40 frames at 10 fps (each frame one grey), the others images; half
-    landscape, half portrait."""
+    """40 rows: every third a video of 7 to 40 frames at 10 fps (each frame one grey), the others
+    images; half landscape, half portrait."""
     d = tmp_path_factory.mktemp("media-pipeline")
     rows: dict[str, list[Any]] = {
         "image": [],
@@ -136,7 +137,8 @@ def _host(x: Any) -> np.ndarray:
 
 
 def _reference_frames(ds: str, row: int) -> np.ndarray:
-    """Every frame of video row `row`, decoded by ffmpeg (its own decoder, not forebay's), as means of RGB."""
+    """Every frame of video row `row`, decoded by ffmpeg (its own decoder, not forebay's), as means
+    of RGB."""
     a = forebay.attributes(forebay.Dataset(ds))
     w, h = int(a["width"][row]), int(a["height"][row])
     path = Path(ds).parent / f"v{row}.mp4"
@@ -195,8 +197,8 @@ def _check_steps(
 
 @pytest.mark.parametrize("device", DEVICES)
 def test_each_step_is_its_engines_batch_of_the_plan(ds: str, device: int | None) -> None:
-    """Two epochs, step by step: the plan's rows, real slots and weights, each key's shape and batch size, and the
-    pixels the references decode."""
+    """Two epochs, step by step: the plan's rows, real slots and weights, each key's shape and batch
+    size, and the pixels the references decode."""
     mp = _plan(ds)
     pipe = _pipe(mp, device)
     got = [x for e in range(2) for x in pipe.epoch(e)]
@@ -208,7 +210,8 @@ def test_each_step_is_its_engines_batch_of_the_plan(ds: str, device: int | None)
 
 @pytest.mark.parametrize("device", DEVICES)
 def test_partial_delivers_fillers_and_drop_whole_steps(ds: str, device: int | None) -> None:
-    """`Last.PARTIAL` ends an epoch with filler slots of weight 0; `Last.DROP` delivers only whole batches."""
+    """`Last.PARTIAL` ends an epoch with filler slots of weight 0; `Last.DROP` delivers only whole
+    batches."""
     for last in (forebay.Last.PARTIAL, forebay.Last.DROP):
         mp = _plan(ds, last=last)
         got = list(_pipe(mp, device).epoch(0))
@@ -218,8 +221,8 @@ def test_partial_delivers_fillers_and_drop_whole_steps(ds: str, device: int | No
 
 
 def test_a_resume_and_the_other_rank_deliver_their_plan(ds: str) -> None:
-    """A pipeline started at a later step (as a resume starts) delivers the plan's steps from there, and rank 1 of
-    two delivers its own part of each step."""
+    """A pipeline started at a later step (as a resume starts) delivers the plan's steps from there,
+    and rank 1 of two delivers its own part of each step."""
     mp = _plan(ds)
     pipe = _pipe(mp, None)
     it = pipe.steps(start_step=5)

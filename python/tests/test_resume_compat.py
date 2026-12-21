@@ -1,6 +1,6 @@
-"""Resume compatibility: a state is bound to a versioned digest of the plan's parts (the dataset's rows, sampling
-rules, bucket mapping, batch costs and limits, epoch tail and failure policy). Changing any one part refuses the
-state and names that part; runtime tuning changes none of them."""
+"""Resume compatibility: a state is bound to a versioned digest of the plan's parts (the dataset's
+rows, sampling rules, bucket mapping, batch costs and limits, epoch tail and failure policy).
+Changing any one part refuses the state and names that part; runtime tuning changes none of them."""
 
 from collections.abc import Callable
 from pathlib import Path

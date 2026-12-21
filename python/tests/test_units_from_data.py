@@ -1,10 +1,11 @@
-"""Units from data: spans of an annotation set (`within=`), crop boxes (`crop=`), evenly placed clips
-(`Align.EVEN`) and spatial views (`views=`) of `forebay.Clips` and `forebay.Rows`, compiled from the manifest into the
-units the engines read (`forebay._units`).
+"""Units from data: spans of an annotation set (`within=`), crop boxes (`crop=`), evenly placed
+clips (`Align.EVEN`) and spatial views (`views=`) of `forebay.Clips` and `forebay.Rows`, compiled
+from the manifest into the units the engines read (`forebay._units`).
 
-Each compiled unit table is checked against an independent reference: the zoo entry's own construction in plain
-Python (faces_star's face tracks with boxes, s2v_talkverse's usable spans, landmarks_rwsa's one-frame face boxes) or
-mmaction2's test-time sampling (video_multiview), and the pipelines over both deliver identical batches."""
+Each compiled unit table is checked against an independent reference: the zoo entry's own
+construction in plain Python (faces_star's face tracks with boxes, s2v_talkverse's usable spans,
+landmarks_rwsa's one-frame face boxes) or mmaction2's test-time sampling (video_multiview), and the
+pipelines over both deliver identical batches."""
 
 from __future__ import annotations
 
@@ -81,7 +82,7 @@ def videos(tmp_path_factory: pytest.TempPathFactory) -> str:
         columns={c: forebay.annotations.Numeric() for c in cols},
     )
     ann.commit()
-    # s2v_talkverse's usable spans: [0, (n - margin) / fps) of every video long enough for a clip and the margin.
+    # s2v_talkverse's usable spans: [0, (n - margin) / fps) of each video long enough for a clip.
     usable = [(i, 0.0, (n - 5) / FPS) for i, (n, _, _) in enumerate(VIDEOS) if n - 25 - 5 >= 0]
     ann = forebay.annotations.annotate(forebay.Dataset(out), "usable")
     ann.from_table(
@@ -171,8 +172,9 @@ def test_usable_spans_are_s2v_talkverses_unit_table(videos: str) -> None:
 def _mmaction(
     n: int, w: int, h: int, clips: int, frames: int, stride: int, short: int, crops: int
 ) -> list[tuple[float, float, tuple[float, float, float, float]]]:
-    """mmaction2's SampleFrames(test_mode=True) clip offsets with ThreeCrop / CenterCrop after Resize(-1, short),
-    in source seconds and pixels (written from mmaction2's definitions, not from forebay's code)."""
+    """mmaction2's SampleFrames(test_mode=True) clip offsets with ThreeCrop / CenterCrop after
+    Resize(-1, short), in source seconds and pixels (written from mmaction2's definitions, not from
+    forebay's code)."""
     ori = frames * stride
     avg = (n - ori + 1) / clips
     offsets = [int(avg / 2.0 + avg * i) for i in range(clips)] if n > ori - 1 else [0] * clips
@@ -201,8 +203,8 @@ def _mmaction(
 
 @pytest.mark.parametrize("views", [forebay.ThreeCrop(32), forebay.CentreCrop(32)])
 def test_even_clips_and_views_are_mmaction_test_sampling(videos: str, views: Any) -> None:
-    """video_multiview: per_row clips at the centres of equal parts, each cut into views, as mmaction2 samples them
-    at test time."""
+    """video_multiview: per_row clips at the centres of equal parts, each cut into views, as
+    mmaction2 samples them at test time."""
     ds = forebay.Dataset(videos)
     clips = forebay.Clips(4, stride=2, per_row=3, align=forebay.Align.EVEN, views=views)
     got = _units.unit_table(ds, clips)
@@ -276,7 +278,8 @@ def images(tmp_path_factory: pytest.TempPathFactory) -> str:
 
 
 def test_face_boxes_are_landmarks_rwsas_one_frame_clips(images: str) -> None:
-    """landmarks_rwsa: one sample per face box of an image row (a region set), decoded as the box alone."""
+    """landmarks_rwsa: one sample per face box of an image row (a region set), decoded as the box
+    alone."""
     rows = forebay.Rows(within="faces", crop="box")
     got = _units.clip_units(forebay.Dataset(images), rows)
     ref = ClipUnits(first=[r for r, _ in FACES], rows=[1] * len(FACES), box=[bx for _, bx in FACES])

@@ -6,13 +6,14 @@ for lossless image sequences such as optical-flow / depth / tracking frames stor
     python -m forebay.tools.storage_probe FRAMES_DIR [FRAMES_DIR ...] [--frames 48] [--crf 10]
 
 Each directory is a frame sequence (sorted image files). The first --frames of each are encoded as
-HEVC 4:4:4 at --crf (keyframe every 8 frames: random access to short clips) and, for reference, H.264
-4:2:0 CRF 18; reported: size vs the source files, PSNR and per-pixel error after decoding back to RGB.
+HEVC 4:4:4 at --crf (keyframe every 8 frames: random access to short clips) and, for reference,
+H.264 4:2:0 CRF 18; reported: size vs the source files, PSNR and per-pixel error after decoding back
+to RGB.
 
 Not offered: lossless RGB video (x265 lossless / x264rgb qp 0). It decodes exactly (forebay's 4:4:4
 path handles it) but, measured on MPI-Sintel on an RTX 2060 SUPER, it is only ~1.4x smaller than PNG
-and 4-8x slower to decode (NVDEC 87-90, libavcodec 25-34 frames/s per thread vs PNG 208): store PNG for
-exact data.
+and 4-8x slower to decode (NVDEC 87-90, libavcodec 25-34 frames/s per thread vs PNG 208): store PNG
+for exact data.
 """
 
 from __future__ import annotations
@@ -144,7 +145,8 @@ def main(argv: Sequence[str] | None = None) -> None:
     ap.add_argument("--crf", type=int, default=10)
     a = ap.parse_args(argv)
     print(
-        "| sequence | frames | codec | smaller than source | PSNR | mean |err| | p99.9 |err| (0-255) |"
+        "| sequence | frames | codec | smaller than source | PSNR "
+        "| mean |err| | p99.9 |err| (0-255) |"
     )
     print("|---|---|---|---|---|---|---|")
     for d in a.dirs:
@@ -155,7 +157,8 @@ def main(argv: Sequence[str] | None = None) -> None:
         n, _, res = r
         for name, (ratio, psnr, mean, p999) in res.items():
             print(
-                f"| {os.path.basename(d.rstrip('/'))} | {n} | {name} | {ratio:.1f}x | {psnr:.1f} dB | {mean:.2f} | {p999:.0f} |"
+                f"| {os.path.basename(d.rstrip('/'))} | {n} | {name} | {ratio:.1f}x "
+                f"| {psnr:.1f} dB | {mean:.2f} | {p999:.0f} |"
             )
 
 

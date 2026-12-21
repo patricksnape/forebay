@@ -9,13 +9,13 @@ with `threads`.
 
 A sample is a dict:
 - "row", "position", "epoch", "copy": where the plan put it;
-- "draw": the use's draw key (an int, the `batch["draw"]` an engine gives that use): the same for any thread count,
-  rank layout or resume. Draw random numbers from it with `forebay.random.uniform(draw, op, k)` and
-  `forebay.random.normal`;
-- one key per read blob column: a zero-copy read-only view of forebay's read buffer (blobs=forebay.Blobs.VIEW,
-  default: memoryview(x), np.frombuffer(x, np.uint8), cv2.imdecode(np.frombuffer(x, np.uint8), ..)
-  read it in place; bytes(x) copies; keep bytes(x), not x, beyond the sample) or bytes
-  (blobs=forebay.Blobs.BYTES); None if unreadable;
+- "draw": the use's draw key (an int, the `batch["draw"]` an engine gives that use): the same for
+  any thread count, rank layout or resume. Draw random numbers from it with
+  `forebay.random.uniform(draw, op, k)` and `forebay.random.normal`;
+- one key per read blob column: a zero-copy read-only view of forebay's read buffer
+  (blobs=forebay.Blobs.VIEW, default: memoryview(x), np.frombuffer(x, np.uint8),
+  cv2.imdecode(np.frombuffer(x, np.uint8), ..) read it in place; bytes(x) copies; keep bytes(x), not
+  x, beyond the sample) or bytes (blobs=forebay.Blobs.BYTES); None if unreadable;
 - the pipeline's `forebay.Fields` of the row;
 - "read": read(rows, columns=None) -> [{column: bytes}] for extra rows (mosaics, pairs, negatives).
 """
@@ -51,16 +51,15 @@ if TYPE_CHECKING:
 Sample: TypeAlias = dict[str, Any]
 #: One planned use: (row, position, epoch, copy, draw key).
 _Use: TypeAlias = tuple[int, int, int, int, int]
-#: A step's reads: (step, its uses, per use the blobs of the read columns; None: unreadable).
-#: A step read: (step, its uses, their blobs, whether the batch is empty: its one use is padding, run only to give
-#: the empty batch its structure).
+#: A step read: (step, its uses, per use the read columns' blobs (None: unreadable), whether the
+#: batch is empty: its one use is padding, run only to give the empty batch its structure).
 _Item: TypeAlias = tuple[int, list[_Use], list[list["_forebay.Blob | bytes | None"]], bool]
 #: fn's result for one sample, and the error that replaced it (on_error=REPLACE).
 _Result: TypeAlias = tuple[Any, Exception | None]
 
 
 def knobs(pipe: Pipeline) -> tuple[int, int, int]:
-    """The Python engine's `(threads, lookahead, steps in flight)`: `Tuning.python`'s, else 8, 4, 2."""
+    """The Python engine's `(threads, lookahead, steps in flight)`: `Tuning.python`'s or 8, 4, 2."""
     t = pipe._tuning.python if pipe._tuning is not None else None
     return (
         (t.threads if t and t.threads else 8),
@@ -70,7 +69,7 @@ def knobs(pipe: Pipeline) -> tuple[int, int, int]:
 
 
 def pinned_bytes(pipe: Pipeline) -> int | None:
-    """The pinned staging (bytes) of a decode engine on a GPU: `Tuning.python.pinned_mb`, else None (sized)."""
+    """A GPU decode engine's pinned staging bytes: `Tuning.python.pinned_mb`, else None (sized)."""
     t = pipe._tuning.python if pipe._tuning is not None else None
     return None if t is None or t.pinned_mb is None else int(t.pinned_mb * (1 << 20))
 
@@ -107,12 +106,12 @@ class _Python:
     #: fn(sample), or fn(sample, state) with worker_init.
     fn: Callable[..., Any]
     columns: tuple[str, ...] | None = None
-    #: Collates a step's results (fn's returns, in plan order) into a batch (default: default_collate).
+    #: Collates a step's results (fn's returns, in plan order) into a batch (default_collate).
     collate: Callable[[list[Any]], Any] | None = None
     device: _DeviceArg | None = None
     on_error: OnError = OnError.RAISE
     blobs: Blobs = Blobs.VIEW
-    #: Called once per worker thread, before its first sample: its return is fn's second argument on that thread.
+    #: Called once per worker thread before its first sample; its return is fn's second argument.
     worker_init: Callable[[Worker], Any] | None = None
 
 
@@ -126,8 +125,8 @@ def default_collate(
 
     Args:
         items: One result of `fn` per sample, in plan order.
-        pinned: Stack arrays and CPU tensors into torch tensors in pinned host memory, which a GPU copies from
-            directly (the stage on a GPU sets it; needs torch with CUDA).
+        pinned: Stack arrays and CPU tensors into torch tensors in pinned host memory, which a GPU
+            copies from directly (the stage on a GPU sets it; needs torch with CUDA).
 
     Returns:
         The collated structure, shaped like one item.
@@ -207,10 +206,11 @@ def _to_device(obj: Any, dev: torch.device) -> Any:  # (a collated structure)
 
 
 def row_source(pipe: Pipeline) -> _forebay.RowSource:
-    """Return the `RowSource` of a pipeline of rows: a python stage, a window engine, or decoded and raw byte columns.
+    """Return the `RowSource` of a pipeline of rows.
 
     Args:
-        pipe: A pipeline with a `forebay.Python` source, a window engine, or decoded and raw byte columns.
+        pipe: A pipeline with a `forebay.Python` source, a window engine, or decoded and raw byte
+            columns.
     """
     from forebay import _forebay
 
@@ -264,8 +264,8 @@ def iter_python(pipe: Pipeline, engines: list[_Lane]) -> Generator[tuple[int, An
         from forebay import _resolve_fields
 
         fields = _resolve_fields(pipe)  # (typed as the built-in engines deliver them)
-    # (a function's samples hold the scalar fields; the list fields are gathered natively by the delivered rows,
-    # after this stage: `Pipeline._per_step`)
+    # (samples hold the scalar fields; list fields are gathered natively after this stage:
+    # `Pipeline._per_step`)
     cols = src.columns
     copy = spec.blobs is Blobs.BYTES
 
@@ -307,8 +307,8 @@ def iter_python(pipe: Pipeline, engines: list[_Lane]) -> Generator[tuple[int, An
         empty = False
         if planner is not None:
             n = int(planner.valid(s))
-            # (a rank with no real items at a partial epoch's end still delivers a batch, empty, with the structure
-            # the function gives: one padding use runs for it, and the batch is cut to none)
+            # (a rank with no real items at a partial epoch's end still delivers an empty batch with
+            # the function's structure: one padding use runs for it, then the batch is cut to none)
             empty = n == 0 and len(uses) > 0
             uses = uses[: max(n, 1 if empty else 0)]
         t = time.perf_counter()
@@ -347,8 +347,7 @@ def iter_python(pipe: Pipeline, engines: list[_Lane]) -> Generator[tuple[int, An
     workers_lock = threading.Lock()
 
     def state() -> Any:
-        # This thread's worker_init result, made on its first sample (a failing worker_init raises: no sample
-        # can run without it).
+        # This thread's worker_init result, made on its first sample; a failing worker_init raises.
         if not hasattr(local, "state"):
             with workers_lock:
                 n = next(workers)
@@ -374,7 +373,7 @@ def iter_python(pipe: Pipeline, engines: list[_Lane]) -> Generator[tuple[int, An
     if spec.device is not None or pipe._library == "torch":
         import torch
 
-        # (no device of its own: the pipeline's output device, so to_torch("cpu") delivers torch tensors too)
+        # (the pipeline's output device, so to_torch("cpu") delivers torch tensors too)
         dev = torch.device(
             spec.device
             if spec.device is not None
@@ -420,15 +419,15 @@ def iter_python(pipe: Pipeline, engines: list[_Lane]) -> Generator[tuple[int, An
             delivered = list(uses)
             if fails:
                 if len(fails) == len(outs):
-                    # (to_torch(failed_step=) does not apply: the function's outputs have no declared shape to zero)
+                    # (failed_step= does not apply: the outputs have no declared shape to zero)
                     raise RuntimeError(
-                        f"forebay python stage: every sample of step {s} failed, so none can replace "
-                        f"them (to_torch(failed_step=) does not apply to Python, whose "
+                        f"forebay python stage: every sample of step {s} failed, so none can "
+                        "replace them (to_torch(failed_step=) does not apply to Python, whose "
                         f"outputs have no declared shape): {results[fails[0]][1]!r}"
                     ) from results[fails[0]][1]
                 from forebay import _forebay
 
-                # (replaced, whole, by another sample of the batch under the engine's policy, and counted)
+                # (replaced whole by another sample of the batch, as the engines do, and counted)
                 subs = (
                     _forebay.substitutes([r[1] is not None for r in results], len(outs), s)[0] or []
                 )
@@ -443,7 +442,7 @@ def iter_python(pipe: Pipeline, engines: list[_Lane]) -> Generator[tuple[int, An
             if fails_out is not None:
                 fails_out.append(len(fails))
             t = time.perf_counter()
-            # (default collate on a GPU: arrays stacked straight into pinned memory, copied from there)
+            # (default collate on a GPU stacks arrays straight into pinned memory)
             batch = (
                 spec.collate(outs)
                 if spec.collate is not None
@@ -473,10 +472,9 @@ def iter_python(pipe: Pipeline, engines: list[_Lane]) -> Generator[tuple[int, An
         stop.set()
         pool.shutdown(wait=False, cancel_futures=True)
         rpool.shutdown(wait=False, cancel_futures=True)
-        # (the steps read ahead hold views of the source's read buffers, and this frame's closures refer to one
-        # another: let the steps go with the loop, so the source's memory is freed when it closes rather than when
-        # the cycle collector runs; the reader can put one more step into the room a drain makes, so it is drained
-        # again once the reader has stopped)
+        # Read-ahead steps hold views of the source's buffers and these closures form a cycle: drop
+        # the steps now so memory frees on close, not at the next GC. The reader can put one more
+        # step into the room a drain makes, so drain again once it has stopped.
         inflight.clear()
         for _ in range(2):
             while True:
@@ -488,11 +486,11 @@ def iter_python(pipe: Pipeline, engines: list[_Lane]) -> Generator[tuple[int, An
 
 
 def _iter_fields(pipe: Pipeline, src: _forebay.RowSource) -> Generator[tuple[int, Any], None, None]:
-    """Run a pipeline of `Fields` alone: each step's uses as arrays from the source, its fields gathered by them.
+    """Run a `Fields`-only pipeline: each step's uses from the source, its fields gathered by them.
 
-    No blob is read and no function called, so a step is its uses: the source plans them as packed int64 columns
-    on helper threads (the GIL released), `Tuning.python.steps_in_flight` steps ahead, and the batch is the fields
-    gathered by the rows with NumPy."""
+    No blob is read and no function called, so a step is its uses: the source plans them as packed
+    int64 columns on helper threads (the GIL released), `Tuning.python.steps_in_flight` steps ahead,
+    and the batch is the fields gathered by the rows with NumPy."""
     from forebay import _resolve_fields
 
     fields = _resolve_fields(pipe) if pipe._fields else {}
@@ -540,7 +538,7 @@ def _iter_fields(pipe: Pipeline, src: _forebay.RowSource) -> Generator[tuple[int
 
 
 def plan_view_python(pipe: Pipeline, steps: int, start: int | None) -> PlanView:
-    """Return the `PlanView` of a python-stage pipeline: each use's row, epoch, copy, draw key and bytes.
+    """Return a python-stage pipeline's `PlanView`: each use's row, epoch, copy, draw key and bytes.
 
     Args:
         pipe: A pipeline with a `forebay.Python` source.

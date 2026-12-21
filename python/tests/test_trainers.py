@@ -1,8 +1,8 @@
-"""The training-framework examples (docs/snippets/trainer_*.py, docs/guides/trainers.md) in their several-process
-form, on CPU processes so no GPU is needed: each rank's share of every global batch is its own (forebay shards,
-not the framework), and a run resumed from a checkpoint trains on the same rows as the uninterrupted one. Each
-framework is skipped when it is not installed (they are not forebay dependencies). The docs snippet tests run
-the single-process form."""
+"""The training-framework examples (docs/snippets/trainer_*.py, docs/guides/trainers.md) in their
+several-process form, on CPU processes so no GPU is needed: each rank's share of every global batch
+is its own (forebay shards, not the framework), and a run resumed from a checkpoint trains on the
+same rows as the uninterrupted one. Each framework is skipped when it is not installed (they are not
+forebay dependencies). The docs snippet tests run the single-process form."""
 
 import importlib.util
 import os
@@ -83,8 +83,8 @@ def test_transformers_trainer(workdir):
     s = str(SNIPPETS / "trainer_transformers.py")
     first = _run([s, "--cpu"], workdir, TORCHRUN)
     assert _disjoint(first, 2) and first.count("batches of 16") == 2, first
-    # Resumed in one process: the Trainer's own optimizer state, saved by CPU processes on the device "cpu:0",
-    # does not load back in several (torch.load has no "cpu:0" location), which is the Trainer's, not forebay's.
+    # Resumed in one process: the Trainer's optimizer state, saved on "cpu:0", does not load back
+    # in several (torch.load has no "cpu:0" location); that limit is the Trainer's, not forebay's.
     _run([s, "--cpu"], workdir)
     again = _run([s, "--cpu", "--resume", "ckpt-hf/checkpoint-5"], workdir)
     assert _resumed_same(again, 1), again

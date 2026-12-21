@@ -95,9 +95,8 @@ def jpeg_ycc_to_rgb(py, yp, pcb, pcr, cp, cw, ch, hs, vs, gray, out, w, h, BLOCK
 def jpeg_ycc_to_rgb_batch(t64, t32, BLOCK: tl.constexpr):
     """jpeg_ycc_to_rgb for many images in one launch (the batched JPEG workers' chunks).
 
-    Grid (images,
-    ceil(largest image's pixels / BLOCK)). Table row i: t64[4i:4i+4] = Y, Cb, Cr, output addresses; t32[8i:8i+7]
-    = w, h, cw, ch, hs, vs, grey (Y pitch w, chroma pitch cw)."""
+    Grid (images, ceil(largest image's pixels / BLOCK)). Table row i: t64[4i:4i+4] = Y, Cb, Cr,
+    output addresses; t32[8i:8i+7] = w, h, cw, ch, hs, vs, grey (Y pitch w, chroma pitch cw)."""
     i = tl.program_id(0)
     py = tl.load(t64 + i * 4).to(tl.pointer_type(tl.uint8))
     pcb = tl.load(t64 + i * 4 + 1).to(tl.pointer_type(tl.uint8))

@@ -16,8 +16,8 @@ def test_gather_clamps_to_the_episode_and_marks_padding():
 
 
 def test_stage_host_and_gpu_agree():
-    """The stage's GPU outputs (gathered on the host, uploaded on the stage's stream) equal its NumPy outputs, and a
-    pickled copy builds its own gather."""
+    """The stage's GPU outputs (gathered on the host, uploaded on the stage's stream) equal its
+    NumPy outputs, and a pickled copy builds its own gather."""
     import os
     import pickle
 

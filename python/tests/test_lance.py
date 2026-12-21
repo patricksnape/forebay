@@ -1,4 +1,5 @@
-"""forebay.lance.index: a Lance dataset's media located by byte range (pylance), legacy binary and blob v2."""
+"""forebay.lance.index: a Lance dataset's media located by byte range (pylance), legacy binary and
+blob v2."""
 
 import os
 
@@ -21,7 +22,7 @@ def _values(uri):
     out = []
     for i in range(len(rows["image_len"])):
         o, off, ln = (int(rows[f"image_{k}"][i]) for k in ("object", "offset", "len"))
-        # (a local object's path is absolute without its leading "/"; on Windows it is already absolute)
+        # A local object's path lacks its leading "/" (on Windows it is already absolute).
         with M.open_ranged(objs[o] if os.path.isabs(objs[o]) else "/" + objs[o]) as f:
             f.seek(off)
             out.append(f.read(ln))
@@ -106,7 +107,7 @@ def test_a_nullable_bool_column_keeps_its_nulls(tmp_path):
 
 
 def test_a_manifest_written_elsewhere_reads_the_dataset_in_place(tmp_path):
-    # (the manifest's objects are the Lance dataset's files where they are, not rebased onto the manifest's root)
+    # The manifest's objects are the Lance files in place, not rebased onto the manifest's root.
     vals = _payloads(4)
     sch = pa.schema([lance.blob_field("image"), pa.field("label", pa.int64())])
     uri = str(tmp_path / "data.lance")

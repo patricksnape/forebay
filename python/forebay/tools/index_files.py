@@ -4,8 +4,9 @@ A table's columns are files / byte ranges.
 
 From the command line:
 
-    python -m forebay.tools.index_files MANIFEST_DIR 'images/**/*.jpg' [--fields-from-path image-folder | '{class}/{_}' --label class]
-    python -m forebay.tools.index_files MANIFEST_DIR paths.txt            # one path / URL per line
+    python -m forebay.tools.index_files MANIFEST_DIR 'images/**/*.jpg' [--fields-from-path
+    image-folder | '{class}/{_}' --label class] python -m forebay.tools.index_files MANIFEST_DIR
+    paths.txt            # one path / URL per line
 
 From Python:
 
@@ -28,11 +29,11 @@ forebay.index.table(
 )
 ```
 
-The manifest (`MANIFEST_DIR/_forebay`) points at the files themselves: every source reads them with ranged reads,
-nothing is copied. Files live in one store (one filesystem / bucket / host), relative paths starting from
-`files_dir` (default `manifest_dir`); an `http(s)://` `files_dir` takes a local or `s3://` `manifest_dir`. Rows of
-a table may share files or ranges (Sintel's clean / final pairs share one flow file, neighbouring pairs share
-frames).
+The manifest (`MANIFEST_DIR/_forebay`) points at the files themselves: every source reads them with
+ranged reads, nothing is copied. Files live in one store (one filesystem / bucket / host), relative
+paths starting from `files_dir` (default `manifest_dir`); an `http(s)://` `files_dir` takes a local
+or `s3://` `manifest_dir`. Rows of a table may share files or ranges (Sintel's clean / final pairs
+share one flow file, neighbouring pairs share frames).
 """
 
 from __future__ import annotations
@@ -63,13 +64,17 @@ class File:
     Each value is a path, or `(path, offset, length)` to read only part of a file.
 
     Args:
-        offset: The bytes to skip at the start of every file, such as 12 for the header of a `.flo` file.
+        offset: The bytes to skip at the start of every file, such as 12 for the header of a `.flo`
+            file.
         length: The bytes to read. `None` reads to the end.
-        files_dir: The directory that relative paths start from. `None` uses the table's `files_dir`.
-        kind: What the files hold. `None` infers it from the extension. A column of whole `.npy` files is read as
-            their arrays' data: each header is read once, when the column is indexed, and the kind is rows of the
-            arrays' dtype, the first axis ragged (`Kind(forebay.Codec.RAW, dtype, (None, *row))`).
-        fields_from_path: A [`Template`][forebay.index.Template] that reads more columns from each path."""
+        files_dir: The directory that relative paths start from. `None` uses the table's
+            `files_dir`.
+        kind: What the files hold. `None` infers it from the extension. A column of whole `.npy`
+            files is read as their arrays' data: each header is read once, when the column is
+            indexed, and the kind is rows of the arrays' dtype, the first axis ragged
+            (`Kind(forebay.Codec.RAW, dtype, (None, *row))`).
+        fields_from_path: A [`Template`][forebay.index.Template] that reads more columns from each
+            path."""
 
     offset: int = 0
     length: int | None = None
@@ -111,31 +116,32 @@ def index_table(
     plan = forebay.Plan(indexed.dataset, global_batch_size=8)
     ```
 
-    The files stay where they are. Columns that are not files become attributes, for filters, weights and
-    [`Fields`][forebay.Fields]. Image sizes are read from the headers of local files. For videos,
-    forebay also stores an index of the frames.
+    The files stay where they are. Columns that are not files become attributes, for filters,
+    weights and [`Fields`][forebay.Fields]. Image sizes are read from the headers of local files.
+    For videos, forebay also stores an index of the frames.
 
     Args:
-        manifest_dir: Where to write the manifest: a directory, or an `s3://` prefix. Open the result with
-            `forebay.Dataset(manifest_dir)`.
-        rows: The table, as a list of dicts or a dict of lists. Give `rows` or `rows_path`, not both.
+        manifest_dir: Where to write the manifest: a directory, or an `s3://` prefix. Open the
+            result with `forebay.Dataset(manifest_dir)`.
+        rows: The table, as a list of dicts or a dict of lists. Give `rows` or `rows_path`, not
+            both.
         file_columns: The columns that hold files. `None` or empty for a table of values only.
         scalars: The other columns to keep. `None` keeps all of them.
-        files_dir: The directory, `s3://` or `http(s)://` prefix that relative paths in the table start from. All
-            files must be in its store. `None` uses `manifest_dir`.
+        files_dir: The directory, `s3://` or `http(s)://` prefix that relative paths in the table
+            start from. All files must be in its store. `None` uses `manifest_dir`.
         endpoint: The URL of an S3-compatible service.
-        key: The column that identifies rows. `None` uses the paths of the first file column, or row numbers if
-            there are no files.
+        key: The column that identifies rows. `None` uses the paths of the first file column, or row
+            numbers if there are no files.
         rows_path: The table as a `.csv`, `.parquet` or `.jsonl` file, in place of `rows`.
 
     Returns:
         The result, as an `Indexed`. Pass its `dataset` to [`Plan`][forebay.Plan].
 
     Raises:
-        ValueError: Both or neither of `rows` and `rows_path` are given, a column in `file_columns` is missing from
-            the table, an offset is past the end of its file, a file is in another store, or a `.npy` file is not a
-            little-endian, C-order array of the column's first file's dtype and row shape (the message names the
-            file)."""
+        ValueError: Both or neither of `rows` and `rows_path` are given, a column in `file_columns`
+            is missing from the table, an offset is past the end of its file, a file is in another
+            store, or a `.npy` file is not a little-endian, C-order array of the column's first
+            file's dtype and row shape (the message names the file)."""
     if (rows is None) == (rows_path is None):
         raise ValueError(
             "forebay.index.table: pass the table as rows= or as rows_path=, exactly one of them"
@@ -156,7 +162,7 @@ def _index_table(
     key: str | None = None,
     categories: Sequence[str] = (),
 ) -> Indexed:
-    # (`index_table`; `categories`: string columns declared categories besides the file columns' path templates')
+    # `categories`: string columns declared categories, besides the file columns' path templates.
     dataset_uri = location(dataset_uri)
     from forebay.annotations import _read_table
 
@@ -187,12 +193,13 @@ def _index_table(
             for k, v in spec.fields_from_path.columns(canon, common_dir(canon)).items():
                 if k in cols:
                     raise ValueError(
-                        f"file_columns[{c!r}].fields_from_path: its field {k!r} is already a column of the table"
+                        f"file_columns[{c!r}].fields_from_path: its field {k!r} is already a "
+                        "column of the table"
                     )
                 cols[k] = v
-    # Video file columns (local): forebay's media index per file as a sidecar `<column>_index`
-    # (under the dataset directory), the first video column's planner columns (duration, fps, ...). A row without
-    # a video (None: an image row of a dataset of both) has no index, and keeps the table's own planner values.
+    # Local video file columns: a media index per file in a sidecar `<column>_index` (under the
+    # dataset directory), and the first video column's planner columns (duration, fps, ...). A row
+    # with no video (None: an image row in a mixed dataset) keeps the table's own planner values.
     files = dict(files)
     if "://" not in dataset_uri:
         first_video = True
@@ -221,8 +228,8 @@ def _index_table(
                             else [x if v is None else v for v, x in zip(mine, vv)]
                         )
                     first_video = False
-    # Image file columns (local): the first one's `width` and `height` from each file's header, so batches report
-    # the crop and flip each sample drew (`batch["crop"]`) and short-edge / bucket planning has the sizes.
+    # Local image file columns: the first one's `width` and `height` from each header, so batches
+    # report each sample's crop and flip (`batch["crop"]`) and short-edge/bucket planning has sizes.
     if "://" not in dataset_uri and "width" not in cols and "height" not in cols:
         for c in files:
             vals = [v for v in cols[c] if isinstance(v, str)]
@@ -254,7 +261,7 @@ def _index_table(
         refs[c] = out_c
     uris = sorted({r[0] for c in refs for r in refs[c] if r is not None})
     M.check_same_store(dataset_uri, uris)
-    # (.npy file columns: each header is read once, and the column holds the arrays' data as raw rows)
+    # .npy file columns: each header is read once; the column holds the arrays' data as raw rows.
     npy_kinds: dict[str, Kind] = {}
     for c, spec in files.items():
         whole = [r for r in refs[c] if r is not None]
@@ -378,23 +385,25 @@ def index_files(
     plan = forebay.Plan(indexed.dataset, global_batch_size=256)
     ```
 
-    The files stay where they are. Image sizes are read from the headers of local JPEG, PNG and AVIF files. When the
-    sizes are known, batches also report each sample's crop box and flip, in `batch["crop"]` and `batch["flip"]`.
+    The files stay where they are. Image sizes are read from the headers of local JPEG, PNG and AVIF
+    files. When the sizes are known, batches also report each sample's crop box and flip, in
+    `batch["crop"]` and `batch["flip"]`.
 
-    Use [`forebay.index.table`][forebay.index.table] for several files per row, parts of files, or labels from a
+    Use [`forebay.index.table`][forebay.index.table] for several files per row, parts of files, or
+    labels from a
         table.
 
     Args:
-        manifest_dir: Where to write the manifest: a directory, or an `s3://` prefix. Open the result with
-            `forebay.Dataset(manifest_dir)`.
-        file_paths: A pattern such as `data/**/*.jpg`, a list of paths, or a `.txt`, `.lst` or `.list` file with one
-            path per line. Relative paths in a list start from `files_dir`.
+        manifest_dir: Where to write the manifest: a directory, or an `s3://` prefix. Open the
+            result with `forebay.Dataset(manifest_dir)`.
+        file_paths: A pattern such as `data/**/*.jpg`, a list of paths, or a `.txt`, `.lst` or
+            `.list` file with one path per line. Relative paths in a list start from `files_dir`.
         column: The name of the column that holds the files.
-        fields_from_path: How to read labels and other columns from each path. `IMAGE_FOLDER` uses the first folder
-            as the class, and `PARENT` the folder that each file is in. Write a
+        fields_from_path: How to read labels and other columns from each path. `IMAGE_FOLDER` uses
+            the first folder as the class, and `PARENT` the folder that each file is in. Write a
             [`Template`][forebay.index.Template] for other layouts.
-        files_dir: The directory, `s3://` or `http(s)://` prefix that relative paths start from. All files must be
-            in its store. `None` uses `manifest_dir`.
+        files_dir: The directory, `s3://` or `http(s)://` prefix that relative paths start from. All
+            files must be in its store. `None` uses `manifest_dir`.
         endpoint: The URL of an S3-compatible service.
 
     Returns:
@@ -402,8 +411,8 @@ def index_files(
 
     Raises:
         ValueError: No files match, `file_paths` is not a pattern or a list, a path does not match
-            `fields_from_path`, or a `.npy` file is not a little-endian, C-order array of the first file's dtype and
-            row shape."""
+            `fields_from_path`, or a `.npy` file is not a little-endian, C-order array of the first
+            file's dtype and row shape."""
     paths = _paths(file_paths, endpoint)
     if not paths:
         raise ValueError(f"no files from {file_paths!r}")
@@ -412,7 +421,7 @@ def index_files(
     if fields_from_path is not None:
         canon = [canonical(p) for p in paths]
         glob = isinstance(file_paths, str) and any(c in file_paths for c in "*?[")
-        # (a local glob in `/` form first: its fixed part ends at a separator, whatever the platform's)
+        # A local glob in `/` form, so its fixed part ends at a separator on every platform.
         root = (
             canonical(
                 glob_root(file_paths if "://" in file_paths else file_paths.replace(os.sep, "/"))
@@ -438,12 +447,13 @@ IMAGE_EXT = (".jpg", ".jpeg", ".png", ".avif", ".webp", ".tif", ".tiff", ".jp2",
 
 
 def _image_sizes(paths: Sequence[str]) -> list[tuple[int, int]] | None:
-    """(width, height) of each local image from its header, or `None` if any cannot be read (no partial columns).
+    """(width, height) of each local image from its header, or `None` if any is unreadable.
 
-    Warns, naming the first few, when any header cannot be read.
+    Never a partial column. Warns, naming the first few, when any header cannot be read.
 
-    The first 64 KiB holds the header of almost every file (a JPEG's frame header follows its EXIF and ICC
-    segments); a file whose header lies further in is read whole. Threads: the parser releases the GIL."""
+    The first 64 KiB holds the header of almost every file (a JPEG's frame header follows its EXIF
+    and ICC segments); a file whose header lies further in is read whole. Threads: the parser
+    releases the GIL."""
     from concurrent.futures import ThreadPoolExecutor
 
     from forebay import _forebay
@@ -494,15 +504,14 @@ def _media_indexes(
         "height": [],
         "video_codec": [],
     }
-    # (each file is read once: rows that name one video, such as one row per frame of a shared video, share its index)
+    # Each file is read once: rows naming one video (e.g. one row per frame) share its index.
     seen: dict[str, tuple[bytes, dict[str, Any]]] = {}
     for p in paths:
         if p not in seen:
             seen[p] = _forebay.ingest(p)
         index, s = seen[p]
-        # Named by content: a file under a name is never rewritten with other bytes, so every manifest
-        # version keeps the indexes it was built with (an index written again for reordered or changed videos
-        # gets names of its own; identical indexes share a file).
+        # Named by content: a file is never rewritten with other bytes, so every manifest version
+        # keeps the indexes it was built with; identical indexes share a file.
         f = os.path.join(d, f"{column}-{hashlib.sha256(index).hexdigest()[:32]}.fbix")
         if not os.path.exists(f):
             tmp = f"{f}.{os.getpid()}.tmp"

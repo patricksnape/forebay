@@ -1,12 +1,12 @@
 """What a pipeline will hold while it trains, worked out before it starts: `Pipeline.resources()`.
 
-    rep = pipe.resources()        # no reads beyond the manifest
-    print(rep.text())             # each allocation, the totals by place, and what to change when short
+    rep = pipe.resources()  # no reads beyond the manifest
+    print(rep.text())  # each allocation, the totals by place, and what to change when short
     rep.total(forebay.resources.Place.PINNED)
 
-Each engine reports its allocations as it sizes them (the same code), so the numbers are what the engine takes,
-not a separate estimate. NVDEC's own decode surfaces and the decode threads' scratch are not counted: the
-driver and the images size them.
+Each engine reports its allocations as it sizes them (the same code), so the numbers are what the
+engine takes, not a separate estimate. NVDEC's own decode surfaces and the decode threads' scratch
+are not counted: the driver and the images size them.
 """
 
 from __future__ import annotations
@@ -35,7 +35,9 @@ class Place(Enum):
     HOST = "host"
     """Pageable host memory."""
     PINNED = "pinned"
-    """Pinned (page-locked) host memory: the kernel never swaps it, and a cgroup counts it in full."""
+    """Pinned (page-locked) host memory.
+
+    The kernel never swaps it, and a cgroup counts it in full."""
     GPU = "gpu"
     """GPU memory."""
     DISK = "disk"
@@ -47,8 +49,9 @@ class Use:
     """One allocation of a pipeline.
 
     Args:
-        engine: The engine that holds it (`"image"`, `"tensor"`, `"tokens"`, ..., or `"cache"`). Each image column
-            of a pipeline with several has an engine of its own, `"image <column>"`.
+        engine: The engine that holds it (`"image"`, `"tensor"`, `"tokens"`, ..., or `"cache"`).
+            Each image column of a pipeline with several has an engine of its own,
+            `"image <column>"`.
         what: What it holds.
         place: Where it lives.
         bytes: Its size.
@@ -71,9 +74,9 @@ class CacheModel:
     Args:
         mb: Its size in MiB (`forebay.tuning.IO(cache_mb=)`); for a suggestion, the size suggested.
         store: Where it keeps the items.
-        share: The share of each later epoch's reads it serves: the cache over the bytes the plan reads per
-            epoch, at most 1 (the plan keeps the items read soonest, so a cache of half the epoch serves about
-            half of it).
+        share: The share of each later epoch's reads it serves: the cache over the bytes the plan
+            reads per epoch, at most 1 (the plan keeps the items read soonest, so a cache of half
+            the epoch serves about half of it).
         suggested: Whether the pipeline has no cache and this one is a suggestion.
     """
 
@@ -89,9 +92,10 @@ class Resources:
 
     Args:
         uses: Each allocation.
-        available: What the machine has free, by place (None: unknown). Host is the RAM the process may still use
-            (cgroup limits included); GPU is the device's free memory when torch has initialised CUDA, else its
-            total; disk is the free space where the cache's files go.
+        available: What the machine has free, by place (None: unknown). Host is the RAM the
+            process may still use (cgroup limits included); GPU is the device's free memory when
+            torch has initialised CUDA, else its total; disk is the free space where the cache's
+            files go.
         epoch_bytes: The bytes the plan reads per epoch on this rank (None: unknown).
         remote: Whether the dataset is on a remote store.
         cache: The cache in use, or the one suggested for a remote dataset without one.
@@ -117,13 +121,16 @@ class Resources:
         return self.total(Place.HOST) + self.total(Place.PINNED)
 
     def text(self) -> str:
-        """Return the report as text: one line per allocation, the totals against what is free, and the notes."""
+        """Return the report as text.
+
+        One line per allocation, the totals against what is free, and the notes."""
         lines = ["resources (at most, while training):"]
         w = max((len(f"{u.engine} {u.what}") for u in self.uses), default=10)
         for u in self.uses:
             when = "up front" if u.up_front else "grows to"
             lines.append(
-                f"  {f'{u.engine} {u.what}':<{w}}  {u.place.value:<6} {_size(u.bytes):>9}  {when:<8}  ({u.knob})"
+                f"  {f'{u.engine} {u.what}':<{w}}  {u.place.value:<6} {_size(u.bytes):>9}  "
+                f"{when:<8}  ({u.knob})"
             )
         lines.append("totals:")
         host = self.host_total()
@@ -176,7 +183,7 @@ def _of(avail: int | None, what: str) -> str:
 
 
 def _lane_planners(pipe: Pipeline) -> list[tuple[str, Any]]:
-    """Each engine of `pipe` with its planner (built as `Pipeline._planner` builds them, no reads)."""
+    """Each engine of `pipe` with its planner (built as `Pipeline._planner` does, no reads)."""
     from dataclasses import replace
 
     from forebay import _forebay
@@ -255,7 +262,9 @@ def _disk_free(path: str) -> int | None:
 
 
 def epoch_bytes(pipe: Pipeline, steps: int = 64) -> int | None:
-    """The bytes `pipe`'s plan reads per epoch on this rank, from its first `steps` steps (None: unknown).
+    """The bytes `pipe`'s plan reads per epoch on this rank, from its first `steps` steps.
+
+    None: unknown.
 
     Args:
         pipe: The pipeline.
@@ -276,10 +285,11 @@ def epoch_bytes(pipe: Pipeline, steps: int = 64) -> int | None:
 def suggest_cache(
     pipe: Pipeline, per_epoch: int | None, host_left: int | None
 ) -> CacheModel | None:
-    """The cache a remote `pipe` without one could use: the epoch's bytes (or what fits) in the store that has room.
+    """The cache a remote `pipe` without one could use.
 
-    Disk when its free space holds the epoch (GPU_DIRECT for a tensor engine on a GPU), else RAM when the host has
-    room for it beside the pipeline, else as much disk as is free. None: a local dataset, or nothing to size by.
+    The epoch's bytes (or what fits) in the store that has room: disk when its free space holds the
+    epoch (GPU_DIRECT for a tensor engine on a GPU), else RAM when the host has room for it beside
+    the pipeline, else as much disk as is free. None: a local dataset, or nothing to size by.
 
     Args:
         pipe: The pipeline.
@@ -304,9 +314,9 @@ def cache_note(c: CacheModel) -> str:
     """The suggestion for cache `c`, as a sentence with the setting to pass."""
     return (
         f"each epoch fetches the dataset from the remote store again: a cache of {c.mb:,} MiB "
-        f"(forebay.Tuning(io=forebay.tuning.IO(cache_mb={c.mb}, cache_store={c.store!r}))) would serve about "
-        f"{100 * c.share:.0f}% of each later epoch locally, and fetch the coming items into it while the store "
-        "is idle; it never changes the batches"
+        f"(forebay.Tuning(io=forebay.tuning.IO(cache_mb={c.mb}, cache_store={c.store!r}))) "
+        f"would serve about {100 * c.share:.0f}% of each later epoch locally, and fetch the coming "
+        "items into it while the store is idle; it never changes the batches"
     )
 
 
@@ -371,23 +381,25 @@ def resources(pipe: Pipeline) -> Resources:
 
     if host_avail is not None and host > 0.9 * host_avail:
         notes.append(
-            f"host memory is short: the pipeline holds up to {_size(host)} of the {_size(host_avail)} the "
-            f"process may still use, before the model and the interpreter. The largest: "
+            f"host memory is short: the pipeline holds up to {_size(host)} of the "
+            f"{_size(host_avail)} the process may still use, before the model and the interpreter. "
+            "The largest: "
             f"{biggest((Place.HOST, Place.PINNED))}. Lower those settings, or loader.lookahead and "
             "loader.max_batches_out"
         )
     pinned = rep.total(Place.PINNED)
     if pinned > 0 and host_avail is not None and pinned > 0.25 * host_avail:
         notes.append(
-            f"{_size(pinned)} is pinned: it cannot be swapped and counts in full against a container's "
-            "limit; image.staging_buffers and the tensor arena_mb size most of it"
+            f"{_size(pinned)} is pinned: it cannot be swapped and counts in full against a "
+            "container's limit; image.staging_buffers and the tensor arena_mb size most of it"
         )
     gpu, gpu_avail = rep.total(Place.GPU), available[Place.GPU]
     if gpu_avail is not None and gpu > 0.5 * gpu_avail:
         notes.append(
-            f"GPU memory: the pipeline holds up to {_size(gpu)} of {_size(gpu_avail)}, before the model. "
-            f"The largest: {biggest((Place.GPU,))}. Decoded pools are optional speed; output batches scale "
-            "with loader.max_batches_out"
+            f"GPU memory: the pipeline holds up to {_size(gpu)} of {_size(gpu_avail)}, "
+            "before the model. "
+            f"The largest: {biggest((Place.GPU,))}. Decoded pools are optional speed; "
+            "output batches scale with loader.max_batches_out"
         )
     cache: CacheModel | None = None
     if remote and cache_mb > 0:
@@ -404,7 +416,8 @@ def resources(pipe: Pipeline) -> Resources:
         free = available[Place.DISK]
         if store is not CacheStore.RAM and free is not None and cache_mb * _MB > free:
             notes.append(
-                f"the cache's {cache_mb:,.0f} MiB is more than the {_size(free)} free in {cache_dir(pipe)}"
+                f"the cache's {cache_mb:,.0f} MiB is more than the {_size(free)} free in "
+                f"{cache_dir(pipe)}"
             )
     elif remote and reads:
         left = None if host_avail is None else host_avail - host
@@ -415,13 +428,13 @@ def resources(pipe: Pipeline) -> Resources:
         left = host_avail - host
         if per_epoch <= 0.8 * left:
             notes.append(
-                f"the epoch's {_size(per_epoch)} fits in the page cache beside the pipeline: epochs after the "
-                "first read from memory"
+                f"the epoch's {_size(per_epoch)} fits in the page cache beside the pipeline: "
+                "epochs after the first read from memory"
             )
         else:
             notes.append(
-                f"the epoch's {_size(per_epoch)} does not fit in the {_size(max(left, 0))} of RAM left beside "
-                "the pipeline: every epoch reads from the disk. A primed copy at the training size "
-                "(forebay.priming) is often small enough to fit"
+                f"the epoch's {_size(per_epoch)} does not fit in the {_size(max(left, 0))} "
+                "of RAM left beside the pipeline: every epoch reads from the disk. "
+                "A primed copy at the training size (forebay.priming) is often small enough to fit"
             )
     return Resources(tuple(uses), available, per_epoch, remote, cache, tuple(notes))

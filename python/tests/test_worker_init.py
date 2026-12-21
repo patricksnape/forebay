@@ -55,7 +55,8 @@ def test_worker_init_runs_once_per_thread_and_feeds_fn(tmp_path: Path) -> None:
 
 
 def test_reseeded_worker_state_draws_per_sample(tmp_path: Path) -> None:
-    """A stateful generator reseeded from each sample's draw key (Albumentations' pattern) repeats per sample."""
+    """A stateful generator reseeded from each sample's draw key (Albumentations' pattern) repeats
+    per sample."""
 
     def make(worker: Worker) -> np.random.Generator:
         return np.random.default_rng(0)

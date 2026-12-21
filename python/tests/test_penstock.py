@@ -1,4 +1,5 @@
-"""penstock, forebay's one-file manifest version: a stored ZIP with a marker first and aligned members."""
+"""penstock, forebay's one-file manifest version: a stored ZIP with a marker first and aligned
+members."""
 
 import zipfile
 

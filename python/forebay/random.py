@@ -1,7 +1,8 @@
 """Random numbers that depend only on the sample, so that a run can be reproduced and resumed.
 
-Every sample has a draw key, `batch["draw"]` or `sample["draw"]`. The same key always gives the same numbers, whatever
-the number of threads or GPUs. Use it in your own functions, in place of a global random generator:
+Every sample has a draw key, `batch["draw"]` or `sample["draw"]`. The same key always gives the same
+numbers, whatever the number of threads or GPUs. Use it in your own functions, in place of a global
+random generator:
 
 ```python
 def add_noise(sample):
@@ -10,16 +11,18 @@ def add_noise(sample):
     return {"x": x + 0.1 * rng.normal(size=x.shape)}
 ```
 
-For whole batches, `uniform(draws, op, k)` gives one number per sample. `op` tells your operations apart: use
-numbers from 256, since forebay uses those below. `k` tells apart the draws of one operation, from 0 to 255.
-[Randomness](../concepts/randomness.md) explains which uses of a row share a key.
+For whole batches, `uniform(draws, op, k)` gives one number per sample. `op` tells your operations
+apart: use numbers from 256, since forebay uses those below. `k` tells apart the draws of one
+operation, from 0 to 255. [Randomness](../concepts/randomness.md) explains which uses of a row share
+a key.
 
 The Rust engine and the Triton kernels compute exactly the same numbers:
 
     uniform(draw, op, k) = (mix(draw ^ mix(opkey)) >> 11) / 2^53
     opkey                = ((op << 8) | k) * 0x632BE59BD9B4E019      (mod 2^64)
-    mix(x)               = splitmix64's finaliser: x += 0x9E3779B97F4A7C15, then two xor-shift-multiply
-                           rounds (30, 0xBF58476D1CE4E5B9; 27, 0x94D049BB133111EB) and a final x ^ x >> 31
+    mix(x)               = splitmix64's finaliser: x += 0x9E3779B97F4A7C15, then two
+                           xor-shift-multiply rounds (30, 0xBF58476D1CE4E5B9;
+                           27, 0x94D049BB133111EB) and a final x ^ x >> 31
 """
 
 from __future__ import annotations
@@ -61,9 +64,12 @@ def _mix_int(x: int) -> int:
 
 
 def batch_draws(batch: Batch) -> Any:
-    """Return each sample's draw key: `batch["draw"]`, the key every built-in stage draws its random parameters from.
+    """Return each sample's draw key, `batch["draw"]`.
 
-    A pipeline's batches carry it; a batch made by hand takes its keys from [`draw_keys`][forebay.random.draw_keys].
+    Every built-in stage draws its random parameters from it.
+
+    A pipeline's batches carry it; a batch made by hand takes its keys from
+    [`draw_keys`][forebay.random.draw_keys].
 
     Args:
         batch: The batch.
@@ -73,8 +79,9 @@ def batch_draws(batch: Batch) -> Any:
     """
     if "draw" not in batch:
         raise KeyError(
-            "forebay: the batch has no 'draw' key: a pipeline's batches carry it; for a batch made by "
-            "hand, set batch['draw'] = forebay.random.draw_keys(seed, positions)"
+            "forebay: the batch has no 'draw' key: a pipeline's batches carry it; "
+            "for a batch made by hand, set "
+            "batch['draw'] = forebay.random.draw_keys(seed, positions)"
         )
     return batch["draw"]
 
@@ -84,9 +91,10 @@ def draw_keys(
 ) -> I64:
     """Return the draw keys a pipeline gives the samples at `positions`: `batch["draw"]`.
 
-    A draw key folds the plan seed and the sample's use into one 64-bit key. Per use (the default) the use is the
-    sample's stream position; per epoch or per row it is its unit (the row, or the clip's unit) and epoch, so the
-    uses that draw the same share a key ([`Plan(draws=)`][forebay.Plan]).
+    A draw key folds the plan seed and the sample's use into one 64-bit key. Per use (the default)
+    the use is the sample's stream position; per epoch or per row it is its unit (the row, or the
+    clip's unit) and epoch, so the uses that draw the same share a key
+    ([`Plan(draws=)`][forebay.Plan]).
 
     Args:
         seed: The plan seed.
@@ -131,8 +139,8 @@ def uniform(draws: int | np.integer[Any] | Sequence[int] | NDArray, op: int, k: 
     """Draw `U[0, 1)` per draw key, keyed by `(draw key, op, k)` (splitmix64).
 
     Args:
-        draws: The draw key(s) of the sample(s): `batch["draw"]`, or a Python int (negative values are int64 bit
-            patterns).
+        draws: The draw key(s) of the sample(s): `batch["draw"]`, or a Python int (negative values
+            are int64 bit patterns).
         op: Draw op id (`DrawOp`; ids from 256 up are yours).
         k: Index of the draw within the op.
 
@@ -155,9 +163,10 @@ def normal(draws: int | np.integer[Any], op: int, k: int) -> float: ...
 @overload
 def normal(draws: Sequence[int] | NDArray, op: int, k: int) -> F64: ...
 def normal(draws: int | np.integer[Any] | Sequence[int] | NDArray, op: int, k: int) -> float | F64:
-    """Draw a standard normal per draw key: Box-Muller of `uniform(draws, op, k)` and `uniform(draws, op, k + 1)`.
+    """Draw a standard normal per draw key.
 
-    The first uniform is clamped to at least 1e-300.
+    It is Box-Muller of `uniform(draws, op, k)` and `uniform(draws, op, k + 1)`. The first uniform
+    is clamped to at least 1e-300.
 
     Args:
         draws: The draw key(s) of the sample(s), as for `uniform`.
@@ -172,8 +181,8 @@ def normal(draws: int | np.integer[Any] | Sequence[int] | NDArray, op: int, k: i
     return float(z) if np.ndim(z) == 0 else cast("F64", z)
 
 
-#: The first op id of a `Random`'s draws: its n-th draw is `uniform(draw, RANDOM_OP + n // 256, n % 256)`. Ids from
-#: 256 to `RANDOM_OP - 1` stay free for code that calls `uniform` itself.
+#: The first op id of a `Random`'s draws: its n-th draw is
+#: `uniform(draw, RANDOM_OP + n // 256, n % 256)`. Ids 256 to `RANDOM_OP - 1` are free for callers.
 RANDOM_OP = 1 << 16
 
 #: Held while `Random.seeded` seeds and uses the process's global generators.
@@ -181,7 +190,7 @@ _GLOBAL_RNG_LOCK = threading.Lock()
 
 
 def _bits(keys: npt.NDArray[np.uint64], start: int, count: int) -> npt.NDArray[np.uint64]:
-    """The raw 64 bits of draws `start .. start + count` of a `Random` per key: shape `(len(keys), count)`."""
+    """A `Random`'s raw 64 bits of draws `start .. start + count` per key: `(len(keys), count)`."""
     n = np.arange(start, start + count, dtype=np.uint64)
     opkeys = (np.uint64(RANDOM_OP << 8) + n) * np.uint64(
         0x632BE59BD9B4E019
@@ -200,12 +209,13 @@ class Random:
         return batch
     ```
 
-    Each call returns new numbers. A sample gets the same sequence on every machine, with any number of threads or
-    GPUs, after a resume, and in [`Pipeline.item_at`][forebay.Pipeline.item_at].
+    Each call returns new numbers. A sample gets the same sequence on every machine, with any number
+    of threads or GPUs, after a resume, and in [`Pipeline.item_at`][forebay.Pipeline.item_at].
 
-    To make another library reproducible in the same way, pass it [`seed`][forebay.random.Random.seed],
-    [`numpy`][forebay.random.Random.numpy], [`torch`][forebay.random.Random.torch] or
-    [`jax`][forebay.random.Random.jax]. For code that uses a global generator, such as torchvision's transforms, use
+    To make another library reproducible in the same way, pass it
+    [`seed`][forebay.random.Random.seed], [`numpy`][forebay.random.Random.numpy],
+    [`torch`][forebay.random.Random.torch] or [`jax`][forebay.random.Random.jax]. For code that uses
+    a global generator, such as torchvision's transforms, use
     [`seeded`][forebay.random.Random.seeded].
 
     Args:
@@ -250,8 +260,8 @@ class Random:
             size: The shape drawn per sample. `None` draws one value.
 
         Returns:
-            A float for one sample and `size=None`, else a float64 array: `size`, with a leading batch axis for a
-            batch."""
+            A float for one sample and `size=None`, else a float64 array: `size`, with a leading
+            batch axis for a batch."""
         return self._out(low + (high - low) * self._uniforms(self._shape(size)))
 
     def normal(
@@ -317,9 +327,9 @@ class Random:
         """Draw an integer seed for another library's generator.
 
         Args:
-            bits: The seed's width: 63 (non-negative, for anything that takes a Python int: Albumentations,
-                `numpy.random.default_rng`, `torch.manual_seed`), or 32 for those that need it (`numpy.random.seed`,
-                OpenCV's `cv2.setRNGSeed`).
+            bits: The seed's width: 63 (non-negative, for anything that takes a Python int:
+                Albumentations, `numpy.random.default_rng`, `torch.manual_seed`), or 32 for those
+                that need it (`numpy.random.seed`, OpenCV's `cv2.setRNGSeed`).
 
         Returns:
             An int for one sample, else an int64 array (one seed per sample).
@@ -368,7 +378,7 @@ class Random:
         return g
 
     def jax(self) -> Any:
-        """Return JAX random keys from the next draw: one key, or a key array with one per sample of a batch.
+        """Return JAX random keys from the next draw: one key, or a key array, one per sample.
 
         The key's data is the draw's 64 bits (threefry2x32), so it needs no 64-bit JAX mode.
 
@@ -389,11 +399,11 @@ class Random:
     def seeded(self) -> Generator[None]:
         """Seed the process's global generators from the next draw for the block, then restore them.
 
-        Within the block, torch's generators (when torch is imported: CPU and every initialised CUDA device),
-        `numpy.random`'s and `random`'s draw from this sample's seed, so code that draws from them (torchvision's
-        random transforms, `torch.rand`, `np.random.*`) gives the same values for the sample on every run. The block
-        holds a process-wide lock, as the global generators are shared by every thread: blocks on worker threads
-        run one at a time.
+        Within the block, torch's generators (when torch is imported: CPU and every initialised CUDA
+        device), `numpy.random`'s and `random`'s draw from this sample's seed, so code that draws
+        from them (torchvision's random transforms, `torch.rand`, `np.random.*`) gives the same
+        values for the sample on every run. The block holds a process-wide lock, as the global
+        generators are shared by every thread: blocks on worker threads run one at a time.
 
         Raises:
             ValueError: This `Random` holds a batch."""
@@ -414,7 +424,7 @@ class Random:
             _random.seed(s)
             np.random.seed(s & 0xFFFFFFFF)
             if torch is not None:
-                # (the CPU generator, and CUDA's only once initialised: a seed queued for later would outlive the block)
+                # (CUDA's only once initialised: a seed queued for later would outlive the block)
                 torch.random.default_generator.manual_seed(s)
                 if cuda:
                     torch.cuda.manual_seed_all(s)

@@ -1,4 +1,6 @@
-"""priming.block_plan on a class-clustered corpus: the block plan with the fewest requests that still mixes."""
+"""priming.block_plan on a class-clustered corpus.
+
+It picks the block plan with the fewest requests that still mixes."""
 
 import numpy as np
 import pytest
@@ -30,7 +32,7 @@ def test_a_block_plan_that_clusters_classes_is_not_chosen(clustered, monkeypatch
     assert got is not None
     window, row = got
     assert row["diversity_min"] >= priming.MIN_DIVERSITY
-    # The candidates with fewer requests mixed too few classes per batch (large blocks, small pools).
+    # Candidates with fewer requests mix too few classes per batch (large blocks, small pools).
     rows = forebay.tradeoffs.tradeoffs(
         pipe,
         [{"window": forebay.StorageWindow(reuse=1, pool_mb=64, block_mb=16)}],

@@ -1,5 +1,5 @@
-"""forebay.index.Template: fields read from paths, the ready-made layouts, labels and their codes, and errors that
-name the paths that do not match."""
+"""forebay.index.Template: fields read from paths, the ready-made layouts, labels and their codes,
+and errors that name the paths that do not match."""
 
 import os
 
@@ -121,7 +121,8 @@ def test_table_file_columns_and_shard_keys_take_templates(tmp_path):
 
 
 def test_relative_to_dir_matches_whole_directories(tmp_path):
-    """relative_to_dir is a directory: its sibling with a longer name is outside it, and a relative one is resolved."""
+    """relative_to_dir is a directory: its sibling with a longer name is outside it, and a relative
+    one is resolved."""
     for d in ("root/ant", "root/zebra", "root2/zebra"):
         (tmp_path / d).mkdir(parents=True)
         (tmp_path / d / "a.jpg").write_bytes(b"")
@@ -140,7 +141,8 @@ def test_relative_to_dir_matches_whole_directories(tmp_path):
 
 
 def test_an_index_result_feeds_a_plan(tmp_path):
-    """Every indexer returns an `Indexed`: its dataset samples the indexed rows; its manifest path is the version."""
+    """Every indexer returns an `Indexed`: its dataset samples the indexed rows; its manifest path
+    is the version."""
     for c in ("ant", "zebra"):
         (tmp_path / "img" / c).mkdir(parents=True)
         (tmp_path / "img" / c / "a.jpg").write_bytes(b"\xff\xd8\xff")
@@ -158,7 +160,8 @@ def test_an_index_result_feeds_a_plan(tmp_path):
 
 @pytest.mark.parametrize("per", [1, 2, 3])
 def test_a_template_field_is_a_category_however_many_files_share_a_value(tmp_path, per):
-    """A template's string field is a category of the rows, even when half or all of its values are distinct."""
+    """A template's string field is a category of the rows, even when half or all of its values are
+    distinct."""
     for corpus in ("code", "web"):
         (tmp_path / "tok" / corpus).mkdir(parents=True)
         for k in range(per):

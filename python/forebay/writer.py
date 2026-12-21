@@ -16,8 +16,8 @@ with forebay.writer.Writer("data/ds", schema) as writer:
 ds = forebay.Dataset("data/ds")
 ```
 
-Rows are stored in the order you write them. Columns of encoded or large data go into media files, and the others into
-the manifest, where plans can filter and weight by them.
+Rows are stored in the order you write them. Columns of encoded or large data go into media files,
+and the others into the manifest, where plans can filter and weight by them.
 """
 
 from __future__ import annotations
@@ -61,8 +61,9 @@ class List:
 class Category:
     """A column of strings that name a group, such as a speaker or a split.
 
-    You can filter, weight and group by it, and `Fields` delivers it as integer codes. With a plain `str`
-    column, forebay decides for you: a category if at most half of the values differ, and text otherwise."""
+    You can filter, weight and group by it, and `Fields` delivers it as integer codes. With a plain
+    `str` column, forebay decides for you: a category if at most half of the values differ, and text
+    otherwise."""
 
 
 @dataclass(frozen=True)
@@ -82,16 +83,16 @@ class Tensor:
     ```
 
     Args:
-        dtype: The stored type. Arrays of another type are converted when no kind of number is lost, such as float64
-            to float32, and refused otherwise.
-        shape: The shape of each array. Use `None` for a dimension that differs between rows, such as
-            `(None, 16)` for any number of rows of 16, or `(16, None, None, None)` for latents whose frames and size
-            vary. The column's [`Kind`][forebay.kinds.Kind] records the shape; when an axis past the first varies,
-            each row's length on every varying axis is recorded too, in a column
-            `forebay.keys.dim_of(column, axis)`, so a plan of samples of one shape per batch (a media plan's keys)
-            can read them.
-        codec: `Codec.RAW` stores the bytes as they are. `Codec.FBZC` compresses them without loss, which helps when
-            the data is compressible or the storage is remote.
+        dtype: The stored type. Arrays of another type are converted when no kind of number is lost,
+            such as float64 to float32, and refused otherwise.
+        shape: The shape of each array. Use `None` for a dimension that differs between rows, such
+            as `(None, 16)` for any number of rows of 16, or `(16, None, None, None)` for latents
+            whose frames and size vary. The column's [`Kind`][forebay.kinds.Kind] records the shape;
+            when an axis past the first varies, each row's length on every varying axis is recorded
+            too, in a column `forebay.keys.dim_of(column, axis)`, so a plan of samples of one shape
+            per batch (a media plan's keys) can read them.
+        codec: `Codec.RAW` stores the bytes as they are. `Codec.FBZC` compresses them without loss,
+            which helps when the data is compressible or the storage is remote.
 
     Raises:
         TypeError: `codec` is not a `forebay.Codec`.
@@ -112,8 +113,9 @@ class Tensor:
 class Image:
     """A column of images, stored encoded.
 
-    Use it as a column type of a [`Writer`][forebay.writer.Writer], to encode arrays, or as a `transcode` of
-    [`forebay.prime`][forebay.prime], to re-encode images. Read the column with `Image`.
+    Use it as a column type of a [`Writer`][forebay.writer.Writer], to encode arrays, or as a
+    `transcode` of [`forebay.prime`][forebay.prime], to re-encode images. Read the column with
+    `Image`.
 
     ```python
     forebay.writer.Image()  # lossless PNG
@@ -121,28 +123,31 @@ class Image:
     forebay.writer.Image(forebay.Codec.FBZC)  # lossless, decodable on the GPU
     ```
 
-    A `Writer` takes uint8 or uint16 arrays of shape `(height, width)` or `(height, width, channels)`. Images larger
-    than `short_side` or `max_side` are scaled down, by area averaging, or by nearest neighbour for masks. Images are
-    never scaled up.
+    A `Writer` takes uint8 or uint16 arrays of shape `(height, width)` or
+    `(height, width, channels)`. Images larger than `short_side` or `max_side` are scaled down, by
+    area averaging, or by nearest neighbour for masks. Images are never scaled up.
 
     Args:
-        codec: `forebay.Codec.PNG` is lossless (a `Writer` takes 1 to 4 channels, 8 or 16 bits). `JPEG` is lossy
-            (8-bit RGB). `FBZC` is lossless, decodable on the GPU, and takes 8-bit RGB. Masks support only `PNG`.
-            `RAW` stores a deterministic engine's output tensor and needs `geometry`, which `prime_for` sets.
-        quality: The JPEG quality. A transcoded JPEG keeps its source's chroma subsampling (other sources get
-            4:2:0).
-        chunk_kb: For FBZC, the size of each independent zstd frame, in KiB. Smaller frames give a GPU
-            decompressor (nvCOMP) more parallel work per image; larger frames compress slightly better.
+        codec: `forebay.Codec.PNG` is lossless (a `Writer` takes 1 to 4 channels, 8 or 16 bits).
+            `JPEG` is lossy (8-bit RGB). `FBZC` is lossless, decodable on the GPU, and takes 8-bit
+            RGB. Masks support only `PNG`. `RAW` stores a deterministic engine's output tensor and
+            needs `geometry`, which `prime_for` sets.
+        quality: The JPEG quality. A transcoded JPEG keeps its source's chroma subsampling (other
+            sources get 4:2:0).
+        chunk_kb: For FBZC, the size of each independent zstd frame, in KiB. Smaller frames give a
+            GPU decompressor (nvCOMP) more parallel work per image; larger frames compress slightly
+            better.
         short_side: The largest short side, in pixels. `None` sets no limit.
         max_side: The largest long side, in pixels. `None` sets no limit.
-        geometry: A deterministic image engine's resize, done here instead of at load time: `forebay.priming.Letterbox`,
-            `ShortSide`, `Squash` or `Whole`. `forebay.priming.prime_for` sets it. Each image is stored at the size
-            the engine would resize it to, with dimensions of the same parity as the output so that the engine's
+        geometry: A deterministic image engine's resize, done here instead of at load time:
+            `forebay.priming.Letterbox`, `ShortSide`, `Squash` or `Whole`.
+            `forebay.priming.prime_for` sets it. Each image is stored at the size the engine would
+            resize it to, with dimensions of the same parity as the output so that the engine's
             centring offsets are whole pixels, and the engine then copies pixels one to one.
 
     Raises:
-        TypeError: `codec` is not a `forebay.Codec`, for example a string, or `geometry` is not one of the four
-            geometries.
+        TypeError: `codec` is not a `forebay.Codec`, for example a string, or `geometry` is not one
+            of the four geometries.
         ValueError: `codec` is `RAW` without `geometry`.
     """
 
@@ -167,13 +172,13 @@ class Image:
         )
         if self.geometry is not None and not isinstance(self.geometry, GEOMETRIES):
             raise TypeError(
-                "forebay.writer.Image(geometry=): forebay.priming Letterbox, ShortSide, Squash or Whole "
-                f"(got {self.geometry!r})"
+                "forebay.writer.Image(geometry=): forebay.priming Letterbox, ShortSide, Squash or "
+                f"Whole (got {self.geometry!r})"
             )
         if self.codec is Codec.RAW and not self.geometry:
             raise ValueError(
-                "forebay.writer.Image(forebay.Codec.RAW) stores a deterministic engine's output: needs "
-                "geometry (forebay.priming.prime_for sets it)"
+                "forebay.writer.Image(forebay.Codec.RAW) stores a deterministic engine's output: "
+                "needs geometry (forebay.priming.prime_for sets it)"
             )
 
     @property
@@ -182,7 +187,7 @@ class Image:
         return self.codec is not Codec.JPEG
 
     def label(self) -> str:
-        """Return a one-line description of the transcode (codec, quality, geometry, size limits)."""
+        """Describe the transcode in one line (codec, quality, geometry, size limits)."""
         s = (
             self.codec.value
             + (f" q{self.quality}" if self.codec is Codec.JPEG else "")
@@ -204,14 +209,14 @@ class Image:
 class Video:
     """A column of videos, stored as H.264.
 
-    Use it as a column type of a [`Writer`][forebay.writer.Writer], to encode frames, or as a `transcode` of
-    [`forebay.prime`][forebay.prime], to re-encode videos at their own frame rate. Read the column with
-    `Video`. A `Writer` takes uint8 RGB arrays of shape `(frames, height, width, 3)`, with an even height and
-    width.
+    Use it as a column type of a [`Writer`][forebay.writer.Writer], to encode frames, or as a
+    `transcode` of [`forebay.prime`][forebay.prime], to re-encode videos at their own frame rate.
+    Read the column with `Video`. A `Writer` takes uint8 RGB arrays of shape
+    `(frames, height, width, 3)`, with an even height and width.
 
-    The most important setting is `gop`, the time between keyframes. Decoding a clip starts at the keyframe before it,
-    so frequent keyframes save decoding, and make the files larger. [`choose_gop`][forebay.gop.choose_gop] measures
-    the best value for a pipeline.
+    The most important setting is `gop`, the time between keyframes. Decoding a clip starts at the
+    keyframe before it, so frequent keyframes save decoding, and make the files larger.
+    [`choose_gop`][forebay.gop.choose_gop] measures the best value for a pipeline.
 
     ```python
     forebay.writer.Video(fps=30, gop=1.0)  # frames written with a Writer
@@ -223,35 +228,40 @@ class Video:
 
     Args:
         fps: The frame rate of the arrays a `Writer` encodes. `prime` takes none.
-        gop: The keyframe interval. A `Writer` takes seconds, `None` or `forebay.options.Gop.AUTO` (the default),
-            which there is a keyframe every second: a `Writer` has no clips to measure. `prime` takes any of:
+        gop: The keyframe interval. A `Writer` takes seconds, `None` or `forebay.options.Gop.AUTO`
+            (the default), which there is a keyframe every second: a `Writer` has no clips to
+            measure. `prime` takes any of:
 
             - a number of seconds;
-            - `forebay.options.Gop.AUTO`, one interval for the dataset, chosen by `choose_gop` for `pipeline`;
-            - `forebay.options.Gop.PER_VIDEO`, one interval per video, chosen by `choose_per_video` within the same
-              byte budget;
+            - `forebay.options.Gop.AUTO`, one interval for the dataset, chosen by `choose_gop` for
+              `pipeline`;
+            - `forebay.options.Gop.PER_VIDEO`, one interval per video, chosen by `choose_per_video`
+              within the same byte budget;
             - `{source row: seconds}`, an interval for each video;
             - `None`, the encoder's own keyframe placement.
-        short_side: The encode's short side, at most this many pixels. A smaller video is not scaled up.
-            `None` keeps the source size.
-        crf: The constant rate factor; lower is better quality. With NVENC, its constant-quality level.
+        short_side: The encode's short side, at most this many pixels. A smaller video is not scaled
+            up. `None` keeps the source size.
+        crf: The constant rate factor; lower is better quality. With NVENC, its constant-quality
+            level.
         preset: The libx264 speed and size preset, a `forebay.options.X264Preset`.
-        encoder: `forebay.options.Encoder.X264` encodes on the CPU; `forebay.options.Encoder.NVENC` encodes
-            in-process on an NVIDIA GPU.
-        ffmpeg: The ffmpeg program that runs `forebay.options.Encoder.X264`. libx264 is GPL-licensed, so Forebay never
-            links it and runs the encode in this program instead. NVENC needs no ffmpeg program: a `Writer` converts
-            the RGB frames to YUV 4:2:0 and hands them to the GPU's encoder in-process.
-        candidates: The intervals, in seconds, that `forebay.options.Gop.AUTO` and `PER_VIDEO` choose among.
-        budget: The bytes the chosen interval may cost, as a multiple of the smallest candidate re-encode. With
-            `PER_VIDEO`, a multiple of the longest interval's re-encode.
+        encoder: `forebay.options.Encoder.X264` encodes on the CPU; `forebay.options.Encoder.NVENC`
+            encodes in-process on an NVIDIA GPU.
+        ffmpeg: The ffmpeg program that runs `forebay.options.Encoder.X264`. libx264 is
+            GPL-licensed, so Forebay never links it and runs the encode in this program instead.
+            NVENC needs no ffmpeg program: a `Writer` converts the RGB frames to YUV 4:2:0 and hands
+            them to the GPU's encoder in-process.
+        candidates: The intervals, in seconds, that `forebay.options.Gop.AUTO` and `PER_VIDEO`
+            choose among.
+        budget: The bytes the chosen interval may cost, as a multiple of the smallest candidate
+            re-encode. With `PER_VIDEO`, a multiple of the longest interval's re-encode.
         sample: The number of videos re-encoded at every candidate interval to measure them.
         steps: The pipeline steps planned over each candidate to count decoded frames.
-        min_starts_per_s: The fewest keyframes per second a candidate may give, measured on the encoded sample.
-            This matters for pipelines with `align=forebay.Align.KEYFRAME`, whose clips start only on keyframes,
-            so the interval also limits how many distinct starts there are. `None` means 1.0 for keyframe-aligned
-            pipelines and no limit otherwise.
-        pipeline: The pipeline whose clips the interval is chosen for. `None` uses the primed dataset's `order`
-            pipeline.
+        min_starts_per_s: The fewest keyframes per second a candidate may give, measured on the
+            encoded sample. This matters for pipelines with `align=forebay.Align.KEYFRAME`, whose
+            clips start only on keyframes, so the interval also limits how many distinct starts
+            there are. `None` means 1.0 for keyframe-aligned pipelines and no limit otherwise.
+        pipeline: The pipeline whose clips the interval is chosen for. `None` uses the primed
+            dataset's `order` pipeline.
         workers: The encode threads.
 
     Raises:
@@ -290,10 +300,10 @@ class Video:
 class Audio:
     """An audio column: PCM arrays encoded to a file by `Writer` (read with `Audio`).
 
-    A value is an int16 or float32 array `(samples,)` or `(channels, samples)` at `rate` Hz. Floats are
-    quantised to 16 bits (a value of 1.0 is full scale and clips). FLAC is lossless: an int16 array decodes to
-    the same samples. The encode runs in the `ffmpeg` program, and the row gets a `duration` column (seconds,
-    on the first audio column).
+    A value is an int16 or float32 array `(samples,)` or `(channels, samples)` at `rate` Hz. Floats
+    are quantised to 16 bits (a value of 1.0 is full scale and clips). FLAC is lossless: an int16
+    array decodes to the same samples. The encode runs in the `ffmpeg` program, and the row gets a
+    `duration` column (seconds, on the first audio column).
 
     ```python
     forebay.writer.Audio(16000)                        # lossless FLAC
@@ -322,7 +332,8 @@ class Audio:
         )
         if int(self.rate) != self.rate or self.rate <= 0:
             raise ValueError(
-                f"forebay.writer.Audio(rate=): samples per second, a positive integer (got {self.rate!r})"
+                "forebay.writer.Audio(rate=): samples per second, a positive integer "
+                f"(got {self.rate!r})"
             )
 
 
@@ -330,7 +341,8 @@ class Audio:
 class Volume:
     """A column of 3D volumes, for [`Boxes`][forebay.Boxes].
 
-    Each value is an array `(D, H, W)` or `(C, D, H, W)`. A dataset needs two such columns, `image` and `label`:
+    Each value is an array `(D, H, W)` or `(C, D, H, W)`. A dataset needs two such columns, `image`
+    and `label`:
 
     ```python
     schema = {
@@ -340,7 +352,8 @@ class Volume:
     ```
 
     Volumes are stored in chunks, so that a patch reads only the chunks it touches. Write them with
-    [`forebay.index.from_loader`][forebay.index.from_loader], or from files with `forebay.tools.ingest_volumes`.
+    [`forebay.index.from_loader`][forebay.index.from_loader], or from files with
+    `forebay.tools.ingest_volumes`.
 
     Args:
         label: Whether this column is the label map, with whole numbers from 0 to 255.
@@ -356,7 +369,8 @@ class Volume:
 class Tokens:
     """A column with the token ids of each document, for [`Tokens`][forebay.Tokens].
 
-    Write it with [`forebay.index.from_loader`][forebay.index.from_loader], which stores the documents in Megatron's
+    Write it with [`forebay.index.from_loader`][forebay.index.from_loader], which stores the
+    documents in Megatron's
         format.
 
     Args:
@@ -371,15 +385,16 @@ class Tokens:
 
 @dataclass(frozen=True)
 class LossMask:
-    """A column that says which tokens count in the loss, next to a [`Tokens`][forebay.writer.Tokens] column.
+    """A column that says which tokens count in the loss.
 
-    Each document has one value per token: 0 where it does not count. Read it with
-        `Tokens(loss_mask=True)`."""
+    It sits next to a [`Tokens`][forebay.writer.Tokens] column. Each document has one value per
+    token: 0 where it does not count. Read it with `Tokens(loss_mask=True)`."""
 
 
 ColumnType = Any
-"""A NumPy dtype, `str`, `Category()`, `Text()`, `List(dtype)`, `Blob()`, `Tensor(dtype, shape)`, `Image()`,
-`Video(fps)`, `Audio(rate)`, or (for `forebay.index.from_loader`) `Volume()`, `Tokens()` and `LossMask()`."""
+"""A NumPy dtype, `str`, `Category()`, `Text()`, `List(dtype)`, `Blob()`, `Tensor(dtype, shape)`,
+`Image()`, `Video(fps)`, `Audio(rate)`, or (for `forebay.index.from_loader`) `Volume()`, `Tokens()`
+and `LossMask()`."""
 
 #: Column types with layouts of their own (`forebay.index.from_loader` writes them, not `Writer`).
 _LAYOUT_TYPES = (Volume, Tokens, LossMask)
@@ -426,8 +441,8 @@ def _image_bytes(name: str, t: Image, v: Any) -> bytes:
         a = a[:, :, None]
     if a.ndim != 3 or a.shape[2] not in (1, 2, 3, 4) or a.dtype not in (np.uint8, np.uint16):
         raise ValueError(
-            f"writer: column {name!r} takes images (height, width[, channels <= 4]) of uint8 or uint16 "
-            f"(Image), not {a.dtype} {a.shape}: a CHW tensor needs .permute(1, 2, 0)"
+            f"writer: column {name!r} takes images (height, width[, channels <= 4]) of uint8 or "
+            f"uint16 (Image), not {a.dtype} {a.shape}: a CHW tensor needs .permute(1, 2, 0)"
         )
     h, w, c = a.shape
     plain = t.short_side is None and t.max_side is None and t.geometry is None
@@ -466,8 +481,8 @@ _WRITER_GOP_S = 1.0
 def _encoded_file(name: str, suffix: str, encode: Callable[[str], None]) -> bytes:
     """The bytes of the file that `encode(path)` writes, through a temporary directory.
 
-    MP4 with `+faststart` moves its index to the front when the encode ends, so the encoders write a file; the
-    writer indexes the bytes in memory (`_forebay.ingest_bytes`)."""
+    MP4 with `+faststart` moves its index to the front when the encode ends, so the encoders write a
+    file; the writer indexes the bytes in memory (`_forebay.ingest_bytes`)."""
     with tempfile.TemporaryDirectory(prefix="forebay-encode-") as d:
         path = os.path.join(d, "media" + suffix)
         try:
@@ -482,8 +497,8 @@ def _video_bytes(name: str, t: Video, v: Any) -> bytes:
     a = _array(name, v)
     if a.ndim != 4 or a.shape[3] != 3 or a.dtype != np.uint8 or a.shape[0] == 0:
         raise ValueError(
-            f"writer: column {name!r} takes videos (frames, height, width, 3) of uint8 RGB (Video), "
-            f"not {a.dtype} {a.shape}"
+            f"writer: column {name!r} takes videos (frames, height, width, 3) of uint8 RGB "
+            f"(Video), not {a.dtype} {a.shape}"
         )
     n, h, w, _ = a.shape
     if t.fps is None:
@@ -492,11 +507,12 @@ def _video_bytes(name: str, t: Video, v: Any) -> bytes:
         raise ValueError(
             f"writer: column {name!r} takes frames with even sides (Video, yuv420p), not {h}x{w}"
         )
-    # (Gop.AUTO measures a pipeline's clips over encoded videos: frames being written have none, so one second)
+    # Gop.AUTO measures clips of encoded videos; frames being written have none, so one second.
     gop = _WRITER_GOP_S if t.gop is Gop.AUTO else t.gop
     if gop is not None and not isinstance(gop, (int, float)):
         raise ValueError(
-            f"writer: column {name!r}: Video(gop=) is seconds, None or Gop.AUTO for frames, not {gop!r}"
+            f"writer: column {name!r}: Video(gop=) is seconds, None or Gop.AUTO for frames, "
+            f"not {gop!r}"
         )
     frames = np.ascontiguousarray(a).tobytes()
     return _encoded_file(
@@ -545,7 +561,9 @@ def _media_facts(data: bytes) -> tuple[bytes, dict[str, Any]]:
 
 
 def _blob_value(name: str, t: Any, v: Any) -> bytes:
-    """A blob column's value as bytes: a Tensor's raw bytes, an Image, Video or Audio encoded, a Blob as it is."""
+    """A blob column's value as bytes.
+
+    A Tensor's raw bytes, an Image, Video or Audio encoded, a Blob as it is."""
     if v is None:
         return b""
     if isinstance(t, Tensor):
@@ -592,21 +610,22 @@ class Writer:
             writer.write({"image": images, "label": labels, "camera": cameras})
     ```
 
-    The dataset can be opened once the `with` block ends, or after `finish()`. forebay also stores what its engines
-    need: the `width` and `height` of images and videos (`<column>_width` and `<column>_height` if there are several
-    such columns), the duration and frame rate of the first video column, and the duration of the first audio
-    column.
+    The dataset can be opened once the `with` block ends, or after `finish()`. forebay also stores
+    what its engines need: the `width` and `height` of images and videos (`<column>_width` and
+    `<column>_height` if there are several such columns), the duration and frame rate of the first
+    video column, and the duration of the first audio column.
 
     Args:
         dataset_dir: The dataset's directory, or an `s3://` prefix.
         schema: The type of each column: a NumPy type, `str`, or a type from this module such as
             [`Image`][forebay.writer.Image], [`Tensor`][forebay.writer.Tensor] or
-            [`Category`][forebay.writer.Category]. Missing values, given as `None`, are allowed in number and bool
-            columns.
+            [`Category`][forebay.writer.Category]. Missing values, given as `None`, are allowed in
+            number and bool columns.
         endpoint: The URL of an S3-compatible service.
         group_rows: How many rows to store together. Rows of one group can be read in one request.
         file_mb: The target size of each media file, in MiB.
-        overwrite: Replace a dataset that already exists at `dataset_dir`. Otherwise that is an error.
+        overwrite: Replace a dataset that already exists at `dataset_dir`. Otherwise that is an
+            error.
         builder: A name for the tool that wrote the dataset, kept in the manifest.
         kinds: How to decode each `Blob` column, as `{column: forebay.kinds.Kind}`.
 
@@ -658,8 +677,8 @@ class Writer:
         self._scalars: dict[str, list[Any]] = {
             c: [] for c, t in schema.items() if not isinstance(t, _BLOB_TYPES)
         }
-        # A video column gets a media index (its `<column>_index` blob), the first one the planner's columns; an
-        # audio column's first gets its duration: unless the schema has those columns itself.
+        # Video columns get a media index (`<column>_index`), the first also the planner's columns;
+        # the first audio column gets `duration`. Columns already in the schema are not added.
         self._videos = [
             c
             for c in self._schema_blobs
@@ -673,10 +692,10 @@ class Writer:
             if (k := self.kinds.get(c)) is not None
             and k.codec in (Codec.FLAC, Codec.AAC, Codec.WAV)
         ]
-        # Each image and video column's sizes (as forebay.index.files records them), so that its lane knows them
-        # without reading the media: `width` / `height` for the one sized column, else `<column>_width` /
-        # `<column>_height` for each (forebay_runtime::size_columns finds either).
-        # (an image column is an `Image`, or encoded bytes whose kind is an image's: an image codec, no tensor dtype)
+        # Image and video sizes, as forebay.index.files records them, so lanes need not read media:
+        # `width`/`height` for one sized column, else `<column>_width`/`<column>_height`
+        # (forebay_runtime::size_columns finds either). An image column is an `Image`, or encoded
+        # bytes of an image codec with no tensor dtype.
         sized = [
             c
             for c in self._schema_blobs
@@ -705,7 +724,8 @@ class Writer:
             taken = [k for _, k in dims if k in schema]
             if taken:
                 raise ValueError(
-                    f"Writer: {taken[0]!r} is the column of {c!r}'s lengths: name the column otherwise"
+                    f"Writer: {taken[0]!r} is the column of {c!r}'s lengths: "
+                    "name the column otherwise"
                 )
             self._derived.update({k: np.int64 for _, k in dims})
         for w, h in self._sizes.values():
@@ -718,7 +738,7 @@ class Writer:
         if self._timed:
             self._derived["duration"] = np.float64
         self._scalars.update({c: [] for c in self._derived})
-        # The columns whose values are indexed: a video's media index, sizes and planner columns, the audio duration
+        # Indexed columns: a video's media index, sizes and planner columns; the audio duration.
         self._indexed = set(self._videos) | ({self._audios[0]} if self._timed else set())
         self.blobs = self._schema_blobs + [f"{c}_index" for c in self._videos]
         self._loc: dict[str, list[list[int]]] = {c: [[], [], []] for c in self.blobs}
@@ -904,7 +924,9 @@ def _exists(dataset_dir: str, endpoint: str | None) -> bool:
 
 
 def _numbers(vals: list[Any], t: ColumnType) -> Any:
-    """A number column in its dtype; with missing values (None), masked there (integers and bools) or NaN (floats)."""
+    """A number column in its dtype.
+
+    Missing values (None) are masked (integers and bools) or NaN (floats)."""
     dt = np.dtype(t)
     missing = [v is None for v in vals]
     if not any(missing):
@@ -954,7 +976,8 @@ def build_pack(pack_dir: str, images_dir: str, shuffle_seed: int | None = 0) -> 
     Args:
         pack_dir: The directory to write `images.pack` and `images.idx` to.
         images_dir: The folder of images.
-        shuffle_seed: The seed of the random order in which images are stored. `None` keeps them sorted by class.
+        shuffle_seed: The seed of the random order in which images are stored. `None` keeps them
+            sorted by class.
 
     Returns:
         The number of images."""
@@ -968,8 +991,9 @@ def encode_blob(
 
     Args:
         data: The array.
-        filter: How to rearrange bytes so that they compress better. `None` chooses: `BlobFilter.RGB8` for uint8
-            images `(H, W, 3)`, `SHUFFLE` for types of more than one byte, and `NONE` otherwise.
+        filter: How to rearrange bytes so that they compress better. `None` chooses:
+            `BlobFilter.RGB8` for uint8 images `(H, W, 3)`, `SHUFFLE` for types of more than one
+            byte, and `NONE` otherwise.
         chunk: The size of each separately compressed chunk, in bytes.
         level: The zstd level. 3 is fast. 19 makes images about 10% smaller, and is much slower.
 
@@ -1007,7 +1031,8 @@ def decode_blob(blob: bytes) -> bytes:
         blob: The compressed bytes.
 
     Returns:
-        The array's bytes. Use `np.frombuffer` with the original type and shape to get the array back."""
+        The array's bytes. Use `np.frombuffer` with the original type and shape to get the array
+        back."""
     from forebay import _forebay
 
     return _forebay.decode_blob(blob)

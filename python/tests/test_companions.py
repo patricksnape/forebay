@@ -1,10 +1,11 @@
 """Companions and stages that find their columns by role (`forebay._declare`).
 
-A companion (`Role.NONE` with `belongs_to=` a follower) has one element per element of its follower; the counts are
-checked row by row from the manifest, since equal totals can still pair the wrong elements. A mosaic of the image's
-`BOXES` follower moves every companion with the boxes through one selection, checked against the mosaic's own
-classes (the native composition and the torch reference) on the CPU and the GPU, and exposes where each kept box
-came from. Heatmaps read the image's points follower in the coordinates its role says."""
+A companion (`Role.NONE` with `belongs_to=` a follower) has one element per element of its
+follower; the counts are checked row by row from the manifest, since equal totals can still pair
+the wrong elements. A mosaic of the image's `BOXES` follower moves every companion with the boxes
+through one selection, checked against the mosaic's own classes (the native composition and the
+torch reference) on the CPU and the GPU, and exposes where each kept box came from. Heatmaps read
+the image's points follower in the coordinates its role says."""
 
 from __future__ import annotations
 
@@ -58,8 +59,9 @@ def _write(path: str, box_counts: list[int], cls_counts: list[int]) -> forebay.D
 
 
 def test_alignment_is_checked_per_row(tmp_path: Path) -> None:
-    """Boxes of counts (2, 0) and classes of counts (1, 1) have equal totals and are refused at row 0; a list
-    column companion is counted by its lists."""
+    """Boxes of counts (2, 0) and classes of counts (1, 1) have equal totals: refused at row 0.
+
+    A list column companion is counted by its lists."""
     srcs = [
         D.image("image"),
         D.follower("boxes", Role.BOXES, "image"),
@@ -131,8 +133,10 @@ def _batch(device: str, n: int = 8, seed: int = 0) -> dict[str, object]:
     "m", [forebay.Mosaic(imgsz=S), forebay.Mosaic(imgsz=S, p=0.5, degrees=10.0, shear=5.0)]
 )
 def test_mosaic_by_role_moves_companions(device: str, m: forebay.Mosaic) -> None:
-    """The by-role stage's images and boxes equal the plain stage's; its classes equal the classes the mosaic
-    itself carries (native, and the torch reference); every companion and the kept sources agree with them."""
+    """The by-role stage's images and boxes equal the plain stage's.
+
+    Its classes equal the classes the mosaic itself carries (native, and the torch reference); every
+    companion and the kept sources agree with them."""
     from forebay import mosaic as MO
 
     srcs = [

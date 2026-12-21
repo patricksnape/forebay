@@ -1,5 +1,6 @@
-"""Annotation sets and kind corrections live in the manifest's penstock: committing one publishes a new version,
-a new version of the dataset carries them over, and older set versions stay in the versions that held them."""
+"""Annotation sets and kind corrections live in the manifest's penstock: committing one publishes a
+new version, a new version of the dataset carries them over, and older set versions stay in the
+versions that held them."""
 
 import os
 import zipfile
@@ -12,7 +13,8 @@ from forebay import _table
 
 
 def _index(tmp_path, names):
-    """A dataset of one tiny file per name (the row key is its path), indexed in place, in this order."""
+    """A dataset of one tiny file per name (the row key is its path), indexed in place, in this
+    order."""
     paths = []
     for n in names:
         p = tmp_path / f"{n}.bin"

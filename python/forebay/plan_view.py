@@ -52,7 +52,8 @@ SqlValue: TypeAlias = int | float | str | bool | None
 """A value as `PlanView.sql` takes and returns it."""
 
 PICTURE_PX = 0.19e6
-"""NVDEC default (RTX 2060 SUPER, 3 sessions; `python -m forebay.tools.calibrate` measures yours): fixed per-picture cost in equivalent pixels."""
+"""NVDEC default (RTX 2060 SUPER, 3 sessions; `python -m forebay.tools.calibrate` measures yours):
+fixed per-picture cost in equivalent pixels."""
 NVDEC_FPS_720P = 1227.0
 """NVDEC default (RTX 2060 SUPER, 3 sessions): H.264 frames/s at 720p."""
 
@@ -83,7 +84,8 @@ class Estimate(TypedDict):
         h2d_ms: The time each step takes to copy to the GPU.
         bound_ms: The time of the slowest stage of each step.
         samples_per_s: The overall rate.
-        stage_samples_per_s: The rate each stage could reach alone: `io`, `decode`, `train` and `h2d`.
+        stage_samples_per_s: The rate each stage could reach alone: `io`, `decode`, `train` and
+            `h2d`.
         binding: The stage that limits the overall rate.
         model: The parameters that were used."""
 
@@ -122,8 +124,9 @@ class PlanView:
     samples, steps = view.to_pandas()
     ```
 
-    `samples` has one entry per planned sample and `steps` one per step. [Querying the
-    plan](../guides/plan-view.md#the-columns-of-each-engine) lists the columns, which depend on the kind of data.
+    `samples` has one entry per planned sample and `steps` one per step.
+    [Querying the plan](../guides/plan-view.md#the-columns-of-each-engine) lists the columns, which
+    depend on the kind of data.
 
     Args:
         samples: The columns of the samples table.
@@ -134,10 +137,12 @@ class PlanView:
         epoch_samples: The number of samples in an epoch.
         ceiling: The result of [`Pipeline.ceiling`][forebay.Pipeline.ceiling], if it was measured.
         kind: The kind of data, which decides the columns.
-        resolved: For video, whether the columns on decoding and requests were filled in (`resolve=True`).
+        resolved: For video, whether the columns on decoding and requests were filled in
+            (`resolve=True`).
 
     Attributes:
-        names: For each text column added with `plan_view(columns=)`, the values that its codes stand for."""
+        names: For each text column added with `plan_view(columns=)`, the values that its codes
+            stand for."""
 
     def __init__(
         self,
@@ -169,14 +174,17 @@ class PlanView:
             if "gets_per_sample" in s
             else "requests: resolve=True"
         )
-        return f"PlanView({self.kind.value}: {self.dataset_dir}, shuffle={self.shuffle!r}, {s['steps']} steps x {self.batch}: {reads})"
+        return (
+            f"PlanView({self.kind.value}: {self.dataset_dir}, shuffle={self.shuffle!r}, "
+            f"{s['steps']} steps x {self.batch}: {reads})"
+        )
 
     def tables(self, estimate: Estimate | None = None) -> dict[str, dict[str, Any]]:
         """Return the view as a dict of tables, each a dict of columns.
 
         - `samples` and `steps` are the view's own tables.
-        - `meta` has one row, with the plan's settings, the ceiling (`ceiling_step_ms`, ...) and the summary
-          (`summary_gets_per_sample`, ...).
+        - `meta` has one row, with the plan's settings, the ceiling (`ceiling_step_ms`, ...) and the
+          summary (`summary_gets_per_sample`, ...).
         - `estimate`, when you pass one, has one row per step.
 
         Args:
@@ -214,8 +222,9 @@ class PlanView:
     def sql(self, query: str, *params: SqlValue) -> list[dict[str, SqlValue]]:
         """Run a SQL query on the view and return the rows as dicts.
 
-        Tables are `samples`, `steps` and `meta` (see `tables`). The engine is DataFusion (`forebay.sql`), whose
-        dialect is close to PostgreSQL's; quote a column name that is not a plain name, as in `"my column"`.
+        Tables are `samples`, `steps` and `meta` (see `tables`). The engine is DataFusion
+        (`forebay.sql`), whose dialect is close to PostgreSQL's; quote a column name that is not a
+        plain name, as in `"my column"`.
 
         Args:
             query: The SQL, with `?` placeholders.
@@ -229,13 +238,14 @@ class PlanView:
         return sql.query(query, self.tables(), params)
 
     def save(self, parquet_dir: str, estimate: Estimate | None = None) -> str:
-        """Write the view's tables, as `tables` returns them, as Parquet files named `<parquet_dir>/<table>.parquet`.
+        """Write the view's tables, as `tables` returns them, to `<parquet_dir>/<table>.parquet`.
 
         Any Parquet reader opens them: DuckDB, pandas, Polars, or Forebay's own
         `forebay.sql.query(..., parquet={"samples": [f"{parquet_dir}/samples.parquet"]})`.
 
         Args:
-            parquet_dir: The directory to write. It is created if it is missing, and its tables are replaced.
+            parquet_dir: The directory to write. It is created if it is missing, and its tables are
+                replaced.
             estimate: A `PlanView.estimate()` result to store as the `estimate` table.
 
         Returns:
@@ -264,10 +274,10 @@ class PlanView:
         """Summarise which samples the steps use, and what they read.
 
         Returns:
-            A dict. It always has `steps`, `samples`, `epochs`, `epoch_fraction` and `distinct_units`.
-            `gets_per_step`, `gets_per_sample`, `mb_per_get` and `over_read` describe the requests. The rest depends
-            on the data, such as label counts for images and padding for audio. `labels_missing` lists labels that
-            these steps never reach."""
+            A dict. It always has `steps`, `samples`, `epochs`, `epoch_fraction` and
+            `distinct_units`. `gets_per_step`, `gets_per_sample`, `mb_per_get` and `over_read`
+            describe the requests. The rest depends on the data, such as label counts for images and
+            padding for audio. `labels_missing` lists labels that these steps never reach."""
         sm, st = self.samples, self.steps
         n, steps = len(sm["step"]), len(st["step"])
         out = {
@@ -357,39 +367,44 @@ class PlanView:
         print(estimate["samples_per_s"], estimate["binding"])
         ```
 
-        Reading, decoding, copying to the GPU and training overlap, so the slowest of them sets the pace. Each stage
-        is modelled as:
+        Reading, decoding, copying to the GPU and training overlap, so the slowest of them sets the
+        pace. Each stage is modelled as:
 
         | stage | time per step |
         |---|---|
-        | read | requests x `latency_ms`, divided over `concurrency` streams, plus bytes at `bandwidth_gbps` |
+        | read | requests x `latency_ms` / `concurrency` streams, plus bytes at `bandwidth_gbps` |
         | decode | samples x `decode_ms_per_sample`, divided over `decode_threads` |
         | copy to the GPU | bytes at `h2d_gbps` |
         | train | `step_ms` |
 
-        Without `decode_ms_per_sample`, decoding is estimated only for video, from a calibration of the GPU's
-        decoder, and left out for other data. Audio uses `decode_ms_per_audio_second` instead. Patches count only
-        the chunks that have to be decompressed. Data that a decoded pool already holds costs nothing.
+        Without `decode_ms_per_sample`, decoding is estimated only for video, from a calibration of
+        the GPU's decoder, and left out for other data. Audio uses `decode_ms_per_audio_second`
+        instead. Patches count only the chunks that have to be decompressed. Data that a decoded
+        pool already holds costs nothing.
 
         Args:
-            latency_ms: The time to the first byte of a request. The default is 25 for object storage and 0.1 for
-                local files.
-            bandwidth_gbps: The read bandwidth, in GB/s. The default is 1 for object storage and 3 for local files.
-            concurrency: The number of requests in flight. The default is 64 for object storage and 16 for local
-                files.
+            latency_ms: The time to the first byte of a request. The default is 25 for object
+                storage and 0.1 for local files.
+            bandwidth_gbps: The read bandwidth, in GB/s. The default is 1 for object storage and 3
+                for local files.
+            concurrency: The number of requests in flight. The default is 64 for object storage and
+                16 for local files.
             decode_ms_per_sample: The time one thread takes to decode a sample.
             decode_threads: The number of decode threads.
             step_ms: The time of a training step, such as `pipe.ceiling(train_step)["step_ms"]`
-                ([`Pipeline.ceiling`][forebay.Pipeline.ceiling]). `None` uses the view's `ceiling` when one is
-                set, else 0.
+                ([`Pipeline.ceiling`][forebay.Pipeline.ceiling]). `None` uses the view's `ceiling`
+                when one is set, else 0.
             decode_ms_per_audio_second: The time one thread takes to decode a second of audio.
-            h2d_gbps: The bandwidth from host to GPU, in GB/s. `None` uses this machine's calibration, or 12.
+            h2d_gbps: The bandwidth from host to GPU, in GB/s. `None` uses this machine's
+                calibration, or 12.
 
         Returns:
-            The estimate. `samples_per_s` is the overall rate, and `binding` names the stage that limits it.
+            The estimate. `samples_per_s` is the overall rate, and `binding` names the stage that
+            limits it.
 
         Raises:
-            ValueError: A video view was planned without `resolve=True`, and `decode_ms_per_sample` is not given."""
+            ValueError: A video view was planned without `resolve=True`, and `decode_ms_per_sample`
+                is not given."""
         remote = "://" in self.dataset_dir
         lat = latency_ms if latency_ms is not None else (25.0 if remote else 0.1)
         bw = (bandwidth_gbps if bandwidth_gbps is not None else (1.0 if remote else 3.0)) * 1e9
@@ -482,7 +497,7 @@ def _nvdec() -> tuple[float, float, float, str]:
 
 
 def _flatten(out: dict[str, Any], prefix: str, d: Mapping[str, Any]) -> None:
-    """Add `d`'s values to `out` as `prefix_key` (nested mappings as `prefix_key_sub`; lists as text)."""
+    """Add `d`'s values to `out` as `prefix_key` (nested: `prefix_key_sub`; lists as text)."""
     for k, v in d.items():
         if isinstance(v, Mapping):
             _flatten(out, f"{prefix}_{k}", v)

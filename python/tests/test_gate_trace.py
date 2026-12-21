@@ -1,5 +1,5 @@
-"""bench/gate/paired.py trace: a trace's spans added up per span name and thread kind over the delivered samples,
-and the side-by-side table of two builds, on synthetic traces."""
+"""bench/gate/paired.py trace: a trace's spans added up per span name and thread kind over the
+delivered samples, and the side-by-side table of two builds, on synthetic traces."""
 
 from __future__ import annotations
 
@@ -28,7 +28,8 @@ def _event(name: str, tid: int, t0_us: float, dur_us: float) -> dict[str, Any]:
 
 
 def _synthetic(start_us: float) -> dict[str, Any]:
-    """Two threads: a decode thread (`forebay-decode`) and the consumer (unnamed by Rust: `thread`)."""
+    """Two threads: a decode thread (`forebay-decode`) and the consumer (unnamed by Rust:
+    `thread`)."""
     return {
         "traceEvents": [
             {
@@ -60,7 +61,7 @@ def test_aggregate_sums_each_span_per_thread_kind_over_the_delivered_samples(pai
         "python": {"count": 1, "total_ns": pytest.approx(100_000)}
     }
     assert got["spans"]["join.wait"]["python"]["count"] == 1
-    # (spans dropped over the cap: the window ends with the last recorded span, at 220 us; the second batch is out)
+    # Spans dropped over the cap: the window ends at the last recorded span (220 us).
     cut = paired.aggregate(trace, start_ns, batches, dropped=5)
     assert cut["truncated"] and cut["samples"] == 4 and cut["batches"] == 1
     assert cut["seconds"] == pytest.approx(220e-6)

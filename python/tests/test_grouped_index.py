@@ -1,4 +1,5 @@
-"""Grouped manifests (primed and written datasets): locations as a per-group index plus per-row parts."""
+"""Grouped manifests (primed and written datasets): locations as a per-group index plus per-row
+parts."""
 
 import os
 import zipfile
@@ -56,7 +57,7 @@ def test_written_dataset_is_grouped_and_reads_back(tmp_path):
     rows = M.read_rows(man)
     objs = _table.tolist(_table.read(f"{man}/objects.arrow")["path"])
 
-    # (a local object's path is absolute without its leading "/": "home/..." on Unix, already "C:/..." on Windows)
+    # (a local object's path drops the leading "/" on Unix ("home/..."); "C:/..." is absolute as is)
     def local(p):
         return p if os.path.isabs(p) else "/" + p
 
@@ -85,8 +86,9 @@ def test_written_dataset_is_grouped_and_reads_back(tmp_path):
 
 
 def test_blob_bytes_counts_every_row(tmp_path, monkeypatch):
-    """The stored bytes, summed in Rust over the manifest in place: a grouped manifest (a value shared by two rows
-    counts for both, as the rows read it) and a table of files agree with the rows' lengths."""
+    """The stored bytes, summed in Rust over the manifest in place: a grouped manifest (a value
+    shared by two rows counts for both, as the rows read it) and a table of files agree with the
+    rows' lengths."""
     monkeypatch.setattr(M, "PART_ROWS", 8)
     rng = np.random.default_rng(1)
     n = 37

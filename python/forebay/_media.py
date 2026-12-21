@@ -1,21 +1,29 @@
-"""Joint image and clip batches planned from a dataset's manifest (Wan-style training on images and videos).
+"""Joint image and clip batches planned from a dataset's manifest (Wan-style training on both).
 
-`Plan(units=forebay.Clips(frames=(81, 49, 33, 17)), batching=forebay.Buckets(sizes=[...], batch={...}))`. A video
-row is one clip of the longest frame-count tier its frames hold at the clip's spacing (a video shorter than every
-tier is not used); an image row (a frame count of at most one) is a one-frame clip. Each sample takes the spatial
-bucket nearest its aspect ratio, so its key is `(frames, height, width)`, and a rank's batch is one key, of that
-key's batch size in the table. Every rank's part of a step is the same medium. A mixture counts samples
-(`Mixture(proportion=)` is a share of the epoch's samples), and [`MediaPlan.shares`][forebay._media.MediaPlan.shares]
-reports both the sample share and the step share.
+```python
+Plan(
+    units=forebay.Clips(frames=(81, 49, 33, 17)),
+    batching=forebay.Buckets(sizes=[...], batch={...}),
+)
+```
 
-An epoch's end follows `Plan(last=)`: `Last.WRAP` carries each key's leftover samples into the next epoch (no
-fillers), `Last.PARTIAL` completes the last batches with fillers (weight 0), and `Last.DROP` drops them. Each real
-sample of a step weighs one over the step's real samples.
+A video row is one clip of the longest frame-count tier its frames hold at the clip's spacing (a
+video shorter than every tier is not used); an image row (a frame count of at most one) is a
+one-frame clip. Each sample takes the spatial bucket nearest its aspect ratio, so its key is
+`(frames, height, width)`, and a rank's batch is one key, of that key's batch size in the table.
+Every rank's part of a step is the same medium. A mixture counts samples (`Mixture(proportion=)` is
+a share of the epoch's samples), and [`MediaPlan.shares`][forebay._media.MediaPlan.shares] reports
+both the sample share and the step share.
 
-The plan is computed natively (`forebay_plan::media`) from the rows' sizes, frame counts and weights: no Python
-runs per sample. [`pipeline`][forebay._media.pipeline] drives the image engine with the plan's image steps and the
-video engine with its clip steps, or the tensor engine with every step: rows of cached tensors (Wan latents
-`[16, F', H', W']`), each step's tensors of its key's shape ([`Tensor`][forebay._media.Tensor])."""
+An epoch's end follows `Plan(last=)`: `Last.WRAP` carries each key's leftover samples into the next
+epoch (no fillers), `Last.PARTIAL` completes the last batches with fillers (weight 0), and
+`Last.DROP` drops them. Each real sample of a step weighs one over the step's real samples.
+
+The plan is computed natively (`forebay_plan::media`) from the rows' sizes, frame counts and
+weights: no Python runs per sample. [`pipeline`][forebay._media.pipeline] drives the image engine
+with the plan's image steps and the video engine with its clip steps, or the tensor engine with
+every step: rows of cached tensors (Wan latents `[16, F', H', W']`), each step's tensors of its
+key's shape ([`Tensor`][forebay._media.Tensor])."""
 
 from __future__ import annotations
 
@@ -57,29 +65,32 @@ class MediaKey(StrEnum):
     REAL = "real"
     """Each slot that is not a filler (bool)."""
     WEIGHT = "weight"
-    """Each slot's loss weight: one over the step's real samples over every rank, 0 for a filler (float64)."""
+    """Each slot's loss weight (float64).
+
+    One over the step's real samples over every rank, 0 for a filler."""
 
 
 @dataclass(frozen=True)
 class Tensor:
     """A tensor column a media plan's steps read, its shape fixed within a key.
 
-    Its item shape may vary on several axes from key to key (Wan latents `[16, F', H', W']`, by the sample's frames
-    and size).
+    Its item shape may vary on several axes from key to key (Wan latents `[16, F', H', W']`, by the
+    sample's frames and size).
 
     Args:
         column: The column, which is also its key in the batch.
         dtype: The type its items are stored in.
         shape: The shape of one item, `None` on each axis that varies.
-        sizes: Per `None` axis of `shape`, in order, the column holding each row's length on that axis. Every row of
-            one key must have the same lengths (checked when the pipeline is made).
-        ragged: Whether items have up to `shape[0]` rows (padded with zeros; `batch[column + "_len"]` holds their
-            lengths). A ragged column's shape does not vary.
+        sizes: Per `None` axis of `shape`, in order, the column holding each row's length on that
+            axis. Every row of one key must have the same lengths (checked when the pipeline is
+            made).
+        ragged: Whether items have up to `shape[0]` rows (padded with zeros;
+            `batch[column + "_len"]` holds their lengths). A ragged column's shape does not vary.
         decompress: Where to decompress a column stored with `Codec.FBZC`.
 
     Raises:
-        ValueError: `sizes` does not name one column per `None` axis, an axis is below 1, or a ragged shape
-            varies."""
+        ValueError: `sizes` does not name one column per `None` axis, an axis is below 1, or a
+            ragged shape varies."""
 
     column: str
     dtype: DType
@@ -99,8 +110,8 @@ class Tensor:
         varying = sum(d is None for d in shape)
         if len(self.sizes) != varying or any(d is not None and d < 1 for d in shape) or not shape:
             raise ValueError(
-                f"_media.Tensor({self.column!r}): shape {shape} with sizes {self.sizes}: one sizing "
-                "column per None axis, the other axes at least 1"
+                f"_media.Tensor({self.column!r}): shape {shape} with sizes {self.sizes}: "
+                "one sizing column per None axis, the other axes at least 1"
             )
         if self.ragged and varying:
             raise ValueError(
@@ -109,11 +120,14 @@ class Tensor:
 
 
 class MediaPlan:
-    """The steps of a plan over image and video rows: every rank's batch, slot by slot, from the manifest alone.
+    """The steps of a plan over image and video rows, from the manifest alone.
+
+    It holds every rank's batch, slot by slot.
 
     Args:
-        plan: The plan: its dataset, seed, shuffle, weights (a `Mixture` counts samples), ranks, draws and `last`.
-            Its global batch sets the stream's shuffle blocks only: the table sizes the batches.
+        plan: The plan: its dataset, seed, shuffle, weights (a `Mixture` counts samples), ranks,
+            draws and `last`. Its global batch sets the stream's shuffle blocks only: the table
+            sizes the batches.
         units: The clips of video rows: their frame-count tiers and spacing (`stride` or `fps`).
         batching: The buckets and each key's batch size per rank.
         size_column: The media column whose sizes the manifest records (`width` / `height`, or
@@ -122,7 +136,8 @@ class MediaPlan:
         fps: The column of each video's frame rate (read with `Clips(fps=)`).
 
     Raises:
-        ValueError: The manifest records no sizes or frame counts, or a used key has no batch size."""
+        ValueError: The manifest records no sizes or frame counts, or a used key has no batch
+            size."""
 
     def __init__(
         self,
@@ -139,7 +154,8 @@ class MediaPlan:
         names = _forebay.size_columns(size_column, list(attrs.keys()))
         if names is None or frames not in attrs:
             raise ValueError(
-                f"MediaPlan: the dataset records no sizes of {size_column!r} or no {frames!r} column"
+                f"MediaPlan: the dataset records no sizes of {size_column!r} "
+                f"or no {frames!r} column"
             )
         if units.fps is not None and fps not in attrs:
             raise ValueError(
@@ -186,7 +202,9 @@ class MediaPlan:
 
     @staticmethod
     def _assigned(attrs: Any, names: Sequence[str], batching: Buckets) -> list[int] | None:
-        """Each row's bucket when `Buckets` assigns them (`of=`, or a metric the planner lacks), else None."""
+        """Each row's bucket when `Buckets` assigns them, else None.
+
+        `Buckets` assigns them with `of=`, or with a metric the planner lacks."""
         from forebay._bind import nearest
         from forebay.units import BucketMetric
 
@@ -208,8 +226,8 @@ class MediaPlan:
     def samples(self, epoch: int = 0) -> int:
         """The samples of training epoch `epoch`, every rank's.
 
-        Its own samples: under `Last.WRAP` some are delivered in the next epoch's steps; under `Last.DROP` only the
-        ones its steps deliver."""
+        Its own samples: under `Last.WRAP` some are delivered in the next epoch's steps; under
+        `Last.DROP` only the ones its steps deliver."""
         return int(self._native.epoch_samples(epoch))
 
     def epoch_bounds(self, epoch: int = 0) -> tuple[int, int]:
@@ -227,11 +245,12 @@ class MediaPlan:
     def view(self, steps: int = 200, start: int = 0) -> dict[str, NDArray]:
         """Every slot of every rank in global steps `[start, start + steps)`.
 
-        Columns: `step`, `epoch` (the step's), `sample_epoch` (the sample's own: under `Last.WRAP` a carried sample
-        is the epoch before's), `rank`, `slot`, `medium` (a [`Medium`][forebay._media.Medium] value), `bucket`,
-        `height`, `width`, `frames` (the key's), `cost` (frames x height x width), `row`, `position` (the sample's
-        use), `draw` (its draw key: the seed and the use, never the rank or step), `real` and `weight` (one over
-        the step's real samples, 0 for a filler slot)."""
+        Columns: `step`, `epoch` (the step's), `sample_epoch` (the sample's own: under `Last.WRAP` a
+        carried sample is the epoch before's), `rank`, `slot`, `medium` (a
+        [`Medium`][forebay._media.Medium] value), `bucket`, `height`, `width`, `frames` (the key's),
+        `cost` (frames x height x width), `row`, `position` (the sample's use), `draw` (its draw
+        key: the seed and the use, never the rank or step), `real` and `weight` (one over the step's
+        real samples, 0 for a filler slot)."""
         cols = self._native.tables(steps, start)
         out: dict[str, NDArray] = {
             k: np.asarray(v, np.int64)
@@ -246,7 +265,8 @@ class MediaPlan:
     def shares(self, epoch: int = 0) -> dict[Medium, tuple[float, float]]:
         """Each medium's share of the epoch's real samples and of its steps.
 
-        A mixture counts samples, and a medium of smaller batches takes a larger share of the steps."""
+        A mixture counts samples, and a medium of smaller batches takes a larger share of the
+        steps."""
         a, b = self.epoch_bounds(epoch)
         v = self.view(b - a, a)
         first = v["slot"] == 0
@@ -255,10 +275,10 @@ class MediaPlan:
         return {m: (float((real == m).mean()), float((step_medium == m).mean())) for m in Medium}
 
     def cover_boxes(self) -> list[tuple[float, float, float, float]]:
-        """Per row: the centre box of its frame with its bucket's aspect ratio, `(x0, y0, x1, y1)` in source pixels.
+        """Per row: the centre box of its frame with its bucket's aspect ratio.
 
-        Resizing that box to the bucket's size covers the bucket and crops the rest evenly (musubi-tuner's resize
-        then centre crop)."""
+        The box is `(x0, y0, x1, y1)` in source pixels. Resizing that box to the bucket's size
+        covers the bucket and crops the rest evenly (musubi-tuner's resize then centre crop)."""
         out = []
         for (f, bh, bw), h, w in zip(self.keys(), self._heights.tolist(), self._widths.tolist()):
             if not f or not h or not w:
@@ -279,15 +299,16 @@ def pipeline(
 ) -> Pipeline:
     """A pipeline that delivers a media plan's steps, each at its key's size and batch size.
 
-    Pixels: its image steps come from the image engine and its clip steps from the video engine, each sample resized
-    to cover its key's size and centre cropped. Each step's batch holds `video` (`[B, frames, 3, H, W]` uint8; an
-    image step's frames is 1).
+    Pixels: its image steps come from the image engine and its clip steps from the video engine,
+    each sample resized to cover its key's size and centre cropped. Each step's batch holds `video`
+    (`[B, frames, 3, H, W]` uint8; an image step's frames is 1).
 
-    Cached tensors: the tensor engine reads every step, each tensor at its key's shape (`[B, *shape]`, the `None`
-    axes the key's lengths).
+    Cached tensors: the tensor engine reads every step, each tensor at its key's shape
+    (`[B, *shape]`, the `None` axes the key's lengths).
 
-    Every batch also holds `medium` (a [`Medium`][forebay._media.Medium]), `frames`, `row`, `position`, `epoch`
-    (each sample's own), `real` and `weight` (one over the step's real samples over every rank, 0 for a filler).
+    Every batch also holds `medium` (a [`Medium`][forebay._media.Medium]), `frames`, `row`,
+    `position`, `epoch` (each sample's own), `real` and `weight` (one over the step's real samples
+    over every rank, 0 for a filler).
 
     Args:
         mp: The media plan.
@@ -296,8 +317,8 @@ def pipeline(
         tensors: The tensor columns of every row (read alone: not beside `image` or `video`).
 
     Raises:
-        ValueError: The pipeline reads tensors beside pixels, nothing, or not a medium the plan has; or a key's
-            rows have tensors of different shapes."""
+        ValueError: The pipeline reads tensors beside pixels, nothing, or not a medium the plan has;
+            or a key's rows have tensors of different shapes."""
     import forebay
     from forebay import _Image, _Video
     from forebay.options import Crop
@@ -307,7 +328,8 @@ def pipeline(
     if tensors:
         if image is not None or video is not None:
             raise ValueError(
-                "_media.pipeline: a media plan's tensor columns are read alone, not beside image or video"
+                "_media.pipeline: a media plan's tensor columns are read alone, "
+                "not beside image or video"
             )
         shapes = _shapes(mp, tensors)
         largest = [
@@ -365,8 +387,8 @@ def _shapes(mp: MediaPlan, tensors: Sequence[Tensor]) -> list[tuple[tuple[int, .
     Its `None` axes are the lengths every row of the key has in its sizing columns.
 
     Raises:
-        ValueError: A sizing column is missing, or two rows of one key have different lengths (the bucket key must
-            fix the shape)."""
+        ValueError: A sizing column is missing, or two rows of one key have different lengths (the
+            bucket key must fix the shape)."""
     attrs = attributes(mp.plan.dataset)
     frames, buckets = (np.asarray(x, np.int64) for x in mp._native.keys())
     used = mp._native.used_keys()
@@ -394,14 +416,15 @@ def _shapes(mp: MediaPlan, tensors: Sequence[Tensor]) -> list[tuple[tuple[int, .
                 key = (f, *mp.batching.spatial[b])
                 raise ValueError(
                     f"_media.Tensor({t.column!r}): key {key} holds rows of lengths "
-                    f"{tuple(got[0].tolist())} (row {a}) and {tuple(got[1].tolist())} (row {z}) on its "
-                    "varying axes: the key must fix the shape"
+                    f"{tuple(got[0].tolist())} (row {a}) and {tuple(got[1].tolist())} (row {z}) "
+                    "on its varying axes: the key must fix the shape"
                 )
             it = iter(got[0].tolist() if len(got) else [1] * len(t.sizes))
             shape = tuple(int(next(it)) if d is None else d for d in t.shape)
             if min(shape, default=1) < 1:
                 raise ValueError(
-                    f"_media.Tensor({t.column!r}): key {(f, *mp.batching.spatial[b])} has shape {shape}"
+                    f"_media.Tensor({t.column!r}): key {(f, *mp.batching.spatial[b])} "
+                    f"has shape {shape}"
                 )
             out[i].append(shape)
     return [tuple(s) for s in out]

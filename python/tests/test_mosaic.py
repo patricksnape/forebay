@@ -1,5 +1,6 @@
-"""forebay.mosaic: the Rust draws equal params_reference; forebay.mosaic.apply (images in one kernel through forebay.Kernel, boxes
-on the host) equals apply_reference (torch canvases, grid_sample, OpenCV's HSV tables)."""
+"""forebay.mosaic: the Rust draws equal params_reference; forebay.mosaic.apply (images in one kernel
+through forebay.Kernel, boxes on the host) equals apply_reference (torch canvases, grid_sample,
+OpenCV's HSV tables)."""
 
 import numpy as np
 import pytest
@@ -65,8 +66,8 @@ def test_rust_mosaic_equals_reference(m):
         gi, gb, gc = MO.apply(images, sizes, boxes, cls, m, pos)
         assert gi.shape == ri.shape and gi.dtype == torch.uint8
         d = (gi.int() - ri.int()).abs()
-        # Float32 coordinates: rare values on a rounding boundary differ by 1 before HSV (at most 5e-4 of values
-        # over any draw keys), which the HSV round trip can widen by a hue bin on the same values.
+        # Float32 coordinates: rare values on a rounding boundary differ by 1 before HSV (at most
+        # 5e-4 of values over any draw keys); the HSV round trip can widen that by a hue bin.
         rare = (d > 0).float().mean().item()
         assert rare < 1e-3 and d.float().mean().item() < 0.01, (seed, rare)
         assert d.max().item() <= (1 if m.hsv is None else 16), (seed, d.max().item())

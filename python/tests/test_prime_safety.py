@@ -1,5 +1,5 @@
-"""What a prime publishes: the loader's own tensors, fresh media after a source changes, complete versions only,
-and a lossless default without nvCOMP."""
+"""What a prime publishes: the loader's own tensors, fresh media after a source changes, complete
+versions only, and a lossless default without nvCOMP."""
 
 import io
 import os
@@ -246,8 +246,8 @@ def test_dry_run_estimates_the_stored_size(tmp_path):
 
 @pytest.mark.parametrize("fmt, lossy", [("JPEG", True), ("PNG", False)])
 def test_an_unrecorded_codec_is_read_from_the_bytes(tmp_path, fmt, lossy):
-    # A packed source often records no codec (here: a `.bin` extension). Priming must not assume lossless (forcing
-    # FBZC on JPEGs) or lossy (re-encoding PNGs as JPEG): it reads the codec from the blobs' first bytes.
+    # A packed source often records no codec (here: `.bin`). Priming must not assume lossless (FBZC
+    # on JPEGs) or lossy (PNGs as JPEG): it reads the codec from the blobs' first bytes.
     paths = []
     for i in range(6):
         p = tmp_path / f"{i}.bin"
@@ -272,8 +272,8 @@ def test_an_unrecorded_codec_is_read_from_the_bytes(tmp_path, fmt, lossy):
     reason="needs FOREBAY_GPU_TESTS=1 and an NVIDIA platform (not macOS)",
 )
 def test_primed_pipeline_measures_a_gpu_only_pipeline_on_the_gpu(tmp_path):
-    # reads=AUTO times item against block reads; a pipeline with GPU-only options and no to_torch() yet (as training
-    # code writes it) is timed on the GPU it needs, not run on the CPU, where it raised.
+    # reads=AUTO times item against block reads; a pipeline with GPU-only options and no to_torch()
+    # yet (as training code writes it) is timed on the GPU it needs, not on the CPU.
     ds, _ = _ds(tmp_path, n=64)
     pipe = forebay.Pipeline(
         forebay.Plan(ds, global_batch_size=8, seed=0), forebay.Image(resize_on=forebay.ResizeOn.GPU)

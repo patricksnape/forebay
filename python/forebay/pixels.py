@@ -1,8 +1,9 @@
 """`Normalize` for image columns read with `forebay.Pixels` other than 8-bit RGB.
 
-The stage scales each sample to `[0, 1]` by its dtype's maximum (255 for uint8, 65535 for uint16; float32 samples are
-not scaled) and normalises each channel as `(x - mean) / std`, giving float32 `[B, C, H, W]`. On CUDA it is a
-`forebay.Kernel` launched from Rust; for host arrays `forebay._forebay.CpuPixelNormalize` does the same arithmetic.
+The stage scales each sample to `[0, 1]` by its dtype's maximum (255 for uint8, 65535 for uint16;
+float32 samples are not scaled) and normalises each channel as `(x - mean) / std`, giving float32
+`[B, C, H, W]`. On CUDA it is a `forebay.Kernel` launched from Rust; for host arrays
+`forebay._forebay.CpuPixelNormalize` does the same arithmetic.
 """
 
 from __future__ import annotations
@@ -25,7 +26,7 @@ SCALE = {DType.UINT8: 1.0 / 255.0, DType.UINT16: 1.0 / 65535.0, DType.FLOAT32: 1
 
 
 def kernels(column: str, scale: float, key: str = "y") -> list[K.Kernel]:
-    """Build the normalisation of `column` as a `forebay.Kernel` declaration, prebuilt into the wheel.
+    """Build `column`'s normalisation as a `forebay.Kernel` declaration, prebuilt into the wheel.
 
     Args:
         column: The image column, `[B, C, H, W]` uint8 / uint16 / float32.
@@ -60,12 +61,12 @@ def kernels(column: str, scale: float, key: str = "y") -> list[K.Kernel]:
 
 
 def declarations() -> list[K.Kernel]:
-    """Return the built-in kernel declarations of this module (`forebay.kernels.aot` prebuilds them)."""
+    """Return this module's built-in kernel declarations (`forebay.kernels.aot` prebuilds them)."""
     return kernels("x", 1.0)
 
 
 class PixelNormalize:
-    """The pipeline map stage: `Normalize` of image columns read with `forebay.Pixels` other than 8-bit RGB.
+    """The map stage applying `Normalize` to `forebay.Pixels` image columns other than 8-bit RGB.
 
     Args:
         norm: The `Normalize`, with one mean and one standard deviation per channel.
@@ -74,8 +75,8 @@ class PixelNormalize:
         dtype: Their dtype.
 
     Raises:
-        ValueError: `norm` has a mean or standard deviation count other than `channels`, a zero standard deviation,
-            or `bgr` set.
+        ValueError: `norm` has a mean or standard deviation count other than `channels`, a zero
+            standard deviation, or `bgr` set.
     """
 
     def __init__(
@@ -83,8 +84,8 @@ class PixelNormalize:
     ) -> None:
         if len(norm.mean) != channels or len(norm.std) != channels:
             raise ValueError(
-                f"Normalize: {channels} means and standard deviations for {channels}-channel pixels "
-                f"(got {len(norm.mean)} and {len(norm.std)})"
+                f"Normalize: {channels} means and standard deviations for {channels}-channel "
+                f"pixels (got {len(norm.mean)} and {len(norm.std)})"
             )
         if any(s == 0 for s in norm.std):
             raise ValueError("Normalize: a standard deviation is 0")

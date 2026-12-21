@@ -1,8 +1,9 @@
-"""Each source delivers its output under its name (`name=`), and `forebay.Text` reads a column of text.
+"""Each source delivers its output under its name (`name=`); `forebay.Text` reads a text column.
 
-A named source's batches are the default pipeline's with the keys renamed: its key, the keys derived from it
-(lengths, offsets, null masks) and its per-camera copies, before any stage, so transforms and maps take the names.
-Two sources that would deliver one key raise when the pipeline is made."""
+A named source's batches are the default pipeline's with the keys renamed: its key, the keys
+derived from it (lengths, offsets, null masks) and its per-camera copies, before any stage, so
+transforms and maps take the names. Two sources that would deliver one key raise when the
+pipeline is made."""
 
 from __future__ import annotations
 

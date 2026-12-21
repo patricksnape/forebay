@@ -1,4 +1,5 @@
-"""forebay.Fields: each column delivered in the dtype it was written with, and a pipeline of fields alone."""
+"""forebay.Fields: each column delivered in the dtype it was written with, and a pipeline of fields
+alone."""
 
 from pathlib import Path
 
@@ -255,7 +256,8 @@ def test_raw_bytes_alone_carry_the_fields(ds: forebay.Dataset) -> None:
 
 @pytest.mark.filterwarnings("ignore:forebay. oversampling costs reads")
 def test_a_declared_category_is_an_attribute_however_many_values_differ(tmp_path: Path) -> None:
-    """writer.Category() makes a string column an attribute with every value distinct; writer.Text() keeps one out."""
+    """writer.Category() makes a string column an attribute with every value distinct; writer.Text()
+    keeps one out."""
     from forebay.tools import _manifest as M
 
     n = 8
@@ -308,7 +310,8 @@ def test_a_declared_category_is_an_attribute_however_many_values_differ(tmp_path
 
 
 def test_union_keeps_each_columns_written_dtype(tmp_path: Path) -> None:
-    """A union's number and bool columns keep their dtypes; where the members differ, NumPy's result_type."""
+    """A union's number and bool columns keep their dtypes; where the members differ, NumPy's
+    result_type."""
     from forebay.tools import _manifest as M
     from forebay.tools.union import union
 
@@ -392,7 +395,8 @@ def test_fields_alone_read_no_blob(tmp_path: Path, window: forebay.StorageWindow
 
 
 def test_fields_alone_fetch_nothing_from_a_remote_dataset(tmp_path: Path) -> None:
-    """Over HTTP, with a disk cache of the dataset's reads, a fields-only pipeline sends no GET for a blob."""
+    """Over HTTP, with a disk cache of the dataset's reads, a fields-only pipeline sends no GET for
+    a blob."""
     import threading
     import time
 
@@ -650,8 +654,8 @@ def test_union_refuses_a_lossy_common_type(tmp_path: Path) -> None:
 
 
 def test_a_list_column_whose_lists_are_all_empty_is_delivered(tmp_path):
-    """A list column with no values in any row (no image in any conversation, say) is a list column of numbers, not of
-    strings: `forebay.Fields` delivers it, empty, with its offsets."""
+    """A list column with no values in any row (no image in any conversation, say) is a list column
+    of numbers, not of strings: `forebay.Fields` delivers it, empty, with its offsets."""
     from forebay.tools.index_files import index_table
 
     cols = {

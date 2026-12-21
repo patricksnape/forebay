@@ -70,7 +70,8 @@ def test_map_note_reports_stage_share():
 
 
 def test_map_note_makes_no_finding_for_prefetched_stages():
-    """Prefetched stages run on a helper thread, outside the loop's wait: their time is reported, not blamed."""
+    """Prefetched stages run on a helper thread, outside the loop's wait: their time is reported,
+    not blamed."""
     from forebay.explain import Report, _map_note
 
     st = {
@@ -99,8 +100,8 @@ def test_map_note_silent_without_stages():
 
 
 def test_tensor_item_bytes_reads_pipeline_tensors(tmp_path):
-    """explain's tensor report sizes a sample from Pipeline._tensors as forebay.Tensor records it (it
-    unpacked 3 fields after a 4th, ragged, was added and failed on every tensor pipeline)."""
+    """explain's tensor report sizes a sample from Pipeline._tensors as forebay.Tensor records it
+    (it unpacked 3 fields after a 4th, ragged, was added and failed on every tensor pipeline)."""
     import forebay as fb
     from forebay.explain import tensor_item_bytes
 
@@ -116,8 +117,8 @@ def test_io_queue_parses_scheduler_line():
     from forebay.explain import io_queue
 
     q = io_queue(
-        "704 reads (704 parts, 2944.0 MB), limit 32 (in flight 2, queued 0), latency p50 63.5 / p99 237.6 ms, "
-        "ttfb p50 51.2 / p99 77.8 ms (base 25.2)"
+        "704 reads (704 parts, 2944.0 MB), limit 32 (in flight 2, queued 0), "
+        "latency p50 63.5 / p99 237.6 ms, ttfb p50 51.2 / p99 77.8 ms (base 25.2)"
     )
     assert (q["limit"], q["in_flight"], q["queued"], q["p50"], q["base"]) == (32, 2, 0, 63.5, 25.2)
     assert io_queue("")["limit"] is None and io_queue("")["queued"] == 0
@@ -139,8 +140,9 @@ def token_pipe(tmp_path_factory):
 
 @pytest.mark.parametrize("steps", [10_000, 100_000])
 def test_the_wait_share_is_over_the_whole_run_past_the_recent_window(token_pipe, steps):
-    """5 ms waits in 10 ms steps: half the time waited, at the window's size and ten times past it, in the text and
-    the structured report alike. The recent-wait window (10,000) holds only percentiles."""
+    """5 ms waits in 10 ms steps: half the time waited, at the window's size and ten times past it,
+    in the text and the structured report alike. The recent-wait window (10,000) holds only
+    percentiles."""
     it = token_pipe.steps()
     next(it)
     it.close()

@@ -96,7 +96,7 @@ def search_dirs() -> list[str]:
 
 
 def ensure_compiled(device: int = 0) -> dict[str, str]:
-    """Load or compile every built-in Triton kernel for `device`'s GPU and hand them to Rust's launcher.
+    """Load or compile each built-in Triton kernel for `device`'s GPU; give them to Rust's launcher.
 
     Once per process and GPU architecture. Called when a pipeline is built. Cached
     kernels (forebay.kernels.cache) load without Triton; the others are compiled. Kernels neither
@@ -116,7 +116,7 @@ def ensure_compiled(device: int = 0) -> dict[str, str]:
 
 
 def _compile_all(arch: int) -> dict[str, str]:
-    """Load or compile every built-in kernel for `arch` and register it with Rust's launcher (ensure_compiled)."""
+    """Load or compile every built-in kernel for `arch`; register it with Rust (ensure_compiled)."""
     import json
     import warnings
 
@@ -148,9 +148,10 @@ def _compile_all(arch: int) -> dict[str, str]:
     if failed:
         why = out[failed[0]]
         warnings.warn(
-            f"forebay: {len(failed)} GPU kernels could not be loaded or compiled for sm_{arch} ({why}); they "
-            f"run from the prebuilt baseline PTX (compiled by the driver; may be slower). Install Triton, "
-            f"or ship them with forebay.kernels.bundle and forebay.kernels.cache(path, compile=False).",
+            f"forebay: {len(failed)} GPU kernels could not be loaded or compiled for sm_{arch} "
+            f"({why}); they run from the prebuilt baseline PTX (compiled by the driver; may be "
+            "slower). Install Triton, or ship them with forebay.kernels.bundle and "
+            "forebay.kernels.cache(path, compile=False).",
             RuntimeWarning,
             stacklevel=5,
         )  # (the caller of ensure_compiled: via once and its lambda)

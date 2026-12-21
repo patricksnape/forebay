@@ -1,6 +1,6 @@
-"""Resume on another number of GPUs: a state saved under one data-parallel layout and loaded under another
-continues the same global sequence at the saved step (the rank-local position is used only under the same
-layout). GPU: FOREBAY_GPU_TESTS=1 and an NVIDIA GPU."""
+"""Resume on another number of GPUs: a state saved under one data-parallel layout and loaded under
+another continues the same global sequence at the saved step (the rank-local position is used only
+under the same layout). GPU: FOREBAY_GPU_TESTS=1 and an NVIDIA GPU."""
 
 import os
 

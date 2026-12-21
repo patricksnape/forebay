@@ -1,4 +1,5 @@
-"""Compressed tensor columns: `writer.Tensor(codec=Codec.FBZC)` read by `forebay.Tensor`, on the CPU and the GPU."""
+"""Compressed tensor columns: `writer.Tensor(codec=Codec.FBZC)` read by `forebay.Tensor`, on the CPU
+and the GPU."""
 
 from __future__ import annotations
 
@@ -97,8 +98,9 @@ def test_a_ragged_first_axis_round_trips_through_the_manifest(tmp_path: Path) ->
 
 
 def test_an_axis_past_the_first_varies_with_its_lengths_recorded(tmp_path: Path) -> None:
-    """The writer stores each value at its shape and records its lengths on the varying axes; read by rows, such a
-    column has no batch shape and is refused, naming the plans that batch one shape per step."""
+    """The writer stores each value at its shape and records its lengths on the varying axes; read
+    by rows, such a column has no batch shape and is refused, naming the plans that batch one shape
+    per step."""
     assert Kind(Codec.RAW, dtype=DType.FLOAT32, shape=(16, None)).shape == (16, None)
     values = [np.zeros((16, n), np.float32) for n in (2, 5, 3)]
     writer.write(
@@ -170,7 +172,7 @@ def _big_ragged(i: int) -> np.ndarray:
 def test_multi_chunk_and_ragged_items_decode_the_same_on_the_gpu(
     tmp_path: Path, decompress: Decompress, pinned_mb: float | None
 ) -> None:
-    # (decoded on the CPU into pinned staging: all of it (default), none (0), or some, the rest pageable (0.1 MiB))
+    # (CPU decode into pinned staging: all (default), none (0), or part, rest pageable (0.1 MiB))
     torch = pytest.importorskip("torch")
     n = 40
     schema_raw = {
@@ -309,7 +311,7 @@ def test_corrupt_and_wrong_size_blobs_are_failures(tmp_path: Path, shape: tuple[
     _, b = next(iter(pipe))
     bad = (1, 3, 4, 6, 7)
     assert b["failures"] == len(bad)
-    # (each failed row is replaced, whole, by the next row of the batch that decoded, wrapping around)
+    # (a failed row is replaced, whole, by the batch's next row that decoded, wrapping around)
     assert b["row"].tolist() == REPLACED
     for slot, row in enumerate(REPLACED):
         assert np.array_equal(b["t"][slot], good[row]), slot

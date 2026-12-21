@@ -1,4 +1,5 @@
-"""Process-wide caches under racing threads: each object is made once (free-threaded Python included)."""
+"""Process-wide caches under racing threads: each object is made once (free-threaded Python
+included)."""
 
 import threading
 import time

@@ -59,7 +59,9 @@ def landed(img):
     ],
 )
 def test_square_lands_where_crop_points_says(ds, mode, resize):
-    """(PNG items: resize_on=fb.ResizeOn.CPU decodes lossless images whole on the decode threads, as the GPU path.)"""
+    """(PNG items: resize_on=fb.ResizeOn.CPU decodes lossless images whole on the decode threads.)
+
+    (As the GPU path does.)"""
     uri, centres = ds
     plan = fb.Plan(fb.Dataset(uri), global_batch_size=8, seed=5)
     if mode is fb.Crop.RANDOM_RESIZED:
@@ -106,8 +108,9 @@ def test_square_lands_where_crop_points_says(ds, mode, resize):
 
 @pytest.mark.parametrize("resize", [fb.ResizeOn.GPU, fb.ResizeOn.CPU])
 def test_bicubic_matches_pil(tmp_path, resize):
-    """interpolation=fb.Interpolation.BICUBIC: each item == PIL's antialiased bicubic resize of its crop (the crop
-    the batch reports), to within rounding; bilinear differs more."""
+    """interpolation=fb.Interpolation.BICUBIC: each item == PIL's antialiased bicubic resize.
+
+    Of its crop (the crop the batch reports), to within rounding; bilinear differs more."""
     rng = np.random.default_rng(1)
     rows = []
     for i in range(16):
@@ -145,9 +148,10 @@ def test_bicubic_matches_pil(tmp_path, resize):
 
 
 def _area(img, box, size, pad):
-    """Area averaging of the box (x, y, w, h) of an HWC image to size x size (the reference of Interpolation.AREA):
-    each output pixel averages the source pixels under its footprint, weighted by overlap; past the image black
-    (pad) or the edge pixel."""
+    """Area averaging of the box (x, y, w, h) of an HWC image to size x size.
+
+    The reference of Interpolation.AREA: each output pixel averages the source pixels under its
+    footprint, weighted by overlap; past the image black (pad) or the edge pixel."""
 
     def taps(c0, s, n_src, n_out):
         m = np.zeros((n_out, n_src))
@@ -179,8 +183,9 @@ def test_area_reference_is_opencv_inter_area():
 @pytest.mark.parametrize("resize", [fb.ResizeOn.GPU, fb.ResizeOn.CPU])
 @pytest.mark.parametrize("crop", [fb.Crop.RANDOM_RESIZED, fb.Crop.NONE])
 def test_area_matches_the_reference(tmp_path, resize, crop):
-    """interpolation=fb.Interpolation.AREA: each item == the area average of the crop the batch reports, flipped
-    as it reports, to within rounding; letterbox boxes pad black past the image."""
+    """interpolation=fb.Interpolation.AREA: each item == the area average of its reported crop.
+
+    Flipped as it reports, to within rounding; letterbox boxes pad black past the image."""
     rng = np.random.default_rng(3)
     rows = []
     for i in range(16):

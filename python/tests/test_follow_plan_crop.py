@@ -1,10 +1,11 @@
 """Followers get the plan's crop box and its jitter (`forebay._declare.follow_crops`).
 
-landmarks_rwsa's layout: one sample per face box of an image row (`forebay.Rows(within="faces", crop="box")`),
-decoded as a one-frame clip of the box with a jitter of its size and shift, then resized. The face's landmarks,
-in source pixels, follow the image natively (the geometric executor) from the crop the engine reports. The
-reference is the zoo's own construction: `forebay.geometric.crop_points` of the reported crop, in plain NumPy. Boxes
-follow too, against `crop_boxes`."""
+landmarks_rwsa's layout: one sample per face box of an image row
+(`forebay.Rows(within="faces", crop="box")`), decoded as a one-frame clip of the box with a jitter
+of its size and shift, then resized. The face's landmarks, in source pixels, follow the image
+natively (the geometric executor) from the crop the engine reports. The reference is the zoo's own
+construction: `forebay.geometric.crop_points` of the reported crop, in plain NumPy. Boxes follow
+too, against `crop_boxes`."""
 
 from __future__ import annotations
 

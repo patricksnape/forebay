@@ -1,9 +1,10 @@
-"""Several video columns (cameras) with buckets: every camera of a clip is batched at the first camera's bucket of
-it, so a step holds one bucket in every camera.
+"""Several video columns (cameras) with buckets: every camera of a clip is batched at the first
+camera's bucket of it, so a step holds one bucket in every camera.
 
-Reference: each camera read alone with `bucket_of=` the buckets computed in plain Python from the first camera's
-sizes in the manifest (the nearest aspect ratio, log scale) delivers the same rows, frames and pixels as the joined
-cameras; the side camera's own aspect ratios would choose other buckets."""
+Reference: each camera read alone with `bucket_of=` the buckets computed in plain Python from the
+first camera's sizes in the manifest (the nearest aspect ratio, log scale) delivers the same rows,
+frames and pixels as the joined cameras; the side camera's own aspect ratios would choose other
+buckets."""
 
 from __future__ import annotations
 
@@ -23,8 +24,8 @@ BUCKETS = ((48, 64), (64, 48))
 
 @pytest.fixture(scope="module")
 def cameras(tmp_path_factory: pytest.TempPathFactory) -> str:
-    """Eight one-second videos per camera: `media` alternately landscape and portrait, `side` the other way round (so
-    each side video's own aspect ratio is nearest the other bucket)."""
+    """Eight one-second videos per camera: `media` alternately landscape and portrait, `side` the
+    other way round (so each side video's own aspect ratio is nearest the other bucket)."""
     d = tmp_path_factory.mktemp("camera-buckets")
     cols: dict[str, list[str]] = {"media": [], "side": []}
     for i in range(8):

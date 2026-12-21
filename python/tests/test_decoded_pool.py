@@ -1,6 +1,6 @@
-"""The host decoded pool (audio rows, patch chunks) evicts by next use: the plan says when each value is
-needed again, so a full pool drops the value needed furthest ahead. The batches never depend on the pool.
-CPU only."""
+"""The host decoded pool (audio rows, patch chunks) evicts by next use: the plan says when each
+value is needed again, so a full pool drops the value needed furthest ahead. The batches never
+depend on the pool. CPU only."""
 
 import os
 import subprocess
@@ -47,7 +47,7 @@ def _dataset(tmp_path, n=24):
 
 
 def _pipe(ds, pool_mb):
-    # Every row four times an epoch; a 1 MiB pool holds 16 of the 24 rows (16000 float32 samples each).
+    # Every row 4 times an epoch; a 1 MiB pool holds 16 of the 24 rows (16000 float32 samples each).
     plan = fb.Plan(ds, global_batch_size=8, seed=0, weights=[4.0] * 24, units=fb.Spans(seconds=1.0))
     tuning = fb.Tuning(
         pools=fb.tuning.Pools(decoded_pool_mb=pool_mb), loader=fb.tuning.Loader(threads=2)

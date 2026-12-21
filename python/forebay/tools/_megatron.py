@@ -1,7 +1,8 @@
-"""Megatron shards (`.bin` / `.idx`, index version 1) from token id arrays, with an optional loss mask (`.loss`).
+"""Megatron shards (`.bin`/`.idx`, index version 1, optional `.loss` mask) from token id arrays.
 
-The documents' ids go to `<prefix>NNNNN.bin` in order, their lengths to the shard's `.idx`, and with masks one byte
-per id to `.loss` beside it, as `forebay.index.tokenize` writes them; shards close after `shard_bytes`.
+The documents' ids go to `<prefix>NNNNN.bin` in order, their lengths to the shard's `.idx`, and with
+masks one byte per id to `.loss` beside it, as `forebay.index.tokenize` writes them; shards close
+after `shard_bytes`.
 """
 
 from __future__ import annotations
@@ -82,7 +83,8 @@ class ShardWriter:
             mask: Its loss mask, one value per id (0: the id does not count), with `loss`.
 
         Raises:
-            ValueError: `ids` is not 1-D or empty, does not fit the dtype, or `mask` does not match it.
+            ValueError: `ids` is not 1-D or empty, does not fit the dtype, or `mask` does not match
+                it.
         """
         a = np.asarray(ids)
         if a.ndim != 1 or not len(a):

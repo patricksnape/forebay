@@ -1,4 +1,5 @@
-"""fb.Tuning: units, save / load, unknown keys; the pipeline forwards it to every lane's arguments."""
+"""fb.Tuning: units, save / load, unknown keys; the pipeline forwards it to every lane's
+arguments."""
 
 import types
 import pytest
@@ -112,7 +113,7 @@ def test_to_torch_prefetch_knob(tmp_path):
     import forebay as fb
 
     p = fb.Pipeline(fb.Plan(fb.Dataset(str(tmp_path)), global_batch_size=4))
-    # (auto: no map stages -> 2 ahead on helper threads, so the lanes' uploads leave the training loop's thread)
+    # Auto: no map stages -> 2 ahead on helper threads, off the training loop's thread.
     assert p.to_torch("cpu")._prefetch is None and p.to_torch("cpu")._prefetch_depth() == 2
     txt = fb.Pipeline(
         p.plan, fb.Text("txt", tokenizer=lambda texts: texts)
@@ -125,8 +126,8 @@ def test_to_torch_prefetch_knob(tmp_path):
         ._prefetch
         == 2
     )  # kept
-    # forebay's own stages: 2 ahead, on a device pipeline (their kernel launches leave the training loop's thread)
-    # and on the CPU (native work with the GIL released); a user .map keeps the stages inline
+    # forebay's own stages run 2 ahead on the GPU and CPU (native, GIL released); a user .map keeps
+    # the stages inline.
     aug = fb.Pipeline(p.plan, fb.Image()).transform(
         fb.RandomResizedCrop(8), fb.HFlip(), fb.Normalize((0.5,) * 3, (0.2,) * 3)
     )
@@ -180,8 +181,8 @@ def test_tune_ram_budget_stops_trials():
             mb = 40 if la and la >= 64 else 0
             for i in range(10_000):
                 if mb:
-                    # (fresh pages from mmap, touched: they add to RSS even late in a long test run, where
-                    # a bytearray can reuse heap memory earlier tests left resident)
+                    # Fresh mmap pages add to RSS even late in a run, where a bytearray could reuse
+                    # heap memory that earlier tests left resident.
                     hold.append(mmap.mmap(-1, mb << 20))
                     hold[-1][::4096] = b"\1" * len(range(0, mb << 20, 4096))
                 yield i, {}
@@ -203,7 +204,8 @@ def test_tune_ram_budget_stops_trials():
 
 
 def test_stage_knobs_come_from_tuning(tmp_path):
-    """Python-lane, text-stage and video knobs live in the Tuning; a text stage is named by its output."""
+    """Python-lane, text-stage and video knobs live in the Tuning; a text stage is named by its
+    output."""
     from forebay.python_stage import knobs
     from forebay.text import Text
 
@@ -244,7 +246,8 @@ def test_tuning_sections_are_typed():
 
 
 def test_tune_warns_on_a_device_less_pipeline_where_a_gpu_is(monkeypatch):
-    """A pipeline without an output device runs the CPU path, whose best settings can slow the GPU path down."""
+    """A pipeline without an output device runs the CPU path, whose best settings can slow the GPU
+    path down."""
     import warnings
     from dataclasses import dataclass, field
 

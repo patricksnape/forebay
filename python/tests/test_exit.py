@@ -1,5 +1,5 @@
-"""A script that exits with a pipeline's iterator still open exits cleanly: the iterators are closed at
-interpreter exit (their lanes stop and native threads are joined before teardown)."""
+"""A script that exits with a pipeline's iterator still open exits cleanly: the iterators are closed
+at interpreter exit (their lanes stop and native threads are joined before teardown)."""
 
 import os
 import subprocess
@@ -14,7 +14,8 @@ from test_dlpack import _folder
 CODE = """
 import sys
 import forebay as fb
-pipe = fb.Pipeline(fb.Plan(fb.Dataset(sys.argv[1]), global_batch_size=8, seed=0), fb.Image()).transform(fb.RandomResizedCrop(32), fb.HFlip()){out}
+pipe = fb.Pipeline(fb.Plan(fb.Dataset(sys.argv[1]), global_batch_size=8, seed=0), fb.Image())\
+.transform(fb.RandomResizedCrop(32), fb.HFlip()){out}
 g = iter(pipe)
 next(g)
 next(g)

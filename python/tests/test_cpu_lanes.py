@@ -1,6 +1,8 @@
-"""The CPU path of the video, audio, tensor and patch lanes (and Fields(rows=RowOffsets)): batches made with no GPU
-(to_numpy(), to_torch("cpu"), or no to_*() call). These tests need no GPU and pass with CUDA_VISIBLE_DEVICES="";
-the comparisons against the GPU lanes need FOREBAY_GPU_TESTS=1."""
+"""The CPU path of the video, audio, tensor and patch lanes (and Fields(rows=RowOffsets)).
+
+Batches made with no GPU (to_numpy(), to_torch("cpu"), or no to_*() call). These tests need no GPU
+and pass with CUDA_VISIBLE_DEVICES=""; the comparisons against the GPU lanes need
+FOREBAY_GPU_TESTS=1."""
 
 import os
 import shutil
@@ -49,7 +51,7 @@ def _ffmpeg(*args):
     subprocess.run(["ffmpeg", "-hide_banner", "-loglevel", "error", "-y", *args], check=True)
 
 
-#: name -> (encoder options, pixel format): the codecs / layouts the CPU video lane decodes and converts.
+#: name -> (encoder options, pixel format): codecs / layouts the CPU video lane decodes.
 _CODECS = {
     "h264": (["-c:v", "libx264"], "yuv420p"),
     "hevc": (["-c:v", "libx265", "-x265-params", "log-level=error"], "yuv420p"),
@@ -60,8 +62,10 @@ _CODECS = {
 
 @pytest.fixture(scope="module")
 def vds(tmp_path_factory):
-    """Two videos per codec (3 s, 96 x 80 at 16 fps, GOP 16; the second wider, 128 x 72), a 16 kHz AAC track and a
-    second camera column; labels by codec; two crop boxes per row: `pad` (partly past the frame) and `box`."""
+    """Two videos per codec (3 s, 96 x 80 at 16 fps, GOP 16; the second wider, 128 x 72).
+
+    Also a 16 kHz AAC track and a second camera column; labels by codec; two crop boxes per row:
+    `pad` (partly past the frame) and `box`."""
     if not shutil.which("ffmpeg"):
         pytest.skip("needs ffmpeg")
 
@@ -108,7 +112,7 @@ def vds(tmp_path_factory):
 
 
 def _video(vds, batch=4, plan=None, ops=(fb.Resize((48, 64)),), clips=None, **video):
-    """The video pipeline: `plan` the Plan's options, `clips` the Clips options (4 frames), `video` the Video's."""
+    """The video pipeline: `plan`, `clips` (4 frames) and `video` are the options of each."""
     plan = dict(plan or dict(seed=1))
     plan.setdefault("units", fb.Clips(**{"frames": 4, **(clips or {})}))
     return fb.Pipeline(
@@ -134,7 +138,7 @@ def test_video_default_is_host_numpy_without_cuda(vds):
         assert "torch" not in sys.modules
         assert "libcuda" not in (open("/proc/self/maps").read() if sys.platform == "linux" else "")
         print("ok")
-    """,
+    """,  # noqa: E501
         CUDA_VISIBLE_DEVICES="",
     )
     assert out.strip().endswith("ok")
@@ -142,7 +146,7 @@ def test_video_default_is_host_numpy_without_cuda(vds):
 
 @media
 def test_video_on_cpu_every_codec(vds):
-    # Every row decodes (H.264, HEVC, AV1 4:2:0, H.264 4:4:4 BT.709), deterministic whatever the threads.
+    # Every row decodes (H.264, HEVC, AV1 4:2:0, H.264 4:4:4 BT.709), whatever the thread count.
     rows = set()
     a = _take(_video(vds, plan=dict(seed=1, shuffle=fb.Shuffle.NONE)), 2)
     b = _take(
@@ -161,7 +165,7 @@ def test_video_on_cpu_every_codec(vds):
 
 @media
 def test_video_features_on_cpu(vds):
-    # Two video columns, segments units, offsets, crops with padding, fit=CONTAIN, aspect buckets, the clip's audio.
+    # Two video columns, segment units, offsets, padded crops, fit=CONTAIN, aspect buckets, audio.
     plan = fb.Plan(fb.Dataset(vds), global_batch_size=4, seed=1, units=fb.Clips(frames=4))
     two = (
         fb.Pipeline(plan, fb.Video(name="media"), fb.Video("side", name="side"))
@@ -246,9 +250,8 @@ def test_video_gpu_only_options_raise_on_cpu(vds):
 @media
 @gpu
 def test_video_cpu_vs_gpu(vds):
-    # The CPU lane's conversion + resize is the GPU kernel's maths: against the GPU lane with the same (CPU)
-    # decoder, at most one level apart on a few pixels (the GPU's fused multiply-adds); against NVDEC (H.264, which
-    # decodes bit-exactly everywhere) the same.
+    # The CPU lane uses the GPU kernel's maths: at most one level apart on a few pixels (fused
+    # multiply-adds), with the same CPU decoder or with NVDEC (H.264 decodes bit-exactly).
     kw = dict(
         plan=dict(seed=1, shuffle=fb.Shuffle.NONE), clips=dict(crop="box", jitter=(0.1, 0.05))
     )
@@ -276,7 +279,7 @@ def test_video_cpu_vs_gpu(vds):
     assert d.max() <= 1 and (d > 0).mean() < 1e-3
 
 
-# The audio lane: decoded on the CPU threads either way; on the CPU the batch is laid out in host memory.
+# The audio lane: decoded on CPU threads either way; on the CPU the batch is in host memory.
 
 
 @pytest.fixture(scope="module")
@@ -320,8 +323,8 @@ def ads(tmp_path_factory):
 
 
 def _audio(ads, batch=4, seconds=None, buckets=None, **kw):
-    """The audio pipeline: `seconds` the Spans' length (whole rows without), `buckets` duration buckets, `kw` the
-    Audio's options."""
+    """The audio pipeline: `seconds` the Spans' length (whole rows without), `buckets` duration
+    buckets, `kw` the Audio's options."""
     plan = fb.Plan(
         fb.Dataset(ads),
         global_batch_size=batch,
@@ -372,7 +375,7 @@ def test_audio_default_no_cuda(ads):
         it.close()
         assert "torch" not in sys.modules and "libcuda" not in (open("/proc/self/maps").read() if sys.platform == "linux" else "")
         print("ok")
-    """,
+    """,  # noqa: E501
         CUDA_VISIBLE_DEVICES="",
     )
     assert out.strip().endswith("ok")
@@ -404,8 +407,9 @@ def test_audio_cpu_equals_gpu(ads, mode):
 
 @pytest.fixture(scope="module")
 def tds(tmp_path_factory):
-    """40 rows: float32 [4, 3], bfloat16 [8] and a ragged int32 [<= 5, 2] tensor column (raw bytes), a float `state`
-    of 10 * row and its `episode` (row // 10)."""
+    """40 rows: float32 [4, 3], bfloat16 [8] and a ragged int32 [<= 5, 2] tensor column (raw bytes).
+
+    Also a float `state` of 10 * row and its `episode` (row // 10)."""
 
     d = tmp_path_factory.mktemp("tensors")
     cols: dict[str, list[str]] = {"f": [], "h": [], "r": []}
@@ -434,7 +438,7 @@ def tds(tmp_path_factory):
 
 
 def _tensors(tds, h=fb.DType.UINT16, **kw):
-    """The tensor columns; `h` holds bfloat16 bits: NumPy reads them as uint16 (it has no bfloat16)."""
+    """The tensor columns; `h` holds bfloat16 bits, read as uint16 (NumPy has no bfloat16)."""
     return fb.Pipeline(
         fb.Plan(fb.Dataset(tds), global_batch_size=8, seed=5, **kw),
         fb.Tensor("f", dtype=fb.DType.FLOAT32, shape=(4, 3)),
@@ -468,9 +472,11 @@ def test_tensor_lane_on_cpu(tds, window):
 
 
 def test_tensor_lane_on_cpu_failed_reads_are_replaced(tmp_path):
-    """Items read straight into reused host batch slots: an item whose file is cut short (failing after some of its
-    parts landed) or missing is replaced, whole, by another row of its batch and counted, and every slot holds
-    exactly the row it names."""
+    """Items read straight into reused host batch slots.
+
+    An item whose file is cut short (failing after some of its parts landed) or missing is replaced,
+    whole, by another row of its batch and counted, and every slot holds exactly the row it
+    names."""
     paths = []
     for i in range(16):
         p = tmp_path / f"t{i:02d}.bin"
@@ -522,7 +528,7 @@ def test_tensor_lane_no_cuda_and_torch_cpu(tds):
         it.close()
         assert "torch" not in sys.modules and "libcuda" not in (open("/proc/self/maps").read() if sys.platform == "linux" else "")
         print("ok")
-    """,
+    """,  # noqa: E501
         CUDA_VISIBLE_DEVICES="",
     )
     assert out.strip().endswith("ok")
@@ -554,7 +560,7 @@ def test_tensor_lane_cpu_equals_gpu(tds):
 
 @pytest.fixture(scope="module")
 def vols(tmp_path_factory):
-    """4 int16 volumes (chunks of 16) with two label classes, ingested with forebay.tools.ingest_volumes."""
+    """4 int16 volumes (chunks of 16) with two label classes, via forebay.tools.ingest_volumes."""
     from forebay.tools.ingest_volumes import ingest
 
     rng = np.random.default_rng(0)
@@ -571,7 +577,9 @@ def vols(tmp_path_factory):
 
 
 def _patches(uri, **kw):
-    """Two boxes of (24, 20, 16) per volume, half centred on the label's foreground; `kw` the image's options."""
+    """Two boxes of (24, 20, 16) per volume, half centred on the label's foreground.
+
+    `kw` are the image's options."""
     plan = fb.Plan(
         fb.Dataset(uri),
         global_batch_size=4,
@@ -626,7 +634,7 @@ def test_patches_no_cuda(vols):
         it.close()
         assert "torch" not in sys.modules and "libcuda" not in (open("/proc/self/maps").read() if sys.platform == "linux" else "")
         print("ok")
-    """,
+    """,  # noqa: E501
         CUDA_VISIBLE_DEVICES="",
     )
     assert out.strip().endswith("ok")
@@ -652,8 +660,10 @@ def test_patches_cpu_equals_gpu(vols, decompress):
 @pytest.mark.parametrize("clip", [True, False])
 @pytest.mark.parametrize("where", ["cpu", "gpu", "gpu-decompress"])
 def test_patches_intensity_is_the_mapped_stored_batch(vols, where, clip):
-    """intensity= maps the stored values in the lane (a kernel on the GPU, Rust on the CPU): the same batch as the
-    stored one through (v - a_min) / (a_max - a_min) * (b_max - b_min) + b_min, clipped or not."""
+    """intensity= maps the stored values in the lane (a kernel on the GPU, Rust on the CPU).
+
+    The batch is the stored one through (v - a_min) / (a_max - a_min) * (b_max - b_min) + b_min,
+    clipped or not."""
     uri, _ = vols
     if where != "cpu":
         if os.environ.get("FOREBAY_GPU_TESTS") != "1":
@@ -690,7 +700,7 @@ def _forebay_nvcomp():
     return _nvcomp_path()
 
 
-# Fields(rows=RowOffsets) follows the batch's array library: NumPy on the CPU path (no torch import).
+# Fields(rows=RowOffsets) follows the batch's array library: NumPy on the CPU path, no torch.
 
 
 def test_offsets_on_cpu_numpy_without_torch(tds):
@@ -714,7 +724,7 @@ def test_offsets_on_cpu_numpy_without_torch(tds):
         it.close()
         assert "torch" not in sys.modules and "libcuda" not in (open("/proc/self/maps").read() if sys.platform == "linux" else "")
         print("ok")
-    """,
+    """,  # noqa: E501
         CUDA_VISIBLE_DEVICES="",
     )
     assert out.strip().endswith("ok")

@@ -1,8 +1,8 @@
 r"""Text with every batch: a string column delivered as a list per batch.
 
-The column (captions, prompts, transcripts) goes through deterministic per-use text ops and an optional
-tokenizer. A column of lists of strings (several captions per image) arrives as each row's items joined by
-newlines, the separator `Choice` and `Longest` split alternatives on.
+The column (captions, prompts, transcripts) goes through deterministic per-use text ops and an
+optional tokenizer. A column of lists of strings (several captions per image) arrives as each row's
+items joined by newlines, the separator `Choice` and `Longest` split alternatives on.
 
 ```python
 pipe = forebay.Pipeline(
@@ -99,7 +99,9 @@ class TagDropout:
 
 @dataclass(frozen=True)
 class CaptionDropout:
-    """With probability `p`, replace the entire caption with `replacement`. The default replacement is an empty string.
+    """With probability `p`, replace the entire caption with `replacement`.
+
+    The default replacement is an empty string.
 
     Args:
         p: Probability of replacing the caption.
@@ -146,7 +148,9 @@ def _ops(ops: Iterable[TextOp]) -> _forebay.TextOps:
 
 
 def apply(text: str, ops: Iterable[TextOp], draw: int) -> str:
-    """Apply `ops` to one use's text, drawing keyed by the use's draw key and the op index (in Rust: forebay_plan::text).
+    """Apply `ops` to one use's text, drawing keyed by the use's draw key and the op index.
+
+    Runs in Rust (forebay_plan::text).
 
     Args:
         text: The text.
@@ -163,22 +167,24 @@ def apply(text: str, ops: Iterable[TextOp], draw: int) -> str:
 
 
 CACHE_DIR = os.path.join(os.path.expanduser("~"), ".cache", "forebay", "text")
-"""Where decompressed text columns are cached for memory-mapping (one copy per node, shared by every rank and
-process); override per call with `column_array(cache_dir=)`."""
+"""Where decompressed text columns are cached for memory-mapping (one copy per node, shared by every
+rank and process); override per call with `column_array(cache_dir=)`."""
 
 
 def column_array(ds: Dataset | Pack, column: str, cache_dir: str | None = None) -> StringColumn:
     """A string column in row order, without a Python object per row.
 
-    Manifest datasets keep high-cardinality strings zstd-compressed in `_forebay/text.arrow` (small at rest
-    and on the wire); the first reader on a node decompresses the file once into `cache_dir` as flat files
-    per column, and every process memory-maps them, so the page cache holds one decompressed copy per node.
-    Lance datasets: the column from the Lance table. Other columns: from `rows.arrow`.
+    Manifest datasets keep high-cardinality strings zstd-compressed in `_forebay/text.arrow` (small
+    at rest and on the wire); the first reader on a node decompresses the file once into `cache_dir`
+    as flat files per column, and every process memory-maps them, so the page cache holds one
+    decompressed copy per node. Lance datasets: the column from the Lance table. Other columns: from
+    `rows.arrow`.
 
     Args:
         ds: The dataset or pack.
         column: The string column.
-        cache_dir: Where to cache the decompressed text. `None` uses [`CACHE_DIR`][forebay.text.CACHE_DIR].
+        cache_dir: Where to cache the decompressed text. `None` uses
+            [`CACHE_DIR`][forebay.text.CACHE_DIR].
 
     Returns:
         The column, memory-mapped where the manifest keeps it compressed.
@@ -237,10 +243,10 @@ def column_strings(ds: Dataset | Pack, column: str) -> list[str]:
 
 
 class StringColumn:
-    """Random access to a string column stored as offsets and UTF-8 bytes (memory-mapped or in memory).
+    """Random access to a string column stored as offsets and UTF-8 bytes (mapped or in memory).
 
-    Rows become Python strings straight from the buffers (~0.3 ms per 256 random rows), with no Python object
-    per row until a row is taken.
+    Rows become Python strings straight from the buffers (~0.3 ms per 256 random rows), with no
+    Python object per row until a row is taken.
 
     Args:
         offsets: int64 offsets into `data`, one more than the rows.
@@ -272,7 +278,9 @@ class StringColumn:
 
     @classmethod
     def from_list(cls, values: Sequence[str | Sequence[str | None] | None]) -> StringColumn:
-        """Build a column from Python strings (`None`: missing); a list of strings is its items joined by newlines.
+        """Build a column from Python strings (`None`: missing).
+
+        A list of strings is its items joined by newlines.
 
         Args:
             values: The strings, or lists of strings."""
@@ -296,7 +304,7 @@ class StringColumn:
         return len(self._offs) - 1
 
     def take_ops(self, rows: NDArray, draw_keys: NDArray, ops: _forebay.TextOps) -> list[str]:
-        """The strings of `rows` with `ops` applied as the uses at `draw_keys` (in Rust, read in place).
+        """The strings of `rows` with `ops` applied as uses at `draw_keys` (in Rust, read in place).
 
         Args:
             rows: int64 row indices.
@@ -333,8 +341,9 @@ _WORKER_TOKENIZER: list[Callable[[Sequence[str]], Array] | None] = [None]
 def _tokenizer_json(source: object) -> str:
     """The tokenizer.json text of `source`.
 
-    `source`: a transformers fast tokenizer (its backend_tokenizer), a tokenizers.Tokenizer, a path (a
-    tokenizer.json, or a directory holding one) or a Hugging Face hub id (downloaded through huggingface_hub).
+    `source`: a transformers fast tokenizer (its backend_tokenizer), a tokenizers.Tokenizer, a path
+    (a tokenizer.json, or a directory holding one) or a Hugging Face hub id (downloaded through
+    huggingface_hub).
     """
     backend = getattr(source, "backend_tokenizer", None)
     if backend is not None:
@@ -344,7 +353,8 @@ def _tokenizer_json(source: object) -> str:
         return str(to_str())
     if not isinstance(source, (str, os.PathLike)):
         raise TypeError(
-            f"forebay.text.Tokenizer: a tokenizer, a tokenizer.json path or a hub id, got {source!r}"
+            "forebay.text.Tokenizer: a tokenizer, a tokenizer.json path or a hub id, "
+            f"got {source!r}"
         )
     path = os.fspath(source)
     if os.path.isdir(path):
@@ -354,7 +364,8 @@ def _tokenizer_json(source: object) -> str:
             from huggingface_hub import hf_hub_download
         except ImportError as e:
             raise ValueError(
-                f"forebay.text.Tokenizer: {source!r} is no local file; install huggingface_hub to fetch it "
+                f"forebay.text.Tokenizer: {source!r} is no local file; "
+                "install huggingface_hub to fetch it "
                 "from the Hub, or pass a tokenizer.json path"
             ) from e
         path = hf_hub_download(str(source), "tokenizer.json")
@@ -363,7 +374,9 @@ def _tokenizer_json(source: object) -> str:
 
 
 class Tokenizer:
-    """Tokenize text in Rust, with any Hugging Face tokenizer. Pass it to [`forebay.Text`][forebay.Text].
+    """Tokenize text in Rust, with any Hugging Face tokenizer.
+
+    Pass it to [`forebay.Text`][forebay.Text].
 
     ```python
     tokenizer = forebay.text.Tokenizer("bert-base-cased", max_length=77)
@@ -373,12 +386,12 @@ class Tokenizer:
     tokenizer = forebay.text.Tokenizer.clip()
     ```
 
-    It does not hold Python's GIL, so a pipeline tokenizes the next batch while your loop runs. Longer texts are
-    cut, keeping the special tokens, and shorter ones are padded.
+    It does not hold Python's GIL, so a pipeline tokenizes the next batch while your loop runs.
+    Longer texts are cut, keeping the special tokens, and shorter ones are padded.
 
     Args:
-        source: A fast tokenizer from transformers, a `tokenizers.Tokenizer`, a `tokenizer.json` file or its
-            directory, or the name of a model on the Hugging Face Hub.
+        source: A fast tokenizer from transformers, a `tokenizers.Tokenizer`, a `tokenizer.json`
+            file or its directory, or the name of a model on the Hugging Face Hub.
         max_length: The number of tokens per text.
         pad_id: The token that pads short texts.
         threads: The number of threads to use for one batch.
@@ -460,16 +473,16 @@ def _worker_tokenize(texts: Sequence[str]) -> tuple[str, NDArray]:
 class Text:
     """The pipeline stage of a `forebay.Text` source.
 
-    `batch[key]` is the rows' texts after `ops`; with a tokenizer, `batch[out]` (`forebay.keys.tokens_of(key)`) is
-    `tokenizer(texts)`, in `workers` processes when > 0 (the batch split into chunks; the tokenizer must pickle and
-    return a tensor or array per text).
+    `batch[key]` is the rows' texts after `ops`; with a tokenizer, `batch[out]`
+    (`forebay.keys.tokens_of(key)`) is `tokenizer(texts)`, in `workers` processes when > 0 (the
+    batch split into chunks; the tokenizer must pickle and return a tensor or array per text).
 
     Args:
         column: The string column.
         ops: The text ops, run in order.
         source: The dataset or pack the column is read from.
-        tokenizer: A callable from a list of texts to an array or tensor, or an `forebay.text.Tokenizer`. `None`: no
-            tokens.
+        tokenizer: A callable from a list of texts to an array or tensor, or an
+            `forebay.text.Tokenizer`. `None`: no tokens.
         key: The batch key of the texts. `None`: the column's name.
         workers: Tokenizer processes. 0: tokenize in the calling process.
 
@@ -494,7 +507,7 @@ class Text:
         self.column, self.ops, self.source = column, tuple(ops), source
         self.key = key or column
         self.tokenizer, self.out = tokenizer, tokens_of(self.key)
-        #: GIL-free host work (forebay.text.Tokenizer runs in Rust): the pipeline maps it a batch ahead.
+        #: GIL-free host work (Tokenizer runs in Rust): the pipeline maps it a batch ahead.
         self.host_work = isinstance(tokenizer, Tokenizer)
         self.workers = int(workers)
         self._strings: StringColumn | None = None
@@ -566,8 +579,8 @@ class Text:
             batch: A batch with `row` and `draw` (the plan's columns).
 
         Returns:
-            A copy of the batch with `batch[key]` the list of texts and, with a tokenizer, `batch[out]` the
-            tokens.
+            A copy of the batch with `batch[key]` the list of texts and, with a tokenizer,
+            `batch[out]` the tokens.
         """
         if self._strings is None:
             self._strings = column_array(self.source, self.column)

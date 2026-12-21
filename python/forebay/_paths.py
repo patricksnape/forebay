@@ -7,25 +7,30 @@ import os
 _SCHEMES = ("file", "s3", "http", "https")
 _SCHEME_HINTS = {
     "gs": "Google Cloud Storage serves the S3 API: use s3://bucket/prefix with "
-    'endpoint="https://storage.googleapis.com" and HMAC keys in AWS_ACCESS_KEY_ID / AWS_SECRET_ACCESS_KEY.',
+    'endpoint="https://storage.googleapis.com" and HMAC keys in '
+    "AWS_ACCESS_KEY_ID / AWS_SECRET_ACCESS_KEY.",
     "gcs": "Google Cloud Storage serves the S3 API: use s3://bucket/prefix with "
-    'endpoint="https://storage.googleapis.com" and HMAC keys in AWS_ACCESS_KEY_ID / AWS_SECRET_ACCESS_KEY.',
-    "hf": "Download the Hugging Face dataset (huggingface_hub.snapshot_download) and index the local copy with "
-    "forebay.index, or read its files over https://huggingface.co/datasets/<repo>/resolve/<revision>/.",
+    'endpoint="https://storage.googleapis.com" and HMAC keys in '
+    "AWS_ACCESS_KEY_ID / AWS_SECRET_ACCESS_KEY.",
+    "hf": "Download the Hugging Face dataset (huggingface_hub.snapshot_download) and index the "
+    "local copy with forebay.index, or read its files over "
+    "https://huggingface.co/datasets/<repo>/resolve/<revision>/.",
 }
 
 
 def location(uri: str) -> str:
-    """Return `uri` with a local path made absolute (`~` expanded); URLs (`s3://`, `http://`, ...) unchanged.
+    """Return `uri` with a local path made absolute (`~` expanded).
 
-    Manifests record their objects relative to the store root, so a dataset written or opened through a
-    path relative to the current directory must be resolved once, where it enters the API.
+    URLs (`s3://`, `http://`, ...) are unchanged. Manifests record their objects relative to the
+    store root, so a dataset written or opened through a path relative to the current directory must
+    be resolved once, where it enters the API.
 
     Args:
         uri: A local path or a URL.
 
     Returns:
-        The absolute local path (a `file://` URL included), or the URL with its scheme in lower case.
+        The absolute local path (a `file://` URL included), or the URL with its scheme in lower
+        case.
 
     Raises:
         ValueError: `uri` is a URL whose scheme forebay does not read (forebay reads local paths, `file://`,

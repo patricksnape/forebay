@@ -1,16 +1,16 @@
 """Machine tuning: every knob that changes how fast the loader runs, never what it delivers.
 
-The best values depend on the machine (cores, cache sizes, memory and PCIe bandwidth, NIC, store latency), so
-they are runtime settings of a `Tuning`, grouped in sections, and never compiled in. Options that change the
-batches (sizes, crops, codecs) stay on the engines.
+The best values depend on the machine (cores, cache sizes, memory and PCIe bandwidth, NIC, store
+latency), so they are runtime settings of a `Tuning`, grouped in sections, and never compiled in.
+Options that change the batches (sizes, crops, codecs) stay on the engines.
 
     t = forebay.Tuning(loader=forebay.tuning.Loader(threads=8))   # by hand
-    rep = forebay.tune(pipe)                                      # measured on this machine, on this pipeline
+    rep = forebay.tune(pipe)                                      # measured here, on this pipeline
     print(rep.text()); rep.tuning.save("~/.config/forebay/tuning-gpu0.json")
     pipe = pipe.to_torch("cuda:0", tuning=forebay.Tuning.load("~/.config/forebay/tuning-gpu0.json"))
 
-A field left None keeps its default. Files are read only when you load them (no environment variables, no
-implicit config). Pipeline.explain() shows the tuning in effect.
+A field left None keeps its default. Files are read only when you load them (no environment
+variables, no implicit config). Pipeline.explain() shows the tuning in effect.
 """
 
 from __future__ import annotations
@@ -40,15 +40,18 @@ class Loader:
     """Set the number of threads and how many batches are prepared ahead.
 
     Args:
-        threads: The decode threads of each engine. The default is this process's share of the machine's cores.
-        lookahead: How many batches ahead to start reading (default 4). More hides slow or uneven reads, and uses more
-            memory. The video engine keeps at least 16 clips in flight, or 32 with hybrid decoding.
-        max_batches_out: How many finished batches each engine may hold (default 4). Lower it to save memory when
-            batches are large. If your loop keeps more batches than this, for example to accumulate gradients,
-            forebay allocates more instead of waiting.
-        prefetch: How many batches to collect, and pass through `.map` functions, ahead of the loop on helper threads.
-            The default is 2, or 0 when the pipeline has Python functions that hold the GIL, which then run in the
-            loop's thread. Each prefetched batch needs two more output buffers."""
+        threads: The decode threads of each engine. The default is this process's share of the
+            machine's cores.
+        lookahead: How many batches ahead to start reading (default 4). More hides slow or uneven
+            reads, and uses more memory. The video engine keeps at least 16 clips in flight, or 32
+            with hybrid decoding.
+        max_batches_out: How many finished batches each engine may hold (default 4). Lower it to
+            save memory when batches are large. If your loop keeps more batches than this, for
+            example to accumulate gradients, forebay allocates more instead of waiting.
+        prefetch: How many batches to collect, and pass through `.map` functions, ahead of the loop
+            on helper threads. The default is 2, or 0 when the pipeline has Python functions that
+            hold the GIL, which then run in the loop's thread. Each prefetched batch needs two more
+            output buffers."""
 
     threads: int | None = None
     lookahead: int | None = None
@@ -58,7 +61,7 @@ class Loader:
 
 @dataclass(frozen=True)
 class IO:
-    """Set how many reads run at once, how large they are, and whether remote data is cached locally.
+    """Set how many reads run at once, how large they are, and whether to cache remote data locally.
 
     ```python
     # Keep up to 200 GB of a remote dataset on local disk.
@@ -68,32 +71,36 @@ class IO:
     pipe = pipe.to_torch("cuda:0", tuning=tuning)
     ```
 
-    None of these settings changes the batches. [Reuse and caching](../concepts/reuse.md) explains the cache, and
-    [Memory and caching](../concepts/memory.md) the read arena.
+    None of these settings changes the batches. [Reuse and caching](../concepts/reuse.md) explains
+    the cache, and [Memory and caching](../concepts/memory.md) the read arena.
 
     Args:
-        io_limit: The number of requests in flight at once (default 16). For an object store, start from its latency
-            multiplied by the request rate you need: 50 ms at 1,000 requests per second needs 50.
-        io_threads: The threads that run IO. Raise it when reading is the bottleneck and cores are idle.
-        part_mb: Split reads larger than this many MiB into parts fetched at the same time (default 8).
-        max_inflight_mb: The most data requested but not yet received, in MiB (default 512). Set it to about the
-            bandwidth multiplied by the round-trip time.
-        coalesce_kb: Merge reads of one file that are at most this many KiB apart into one request, which also reads
-            the bytes between them. The default is 16 for local files and 256 for remote stores, where each request
-            costs a round trip. Raise it for hard disks and network filesystems, where a seek costs more than
-            reading the gap.
-        read_arena_mb: The host memory that each engine reads into, in MiB, allocated when the engine starts. By default
-            it is sized from the batches in flight for local images and audio (32 to 256), and is 256 otherwise, or
-            512 for `.python`. Window plans need at least `4 * (pool_mb + block_mb) + 2 * block_mb`, and a smaller
-            value raises.
-        inline_first: Try each small read on the calling thread first. This helps when many small reads are already in
-            the page cache, and hurts when reads are large. On by default only for tokens.
-        cache_mb: Cache this many MiB of a remote dataset locally (default 0, off). When the cache is full, it keeps
-            the data that the plan needs soonest.
-        cache_store: Where the cache is kept: on disk (`CacheStore.DISK`, the default), in memory (`RAM`), or on
-            disk and read directly into GPU memory (`GPU_DIRECT`).
-        cache_dir: The directory of an on-disk cache (default `~/.cache/forebay/data`). Later runs reuse it, and
-            several processes can share it.
+        io_limit: The number of requests in flight at once (default 16). For an object store, start
+            from its latency multiplied by the request rate you need: 50 ms at 1,000 requests per
+            second needs 50.
+        io_threads: The threads that run IO. Raise it when reading is the bottleneck and cores are
+            idle.
+        part_mb: Split reads larger than this many MiB into parts fetched at the same time (default
+            8).
+        max_inflight_mb: The most data requested but not yet received, in MiB (default 512). Set it
+            to about the bandwidth multiplied by the round-trip time.
+        coalesce_kb: Merge reads of one file that are at most this many KiB apart into one request,
+            which also reads the bytes between them. The default is 16 for local files and 256 for
+            remote stores, where each request costs a round trip. Raise it for hard disks and
+            network filesystems, where a seek costs more than reading the gap.
+        read_arena_mb: The host memory that each engine reads into, in MiB, allocated when the
+            engine starts. By default it is sized from the batches in flight for local images and
+            audio (32 to 256), and is 256 otherwise, or 512 for `.python`. Window plans need at
+            least `4 * (pool_mb + block_mb) + 2 * block_mb`, and a smaller value raises.
+        inline_first: Try each small read on the calling thread first. This helps when many small
+            reads are already in the page cache, and hurts when reads are large. On by default only
+            for tokens.
+        cache_mb: Cache this many MiB of a remote dataset locally (default 0, off). When the cache
+            is full, it keeps the data that the plan needs soonest.
+        cache_store: Where the cache is kept: on disk (`CacheStore.DISK`, the default), in memory
+            (`RAM`), or on disk and read directly into GPU memory (`GPU_DIRECT`).
+        cache_dir: The directory of an on-disk cache (default `~/.cache/forebay/data`). Later runs
+            reuse it, and several processes can share it.
         cache_prefetch: Fill the cache ahead of time when the store is idle (default on)."""
 
     io_limit: int | None = None
@@ -114,24 +121,25 @@ class Image:
     """Tune the image engine.
 
     Args:
-        staging_mb: The pinned staging memory per batch buffer, in MiB. The default, 0, sizes it to the output
-            and grows it as needed. Items that do not fit spill to a slower path, which `explain()` reports.
-            Clips of full frames need it set explicitly.
-        staging_buffers: The pinned staging regions, which is the number of batches between IO and upload at
-            once (default 6).
-        decode_chunk: The decode jobs a decode thread takes from the shared queue at a time (default 1).
-            Taking several with one lock reduces contention at high thread counts, at the cost of a few items of
-            imbalance at the end of each batch.
-        hw_jpeg_batch: With `jpeg=forebay.Jpeg.HARDWARE`, the images per batched nvJPEG call (default 64).
-            Shorter chunks are padded to this size.
+        staging_mb: The pinned staging memory per batch buffer, in MiB. The default, 0, sizes it to
+            the output and grows it as needed. Items that do not fit spill to a slower path, which
+            `explain()` reports. Clips of full frames need it set explicitly.
+        staging_buffers: The pinned staging regions, which is the number of batches between IO and
+            upload at once (default 6).
+        decode_chunk: The decode jobs a decode thread takes from the shared queue at a time (default
+            1). Taking several with one lock reduces contention at high thread counts, at the cost
+            of a few items of imbalance at the end of each batch.
+        hw_jpeg_batch: With `jpeg=forebay.Jpeg.HARDWARE`, the images per batched nvJPEG call
+            (default 64). Shorter chunks are padded to this size.
         hw_jpeg_workers: With `jpeg=forebay.Jpeg.HARDWARE`, the batched nvJPEG workers (default 4).
-        gpu_huffman_px: With `jpeg=forebay.Jpeg.GPU`, images above this many pixels run nvJPEG's Huffman decode on
-            the GPU, and smaller ones on the decode threads (default 1,000,000). Lower it when the CPU is the
-            bottleneck and the GPU has room.
-        gpu_pool_mb: With a window plan, the GPU decoded pool in MiB of VRAM (default 0, off). A later use of an
-            image is then cut from the whole decoded image, with a fresh crop and flip, without decoding it
-            again. With the pool on, every image is decoded whole at full resolution, whether it hits or misses,
-            so the output never depends on the pool. `plan_view(resolve=True)` models its hits.
+        gpu_huffman_px: With `jpeg=forebay.Jpeg.GPU`, images above this many pixels run nvJPEG's
+            Huffman decode on the GPU, and smaller ones on the decode threads (default 1,000,000).
+            Lower it when the CPU is the bottleneck and the GPU has room.
+        gpu_pool_mb: With a window plan, the GPU decoded pool in MiB of VRAM (default 0, off). A
+            later use of an image is then cut from the whole decoded image, with a fresh crop and
+            flip, without decoding it again. With the pool on, every image is decoded whole at full
+            resolution, whether it hits or misses, so the output never depends on the pool.
+            `plan_view(resolve=True)` models its hits.
     """
 
     staging_mb: int | None = None
@@ -148,21 +156,23 @@ class Video:
     """Tune the video engine.
 
     Args:
-        sessions: The NVDEC decoder sessions per engine. The default is one per NVDEC engine of the GPU, and at least
-            3 (`forebay.capabilities.nvdec_engines`: 5 on an A100, 7 on an H100). Each session holds device memory of
-            its own, including a zero-filled buffer of one clip's output and its decoder's frames, so long
-            high-resolution clips may need fewer sessions on a small GPU.
-        cpu_decoders: The CPU decode workers with `decode=forebay.VideoDecode.CPU` or `HYBRID`. The default is
-            the loader's threads on a CPU pipeline and half the cores on a GPU.
-        cpu_decode_nice: In hybrid decode, the nice value of the CPU decode workers relative to the NVDEC
-            sessions (default 5; 0 means the same priority). The sessions need a little CPU time for parsing and
-            feeding to keep the decoder busy, and a full set of CPU decoders would otherwise take it.
-        hybrid_extra_mb: In hybrid decode, the VRAM in MiB for the output batches that CPU workers decode ahead
-            into (default 1024).
-        gpu_pool_mb: The GPU decoded pool in MiB of VRAM (default 0, off). A clip's shown frames are kept at full
-            resolution and serve later uses of the same frames of the same video. Keyframe-aligned clips of
-            oversampled videos repeat and benefit; clips with random starts rarely do.
-            `plan_view(resolve=True)` models its hits.
+        sessions: The NVDEC decoder sessions per engine. The default is one per NVDEC engine of the
+            GPU, and at least 3 (`forebay.capabilities.nvdec_engines`: 5 on an A100, 7 on an H100).
+            Each session holds device memory of its own, including a zero-filled buffer of one
+            clip's output and its decoder's frames, so long high-resolution clips may need fewer
+            sessions on a small GPU.
+        cpu_decoders: The CPU decode workers with `decode=forebay.VideoDecode.CPU` or `HYBRID`. The
+            default is the loader's threads on a CPU pipeline and half the cores on a GPU.
+        cpu_decode_nice: In hybrid decode, the nice value of the CPU decode workers relative to the
+            NVDEC sessions (default 5; 0 means the same priority). The sessions need a little CPU
+            time for parsing and feeding to keep the decoder busy, and a full set of CPU decoders
+            would otherwise take it.
+        hybrid_extra_mb: In hybrid decode, the VRAM in MiB for the output batches that CPU workers
+            decode ahead into (default 1024).
+        gpu_pool_mb: The GPU decoded pool in MiB of VRAM (default 0, off). A clip's shown frames are
+            kept at full resolution and serve later uses of the same frames of the same video.
+            Keyframe-aligned clips of oversampled videos repeat and benefit; clips with random
+            starts rarely do. `plan_view(resolve=True)` models its hits.
     """
 
     sessions: int | None = None
@@ -178,15 +188,17 @@ class Tensor:
 
     Args:
         chunk_mb: The size of each streamed chunk, in MiB (default 1).
-        local_staged_mb: For local files, the MiB staged in flight (default 8). Keep it small, so that staged
-            chunks stay in the CPU's L3 cache between the read that fills them and the copy that drains them.
-        remote_staged_mb: For remote stores, the MiB staged in flight (default 64). Set it to about the latency
-            multiplied by the bandwidth.
+        local_staged_mb: For local files, the MiB staged in flight (default 8). Keep it small, so
+            that staged chunks stay in the CPU's L3 cache between the read that fills them and the
+            copy that drains them.
+        remote_staged_mb: For remote stores, the MiB staged in flight (default 64). Set it to about
+            the latency multiplied by the bandwidth.
         local_window: For local files, the chunks in flight for each streamed read (default 2).
         remote_window: For remote stores, the chunks in flight for each streamed read (default 8).
-        pinned_mb: On a GPU, the pinned host memory, in MiB, that the items of a `forebay.Codec.FBZC` column
-            decompressed on the CPU go into, for their upload (default 256). Past it an item is decompressed into
-            pageable memory and copied once more on upload.
+        pinned_mb: On a GPU, the pinned host memory, in MiB, that the items of a
+            `forebay.Codec.FBZC` column decompressed on the CPU go into, for their upload (default
+            256). Past it an item is decompressed into pageable memory and copied once more on
+            upload.
     """
 
     chunk_mb: float | None = None
@@ -202,8 +214,9 @@ class Pools:
     """Keep decoded data in host memory, so that later uses of it need no reading or decoding.
 
     Args:
-        decoded_pool_mb: The size of the pool for audio, patches and array windows, in MiB (default 0, off). When it
-            is full, it drops the data that the plan needs furthest ahead. The batches do not depend on it."""
+        decoded_pool_mb: The size of the pool for audio, patches and array windows, in MiB (default
+            0, off). When it is full, it drops the data that the plan needs furthest ahead. The
+            batches do not depend on it."""
 
     decoded_pool_mb: int | None = None
 
@@ -213,26 +226,28 @@ class Stages:
     """Set the threads that run transforms on a CPU pipeline.
 
     Args:
-        threads: The threads of `.transform`, `.mixup`, `.mosaic` and `.heatmaps` (default: all of the process's
-            cores). They are separate from the decode threads. GPU pipelines do not use them."""
+        threads: The threads of `.transform`, `.mixup`, `.mosaic` and `.heatmaps` (default: all of
+            the process's cores). They are separate from the decode threads. GPU pipelines do not
+            use them."""
 
     threads: int | None = None
 
 
 @dataclass(frozen=True)
 class Python:
-    """Tune the engines that run on Python-managed threads: `forebay.Python`, decoders and Zarr windows.
+    """Tune the engines on Python-managed threads: `forebay.Python`, decoders and Zarr windows.
 
     Args:
-        threads: The threads that call your function, run the decoder or cut the windows (default 8).
+        threads: The threads that call your function, run the decoder or cut the windows (default
+            8).
         lookahead: How many steps ahead to plan (default 4).
-        steps_in_flight: How many steps to read at once (default 2; `forebay.Python` and decoders: the window engine
-            reads `lookahead` steps at once).
-        pinned_mb: A decode engine on a GPU: the pinned host memory, in MiB, that it decodes the outputs into and
-            uploads them from, ahead of the loop. The default sizes it to the steps
-            the engine holds: `(lookahead + steps_in_flight + 2)` times the largest step's bytes so far (the first
-            step goes through pageable memory). Past it, a step's outputs go to pageable memory and are copied once
-            more on upload; a decode never waits for it.
+        steps_in_flight: How many steps to read at once (default 2; `forebay.Python` and decoders:
+            the window engine reads `lookahead` steps at once).
+        pinned_mb: A decode engine on a GPU: the pinned host memory, in MiB, that it decodes the
+            outputs into and uploads them from, ahead of the loop. The default sizes it to the steps
+            the engine holds: `(lookahead + steps_in_flight + 2)` times the largest step's bytes so
+            far (the first step goes through pageable memory). Past it, a step's outputs go to
+            pageable memory and are copied once more on upload; a decode never waits for it.
     """
 
     threads: int | None = None
@@ -245,10 +260,12 @@ class Python:
 class Text:
     """Tune one `forebay.Text` source's tokenizer.
 
-    Pass it as `Tuning(text={key: Text(...)})`, where `key` is the key of the tokens (`forebay.keys.tokens_of(name)`).
+    Pass it as `Tuning(text={key: Text(...)})`, where `key` is the key of the tokens
+    (`forebay.keys.tokens_of(name)`).
 
     Args:
-        workers: The number of processes that tokenize. The default, 0, tokenizes without extra processes."""
+        workers: The number of processes that tokenize. The default, 0, tokenizes without extra
+            processes."""
 
     workers: int | None = None
 
@@ -290,8 +307,8 @@ class Tuning:
     )
     ```
 
-    Reports, saved files and `tune`'s grid write a setting as its section and name, such as `loader.threads`. See
-    [Tuning](../concepts/tuning.md).
+    Reports, saved files and `tune`'s grid write a setting as its section and name, such as
+    `loader.threads`. See [Tuning](../concepts/tuning.md).
 
     Args:
         loader: Threads and prefetching. See [`Loader`][forebay.tuning.Loader].
@@ -302,7 +319,8 @@ class Tuning:
         pools: Decoded data kept in host memory. See [`Pools`][forebay.tuning.Pools].
         stages: Transforms on the CPU. See [`Stages`][forebay.tuning.Stages].
         python: `forebay.Python`, decoders and Zarr windows. See [`Python`][forebay.tuning.Python].
-        text: One [`Text`][forebay.tuning.Text] per tokenizing `forebay.Text` source, by the key of its tokens."""
+        text: One [`Text`][forebay.tuning.Text] per tokenizing `forebay.Text` source, by the key of
+            its tokens."""
 
     loader: Loader = field(default_factory=Loader)
     io: IO = field(default_factory=IO)
@@ -326,7 +344,9 @@ class Tuning:
                 raise TypeError("forebay.Tuning(text=): {output name: forebay.tuning.Text(...)}")
 
     def get(self, knob: str) -> Any:
-        """Return the value of `knob`, named like `"loader.threads"` or `"text.caption.workers"`, or `None` when it is not set."""
+        """Return the value of `knob`, or `None` when it is not set.
+
+        `knob` is a dotted name, like `"loader.threads"` or `"text.caption.workers"`."""
         parts = knob.split(".")
         if parts[0] == "text":
             t = self.text.get(parts[1])
@@ -334,7 +354,9 @@ class Tuning:
         return getattr(getattr(self, parts[0]), parts[1])
 
     def with_knob(self, knob: str, value: Any) -> Tuning:
-        """Return this tuning with `knob` (`"loader.threads"`, `"text.caption.workers"`) set to `value`."""
+        """Return this tuning with `knob` set to `value`.
+
+        `knob` is a dotted name, like `"loader.threads"` or `"text.caption.workers"`."""
         parts = knob.split(".")
         if parts[0] == "text":
             text = dict(self.text)
@@ -358,9 +380,10 @@ class Tuning:
         return out
 
     def pipeline_overrides(self) -> dict[str, Any]:
-        """Return the `Pipeline` fields this tuning decides: the loader's knobs and the IO concurrency.
+        """Return the `Pipeline` fields this tuning decides: the loader's knobs and IO concurrency.
 
-        Every one of them, unset ones at their defaults, so a pipeline's knobs are always its tuning's."""
+        Every one of them, unset ones at their defaults, so a pipeline's knobs are always its
+        tuning's."""
         lo = self.loader
         return {
             "_threads": lo.threads,
@@ -384,7 +407,7 @@ class Tuning:
         return {}
 
     def as_kw(self) -> dict[str, int | bool | str]:
-        """Return the engines' `tuning` argument: the IO knobs under the engines' names, sizes in bytes."""
+        """Return the engines' `tuning` argument: IO knobs by the engines' names, sizes in bytes."""
 
         def b(v: float | None) -> int | None:
             return None if v is None else int(v * _MB)
@@ -541,7 +564,8 @@ class TuneReport:
                 lines.append(f"  {t.knob}={t.value}: {t.rejected}")
                 continue
             lines.append(
-                f"  {t.knob}={t.value}: {t.rate:.1f} {self.unit} ({', '.join(f'{r:.0f}' for r in t.runs)}), "
+                f"  {t.knob}={t.value}: {t.rate:.1f} {self.unit} "
+                f"({', '.join(f'{r:.0f}' for r in t.runs)}), "
                 f"+{t.ram_gb:.2f} GB RAM" + ("  <- kept" if t.kept else "")
             )
         lines += [f"- {n}" for n in self.notes]
@@ -574,8 +598,9 @@ def default_grid(pipe: "Pipeline") -> dict[str, list[int]]:
         pipe: The pipeline to tune.
 
     Returns:
-        Dotted knob name (`"loader.threads"`) to the ascending values to try. Remote sources get remote knobs
-        (`tensor.remote_staged_mb`, `tensor.remote_window`, `io.io_limit`), local ones local knobs."""
+        Dotted knob name (`"loader.threads"`) to the ascending values to try. Remote sources get
+        remote knobs (`tensor.remote_staged_mb`, `tensor.remote_window`, `io.io_limit`), local ones
+        local knobs."""
     lanes = _lanes(pipe)
     uri = pipe.plan.dataset._root
     remote = "://" in uri and not uri.startswith("file://")
@@ -615,25 +640,22 @@ def default_grid(pipe: "Pipeline") -> dict[str, list[int]]:
             g["video.cpu_decoders"] = sorted(
                 {max(1, c // 4), max(1, c // 2), max(1, 2 * c // 3), max(1, 5 * c // 6)}
             )
-            # Hybrid: CPU workers decode further ahead with more look-ahead and output batches (primed whole
-            # videos: look-ahead 64 +7%, plus a 2 GiB budget +15% for 1 GB more VRAM). (Video look-ahead counts
-            # batches, at least 16 and 32 items in hybrid.)
+            # Hybrid CPU workers gain from more look-ahead and output batches (primed whole videos:
+            # look-ahead 64 +7%, a 2 GiB budget +15%). Video look-ahead counts batches.
             g["loader.lookahead"] = [16, 32, 64, 128]
             if pipe._device is not None:  # (a CPU pipeline has no hybrid output batches)
                 g["video.hybrid_extra_mb"] = [512, 1024, 2048]
     for out in pipe._text_outputs():
         g[f"text.{out}.workers"] = [0, 1, 2, 4]
-    # Remote stores are latency-bound: requests in flight (io_limit, the scheduler's starting concurrency) and
-    # batches read ahead are the levers (S3 + 20 ms: images at 1 GET each kept 6 decode threads 26% busy at the
-    # local grid's values).
+    # Remote stores are latency-bound: requests in flight and batches read ahead are the levers
+    # (S3 + 20 ms, local grid: 6 decode threads 26% busy).
     g.setdefault("loader.lookahead", [4, 8, 16, 32] if remote else [2, 4, 8])
     if remote:
         g["io.io_limit"] = [16, 32, 64, 128]
     g["io.io_threads"] = [1, 2, 4, 6, 8]
     g["io.part_mb"] = [1, 2, 8, 32]
     if not remote:
-        # (Page-cache hits read inline instead of on a task of their own: within run-to-run noise on a 6-core
-        # Ryzen's image lane, so measured per machine.)
+        # (Inline page-cache reads: within noise on a 6-core Ryzen, so measured per machine.)
         g["io.inline_first"] = [False, True]
     return g
 
@@ -650,7 +672,9 @@ def _nbytes(b: Any, lib: "Library") -> int:  # (b: a batch, or any value in one)
 
 
 class OverBudget(RuntimeError):
-    """Raised when a tune trial adds more host RAM than `forebay.tune`'s `ram_budget_gb` (it stops early)."""
+    """Raised when a tune trial adds more host RAM than `forebay.tune`'s `ram_budget_gb`.
+
+    The tune then stops early."""
 
 
 class _RamWatch:
@@ -776,23 +800,25 @@ def tune(
     report.tuning.save("tuning.json")
     ```
 
-    It changes one setting at a time and runs the pipeline with each value. A value is kept only if it is clearly
-    faster. A value that uses too much memory is rejected, along with the larger ones.
+    It changes one setting at a time and runs the pipeline with each value. A value is kept only if
+    it is clearly faster. A value that uses too much memory is rejected, along with the larger ones.
 
-    Tune the pipeline as it will run, with its output method, because the best settings for a GPU and a CPU differ. If
-    training reads from the page cache, warm the cache first. See [Tuning](../concepts/tuning.md).
+    Tune the pipeline as it will run, with its output method, because the best settings for a GPU
+    and a CPU differ. If training reads from the page cache, warm the cache first. See
+    [Tuning](../concepts/tuning.md).
 
     Args:
         pipe: The pipeline.
-        grid: The values to try for each setting, such as `{"loader.threads": [4, 8, 12]}`. `None` chooses them for
-            this pipeline.
+        grid: The values to try for each setting, such as `{"loader.threads": [4, 8, 12]}`. `None`
+            chooses them for this pipeline.
         start: The settings to start from. `None` uses the pipeline's own.
         batches: The fewest batches per run.
         warmup: The batches before the clock starts.
         repeats: The runs per value. The median counts.
         min_gain: How much faster a value must be to be kept, as a fraction.
         min_seconds: The shortest run, in seconds.
-        ram_budget_gb: The most host memory that a trial may add, in GB. `None` allows a quarter of what is free.
+        ram_budget_gb: The most host memory that a trial may add, in GB. `None` allows a quarter of
+            what is free.
 
     Returns:
         The report. Its `tuning` holds the best settings.
@@ -806,8 +832,9 @@ def tune(
             import warnings
 
             warnings.warn(
-                "forebay.tune: this pipeline has no output device, so the CPU path is measured. If it will "
-                "run on a GPU, tune it as it runs: forebay.tune(pipe.to_torch('cuda')); the two paths "
+                "forebay.tune: this pipeline has no output device, so the CPU path is measured. "
+                "If it will run on a GPU, tune it as it runs: forebay.tune(pipe.to_torch('cuda')); "
+                "the two paths "
                 "size decode workers and look-ahead differently",
                 stacklevel=2,
             )

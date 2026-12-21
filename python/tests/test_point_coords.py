@@ -1,7 +1,8 @@
-"""Landmarks stay on their pixels: a blob centred on a pixel, carried with its point, lands where the
-transformed point says, for pixel-index points ("points_index": an integer is a pixel centre, as
+"""Landmarks stay on their pixels: a blob centred on a pixel, carried with its point, lands where
+the transformed point says, for pixel-index points ("points_index": an integer is a pixel centre, as
 300W / WFLW / STAR store them) and continuous points ("points": centres at +0.5), through flips,
-crops and affines; the Rust executor and the torch reference alike; crop_points as the lanes use it."""
+crops and affines; the Rust executor and the torch reference alike; crop_points as the lanes use
+it."""
 
 import numpy as np
 import pytest
@@ -40,7 +41,7 @@ def landed(img):
 def test_point_lands_on_its_pixel(name, role, native):
     apply = G.apply if native else G.apply_reference
     for x, y in ((60, 50), (80, 60), (95, 70)):
-        # A smooth blob centred on pixel (x, y) (an impulse's centroid does not track an upscale exactly).
+        # A smooth blob, not an impulse: an impulse's centroid does not track an upscale exactly.
         yy, xx = torch.meshgrid(
             torch.arange(H, device="cuda", dtype=torch.float32),
             torch.arange(W, device="cuda", dtype=torch.float32),

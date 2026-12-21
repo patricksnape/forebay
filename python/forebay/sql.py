@@ -1,7 +1,7 @@
 """Run SQL on forebay's tables, or on your own.
 
-[`Dataset.sql`][forebay.Dataset.sql] and [`PlanView.sql`][forebay.plan_view.PlanView.sql] use this engine, as do the
-`where` filters of plans. Call `query` to use other tables:
+[`Dataset.sql`][forebay.Dataset.sql] and [`PlanView.sql`][forebay.plan_view.PlanView.sql] use this
+engine, as do the `where` filters of plans. Call `query` to use other tables:
 
 ```python
 rows = forebay.sql.query(
@@ -10,8 +10,9 @@ rows = forebay.sql.query(
 )
 ```
 
-A table is a dict of columns. The engine is DataFusion, whose SQL is close to PostgreSQL's. Use `?` for values and
-pass them as arguments. A NaN in a floating-point column counts as NULL, which matches no comparison."""
+A table is a dict of columns. The engine is DataFusion, whose SQL is close to PostgreSQL's. Use `?`
+for values and pass them as arguments. A NaN in a floating-point column counts as NULL, which
+matches no comparison."""
 
 from __future__ import annotations
 
@@ -30,7 +31,7 @@ SqlValue = str | int | float | bool | None
 
 
 def literal(v: SqlValue) -> str:
-    """The SQL literal of a value: strings quoted (quotes doubled), numbers as written, `None` as NULL.
+    """A value's SQL literal: strings quoted (quotes doubled), numbers as written, `None` as NULL.
 
     Raises:
         TypeError: `v` is not a string, number, bool or None."""
@@ -122,15 +123,15 @@ def query(
 
 
 LABELS_FILE = "labels.arrow"
-"""A dataset's label table: the manifest version's `labels.arrow` lists its Parquet files (path relative to the
-dataset, first_row, rows)."""
+"""A dataset's label table: the manifest version's `labels.arrow` lists its Parquet files (path
+relative to the dataset, first_row, rows)."""
 
 
 def labels(ds: Any) -> dict[str, Any]:
     """Return a dataset's labels as SQL columns.
 
-    `_row` (u64) comes first, then every attribute, with categories as their names and tags as lists of names;
-    NaN numbers become NULL.
+    `_row` (u64) comes first, then every attribute, with categories as their names and tags as lists
+    of names; NaN numbers become NULL.
 
     Args:
         ds: A `forebay.Dataset` (or `Pack`).
@@ -164,7 +165,7 @@ def labels(ds: Any) -> dict[str, Any]:
 
 
 def _label_files(ds: Any) -> list[str] | None:
-    """Return the Parquet files of a dataset's label table (local paths or `s3://` URIs), if it has one.
+    """Return the Parquet files of a dataset's label table (local paths or `s3://` URIs), if any.
 
     Primed datasets have one; `None` over HTTP, which DataFusion does not list."""
     root = ds._root.rstrip("/")
@@ -181,9 +182,9 @@ def _label_files(ds: Any) -> list[str] | None:
 def write_labels(ds: Any) -> list[str]:
     """Write a dataset's label table (`labels`) as Parquet.
 
-    The table goes to `labels/<version>-part-00000.parquet`, named after the current manifest version (or the staged
-    version `forebay.tools._manifest.pinned` names, before it is published), and that version's `labels.arrow`
-    lists it (`forebay.tools._manifest.amend`).
+    The table goes to `labels/<version>-part-00000.parquet`, named after the current manifest
+    version (or the staged version `forebay.tools._manifest.pinned` names, before it is published),
+    and that version's `labels.arrow` lists it (`forebay.tools._manifest.amend`).
 
     Args:
         ds: A `forebay.Dataset`.
@@ -223,7 +224,7 @@ def write_labels(ds: Any) -> list[str]:
 
 
 def dataset_query(ds: Any, sql: str, params: Sequence[SqlValue] = ()) -> list[dict[str, Any]]:
-    """Run `sql` over a dataset's `labels` table (its Parquet label table when it has one, else `labels(ds)`).
+    """Run `sql` over a dataset's `labels` table (its Parquet label table, else `labels(ds)`).
 
     Args:
         ds: A `forebay.Dataset`.

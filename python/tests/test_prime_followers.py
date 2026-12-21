@@ -1,7 +1,8 @@
-"""Priming that resizes an image takes the same sources as training (`forebay.prime(sources=)`): every declared
-follower of the image is resized with it exactly once, in the image's frame, the frame and the size are recorded,
-and an ambiguous resize raises. A plan on the primed copy then maps every sample's address (`source_rows`) and
-targets back to the source exactly, and priming the primed copy again transforms nothing a second time."""
+"""Priming that resizes an image takes the same sources as training (`forebay.prime(sources=)`):
+every declared follower of the image is resized with it exactly once, in the image's frame, the
+frame and the size are recorded, and an ambiguous resize raises. A plan on the primed copy then maps
+every sample's address (`source_rows`) and targets back to the source exactly, and priming the
+primed copy again transforms nothing a second time."""
 
 from __future__ import annotations
 
@@ -34,7 +35,8 @@ def _points(r: int) -> np.ndarray:
 
 @pytest.fixture(scope="module")
 def source(tmp_path_factory: pytest.TempPathFactory) -> str:
-    """12 rows: a noise image, a mask of 4 classes in 8-pixel tiles and three points, of various sizes."""
+    """12 rows: a noise image, a mask of 4 classes in 8-pixel tiles and three points, of various
+    sizes."""
     d = tmp_path_factory.mktemp("prime-followers")
     table: dict[str, list[str]] = {"image": [], "mask": [], "points": []}
     for r in range(ROWS):
@@ -137,8 +139,8 @@ def test_a_resize_reaches_every_follower_once_and_maps_back(source: str, tmp_pat
 
 
 def test_priming_the_primed_copy_transforms_nothing_twice(source: str, tmp_path: Path) -> None:
-    """The same declarations and resize on the primed copy change no pixel and no coordinate, keep the frame of the
-    first source, and its rows still map back to the first source."""
+    """The same declarations and resize on the primed copy change no pixel and no coordinate, keep
+    the frame of the first source, and its rows still map back to the first source."""
     once = _prime(source, tmp_path / "once")
     twice = _prime(once.dataset_dir, tmp_path / "twice", order=list(range(ROWS)))
     _check_round_trip(twice, source)
@@ -167,8 +169,8 @@ def test_an_ambiguous_resize_raises(source: str, tmp_path: Path) -> None:
 def test_plain_repacking_needs_no_roles_and_training_reads_the_same_declarations(
     source: str, tmp_path: Path
 ) -> None:
-    """Without a resize, priming copies every column as is, declarations or none; the declarations give a training
-    pipeline its targets."""
+    """Without a resize, priming copies every column as is, declarations or none; the declarations
+    give a training pipeline its targets."""
     forebay.prime(forebay.Dataset(source), str(tmp_path / "plain"))
     plain = forebay.Dataset(str(tmp_path / "plain"))
     for row, blobs in _delivered(plain):
@@ -181,8 +183,8 @@ def test_plain_repacking_needs_no_roles_and_training_reads_the_same_declarations
 
 
 def test_a_plain_repack_keeps_the_frames_of_the_first_source(source: str, tmp_path: Path) -> None:
-    """A prime of the primed copy that resizes nothing keeps the dataset's provenance, row by row in its new order:
-    every follower still maps back to the first source."""
+    """A prime of the primed copy that resizes nothing keeps the dataset's provenance, row by row in
+    its new order: every follower still maps back to the first source."""
     once = _prime(source, tmp_path / "once")
     again = _prime(
         once.dataset_dir,

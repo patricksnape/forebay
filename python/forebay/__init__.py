@@ -1,7 +1,8 @@
 """forebay: fast, framework-agnostic multimodal data loading for GPU training.
 
     import forebay
-    plan = forebay.Plan(forebay.Dataset("s3://bucket/imagenet.lance"), global_batch_size=256, seed=0)
+    ds = forebay.Dataset("s3://bucket/imagenet.lance")
+    plan = forebay.Plan(ds, global_batch_size=256, seed=0)
     pipe = (forebay.Pipeline(plan, forebay.Image(), forebay.Fields("label"))
             .transform(forebay.RandomResizedCrop(224), forebay.HFlip())
             .to_torch("cuda:0"))
@@ -10,8 +11,9 @@
     state = pipe.state_dict()            # {"step": ...}: exact resume with load_state_dict
 
 Batches are made by native threads and handed over whole; the consumer's CUDA stream waits on each
-batch's ready event (no host synchronisation). Without a GPU, `.to_numpy()` (also the default when no
-`to_*()` is called) or `.to_torch("cpu")` run the engines on the CPU: host batches, no CUDA touched.
+batch's ready event (no host synchronisation). Without a GPU, `.to_numpy()` (also the default when
+no `to_*()` is called) or `.to_torch("cpu")` run the engines on the CPU: host batches, no CUDA
+touched.
 """
 
 from __future__ import annotations
@@ -175,10 +177,10 @@ if TYPE_CHECKING:
 
 #: A device as to_torch takes it: a CUDA index, "cuda" / "cuda:N" / "cpu" or a torch.device.
 _DeviceArg: TypeAlias = "int | str | torch.device"
-#: The keyword arguments of a lane / planner constructor (see forebay._forebay): built up from the plan, the
-#: sampling spec and the tuning, each key checked by the constructor (Any: values of ~60 different types).
+#: Keyword arguments of a lane / planner constructor (forebay._forebay), from the plan, sampling
+#: spec and tuning; the constructor checks each key (Any: values of ~60 types).
 _LaneKw: TypeAlias = dict[str, Any]
-#: What the pipelined helper threads hand over: (item, the pipeline state to restore or "error", ready event).
+#: What pipelined helper threads hand over: (item, state to restore or "error", ready event).
 _Handoff: TypeAlias = "tuple[object, dict[str, Any] | str | None, torch.cuda.Event | None]"
 #: A lane planner (_planner): what the plan view and epoch bounds read.
 _Planner: TypeAlias = (
@@ -190,8 +192,8 @@ _Planner: TypeAlias = (
     | _forebay.ImagePlanner
     | _forebay.TokenPlanner
 )
-#: What iterating a pipeline yields: (step, batch). The batch is a Batch, a list of Batches with several devices
-#: (to_torch(device=[...])), or what `.python(collate=)` returns (Any: user code).
+#: What iterating a pipeline yields: (step, batch). The batch is a Batch, a list of Batches with
+#: several devices (to_torch(device=[...])), or what `.python(collate=)` returns (Any: user code).
 _Step: TypeAlias = tuple[int, Any]
 #: A running pipeline's batches (a generator: closed to release the lanes).
 _Gen: TypeAlias = Generator[_Step, None, None]
@@ -205,14 +207,15 @@ def VideoDecoder(
 ) -> _forebay.VideoDecoder:
     """Decode an H.264 or HEVC elementary stream on the GPU with NVDEC.
 
-    Pass the stream's bytes to `feed(bytes)`, and call `finish()` at the end; both return the frames decoded so far.
-    Each frame can be consumed once, without a copy, with an array library's `from_dlpack`. Creating the decoder
-    compiles the GPU kernels for this GPU first, as building a pipeline does.
+    Pass the stream's bytes to `feed(bytes)`, and call `finish()` at the end; both return the frames
+    decoded so far. Each frame can be consumed once, without a copy, with an array library's
+    `from_dlpack`. Creating the decoder compiles the GPU kernels for this GPU first, as building a
+    pipeline does.
 
     Args:
         codec: `forebay.Codec.H264` or `forebay.Codec.HEVC`.
-        output: The frame layout: `forebay.VideoOutput.RGB` gives `(H, W, 3)`, `RGB_PLANAR` gives `(3, H, W)`, and
-            `NV12` gives the decoder's native format.
+        output: The frame layout: `forebay.VideoOutput.RGB` gives `(H, W, 3)`, `RGB_PLANAR` gives
+            `(3, H, W)`, and `NV12` gives the decoder's native format.
         size: The `(width, height)` to resize to. `None` keeps the stream's size.
         device: The CUDA device index.
 
@@ -261,9 +264,9 @@ from forebay.kernel import In, Kernel, Out
 from forebay.mixup import Mixup
 from forebay.mosaic import Mosaic
 
-#: A geometric op (.transform), and the ops .transform takes in total (in this order: geometric,
-#: RandAugment, ColorJitter, RandomGrayscale, RandomGamma, GaussianBlur / BoxBlur, RandomNoise, Normalize,
-#: RandomErasing, Occlude).
+#: A geometric op (.transform), and all the ops .transform takes, in this order: geometric,
+#: RandAugment, ColorJitter, RandomGrayscale, RandomGamma, GaussianBlur / BoxBlur, RandomNoise,
+#: Normalize, RandomErasing, Occlude.
 _GeometricOp: TypeAlias = RandomScaleCrop | HFlip | VFlip | RandomAffine
 _AugmentOp: TypeAlias = (
     RandomScaleCrop
@@ -299,7 +302,7 @@ from forebay.spec import Intervals as _Intervals, TimeWindows as _TimeWindows
 
 
 def _dist_version() -> str:
-    """The installed distribution's version (PEP 440, as pip shows it); the extension's own when not installed."""
+    """The installed distribution's version (PEP 440, as pip shows it), else the extension's own."""
     from importlib.metadata import PackageNotFoundError, version
 
     try:
@@ -469,7 +472,7 @@ _SUBMODULES = (
 
 
 def __dir__() -> list[str]:
-    """List the public API: `__all__` and the submodules, without the names this module imports for itself."""
+    """List the public API: `__all__` and the submodules, not names imported for internal use."""
     return sorted(__all__ + list(_SUBMODULES))
 
 
@@ -482,7 +485,8 @@ def data_parallel(mesh: DeviceMesh, data: Sequence[str]) -> tuple[int, int]:
     plan = forebay.Plan(ds, global_batch_size=256, world_size=size, rank=rank)
     ```
 
-    Processes that differ only along the other dimensions, such as tensor parallelism, get the same data.
+    Processes that differ only along the other dimensions, such as tensor parallelism, get the same
+    data.
 
     Args:
         mesh: The device mesh.
@@ -500,7 +504,7 @@ def data_parallel(mesh: DeviceMesh, data: Sequence[str]) -> tuple[int, int]:
     return size, idx
 
 
-#: The dtypes a lane delivers a field in; others widen to the next of these that holds every value (`_WIDER`).
+#: The dtypes a lane delivers a field in; others widen to the next that holds all values (`_WIDER`).
 _FIELD_DTYPES = frozenset(
     {"bool", "uint8", "int16", "uint16", "int32", "int64", "float16", "float32", "float64"}
 )
@@ -508,15 +512,17 @@ _WIDER = {"int8": "int16", "uint32": "int64", "uint64": "int64"}
 
 
 def _resolve_fields(pipe: Pipeline) -> dict[str, NDArray]:
-    """{name: per-row (per-unit: Intervals / TimeWindows) values} of the pipeline's fields, in the delivered dtypes.
+    """{name: per-row values} of the pipeline's fields, in the delivered dtypes.
 
-    A dataset's own number and bool column keeps the dtype it was written with; a category is its int64 codes; an
-    annotation's number is float64. int8, uint32 and uint64, which not every array library carries, widen to int16
-    and int64. An integer or bool column with nulls is its values, 0 at each null, plus a bool field
-    `forebay.keys.is_null_of(name)`, True at each null.
+    Values are per unit under Intervals / TimeWindows.
+    A dataset's own number and bool column keeps the dtype it was written with; a category is its
+    int64 codes; an annotation's number is float64. int8, uint32 and uint64, which not every array
+    library carries, widen to int16 and int64. An integer or bool column with nulls is its values, 0
+    at each null, plus a bool field `forebay.keys.is_null_of(name)`, True at each null.
 
     Raises:
-        ValueError: A field is unknown, a tags attribute, or a uint64 column with values past int64."""
+        ValueError: A field is unknown, a tags attribute, or a uint64 column with values past
+            int64."""
     from forebay.keys import is_null_of
 
     attrs = pipe._unit_attributes() or pipe._attributes()
@@ -561,17 +567,17 @@ def _resolve_fields(pipe: Pipeline) -> dict[str, NDArray]:
 
 
 def _list_fields(pipe: Pipeline) -> dict[str, tuple[NDArray, I64]]:
-    """{name: (values, offsets)} of the pipeline's fields that are list columns of the dataset's manifest.
+    """{name: (values, offsets)} of the pipeline's fields that are list columns of the manifest.
 
-    Each is every row's list end to end (`values`, in the dtype the lists were written with, widened as
-    `_resolve_fields` widens) and `offsets`, one more than the rows, from 0: row `r`'s list is
+    Each is every row's list end to end (`values`, in the dtype the lists were written with, widened
+    as `_resolve_fields` widens) and `offsets`, one more than the rows, from 0: row `r`'s list is
     `values[offsets[r]:offsets[r + 1]]`. A missing list is an empty one.
 
     Raises:
         ValueError: A list column's values have a dtype a batch cannot carry."""
     if not pipe._fields:
         return {}
-    # (cached as (the names looked at, the lists): a lane's sub-pipeline shares the state and may deliver fewer)
+    # Cached as (names looked at, lists): a lane's sub-pipeline shares the state, may deliver fewer.
     cache: tuple[frozenset[str], dict[str, tuple[NDArray, I64]]] | None = pipe._state.get(
         "_list_fields"
     )
@@ -579,7 +585,7 @@ def _list_fields(pipe: Pipeline) -> dict[str, tuple[NDArray, I64]]:
         return {n: v for n, v in cache[1].items() if n in pipe._fields}
     out: dict[str, tuple[NDArray, I64]] = {}
     src = pipe.plan.dataset
-    try:  # (an attribute is never a list column: only the other names need the manifest's columns read)
+    try:  # an attribute is never a list column: only other names need the manifest's columns
         attrs = pipe._unit_attributes() or pipe._attributes()
         names = [n for n in pipe._fields if n not in attrs]
     except (FileNotFoundError, KeyError, ValueError):
@@ -613,7 +619,7 @@ def _list_fields(pipe: Pipeline) -> dict[str, tuple[NDArray, I64]]:
 
 
 def _gather_lists(values: NDArray, offsets: I64, rows: I64) -> tuple[NDArray, I64, I64]:
-    """The lists of `rows` end to end: `(values, offsets, lengths)`, offsets from 0, one more than the rows."""
+    """`rows`' lists end to end: `(values, offsets, lengths)`, with len(rows) + 1 offsets from 0."""
     lens = offsets[rows + 1] - offsets[rows]
     out = np.zeros(len(rows) + 1, np.int64)
     np.cumsum(lens, out=out[1:])
@@ -622,7 +628,9 @@ def _gather_lists(values: NDArray, offsets: I64, rows: I64) -> tuple[NDArray, I6
 
 
 def _draws_of(draws: Draws, seed: int, units: Any, epochs: Any, positions: Any) -> I64:
-    """Return each sample's draw key (`batch["draw"]`): see [`forebay.random.draw_keys`][forebay.random.draw_keys]."""
+    """Return each sample's draw key (`batch["draw"]`).
+
+    See [`forebay.random.draw_keys`][forebay.random.draw_keys]."""
     from forebay.random import draw_keys
 
     return draw_keys(seed, positions, draws, units, epochs)
@@ -634,7 +642,7 @@ def _draw_keys(draws: Draws, seed: int, b: Batch) -> I64:
 
 
 class PipelineStats(TypedDict, total=False):
-    """What the iteration delivered so far, as returned by `Pipeline.stats()` (empty before the first batch).
+    """What the iteration delivered so far, as `Pipeline.stats()` returns (empty before a batch).
 
     Attributes:
         steps: Steps delivered.
@@ -663,9 +671,10 @@ class _ViewCommon(TypedDict):
 class _Lane(Protocol):
     """What every engine (and planner-backed row source) offers: its IO summary, `stop` and `close`.
 
-    `stop` signals the engine without waiting for it (engines without a stop handle do nothing); `close` frees it at
-    once (threads, buffers and device memory) and raises an error that arrived after its last batch; every later
-    call raises. Counters and facts exist on the engines that keep them (read through _LaneSnapshot)."""
+    `stop` signals the engine without waiting for it (engines without a stop handle do nothing);
+    `close` frees it at once (threads, buffers and device memory) and raises an error that arrived
+    after its last batch; every later call raises. Counters and facts exist on the engines that keep
+    them (read through _LaneSnapshot)."""
 
     def io_stats(self) -> str: ...
     def stop(self) -> None: ...
@@ -686,8 +695,8 @@ class _FactsLane(_CountingLane, Protocol):
     def facts(self) -> _forebay._VideoFacts: ...
 
 
-#: `Pipeline._state` keys of the progress a source proposes with the batch it hands on (`Pipeline._propose`), made
-#: the reported progress when the batch is delivered (`Pipeline._commit`).
+#: `Pipeline._state` keys of the progress a source proposes with the batch it hands on
+#: (`Pipeline._propose`), reported when the batch is delivered (`Pipeline._commit`).
 _NEXT_STEP, _NEXT_POSITION = "_next_step", "_next_position"
 
 
@@ -761,9 +770,10 @@ class _LaneSnapshot:
 def _lane_fields(pipe: Pipeline, by_unit: bool = False) -> list[_forebay._FieldArg] | None:
     """Return the pipeline's fields as an engine's `fields=` argument (None when there are none).
 
-    Each column's values as bytes and its dtype's name, which the engine gathers and places with every batch; a list
-    column adds its offsets and the keys of the batch's offsets and lengths. `by_unit`: the engine indexes fields by
-    the plan's units, so a list column holds each unit's row's list."""
+    Each column's values as bytes and its dtype's name, which the engine gathers and places with
+    every batch; a list column adds its offsets and the keys of the batch's offsets and lengths.
+    `by_unit`: the engine indexes fields by the plan's units, so a list column holds each unit's
+    row's list."""
     if not pipe._fields:
         return None
 
@@ -793,8 +803,8 @@ def _lane_fields(pipe: Pipeline, by_unit: bool = False) -> list[_forebay._FieldA
 def _list_gather(pipe: Pipeline, by_unit: bool = False) -> _forebay.FieldGather | None:
     """The native gather of the pipeline's list fields; None when it has none.
 
-    For an engine that assembles its batches in Python, or a join of engines. `by_unit`: indexed by unit (see
-    `_lane_fields`)."""
+    For an engine that assembles its batches in Python, or a join of engines. `by_unit`: indexed by
+    unit (see `_lane_fields`)."""
     args = [a for a in _lane_fields(pipe, by_unit=by_unit) or [] if a[3] is not None]
     return _forebay.FieldGather(args) if args else None
 
@@ -874,10 +884,10 @@ def _batch_tensors(x: object, is_array: Callable[[object], bool]) -> Iterator[Ar
 
 
 def _device_index(device: _DeviceArg | None) -> int | None:
-    """The CUDA ordinal of `device` ("cuda:1", "cuda", 1, a torch.device), or None for the CPU (None, "cpu", "cpu:0").
+    """The CUDA ordinal of `device`, or None for the CPU.
 
-    Without
-    importing torch (configuring a pipeline does not need it; iterating does)."""
+    `device` is "cuda:1", "cuda", 1 or a torch.device for a GPU; None, "cpu" or "cpu:0" for the CPU.
+    Without importing torch (configuring a pipeline does not need it; iterating does)."""
     if device is None or isinstance(device, int):
         return device
     if isinstance(device, str):
@@ -900,7 +910,8 @@ def _device_index(device: _DeviceArg | None) -> int | None:
 def _nvidia_lib(name: str) -> str | None:
     """Library `name` (nvjpeg2k, nvtiff) from NVIDIA's wheel, or None (the loader's path).
 
-    The wheels (nvidia-nvjpeg2k-cu13, nvidia-nvtiff-cu13) hold it in nvidia/NAME/lib (Windows: bin)."""
+    The wheels (nvidia-nvjpeg2k-cu13, nvidia-nvtiff-cu13) hold it in nvidia/NAME/lib (Windows:
+    bin)."""
     import glob
     import importlib.util
     import os
@@ -952,7 +963,7 @@ def _nvjpeg_path() -> str | None:
 
 
 def _volume_frame_kb(source: Dataset | Pack) -> int:
-    """FBZC frame size of a volume dataset's chunks (ingest_volumes' volumes.arrow); 64 KiB when it is absent."""
+    """FBZC frame size of a volume dataset's chunks (ingest_volumes' volumes.arrow), else 64 KiB."""
     from forebay import _table
 
     try:
@@ -971,7 +982,8 @@ def _stored_channels(source: Dataset | Pack | None, column: str) -> int:
     """The channels the first image of `column` stores, from its header (`Pixels(channels=None)`).
 
     Raises:
-        ValueError: There is no manifest to read the image from, or its header is not one forebay reads."""
+        ValueError: There is no manifest to read the image from, or its header is not one forebay
+            reads."""
     from forebay.priming import _obj_uri, _read
     from forebay.tools.union import _objects_at, _read_manifest
 
@@ -991,7 +1003,7 @@ def _stored_channels(source: Dataset | Pack | None, column: str) -> int:
 
 
 def _decompress_args(im: _Image, cuda: bool = True) -> _LaneKw:
-    """gpu_decompress / nvcomp_lib for an image engine, from .image(decompress=...) (cuda=False: a CPU engine)."""
+    """gpu_decompress / nvcomp_lib for an image engine from .image(decompress=); cuda=False: CPU."""
     x = im.clips.extra if im.clips else None
     uses = im.format is ImageFormat.FBZC or (x is not None and x.codec is Codec.FBZC)
     if not uses or im.decompress is Decompress.CPU or not cuda:
@@ -1000,15 +1012,15 @@ def _decompress_args(im: _Image, cuda: bool = True) -> _LaneKw:
     if lib is None:
         if im.decompress is Decompress.GPU:
             raise ImportError(
-                "decompress=forebay.Decompress.GPU needs nvCOMP: pip install nvidia-libnvcomp-cu13 (CUDA 13) "
-                "or nvidia-libnvcomp-cu12"
+                "decompress=forebay.Decompress.GPU needs nvCOMP: pip install nvidia-libnvcomp-cu13 "
+                "(CUDA 13) or nvidia-libnvcomp-cu12"
             )
         return {"gpu_decompress": False, "nvcomp_lib": None}
     return {"gpu_decompress": True, "nvcomp_lib": lib}
 
 
 def _check_local(uri: str, what: str) -> None:
-    """Raise FileNotFoundError for a local `uri` that does not exist (remote ones are checked when read)."""
+    """Raise FileNotFoundError for a missing local `uri` (remote ones are checked when read)."""
     import os
 
     if "://" not in uri and not os.path.exists(uri):
@@ -1024,21 +1036,24 @@ class Dataset:
     ds = forebay.Dataset("s3://bucket/train", region="eu-central-1")
     ```
 
-    A dataset is a directory with a manifest, which records where each sample is stored and its attributes. Make
-    one from existing files with [`forebay.index`](../guides/ingest.md), or write new data with
-    `forebay.writer`.
+    A dataset is a directory with a manifest, which records where each sample is stored and its
+    attributes. Make one from existing files with [`forebay.index`](../guides/ingest.md), or write
+    new data with `forebay.writer`.
 
     Args:
-        dataset_dir: The dataset's directory: a local directory, or an `s3://bucket/prefix` or `http(s)://` prefix.
+        dataset_dir: The dataset's directory: a local directory, or an `s3://bucket/prefix` or
+            `http(s)://` prefix.
         endpoint: The URL of an S3-compatible service. `None` uses AWS.
         region: The S3 region.
-        kind: `SourceKind.MANIFEST` opens a dataset with a manifest. `SourceKind.FOLDER` opens a plain directory
-            of videos, labelled by their subdirectory. Each video is indexed on first use, which downloads the
-            whole file if it is on S3, and the index is kept in `~/.cache/forebay/index`.
+        kind: `SourceKind.MANIFEST` opens a dataset with a manifest. `SourceKind.FOLDER` opens a
+            plain directory of videos, labelled by their subdirectory. Each video is indexed on
+            first use, which downloads the whole file if it is on S3, and the index is kept in
+            `~/.cache/forebay/index`.
 
     Raises:
         TypeError: `kind` is not a `SourceKind`.
-        ValueError: `dataset_dir` is not a local path, `s3://` or `http(s)://`, or `kind` is not supported here.
+        ValueError: `dataset_dir` is not a local path, `s3://` or `http(s)://`, or `kind` is not
+            supported here.
         FileNotFoundError: The local directory does not exist."""
 
     dataset_dir: str
@@ -1063,15 +1078,17 @@ class Dataset:
     def _manifest(self, what: str) -> None:
         if self.kind is SourceKind.FOLDER:
             raise TypeError(
-                f"Dataset({self.dataset_dir!r}, kind=SourceKind.FOLDER).{what}: a folder of videos has no "
-                "manifest until it is indexed; index it with forebay.index.files to count or read its rows"
+                f"Dataset({self.dataset_dir!r}, kind=SourceKind.FOLDER).{what}: a folder of videos "
+                "has no manifest until it is indexed; index it with forebay.index.files to count "
+                "or read its rows"
             )
 
     def __len__(self) -> int:
         """Return the number of rows in the dataset's current manifest.
 
         Raises:
-            TypeError: The dataset is a folder of videos (`SourceKind.FOLDER`), which has no manifest."""
+            TypeError: The dataset is a folder of videos (`SourceKind.FOLDER`), which has no
+                manifest."""
         from forebay.annotations import dataset_rows
 
         self._manifest("__len__")
@@ -1081,7 +1098,8 @@ class Dataset:
         """Yield every row's manifest record, in row order (the manifest is read once).
 
         Raises:
-            TypeError: The dataset is a folder of videos (`SourceKind.FOLDER`), which has no manifest."""
+            TypeError: The dataset is a folder of videos (`SourceKind.FOLDER`), which has no
+                manifest."""
         from forebay.annotations import _manifest_scalars
 
         self._manifest("__iter__")
@@ -1093,10 +1111,14 @@ class Dataset:
     def __getitem__(self, row: int) -> dict[str, Any]:
         """Return one row's manifest record: its `source` path or URL, label and other attributes.
 
-        This reads the current manifest on each call. It is for looking at a few rows; for every row use
-        [`attributes`][forebay.attributes] or [`sql`][forebay.Dataset.sql]. A record holds no decoded media:
-        to look at a row's decoded image, run a one-row pipeline, for example
-        `forebay.Pipeline(forebay.Plan(ds, global_batch_size=1, rows=[row], last=forebay.Last.PARTIAL), forebay.Image())`.
+        This reads the current manifest on each call. It is for looking at a few rows; for every row
+        use [`attributes`][forebay.attributes] or [`sql`][forebay.Dataset.sql]. A record holds no
+        decoded media: to look at a row's decoded image, run a one-row pipeline, for example:
+
+        ```python
+        plan = forebay.Plan(ds, global_batch_size=1, rows=[row], last=forebay.Last.PARTIAL)
+        forebay.Pipeline(plan, forebay.Image())
+        ```
 
         Args:
             row: The row number; negative numbers count from the end.
@@ -1106,7 +1128,8 @@ class Dataset:
 
         Raises:
             IndexError: `row` is out of range.
-            TypeError: The dataset is a folder of videos (`SourceKind.FOLDER`), which has no manifest."""
+            TypeError: The dataset is a folder of videos (`SourceKind.FOLDER`), which has no
+                manifest."""
         from forebay.annotations import _manifest_scalars
 
         self._manifest("__getitem__")
@@ -1121,20 +1144,23 @@ class Dataset:
     def classes(self) -> list[str]:
         """Return the class names in label order: `classes[label]` is the name of label `label`.
 
-        A path template with a label (`forebay.index.files(fields_from_path=forebay.index.IMAGE_FOLDER)`) records each row's `label` (a code) and `class` (its directory
-        name), as torchvision's `ImageFolder.classes`.
+        A path template with a label
+        (`forebay.index.files(fields_from_path=forebay.index.IMAGE_FOLDER)`) records each row's
+        `label` (a code) and `class` (its directory name), as torchvision's `ImageFolder.classes`.
 
         Raises:
             ValueError: The manifest has no `label` and `class` columns.
-            TypeError: The dataset is a folder of videos (`SourceKind.FOLDER`), which has no manifest."""
+            TypeError: The dataset is a folder of videos (`SourceKind.FOLDER`), which has no
+                manifest."""
         from forebay.annotations import _manifest_scalars
 
         self._manifest("classes")
         t = _manifest_scalars(self)
         if "label" not in t or "class" not in t:
             raise ValueError(
-                f"{self.dataset_dir}: the manifest has no label and class columns (a path template with a label "
-                "records them: forebay.index.files(..., fields_from_path=forebay.index.IMAGE_FOLDER))"
+                f"{self.dataset_dir}: the manifest has no label and class columns (a path template "
+                "with a label records them: forebay.index.files(..., "
+                "fields_from_path=forebay.index.IMAGE_FOLDER))"
             )
         names: dict[int, str] = {}
         for code, name in zip(np.asarray(t["label"], np.int64).tolist(), t["class"]):
@@ -1144,9 +1170,10 @@ class Dataset:
     def manifest_path(self) -> str:
         """Return where the dataset's current manifest is: its newest version's penstock.
 
-        Each version is one file, `_forebay/vNNNNNNNN.penstock`; the newest version is the highest number. A
-        penstock is a ZIP archive of Arrow IPC tables (`rows.arrow`, `objects.arrow`, ...), each stored without
-        ZIP compression, so Python's `zipfile` lists and reads them and any Arrow reader opens the tables."""
+        Each version is one file, `_forebay/vNNNNNNNN.penstock`; the newest version is the highest
+        number. A penstock is a ZIP archive of Arrow IPC tables (`rows.arrow`, `objects.arrow`,
+        ...), each stored without ZIP compression, so Python's `zipfile` lists and reads them and
+        any Arrow reader opens the tables."""
         from forebay.tools import _manifest as M
 
         return M.manifest_path(self.dataset_dir.rstrip("/") + "/_forebay", self.endpoint)
@@ -1159,12 +1186,13 @@ class Dataset:
     ) -> list[tuple[str, int]]:
         """Delete old versions of the dataset's manifest, and what only they used.
 
-        Every index, prime, annotation commit or `set_kinds` call publishes a new manifest version, and the old ones
-        stay until they are deleted. This keeps the newest `keep` versions, and any version whose successor was
-        published less than `min_age` ago: a job that opened that version may still be reading it. It also deletes
-        what only the deleted versions used: media files and label tables forebay wrote into the dataset (under
-        `data/` and `labels/`; files indexed in place are never deleted), a finished prime's working files, number
-        claims below the oldest kept version, and staged versions a writer left behind.
+        Every index, prime, annotation commit or `set_kinds` call publishes a new manifest version,
+        and the old ones stay until they are deleted. This keeps the newest `keep` versions, and any
+        version whose successor was published less than `min_age` ago: a job that opened that
+        version may still be reading it. It also deletes what only the deleted versions used: media
+        files and label tables forebay wrote into the dataset (under `data/` and `labels/`; files
+        indexed in place are never deleted), a finished prime's working files, number claims below
+        the oldest kept version, and staged versions a writer left behind.
 
         Args:
             keep: How many of the newest versions to keep (at least 1).
@@ -1180,10 +1208,10 @@ class Dataset:
     def sql(self, query: str, *params: str | int | float | bool | None) -> list[dict[str, Any]]:
         """Run a SQL query over the dataset's `labels` table and return the rows as dicts.
 
-        `labels` has a `_row` column (the row number, as plans and pipelines count rows) and one column per
-        attribute: the dataset's own labels and its annotation sets, categories as their names, tags as lists of
-        names. A primed dataset stores it as Parquet (`labels/`); others build it from the manifest. The engine is
-        DataFusion (`forebay.sql`).
+        `labels` has a `_row` column (the row number, as plans and pipelines count rows) and one
+        column per attribute: the dataset's own labels and its annotation sets, categories as their
+        names, tags as lists of names. A primed dataset stores it as Parquet (`labels/`); others
+        build it from the manifest. The engine is DataFusion (`forebay.sql`).
 
         Args:
             query: The SQL, with `?` placeholders.
@@ -1201,11 +1229,12 @@ class Dataset:
 class Pack:
     """Point to an image pack: many images in one file, with an index.
 
-    Write one with [`forebay.writer.build_pack`][forebay.writer.build_pack], and use it in place of a
-    [`Dataset`][forebay.Dataset].
+    Write one with [`forebay.writer.build_pack`][forebay.writer.build_pack], and use it in place of
+    a [`Dataset`][forebay.Dataset].
 
     Args:
-        pack_dir: A local directory, or an `s3://bucket/prefix` or `http(s)://` prefix, that holds `images.pack` and `images.idx`.
+        pack_dir: A local directory, or an `s3://bucket/prefix` or `http(s)://` prefix, that holds
+            `images.pack` and `images.idx`.
         endpoint: The URL of an S3-compatible service. `None` uses AWS.
         region: The S3 region.
         kind: Always `SourceKind.PACK`.
@@ -1233,8 +1262,8 @@ class Pack:
 class _Segments:
     """The video engine's units of `Clips(tile=forebay.Tile(...))` over whole videos.
 
-    Segments of `len` seconds every `stride`, a remainder of at least `min_tail` getting a last segment that ends at
-    the video's end."""
+    Segments of `len` seconds every `stride`, a remainder of at least `min_tail` getting a last
+    segment that ends at the video's end."""
 
     len: float
     stride: float | None = None
@@ -1252,11 +1281,12 @@ class _Segments:
 class _UnitTable:
     """The video engine's units: each a video's row with a start and an end in seconds.
 
-    `forebay._bind` compiles `Clips(within=, crop=, views=, per_row=, align=, at=, clamp=, cover=)` into one.
+    `forebay._bind` compiles `Clips(within=, crop=, views=, per_row=, align=, at=, clamp=, cover=)`
+    into one.
 
-    `box`: a crop box `(x0, y0, x1, y1)` per unit, in source pixels (`VideoCrop.UNITS`). `clamp`: a span `(lo, hi)`
-    per unit, in seconds, that `offsets=` may read: frames outside it repeat the nearest frame inside and are marked
-    -1 in `batch["frame"]`."""
+    `box`: a crop box `(x0, y0, x1, y1)` per unit, in source pixels (`VideoCrop.UNITS`). `clamp`: a
+    span `(lo, hi)` per unit, in seconds, that `offsets=` may read: frames outside it repeat the
+    nearest frame inside and are marked -1 in `batch["frame"]`."""
 
     video: tuple[int, ...]
     start: tuple[float, ...]
@@ -1266,15 +1296,16 @@ class _UnitTable:
 
     @classmethod
     def chunks(cls, ds: Dataset, frames: int, where: str | None = None) -> _UnitTable:
-        """Units of `frames` frames, back to back, that cover every frame of every video once (`Clips(cover=True)`).
+        """Units of `frames` frames, back to back, covering every frame of every video once.
 
-        A video's last chunk is shorter, its missing frames padding (-1 in `batch["frame"]`). The chunks are cut
-        from each video's frame count and frame rate in the manifest, each boundary half a frame before the chunk's
-        first frame.
+        This is `Clips(cover=True)`.
+        A video's last chunk is shorter, its missing frames padding (-1 in `batch["frame"]`). The
+        chunks are cut from each video's frame count and frame rate in the manifest, each boundary
+        half a frame before the chunk's first frame.
 
         Raises:
-            ValueError: `frames` is not positive, the manifest has no `frames` or `fps` column, or `where` keeps no
-                video."""
+            ValueError: `frames` is not positive, the manifest has no `frames` or `fps` column, or
+                `where` keeps no video."""
         from forebay.spec import where_mask
         from forebay.tools.union import _read_manifest
 
@@ -1307,8 +1338,8 @@ class _UnitTable:
 class Order:
     """Give the exact order of each epoch's samples yourself.
 
-    Pass it as `Plan(order=)`, in place of a shuffle and weights. The order is a sequence of dataset rows, or a
-    function that returns one for each epoch:
+    Pass it as `Plan(order=)`, in place of a shuffle and weights. The order is a sequence of dataset
+    rows, or a function that returns one for each epoch:
 
     ```python
     # A curriculum: start with the easiest 30% of rows, and add 10% each epoch.
@@ -1320,18 +1351,20 @@ class Order:
     plan = forebay.Plan(ds, global_batch_size=256, order=forebay.Order(curriculum))
     ```
 
-    Rows may repeat or be left out. With `Plan(units=)`, the entries are unit numbers instead of rows.
+    Rows may repeat or be left out. With `Plan(units=)`, the entries are unit numbers instead of
+    rows.
 
-    The function must depend only on its arguments, because every rank calls it, and a resumed run calls it again.
-    `rng` is a NumPy generator seeded from the plan's seed and the epoch. `attrs` holds the attributes of the
-    dataset's rows, or of the units.
+    The function must depend only on its arguments, because every rank calls it, and a resumed run
+    calls it again. `rng` is a NumPy generator seeded from the plan's seed and the epoch. `attrs`
+    holds the attributes of the dataset's rows, or of the units.
 
     Args:
-        source: The sequence for every epoch, or a function `source(epoch, rng, attrs)` that returns one.
+        source: The sequence for every epoch, or a function `source(epoch, rng, attrs)` that returns
+            one.
         keys: Whether the entries are row keys, such as file paths, instead of row numbers. See
             [`row_keys`][forebay.row_keys]."""
 
-    source: "Callable[[int, Any, Attributes | UnitAttributes], Sequence[Any] | NDArray] | Sequence[Any] | NDArray"
+    source: "Callable[[int, Any, Attributes | UnitAttributes], Sequence[Any] | NDArray] | Sequence[Any] | NDArray"  # noqa: E501
     keys: bool = False
 
     @classmethod
@@ -1339,10 +1372,10 @@ class Order:
         cls,
         source: "Callable[[int, Any, Attributes | UnitAttributes], Sequence[Any]] | Sequence[Any]",
     ) -> Order:
-        """Build an order whose entries are row keys (paths or ids, as `row_keys` gives them), not rows.
+        """Build an order whose entries are row keys (paths or ids, as `row_keys` gives), not rows.
 
-        For an order made elsewhere: another tool's sampled file list, a recorded order. Each key must name
-        a row of the dataset (`KeyError` otherwise, at the epoch that has it).
+        For an order made elsewhere: another tool's sampled file list, a recorded order. Each key
+        must name a row of the dataset (`KeyError` otherwise, at the epoch that has it).
 
         Args:
             source: The keys, or a function `(epoch, rng, attrs)` returning each epoch's.
@@ -1353,7 +1386,7 @@ class Order:
 
 
 def _count(v: object) -> int:
-    """A batch's `failures` / `skipped` count: an int, or 0 for anything else (a user column of that name)."""
+    """A batch's `failures` / `skipped` count: an int, else 0 (e.g. a user column of that name)."""
     if isinstance(v, (int, np.integer)) and not isinstance(v, bool):
         return int(v)
     return 0
@@ -1368,9 +1401,9 @@ def _check_source(source: object) -> None:
     root = getattr(source, "root", None)
     if isinstance(root, (str, os.PathLike)):
         raise TypeError(
-            f"Plan(dataset=): {type(source).__name__} is not a forebay dataset. Index its files once with "
-            f'forebay.index.files(manifest_dir, "{root}/**/*.jpg", fields_from_path=forebay.index.IMAGE_FOLDER) '
-            "and pass forebay.Dataset(manifest_dir)"
+            f"Plan(dataset=): {type(source).__name__} is not a forebay dataset. Index its files "
+            f'once with forebay.index.files(manifest_dir, "{root}/**/*.jpg", '
+            "fields_from_path=forebay.index.IMAGE_FOLDER) and pass forebay.Dataset(manifest_dir)"
         )
     raise TypeError(
         f"Plan(dataset=): expected a forebay.Dataset or forebay.Pack, got {type(source).__name__}. "
@@ -1383,12 +1416,13 @@ def _check_source(source: object) -> None:
 _PLAN_TORCH_ARGS = {
     "batch_size": "pass global_batch_size=, the batch over all ranks (batch_size x world_size)",
     "batch": "pass global_batch_size=, the batch over all ranks",
-    "drop_last": "pass last=forebay.Last.DROP for drop_last=True, last=forebay.Last.PARTIAL for drop_last=False",
+    "drop_last": "pass last=forebay.Last.DROP for drop_last=True, last=forebay.Last.PARTIAL for "
+    "drop_last=False",
     "sampler": "pass weights=, rows= or order= (forebay.Order)",
     "batch_sampler": "pass order= (forebay.Order) with global_batch_size=",
     "generator": "pass seed=",
-    "num_workers": "threads are a runtime setting, forebay.Tuning(loader=forebay.tuning.Loader(threads=)), "
-    "measured by forebay.tune",
+    "num_workers": "threads are a runtime setting, "
+    "forebay.Tuning(loader=forebay.tuning.Loader(threads=)), measured by forebay.tune",
     "pin_memory": "batches arrive on the output device that .to_torch(device) names",
     "collate_fn": "batches are dicts; per-batch code goes in Pipeline.map",
     "num_replicas": "pass world_size=",
@@ -1396,7 +1430,7 @@ _PLAN_TORCH_ARGS = {
 
 
 def _torch_keyword_hints[T: type](cls: T) -> T:
-    """Wrap `cls.__init__` so torch DataLoader keywords raise a TypeError that names forebay's spelling."""
+    """Wrap `cls.__init__`: torch DataLoader keywords raise TypeError with forebay's spelling."""
     init: Callable[..., None] = vars(cls)["__init__"]
 
     @functools.wraps(init)
@@ -1415,9 +1449,9 @@ def _torch_keyword_hints[T: type](cls: T) -> T:
 class Plan:
     """Choose which samples each training step gets, and in what order.
 
-    A plan is a pure function of its arguments: the same dataset, seed and settings give the same samples
-    at every step, on any machine. Every data-parallel rank builds the same plan with its own `rank` and
-    reads its slice of each global batch.
+    A plan is a pure function of its arguments: the same dataset, seed and settings give the same
+    samples at every step, on any machine. Every data-parallel rank builds the same plan with its
+    own `rank` and reads its slice of each global batch.
 
     ```python
     ds = forebay.Dataset("data/train")
@@ -1443,47 +1477,51 @@ class Plan:
 
     Args:
         dataset: The dataset or image pack to sample.
-        global_batch_size: The batch size over all ranks. Each rank gets `global_batch_size // world_size`
-            samples per step, so it must be divisible by `world_size`.
+        global_batch_size: The batch size over all ranks. Each rank gets
+            `global_batch_size // world_size` samples per step, so it must be divisible by
+            `world_size`.
         seed: The seed for the sample order and for every random crop, flip and augmentation.
-        shuffle: How each epoch is ordered. `Shuffle.GLOBAL` draws a new permutation every epoch, and
-            `Shuffle.NONE` keeps the storage order. [`Runs`][forebay.Runs] and [`Blocks`][forebay.Blocks]
-            keep neighbouring rows together, which makes reads fewer and larger.
-        world_size: The number of data-parallel ranks. [`data_parallel`][forebay.data_parallel] reads it from
-            a torch `DeviceMesh`.
+        shuffle: How each epoch is ordered. `Shuffle.GLOBAL` draws a new permutation every epoch,
+            and `Shuffle.NONE` keeps the storage order. [`Runs`][forebay.Runs] and
+            [`Blocks`][forebay.Blocks] keep neighbouring rows together, which makes reads fewer and
+            larger.
+        world_size: The number of data-parallel ranks. [`data_parallel`][forebay.data_parallel]
+            reads it from a torch `DeviceMesh`.
         rank: This process's data-parallel rank, from 0 to `world_size - 1`.
-        units: What one sample is, and which piece of which row it reads: [`Rows`][forebay.Rows] (the default),
-            [`Clips`][forebay.Clips], [`Spans`][forebay.Spans], [`Boxes`][forebay.Boxes], [`Grid`][forebay.Grid] or
+        units: What one sample is, and which piece of which row it reads: [`Rows`][forebay.Rows]
+            (the default), [`Clips`][forebay.Clips], [`Spans`][forebay.Spans],
+            [`Boxes`][forebay.Boxes], [`Grid`][forebay.Grid] or
             [`TokenWindows`][forebay.TokenWindows]. A unit inherits its row's attributes.
-        batching: How samples are grouped into batches: [`Buckets`][forebay.Buckets] of similar shapes or
-            lengths, or a [`Budget`][forebay.Budget] of audio seconds. `None`: `global_batch_size` samples per step.
+        batching: How samples are grouped into batches: [`Buckets`][forebay.Buckets] of similar
+            shapes or lengths, or a [`Budget`][forebay.Budget] of audio seconds. `None`:
+            `global_batch_size` samples per step.
         weights: How often each row is used per epoch: one number per row, or a term such as
-            [`Balance`][forebay.Balance] or [`Mixture`][forebay.Mixture]. Multiply terms to combine them.
-            Fractions are allowed. Each unit of a video has its
-            video's weight.
+            [`Balance`][forebay.Balance] or [`Mixture`][forebay.Mixture]. Multiply terms to combine
+            them. Fractions are allowed. Each unit of a video has its video's weight.
         window: Read blocks of neighbouring rows into a pool and compose batches from the pool. See
             [`StorageWindow`][forebay.StorageWindow].
-        rule: A constraint on each batch of a window plan, such as [`Distinct`][forebay.Distinct] subjects or
-            a [`Homogeneous`][forebay.Homogeneous] shape.
+        rule: A constraint on each batch of a window plan, such as [`Distinct`][forebay.Distinct]
+            subjects or a [`Homogeneous`][forebay.Homogeneous] shape.
         where: A filter over the dataset's columns and annotations, such as
             `"split == 'train' and quality > 0.3"`.
-        rows: The rows to sample from, as row numbers or an Arrow table with a `_row` column. The plan still
-            decides their order, and a repeated number selects its row once. Combines with `where`.
-        epoch_size: The number of samples in an epoch. Weights are scaled to add up to it. By default, the
-            selected rows and their weights decide.
-        last: What to do when an epoch does not fill its last batch. `Last.WRAP` borrows from the next epoch,
-            `DROP` skips the batch, and `PARTIAL` delivers a smaller one.
-        order: Each epoch's exact sequence, as an [`Order`][forebay.Order]. It replaces `shuffle`, `weights`,
-            `where`, `rows`, `epoch_size`, `window` and `rule`.
-        draws: Which uses of a row are augmented alike. `Draws.PER_USE` augments every use differently.
-            `PER_EPOCH` repeats the same crop and augmentation for a row's uses within an epoch, and
-            `PER_ROW` repeats them in every epoch.
+        rows: The rows to sample from, as row numbers or an Arrow table with a `_row` column. The
+            plan still decides their order, and a repeated number selects its row once. Combines
+            with `where`.
+        epoch_size: The number of samples in an epoch. Weights are scaled to add up to it. By
+            default, the selected rows and their weights decide.
+        last: What to do when an epoch does not fill its last batch. `Last.WRAP` borrows from the
+            next epoch, `DROP` skips the batch, and `PARTIAL` delivers a smaller one.
+        order: Each epoch's exact sequence, as an [`Order`][forebay.Order]. It replaces `shuffle`,
+            `weights`, `where`, `rows`, `epoch_size`, `window` and `rule`.
+        draws: Which uses of a row are augmented alike. `Draws.PER_USE` augments every use
+            differently. `PER_EPOCH` repeats the same crop and augmentation for a row's uses within
+            an epoch, and `PER_ROW` repeats them in every epoch.
 
     Raises:
-        TypeError: An option has the wrong type, or a torch `DataLoader` keyword such as `batch_size` was
-            passed. The message names the forebay equivalent.
-        ValueError: A size is not positive, the rank is out of range, or `order` is combined with another
-            sampling option."""
+        TypeError: An option has the wrong type, or a torch `DataLoader` keyword such as
+            `batch_size` was passed. The message names the forebay equivalent.
+        ValueError: A size is not positive, the rank is out of range, or `order` is combined with
+            another sampling option."""
 
     dataset: Dataset | Pack
     global_batch_size: int = 256
@@ -1548,13 +1586,13 @@ class Plan:
                 and self.units.within is None
             ):
                 raise ValueError(
-                    "Plan(order=) over Clips(tile=) of whole rows: the order indexes units; cut annotated "
-                    "spans (within=) instead"
+                    "Plan(order=) over Clips(tile=) of whole rows: the order indexes units; cut "
+                    "annotated spans (within=) instead"
                 )
             if clash:
                 raise ValueError(
-                    f"Plan(order=) sets each epoch's sequence; {', '.join(clash)} do not apply with it "
-                    "(filter, weight or shuffle inside the order)"
+                    f"Plan(order=) sets each epoch's sequence; {', '.join(clash)} do not apply "
+                    "with it (filter, weight or shuffle inside the order)"
                 )
             if self.order.keys and not isinstance(self.units, Rows):
                 raise ValueError("Order.from_keys names rows; a plan with units= takes unit ids")
@@ -1563,12 +1601,13 @@ class Plan:
         """Pickle a plan (format version 2): its fields, the dataset by location (no credentials).
 
         Raises:
-            TypeError: The plan's `Order` is a Python function: forebay does not serialize Python functions."""
+            TypeError: The plan's `Order` is a Python function: forebay does not serialize Python
+                functions."""
         if self.order is not None and callable(self.order.source):
             raise TypeError(
                 "forebay does not serialize Python functions: this Plan's Order is a function "
-                f"({getattr(self.order.source, '__qualname__', self.order.source)!r}); build the plan "
-                "again with the function instead of pickling it"
+                f"({getattr(self.order.source, '__qualname__', self.order.source)!r}); build the "
+                "plan again with the function instead of pickling it"
             )
         return {
             "version": 3,
@@ -1605,9 +1644,9 @@ class Plan:
     def samples(self, epoch: int = 0) -> int:
         """Return the number of samples in training epoch `epoch`, over every rank.
 
-        Exact, from the plan alone: no data is read. Budgets, window plans and packing vary it from epoch to epoch.
-        It counts the epoch's real samples: a `Last.PARTIAL` end's padding, a `Last.DROP` end's dropped samples and
-        a budget's filler batches are left out.
+        Exact, from the plan alone: no data is read. Budgets, window plans and packing vary it from
+        epoch to epoch. It counts the epoch's real samples: a `Last.PARTIAL` end's padding, a
+        `Last.DROP` end's dropped samples and a budget's filler batches are left out.
 
         Args:
             epoch: The epoch, counted from 0."""
@@ -1626,8 +1665,8 @@ class Plan:
     def epoch_bounds(self, epoch: int = 0) -> tuple[int, int]:
         """Return the first step of an epoch, and the first step after it.
 
-        By default (`Last.WRAP`), an epoch's last step can also hold the first samples of the next epoch. That step
-        counts towards the epoch of its first sample.
+        By default (`Last.WRAP`), an epoch's last step can also hold the first samples of the next
+        epoch. That step counts towards the epoch of its first sample.
 
         Args:
             epoch: The epoch, counted from 0.
@@ -1653,21 +1692,23 @@ class Plan:
         view.sql("SELECT label, COUNT(*) AS n FROM samples GROUP BY label ORDER BY n DESC")
         ```
 
-        The [`PlanView`][forebay.plan_view.PlanView] has two tables: one row per sample, with its step, slot,
-        position, dataset row and where in the row it is (a clip's video and draw, a box's centre and class, a
-        token window's documents), and one row per step, with the reads and bytes of the column the unit addresses
-        (the dataset's image column for rows of images). See [Querying the plan](../guides/plan-view.md).
+        The [`PlanView`][forebay.plan_view.PlanView] has two tables: one row per sample, with its
+        step, slot, position, dataset row and where in the row it is (a clip's video and draw, a
+        box's centre and class, a token window's documents), and one row per step, with the reads
+        and bytes of the column the unit addresses (the dataset's image column for rows of images).
+        See [Querying the plan](../guides/plan-view.md).
 
         Args:
             steps: The number of steps to plan.
             start: The first step.
             shuffle: Plan with another shuffle, for comparison.
-            columns: Columns of the dataset to add to the samples table. Text columns appear as codes, and
-                `view.names` holds their values. A grid's windows always have their origins, `origin_<axis>`.
-            resolve: For clips of video, also find each clip's start time, decoded frames, requests and bytes. This
-                reads the videos' indexes, which are small.
-            media_sample: With `resolve`, the number of clips whose frames are counted exactly, by reading them.
-                The counts of the others are estimated from these.
+            columns: Columns of the dataset to add to the samples table. Text columns appear as
+                codes, and `view.names` holds their values. A grid's windows always have their
+                origins, `origin_<axis>`.
+            resolve: For clips of video, also find each clip's start time, decoded frames, requests
+                and bytes. This reads the videos' indexes, which are small.
+            media_sample: With `resolve`, the number of clips whose frames are counted exactly, by
+                reading them. The counts of the others are estimated from these.
 
         Returns:
             The view.
@@ -1686,14 +1727,16 @@ class Plan:
         """Return the attributes of what the plan samples, without reading data.
 
         ```python
-        plan = forebay.Plan(ds, global_batch_size=8, units=forebay.Clips(frames=16, within="actions"))
+        units = forebay.Clips(frames=16, within="actions")
+        plan = forebay.Plan(ds, global_batch_size=8, units=units)
         a = plan.attributes()
         a["row"], a["start"], a["end"], a["label"]          # one value per annotated span
         ```
 
-        The dataset's columns and annotations, one value per row ([`forebay.attributes`][forebay.attributes]); for
-        clips of an annotation set's spans (`Clips(within=)`, with or without `tile=`), one value per span, with its
-        video's `row` and its `start` and `end` in seconds; for a [`Grid`][forebay.Grid], one value per window, with
+        The dataset's columns and annotations, one value per row
+        ([`forebay.attributes`][forebay.attributes]); for clips of an annotation set's spans
+        (`Clips(within=)`, with or without `tile=`), one value per span, with its video's `row` and
+        its `start` and `end` in seconds; for a [`Grid`][forebay.Grid], one value per window, with
         its origin on each axis (`origin_<axis>`). These are what `where=`, weights and rules see.
 
         Returns:
@@ -1702,10 +1745,12 @@ class Plan:
         return pipe._unit_attributes() or pipe._attributes()
 
     def _pipeline(self) -> Pipeline:
-        """The pipeline that reads this plan's unit and nothing else: its planner answers the plan's counts and view.
+        """The pipeline that reads this plan's unit and nothing else.
 
-        Every source of a pipeline reads at the plan's addresses, so any pipeline over this plan counts the same
-        samples and steps; this one reads the column the unit addresses (`forebay._bind.addressed`)."""
+        Its planner answers the plan's counts and view.
+        Every source of a pipeline reads at the plan's addresses, so any pipeline over this plan
+        counts the same samples and steps; this one reads the column the unit addresses
+        (`forebay._bind.addressed`)."""
         got = self.__dict__.get("_addressing")
         if got is None:
             from forebay import _bind
@@ -1723,8 +1768,9 @@ _NARROWABLE = tuple(
 def _renamed(pairs: Sequence[tuple[str, str]], key: str) -> str:
     """`key` after renaming each `(old, new)` of `pairs`.
 
-    Renamed are the key itself, the keys derived from it (`forebay.keys.length_of`, `offsets_of`, `is_null_of`, `is_pad_of`, `tokens_of`, `dim_of`) and its per-camera
-    copies (`forebay.keys.camera_key`)."""
+    Renamed are the key itself, the keys derived from it (`forebay.keys.length_of`, `offsets_of`,
+    `is_null_of`, `is_pad_of`, `tokens_of`, `dim_of`) and its per-camera copies
+    (`forebay.keys.camera_key`)."""
     from forebay.keys import _copy_of, _derived
 
     for old, new in pairs:
@@ -1742,14 +1788,16 @@ def _renamed(pairs: Sequence[tuple[str, str]], key: str) -> str:
 
 
 def _derived(key: str, declared: set[str]) -> bool:
-    """Whether a key is one engine's copy of a declared key, `<column>_<key>` (several cameras or image engines)."""
+    """Whether a key is one engine's copy of a declared key, `<column>_<key>`.
+
+    Copies come from several cameras or image engines."""
     from forebay.keys import _copy_of
 
     return any(_copy_of(key, column) in declared for column in (*declared, "tensors"))
 
 
 def _forebay_stage(f: object) -> bool:
-    """Whether a map stage is one of forebay's own (its keys are covered by forebay's tests, not checked per run)."""
+    """Whether a map stage is forebay's own (its keys are covered by tests, not checked per run)."""
     mod = getattr(f, "__module__", None) or type(f).__module__
     return mod == "forebay" or mod.startswith("forebay.")
 
@@ -1762,7 +1810,7 @@ def _check_stage_keys(
     Raises:
         RuntimeError: The stage's batch lacks one of the keys, or holds another value under it."""
     if not isinstance(out, dict):
-        return  # (a stage that returns another type ends the pipeline's dict batches: nothing to keep)
+        return  # a stage returning another type ends the dict batches: nothing to keep
     name = getattr(f, "__qualname__", type(f).__qualname__)
     for k, v in before.items():
         if k not in out:
@@ -1782,9 +1830,9 @@ def _narrow(
 ) -> dict[str, Any]:
     """`b` with every per-item value (leading dimension `local`) cut to its first `n` items (views).
 
-    `ragged`: {offsets key: values key} of list outputs whose padding items hold empty lists: the offsets are cut
-    to the first `n` items' (`n + 1`, or `n * k + 1` for `k` lists per item, as a clip's frames) and the values
-    kept whole."""
+    `ragged`: {offsets key: values key} of list outputs whose padding items hold empty lists: the
+    offsets are cut to the first `n` items' (`n + 1`, or `n * k + 1` for `k` lists per item, as a
+    clip's frames) and the values kept whole."""
     out: dict[str, Any] = {}
     ragged = ragged or {}
     values = set(ragged.values())
@@ -1822,9 +1870,9 @@ def _valid_mask(n: int, zeroed: Sequence[int] | None) -> NDArray:
 class StorageWindow:
     """Read large blocks of neighbouring rows into memory, and compose batches from them.
 
-    Use a window plan when many small reads limit training, as on an object store or a hard disk. Each window
-    holds about `pool_mb` of data, read in blocks of about `block_mb`. Batches mix the rows of one window, so
-    a larger pool mixes better and uses more host memory.
+    Use a window plan when many small reads limit training, as on an object store or a hard disk.
+    Each window holds about `pool_mb` of data, read in blocks of about `block_mb`. Batches mix the
+    rows of one window, so a larger pool mixes better and uses more host memory.
 
     ```python
     plan = forebay.Plan(
@@ -1835,13 +1883,14 @@ class StorageWindow:
     )
     ```
 
-    With weights above 1, `reuse` lets one read serve several uses of a row, each with its own augmentation.
-    The engine keeps about four windows in host memory; [`memory_mb`][forebay.StorageWindow.memory_mb] gives
-    the exact size. [`Pipeline.tradeoffs`][forebay.Pipeline.tradeoffs] compares window sizes before you train.
+    With weights above 1, `reuse` lets one read serve several uses of a row, each with its own
+    augmentation. The engine keeps about four windows in host memory;
+    [`memory_mb`][forebay.StorageWindow.memory_mb] gives the exact size.
+    [`Pipeline.tradeoffs`][forebay.Pipeline.tradeoffs] compares window sizes before you train.
 
-    The windows are part of the plan: a row's size is its stored bytes over every stored column, so the same plan
-    groups the same rows whichever sources a pipeline reads. Name `columns` when the dataset stores large columns
-    the pipelines never read.
+    The windows are part of the plan: a row's size is its stored bytes over every stored column, so
+    the same plan groups the same rows whichever sources a pipeline reads. Name `columns` when the
+    dataset stores large columns the pipelines never read.
 
     Args:
         reuse: The most times one read can serve a row.
@@ -1896,8 +1945,8 @@ class StorageWindow:
 class Pixels:
     """Choose the channels and data type of decoded images, for `Image(pixels=)`.
 
-    Images arrive as 8-bit RGB by default. Use `Pixels` to keep the values of 16-bit, floating-point or
-    multi-band images stored as TIFF, PNG or JPEG 2000.
+    Images arrive as 8-bit RGB by default. Use `Pixels` to keep the values of 16-bit, floating-point
+    or multi-band images stored as TIFF, PNG or JPEG 2000.
 
     ```python
     # 16-bit satellite tiles, with as many bands as the files store.
@@ -1914,10 +1963,10 @@ class Pixels:
     | float | rounded and clamped | rounded and clamped | unchanged |
 
     Args:
-        channels: The number of channels. `None` uses the number stored in the first image, and an image with
-            a different number then fails to decode. Grey images are repeated to fill three channels, and an
-            alpha channel is added or dropped as needed. An image is never converted to grey, and extra bands
-            are never dropped: such images fail to decode.
+        channels: The number of channels. `None` uses the number stored in the first image, and an
+            image with a different number then fails to decode. Grey images are repeated to fill
+            three channels, and an alpha channel is added or dropped as needed. An image is never
+            converted to grey, and extra bands are never dropped: such images fail to decode.
         dtype: `forebay.DType.UINT8`, `UINT16` or `FLOAT32`.
 
     Raises:
@@ -1970,13 +2019,14 @@ class _Image:
     column: str = "image"
     jpeg: Jpeg = Jpeg.CPU
     interpolation: Interpolation = Interpolation.BILINEAR
-    #: jpeg=forebay.Jpeg.HARDWARE: the share of items the JPEG engine decodes (by stream position; part of the spec).
+    #: jpeg=forebay.Jpeg.HARDWARE: share of items the JPEG engine decodes (by stream position; in
+    #: the spec).
     jpeg_share: float = 0.25
     #: A transform chain sized the column (forebay.sizing.fuse); a second one may not.
     sized: bool = False
     #: The transforms that sized it, for messages.
     sized_by: str = ""
-    #: CenterCrop alone: the centre of the stored size (crop_resize filled in when the pipeline is built).
+    #: CenterCrop alone: the centre of the stored size (crop_resize filled in at build).
     stored_crop: bool = False
     pixels: Pixels = Pixels()
     jpeg2000: Jpeg2000 = Jpeg2000.CPU
@@ -2018,8 +2068,8 @@ class _Video:
     audio_rate: int | None = None
     audio_channels: int = 1
     audio_seconds: float | None = None
-    # Tensor columns per clip: (column, rows per second or None: the row's tensor from its start, seconds per clip
-    # or None: frames / fps, dtype, shape of the item: (rows, *row))
+    # Tensor columns per clip: (column, rows per second or None: the row's tensor from its start,
+    # seconds per clip or None: frames / fps, dtype, item shape (rows, *row))
     feats: "tuple[tuple[str, float | None, float | None, DType, tuple[int, ...]], ...]" = ()
     offsets: tuple[float, ...] | None = None
     spread: float | None = None
@@ -2060,7 +2110,7 @@ class _Patches:
 _UNSELECTED = (1 << 32) - 1
 
 
-#: Every iterator a Pipeline handed out that may still be running (weak: a closed or freed one drops out).
+#: Every iterator a Pipeline handed out that may still run (weak: closed or freed ones drop out).
 _LIVE_ITERATORS: weakref.WeakSet[Generator[Any, None, None]] = weakref.WeakSet()
 
 
@@ -2068,18 +2118,20 @@ _LIVE_ITERATORS: weakref.WeakSet[Generator[Any, None, None]] = weakref.WeakSet()
 def _close_live_iterators() -> None:
     """Close the iterators still open at interpreter exit.
 
-    Closing runs their cleanup (the engines stop and their native threads are joined) while the interpreter is still
-    whole; native threads left running into interpreter teardown abort the process."""
+    Closing runs their cleanup (the engines stop and their native threads are joined) while the
+    interpreter is still whole; native threads left running into interpreter teardown abort the
+    process."""
     for g in list(_LIVE_ITERATORS):
         with contextlib.suppress(Exception):
             g.close()
 
 
 def _check_rule_feasible(rule: Rule, groups: NDArray, batch: int) -> None:
-    """Fail (`STRICT`) or warn (`CARRY` / `RELAX`) when no batch can satisfy `rule` over these groups.
+    """Fail (`STRICT`) or warn (`CARRY` / `RELAX`) when no batch can satisfy `rule` over `groups`.
 
     Raises:
-        ValueError: A `STRICT` rule needs more distinct values in a batch than the kept rows have."""
+        ValueError: A `STRICT` rule needs more distinct values in a batch than the kept rows
+            have."""
     import warnings
 
     n = len(np.unique(groups))
@@ -2093,8 +2145,8 @@ def _check_rule_feasible(rule: Rule, groups: NDArray, batch: int) -> None:
     if n >= need:
         return
     msg = (
-        f"{type(rule).__name__}(attr={rule.attr!r}) needs {need} distinct values per batch of {batch}, but the "
-        f"kept rows have {n}"
+        f"{type(rule).__name__}(attr={rule.attr!r}) needs {need} distinct values per batch of "
+        f"{batch}, but the kept rows have {n}"
     )
     if rule.policy is RulePolicy.STRICT:
         raise ValueError(msg + ": no batch can satisfy it")
@@ -2103,7 +2155,7 @@ def _check_rule_feasible(rule: Rule, groups: NDArray, batch: int) -> None:
 
 @dataclass(frozen=True, repr=False, init=False)
 class Pipeline:
-    """Build batches from a plan: read and decode its sources, transform them, and deliver them to a library.
+    """Build batches from a plan: read and decode sources, transform, and deliver to a library.
 
     ```python
     pipe = (
@@ -2115,26 +2167,27 @@ class Pipeline:
         images, labels = batch["image"], batch["label"]
     ```
 
-    The plan decides which samples exist and which piece of which row each one is; each source decodes that piece
-    of its column (see [`forebay.sources`](../reference/pipeline.md)). When the pipeline is put together, each source
-    checks that it can read the plan's unit, and raises naming the `units=` it needs.
+    The plan decides which samples exist and which piece of which row each one is; each source
+    decodes that piece of its column (see [`forebay.sources`](../reference/pipeline.md)). When the
+    pipeline is put together, each source checks that it can read the plan's unit, and raises naming
+    the `units=` it needs.
 
-    Each method returns a new pipeline and leaves the original unchanged. Nothing is read until you iterate.
-    `for step, batch in pipe` continues across epochs without end; [`epoch`][forebay.Pipeline.epoch] yields
-    one epoch.
+    Each method returns a new pipeline and leaves the original unchanged. Nothing is read until you
+    iterate. `for step, batch in pipe` continues across epochs without end;
+    [`epoch`][forebay.Pipeline.epoch] yields one epoch.
 
     Args:
         plan: The samples of each step, and this rank's share of them.
-        *sources: What to read: [`Image`][forebay.Image], [`Video`][forebay.Video], [`Audio`][forebay.Audio],
-            [`Tokens`][forebay.Tokens], [`Text`][forebay.Text], [`Tensor`][forebay.Tensor],
-            [`Fields`][forebay.Fields], [`Bytes`][forebay.Bytes] or [`Python`][forebay.Python]. Each delivers its
-            output under its `name=` (a batch key; by default its column's name, or `"video"`, `"audio"`,
-            `"tokens"`).
+        *sources: What to read: [`Image`][forebay.Image], [`Video`][forebay.Video],
+            [`Audio`][forebay.Audio], [`Tokens`][forebay.Tokens], [`Text`][forebay.Text],
+            [`Tensor`][forebay.Tensor], [`Fields`][forebay.Fields], [`Bytes`][forebay.Bytes] or
+            [`Python`][forebay.Python]. Each delivers its output under its `name=` (a batch key; by
+            default its column's name, or `"video"`, `"audio"`, `"tokens"`).
 
     Raises:
         TypeError: A source is not one of these.
-        ValueError: A source cannot read the plan's unit, two sources name one column or one batch key, or the
-            sources cannot be combined."""
+        ValueError: A source cannot read the plan's unit, two sources name one column or one batch
+            key, or the sources cannot be combined."""
 
     plan: Plan
     _image: _Image | None = None
@@ -2146,37 +2199,37 @@ class Pipeline:
     _tensors: tuple[tuple[str, DType, list[int], bool, Decompress], ...] = ()
     _patches: _Patches | None = None
     _python: _Python | None = None
-    #: Columns decoded by a registered decoder (`Tensor(decoder=)`, rows of different lengths): one decode engine
-    #: each, joined with the pipeline's other engines.
+    #: Columns decoded by a registered decoder (`Tensor(decoder=)`, rows of different lengths): one
+    #: decode engine each, joined with the pipeline's other engines.
     _decoders: tuple[Decoded, ...] = ()
     _tokens: _Tokens | None = None
-    #: .raw_bytes() columns: each one a decode lane of its stored bytes (`forebay._decode.RAW_BYTES`).
+    #: .raw_bytes() columns: each a decode lane of its stored bytes (`forebay._decode.RAW_BYTES`).
     _bytes: tuple[str, ...] = ()
     #: Further image lanes (.image(column=...) on other blob columns), combined per step.
     _more_images: tuple[_Image, ...] = ()
     _manifest: str | None = None
-    #: The CUDA device batches are made on; None: the CPU (host batches, no CUDA: the default until a to_*()).
+    #: The CUDA device batches are made on; None: the CPU (host batches, no CUDA; the default).
     _device: int | None = None
-    #: The array library batches are handed to: "torch" (to_torch), "jax" (to_jax), "dlpack" (to_dlpack: forebay's
-    #: own tensors) or "numpy" (to_numpy: host arrays; the default).
+    #: The array library batches are handed to: "torch" (to_torch), "jax" (to_jax), "dlpack"
+    #: (to_dlpack: forebay's own tensors) or "numpy" (to_numpy: host arrays; the default).
     _library: str = "numpy"
-    #: Decode / worker threads per lane; None: this machine's cores (forebay.host.cores()) - see _worker_threads.
+    #: Decode / worker threads per lane; None: forebay.host.cores() (see _worker_threads).
     _threads: int | None = None
     _lookahead: int = 4
     _max_batches_out: int = 4
     _io_limit: int = 16
     _tuning: Tuning | None = None
-    #: Multi-lane pipelines on window plans: every lane cuts window blocks by the rows' total stored bytes over
-    #: these columns (all the lanes' columns, unless the plan names its own), so all plan the same windows.
+    #: Multi-lane window plans: every lane cuts window blocks by the rows' total stored bytes over
+    #: these columns (all lanes' columns unless the plan names its own): all plan the same windows.
     _window_columns: tuple[str, ...] | None = None
-    #: The window plan the lanes and planners of a pipeline share (`_shared_window_plan`): set on the one-lane
-    #: pipelines of a pipeline of several, and on the copies that iterate from a step.
+    #: The window plan a pipeline's lanes and planners share (`_shared_window_plan`): set on the
+    #: one-lane pipelines of a pipeline of several, and on the copies that iterate from a step.
     _window_plan: _forebay.WindowPlan | None = None
-    #: The uses of each row per epoch that the plan's boxes make (`.patches(samples=)`): set on the other one-lane
-    #: pipelines of a joined box pipeline, so every lane plans the box engine's repeats.
+    #: Uses of each row per epoch that the plan's boxes make (`.patches(samples=)`): set on the
+    #: other one-lane pipelines of a joined box pipeline, so every lane plans the box repeats.
     _box_uses: int = 1
-    #: The token plan the planners and lane of a token pipeline share (`_shared_token_plan`): set on the copies that
-    #: iterate from a step.
+    #: The token plan a token pipeline's planners and lane share (`_shared_token_plan`): set on the
+    #: copies that iterate from a step.
     _token_plan: _forebay.TokenPlan | None = None
     #: prime.block_plan's choice for a primed pipeline: (Window, its tradeoffs row), or None.
     _prime_plan: tuple[StorageWindow | None, TradeoffRow, dict[str, float]] | None = None
@@ -2187,10 +2240,10 @@ class Pipeline:
     #: step x batch; differs once unreadable items were skipped).
     _start_step: int = 0
     _start_position: int | None = None
-    #: load_state_dict's step, until an iteration starts from it: the epoch(e) that holds it continues from it (kept
-    #: by builder calls, as the start is).
+    #: load_state_dict's step, until an iteration starts from it: the epoch(e) holding it continues
+    #: from it (kept by builder calls, as the start is).
     _resume_step: int | None = None
-    #: The data-parallel world size the loaded state was saved under (None: no state loaded, or it names none).
+    #: The data-parallel world size the loaded state was saved under (None: no state or none named).
     _resume_ranks: int | None = None
     _devices: tuple[int, ...] = ()
     #: The .map stages (batch -> batch): fn, Augment, Geometric, Text, ...
@@ -2200,28 +2253,28 @@ class Pipeline:
     _max_failures: int | None = None
     _max_failure_rate: float | None = None
     _failed_step: FailedStep = FailedStep.RAISE
-    #: A media plan whose image and clip steps the image and video engines take turns to deliver, or whose every
-    #: step the tensor engine delivers (`forebay._media.pipeline`).
+    #: A media plan whose image and clip steps the image and video engines deliver in turn, or
+    #: whose every step the tensor engine delivers (`forebay._media.pipeline`).
     _media: MediaPlan | None = None
-    #: Under a media plan: per key the tensor engine's steps have (its used keys, in key order), each tensor's item
-    #: shape (`forebay._media.Tensor`); empty: every tensor's own.
+    #: Under a media plan: per key the tensor engine's steps have (its used keys, in key order),
+    #: each tensor's item shape (`forebay._media.Tensor`); empty: every tensor's own.
     _shapes: tuple[tuple[tuple[int, ...], ...], ...] = ()
     #: Run-time state: iteration progress (step, position, stats) and caches derived from this
-    #: configuration (planner, buckets, units). Not an init field, so every pipeline a builder method
-    #: derives (dataclasses.replace) starts with its own: it neither resumes at the parent's progress
-    #: nor reuses caches of another configuration.
+    #: configuration (planner, buckets, units). Not an init field, so every pipeline a builder
+    #: method derives (dataclasses.replace) starts with its own: it neither resumes at the parent's
+    #: progress nor reuses caches of another configuration.
     #: (Any: stats, the planner, caches of attributes / buckets / units: keys of different types.)
     _state: dict[str, Any] = field(default_factory=dict, init=False, compare=False, repr=False)
 
     #: The sources the pipeline was made with (`forebay.Pipeline(plan, *sources)`).
     _sources: tuple[Any, ...] = ()
-    #: The plan's units of videos as the video engine reads them (a unit table, segments, annotated spans or time
-    #: windows; `forebay._bind`), or None: one unit per row.
+    #: The plan's video units as the video engine reads them (a unit table, segments, annotated
+    #: spans or time windows; `forebay._bind`), or None: one unit per row.
     _units: Any = None
-    #: The renames of the engines' batches (`forebay._bind.names`): `(engine key, batch key)` of each source named
-    #: otherwise than the key its engine writes (`name=`), applied to every batch before the stages.
+    #: Renames of the engines' batches (`forebay._bind.names`): `(engine key, batch key)` of each
+    #: source named otherwise than its engine's key (`name=`), applied to each batch before stages.
     _names: tuple[tuple[str, str], ...] = ()
-    #: What the keys the `.map` stages add are (`map(targets=)`), by batch key: `forebay._declare.Source`.
+    #: What the keys `.map` stages add are (`map(targets=)`), by key: `forebay._declare.Source`.
     _declared: tuple[Any, ...] = ()
 
     def __init__(self, plan: Plan, *sources: Any, **fields: Any) -> None:
@@ -2240,8 +2293,8 @@ class Pipeline:
         object.__setattr__(self, "_state", {})
         if fields:
             raise TypeError(
-                f"forebay.Pipeline: unexpected arguments {sorted(fields)}: give sources positionally, "
-                "after the plan"
+                f"forebay.Pipeline: unexpected arguments {sorted(fields)}: give sources "
+                "positionally, after the plan"
             )
         if not isinstance(plan, Plan):
             raise TypeError(
@@ -2274,8 +2327,8 @@ class Pipeline:
     def _declarations(self) -> list[Any]:
         """What the batch's keys are, by key.
 
-        The sources' images, followers and companions (`role=`, `belongs_to=`), then the keys the `.map` stages
-        declare (`map(targets=)`)."""
+        The sources' images, followers and companions (`role=`, `belongs_to=`), then the keys the
+        `.map` stages declare (`map(targets=)`)."""
         from forebay import sources as _sources
 
         return [*_sources.declared(self._sources, by_key=True), *self._declared]
@@ -2339,7 +2392,7 @@ class Pipeline:
                 if bad:
                     raise ValueError(f"Image(pixels={pixels!r}): {why} decodes 8-bit RGB only")
         bk = None if buckets is None else tuple((int(h), int(w)) for h, w in buckets)
-        # (no transform yet: the stored size (None, resolved when the pipeline is built), or the largest bucket)
+        # No transform yet: the stored size (None, resolved at build), or the largest bucket.
         size = None if bk is None else (max(h for h, _ in bk), max(w for _, w in bk))
         spec = _Image(
             size,
@@ -2374,7 +2427,7 @@ class Pipeline:
         return replace(p, _image=spec)
 
     def _sized(self, im: _Image, fused: Fused) -> _Image:
-        """`im` with a transform chain's opening sizing run (forebay.sizing.fuse) as its decoder settings."""
+        """`im` with a chain's opening sizing run (forebay.sizing.fuse) as its decoder settings."""
         what = ", ".join(type(o).__name__ for o in fused.ops)
         if im.sized:
             raise ValueError(
@@ -2420,14 +2473,15 @@ class Pipeline:
         what = ", ".join(type(o).__name__ for o in fused.ops)
         if vd.sized:
             raise ValueError(
-                f"transform: {what}: video column {vd.column!r} is sized already; one chain sizes it"
+                f"transform: {what}: video column {vd.column!r} is sized already; one chain sizes "
+                "it"
             )
         if fused.crop is not Crop.NONE:
             raise ValueError(
-                f"transform: {what}: the video decoder resizes each clip's region to a size, so a video "
-                f"chain opens with forebay.Resize((height, width)), fit=forebay.Fit.CONTAIN for a "
-                f"letterbox; random crops follow it on the decoded clips (forebay.RandomScaleCrop, "
-                f"forebay.RandomAffine)"
+                f"transform: {what}: the video decoder resizes each clip's region to a size, so a "
+                "video chain opens with forebay.Resize((height, width)), fit=forebay.Fit.CONTAIN "
+                "for a letterbox; random crops follow it on the decoded clips "
+                "(forebay.RandomScaleCrop, forebay.RandomAffine)"
             )
         size = fused.size
         if vd.buckets is not None:
@@ -2451,9 +2505,9 @@ class Pipeline:
     def _left_behind(self, targets: Mapping[str, Role | str] | None) -> dict[str, Role]:
         """Return the spatial targets decoder-side sizing would not handle.
 
-        Those are the masks, points, boxes, depth, flow or camera matrices `targets` declares (the sources' and the
-        stages' declarations), the sized columns themselves included: the decoder resamples them as photos, which
-        would blend mask labels and leave flow values unscaled."""
+        Those are the masks, points, boxes, depth, flow or camera matrices `targets` declares (the
+        sources' and the stages' declarations), the sized columns themselves included: the decoder
+        resamples them as photos, which would blend mask labels and leave flow values unscaled."""
         from forebay.geometric import _targets_of
 
         if targets is None:
@@ -2465,9 +2519,10 @@ class Pipeline:
         if left:
             listed = ", ".join(f"{c} ({r.name})" for c, r in sorted(left.items()))
             raise ValueError(
-                f"transform: {what} run in the decoder, before the batch exists, and {listed} cannot follow them: "
-                f"{why}. Size everything after decoding instead: keep the images' stored size and use a geometric op "
-                f"such as RandomScaleCrop, which moves every target by its role"
+                f"transform: {what} run in the decoder, before the batch exists, and {listed} "
+                f"cannot follow them: {why}. Size everything after decoding instead: keep the "
+                "images' stored size and use a geometric op such as RandomScaleCrop, which moves "
+                "every target by its role"
             )
 
     def _followers(
@@ -2478,13 +2533,13 @@ class Pipeline:
         left: Mapping[str, Role],
         video: bool,
     ) -> tuple[dict[str, Role], list[str]]:
-        """Split a sizing chain's spatial targets into those `FollowCrops` moves and mask image columns.
+        """Split a sizing chain's spatial targets into those `FollowCrops` moves and mask images.
 
         The decoder sizes mask image columns itself, by nearest neighbour, with the images' crops.
 
         Raises:
-            ValueError: A target cannot follow: the chain sizes video, image clips or only masks, or an image
-                column holds a spatial target other than a mask."""
+            ValueError: A target cannot follow: the chain sizes video, image clips or only masks, or
+                an image column holds a spatial target other than a mask."""
         if not left:
             return {}, []
         if video:
@@ -2512,13 +2567,13 @@ class Pipeline:
             )
         if not any(c in by_col and c not in images for c in cols):
             raise ValueError(
-                f"transform: {what}: {list(cols)} are masks; the chain sizes an image column, and its "
-                f"masks follow it"
+                f"transform: {what}: {list(cols)} are masks; the chain sizes an image column, and "
+                "its masks follow it"
             )
         return {c: r for c, r in left.items() if c not in by_col}, list(images)
 
     def _following(self, targets: Mapping[str, Role]) -> Pipeline:
-        """This pipeline with `targets` following the decoder's crops, when an earlier chain sized the images.
+        """This pipeline with `targets` following the decoder's crops (earlier chain sized images).
 
         Raises:
             ValueError: A target is an image column that the decoder did not size as a mask."""
@@ -2573,8 +2628,8 @@ class Pipeline:
         sized = [m for m in specs if m.sized]
         if not sized:
             return
-        # (later stages' targets count when the lanes read them; a key a .map makes after decoding is already in the
-        # sized images' coordinates)
+        # Later stages' targets count when the lanes read them; a key a .map makes after decoding is
+        # already in the sized images' coordinates.
         read = {t[0] for t in self._tensors} | set(self._fields) | {m.column for m in specs}
         stage_targets: dict[str, Role | str] = {}
         for m in self._maps:
@@ -2605,10 +2660,11 @@ class Pipeline:
         )
 
     def _stored_size(self, column: str) -> tuple[int, int]:
-        """The one `(height, width)` every image of `column` is stored at, from the dataset's recorded sizes.
+        """The one `(height, width)` every image of `column` is stored at, from the recorded sizes.
 
         Raises:
-            ValueError: The dataset records no sizes of `column`, or its images are not all one size."""
+            ValueError: The dataset records no sizes of `column`, or its images are not all one
+                size."""
         k = f"_stored_size:{column}"
         if k in self._state:
             hw: tuple[int, int] = self._state[k]
@@ -2617,12 +2673,11 @@ class Pipeline:
         names = _forebay.size_columns(column, list(a.keys()))
         if names is None:
             raise ValueError(
-                "Image: the images keep their stored size until a transform sizes them, and "
-                f"this dataset records no sizes of column {column!r} (width, height) to check that they "
-                "are all one "
-                "size: open .transform() with a sizing transform such as forebay.Resize((224, 224)). "
-                "forebay.index.files records the sizes of local images when every file's header "
-                "reads, and warns which files it could not read"
+                "Image: the images keep their stored size until a transform sizes them, and this "
+                f"dataset records no sizes of column {column!r} (width, height) to check that they "
+                "are all one size: open .transform() with a sizing transform such as "
+                "forebay.Resize((224, 224)). forebay.index.files records the sizes of local images "
+                "when every file's header reads, and warns which files it could not read"
             )
         both = np.stack([np.asarray(a[names[1]], np.int64), np.asarray(a[names[0]], np.int64)], 1)
         shapes, counts = np.unique(both, axis=0, return_counts=True)
@@ -2633,8 +2688,8 @@ class Pipeline:
             )
             raise ValueError(
                 f"Image: the images are not all one size, so they do not batch ({len(shapes)} "
-                f"sizes, height x width: {seen}, ...): open .transform() with a sizing transform, such "
-                f"as forebay.Resize((224, 224)) or forebay.RandomResizedCrop(224)"
+                f"sizes, height x width: {seen}, ...): open .transform() with a sizing transform, "
+                "such as forebay.Resize((224, 224)) or forebay.RandomResizedCrop(224)"
             )
         hw = (int(shapes[0][0]), int(shapes[0][1]))
         self._state[k] = hw
@@ -2643,13 +2698,13 @@ class Pipeline:
     def _pixel_stages(
         self, specs: Sequence[_Image], rest: Sequence[object], dtype: DTypeArg | None
     ) -> Pipeline:
-        """Apply the transforms after the sizing ones to columns read with `Pixels` other than 8-bit RGB.
+        """Apply the transforms after the sizing ones to columns read with non-8-bit-RGB `Pixels`.
 
         They are `Normalize` alone, as a `forebay.pixels.PixelNormalize` stage.
 
         Raises:
-            ValueError: Another transform follows the sizing ones, `dtype` is given, or the columns differ in their
-                pixels."""
+            ValueError: Another transform follows the sizing ones, `dtype` is given, or the columns
+                differ in their pixels."""
         from forebay.augment import Normalize
         from forebay.pixels import PixelNormalize
 
@@ -2678,7 +2733,7 @@ class Pipeline:
         return replace(self, _maps=self._maps + (stage,))
 
     def _pixels_wire(self, im: _Image) -> tuple[int, str] | None:
-        """The image engine's sample layout on the wire, `channels=None` read from the first image's header."""
+        """The image engine's sample layout on the wire (`channels=None`: from the first header)."""
         if im.pixels.rgb8:
             return None
         channels = im.pixels.channels
@@ -2689,7 +2744,8 @@ class Pipeline:
     def _resolved(self, im: _Image) -> _Image:
         """Return `im` with its stored size filled in.
 
-        That is an image column no transform sized, or a centre crop of images stored at one size."""
+        That is an image column no transform sized, or a centre crop of images stored at one
+        size."""
         if im.size is not None and not (im.stored_crop and im.crop_resize is None):
             return im
         hw = self._stored_size(im.column)
@@ -2801,30 +2857,32 @@ class Pipeline:
         from forebay.keys import ImageKey
 
         owned = self._reserved()
-        # (the image and video lanes' label is the dataset's label column: .fields("label") names the same values)
+        # The image and video lanes' label is the label column: .fields("label") names the same.
         same = {ImageKey.LABEL.value} if self._patches is None else set()
         for key, what in self._named():
             if key in same and what == ".fields(...) name":
                 continue
             if key in owned:
                 raise ValueError(
-                    f"forebay: the {what} {key!r} is a key forebay writes into this pipeline's batches "
-                    f"({owned[key]}): give it another name (its source's name=, or a stage's out=)"
+                    f"forebay: the {what} {key!r} is a key forebay writes into this pipeline's "
+                    f"batches ({owned[key]}): give it another name (its source's name=, or a "
+                    "stage's out=)"
                 )
 
     def _route(self) -> _routing.Route:
         """The engines of this pipeline's sources, from the routing table (`forebay._routing`).
 
         Raises:
-            ValueError: A source cannot be read on the plan's unit, or the sources' engines cannot be combined."""
+            ValueError: A source cannot be read on the plan's unit, or the sources' engines cannot
+                be combined."""
         return _routing.route(self)
 
     def _check_lanes(self) -> None:
         """Raise unless the routing table gives every source an engine, and those engines combine.
 
         Raises:
-            ValueError: The pipeline reads a source no engine reads on the plan's unit, or engines that do not join
-                (another unit, or an engine without a join adapter)."""
+            ValueError: The pipeline reads a source no engine reads on the plan's unit, or engines
+                that do not join (another unit, or an engine without a join adapter)."""
         self._check_names()
         if not _routing.sources(self):
             return  # (a pipeline that reads nothing yet: iterating it raises)
@@ -2843,8 +2901,8 @@ class Pipeline:
             ]
             if given:
                 raise ValueError(
-                    f"forebay: beside other sources, audio batches a fixed number of clips per step: "
-                    f"{', '.join(given)} cannot be used with them"
+                    "forebay: beside other sources, audio batches a fixed number of clips per "
+                    f"step: {', '.join(given)} cannot be used with them"
                 )
         if self._tokens is not None:
             self._check_token_plan()
@@ -2857,8 +2915,9 @@ class Pipeline:
     def _finalized(self) -> Pipeline:
         """Return this pipeline with every image column's stored size resolved.
 
-        An image column that is not sized and not all one size fails here, when the pipeline is built, before
-        anything is read, as does a combination of sources whose engines do not combine."""
+        An image column that is not sized and not all one size fails here, when the pipeline is
+        built, before anything is read, as does a combination of sources whose engines do not
+        combine."""
         self._check_lanes()
         self._check_built_targets()
         p = self
@@ -2931,8 +2990,9 @@ class Pipeline:
             column=column,
         )
         if self._video is not None and self._video.column != column:
-            # Another camera: its own video lane over the same plan (same units, starts and draws), and the first
-            # camera's buckets: every camera of a clip is batched at its bucket (`_camera_buckets`).
+            # Another camera: its own video lane over the same plan (same units, starts and draws),
+            # with the first camera's buckets: a clip's cameras batch at its bucket
+            # (`_camera_buckets`).
             first = self._video
             if spec.buckets is not None and spec.buckets != first.buckets or bucket_of is not None:
                 raise ValueError(
@@ -2961,7 +3021,9 @@ class Pipeline:
         column: str = "audio",
         budget: "Budget | None" = None,
     ) -> Pipeline:
-        """Read a column of audio, or a video's clips' audio after `_add_video` (`forebay.Audio`, `ClipAudio`)."""
+        """Read an audio column (`forebay.Audio`), or a video's clip audio after `_add_video`.
+
+        The latter is `ClipAudio`."""
         if self._video is not None:
             return replace(
                 self,
@@ -3037,9 +3099,9 @@ class Pipeline:
         if self._decoders or self._windowed() is not None:
             raise ValueError(
                 "forebay: Python on a pipeline with a decode or window engine (Tensor(decoder=), a "
-                "column of rows of different lengths, forebay.Tensor of a Zarr array): a Python source "
-                "joins no other engine; read those columns in its function, or the ragged ones padded "
-                "(forebay.Tensor(column, pad=n))"
+                "column of rows of different lengths, forebay.Tensor of a Zarr array): a Python "
+                "source joins no other engine; read those columns in its function, or the ragged "
+                "ones padded (forebay.Tensor(column, pad=n))"
             )
         on_error = OnError.of(on_error, "Python(on_error=)")
         blobs = Blobs.of(blobs, "Python(blobs=)")
@@ -3057,7 +3119,7 @@ class Pipeline:
         )
 
     def _patch_args(self) -> tuple[tuple[str, int, tuple[int, int, int]], _LaneKw]:
-        """The box engine's (`BoxLane.boxes`) and its planner's (`PatchPlanner`) arguments of this pipeline."""
+        """This pipeline's box engine (`BoxLane.boxes`) and planner (`PatchPlanner`) arguments."""
         pa, p = self._patches, self.plan
         assert pa is not None
         kw: _LaneKw = dict(
@@ -3088,7 +3150,8 @@ class Pipeline:
             lib = _nvcomp_path()
             if lib is None and pa.decompress is Decompress.GPU:
                 raise ImportError(
-                    "patches(decompress=forebay.Decompress.GPU) needs nvCOMP: pip install nvidia-libnvcomp-cu13 or -cu12"
+                    "patches(decompress=forebay.Decompress.GPU) needs nvCOMP: pip install "
+                    "nvidia-libnvcomp-cu13 or -cu12"
                 )
             if lib is not None:
                 kw.update(gpu_decompress=True, nvcomp_lib=lib)
@@ -3112,9 +3175,10 @@ class Pipeline:
     def _patch_lane(
         self, lanes: list[_Lane], feed: _forebay.JoinFeed | None = None
     ) -> tuple[Any, Callable[[Any], _Step]]:
-        """The box engine of this pipeline's patches (appended to `engines`) and the function that makes its batches.
+        """The box engine of this pipeline's patches (appended to `engines`) and its batch function.
 
-        The function turns the engine's `next()` into a step's batch. `feed`: the engine takes its groups from a native join's shared feed and reports its failures to that join."""
+        The function turns the engine's `next()` into a step's batch. `feed`: the engine takes its
+        groups from a native join's shared feed and reports its failures to that join."""
         lib = self._lib
         args, kw = self._patch_args()
         lane = _forebay.BoxLane.boxes(
@@ -3168,7 +3232,7 @@ class Pipeline:
         return replace(self._without_implicit_lane(), _bytes=cols)
 
     def _without_implicit_lane(self) -> Self:
-        """This pipeline without the rows engine that `fields` alone runs on, for another engine to take.
+        """This pipeline without the rows engine that `fields` alone runs on, for another to take.
 
         The fields come with the other engine's batches."""
         from forebay.python_stage import FieldsOf
@@ -3178,7 +3242,9 @@ class Pipeline:
         return self
 
     def _has_lane(self) -> bool:
-        """Whether the pipeline reads anything besides its fields: a media, tensor, token, patch or Python engine."""
+        """Whether the pipeline reads more than its fields.
+
+        That is a media, tensor, token, patch or Python engine."""
         from forebay.python_stage import FieldsOf
 
         return (
@@ -3206,27 +3272,31 @@ class Pipeline:
         return fn if isinstance(fn, Windowed) else None
 
     def _engines(self) -> list[Decoded | Windowed]:
-        """The engines whose outputs their own declarations give: the window engine, and each decoder's."""
+        """The engines whose own declarations give their outputs: the window engine, decoders'."""
         w = self._windowed()
         return [*([w] if w is not None else []), *self._decoders]
 
     def _add_windows(self) -> Pipeline:
-        """Read the windows of a Zarr array indexed one row per window (`forebay.Tensor` of a Zarr column)."""
+        """Read a Zarr array's windows, indexed one row per window.
+
+        This is `forebay.Tensor` of a Zarr column."""
         from forebay.python_stage import _Python
         from forebay.windows import Windowed, sidecar
 
         base = self._without_implicit_lane()
         if (base._python is not None and base._windowed() is None) or base._decoders:
             raise ValueError(
-                "forebay: forebay.Tensor of a Zarr array on a pipeline with a .python stage or a decode "
-                "engine: a grid's windows join tensor and raw byte columns only"
+                "forebay: forebay.Tensor of a Zarr array on a pipeline with a .python stage or a "
+                "decode engine: a grid's windows join tensor and raw byte columns only"
             )
         side = sidecar(base)
         fn = Windowed(str(side["name"]), DType(side["dtype"]), tuple(int(n) for n in side["size"]))
         return replace(base, _python=_Python(fn, (), on_error=OnError.REPLACE))
 
     def _add_lane(self, decoder: Decoder) -> Pipeline:
-        """Decode a column with a registered decoder (`forebay.Tensor(decoder=)`, `.npy` rows, `Image(select=)`)."""
+        """Decode a column with a registered decoder.
+
+        This is `forebay.Tensor(decoder=)`, `.npy` rows and `Image(select=)`."""
         from forebay._decode import Decoded
         from forebay.kinds import kinds
 
@@ -3244,9 +3314,9 @@ class Pipeline:
         base = self._without_implicit_lane()
         if base._python is not None:
             raise ValueError(
-                "forebay: Tensor(decoder=) or a column of rows of different lengths on a pipeline with a "
-                ".python stage or a window engine: those join no decode engine; read the column in the "
-                "Python function, or padded (forebay.Tensor(column, pad=n))"
+                "forebay: Tensor(decoder=) or a column of rows of different lengths on a pipeline "
+                "with a .python stage or a window engine: those join no decode engine; read the "
+                "column in the Python function, or padded (forebay.Tensor(column, pad=n))"
             )
         others = tuple(d for d in base._decoders if d.decoder.column != decoder.column)
         return replace(base, _decoders=(*others, Decoded(decoder, kind)))
@@ -3370,15 +3440,17 @@ class Pipeline:
         `pin_memory`. Metadata such as `batch["row"]` stays on the host as NumPy arrays.
 
         Args:
-            device: A device string, index or `torch.device`. With a list of CUDA devices, each step yields a list
-                with one batch per device. With `n` devices, device `i` takes data-parallel rank `rank * n + i`.
-            max_failures: Raise once more than this many samples could not be read. `None` sets no limit.
-            max_failure_rate: Raise once more than this fraction of samples could not be read. Checked after the
-                first 1,000 samples.
-            failed_step: What to do with a step in which every sample failed. `FailedStep.RAISE`, the default, stops
-                the run. `DELIVER` delivers the step with the samples' data set to zero, and adds
-                `batch["valid"]` to every batch, on the output device: False for those samples, so the loss can be
-                masked.
+            device: A device string, index or `torch.device`. With a list of CUDA devices, each step
+                yields a list with one batch per device. With `n` devices, device `i` takes
+                data-parallel rank `rank * n + i`.
+            max_failures: Raise once more than this many samples could not be read. `None` sets no
+                limit.
+            max_failure_rate: Raise once more than this fraction of samples could not be read.
+                Checked after the first 1,000 samples.
+            failed_step: What to do with a step in which every sample failed. `FailedStep.RAISE`,
+                the default, stops the run. `DELIVER` delivers the step with the samples' data set
+                to zero, and adds `batch["valid"]` to every batch, on the output device: False for
+                those samples, so the loss can be masked.
             tuning: Settings for threads, prefetching and IO, as a [`Tuning`][forebay.Tuning].
                 [`forebay.tune`][forebay.tune] measures good values. `None` keeps the current ones.
 
@@ -3403,7 +3475,8 @@ class Pipeline:
             devs = tuple(d for d in idx if d is not None)
             if len(devs) != len(idx):
                 raise ValueError(
-                    "to_torch(device=[...]): a list of CUDA devices (one CPU pipeline: device='cpu')"
+                    "to_torch(device=[...]): a list of CUDA devices (one CPU pipeline: "
+                    "device='cpu')"
                 )
             return replace(
                 self, _devices=devs, _device=devs[0], _library="torch", **knobs, **fail
@@ -3428,14 +3501,16 @@ class Pipeline:
             state, loss = train_step(state, batch["image"], batch["label"])
         ```
 
-        The arrays are passed to JAX without a copy. Metadata such as `batch["row"]` stays on the host as NumPy
-        arrays. PyTorch is not needed. [`map`][forebay.Pipeline.map] functions run when the batch is delivered,
-        not ahead of time.
+        The arrays are passed to JAX without a copy. Metadata such as `batch["row"]` stays on the
+        host as NumPy arrays. PyTorch is not needed. [`map`][forebay.Pipeline.map] functions run
+        when the batch is delivered, not ahead of time.
 
         Args:
             device: The index of the GPU in `jax.devices("gpu")`.
-            max_failures: Raise once more than this many samples could not be read. `None` sets no limit.
-            max_failure_rate: Raise once more than this fraction could not be read, after the first 1,000 samples.
+            max_failures: Raise once more than this many samples could not be read. `None` sets no
+                limit.
+            max_failure_rate: Raise once more than this fraction could not be read, after the first
+                1,000 samples.
             failed_step: What to do with a step in which every sample failed, as in
                 [`to_torch`][forebay.Pipeline.to_torch].
             tuning: Settings for threads, prefetching and IO. `None` keeps the current ones.
@@ -3459,7 +3534,7 @@ class Pipeline:
         failed_step: FailedStep | None = None,
         tuning: Tuning | None = None,
     ) -> Pipeline:
-        """Deliver batches as forebay's own tensors, for any library that reads DLPack or a raw pointer.
+        """Deliver batches as forebay's own tensors, for libraries reading DLPack or a raw pointer.
 
         ```python
         for step, batch in pipe.to_dlpack(0).epoch(0):
@@ -3470,19 +3545,23 @@ class Pipeline:
                 launch(view.ptr, view.shape, view.dtype)
         ```
 
-        Each array is a [`GpuTensor`][forebay._forebay.GpuTensor], or a `HostTensor` with `device=None`. A
-        `GpuTensor` can be handed over only once, in one of the two ways above. In both, the consumer's CUDA
-        stream waits for the batch, and forebay reuses the memory only after the work queued on that stream.
+        Each array is a [`GpuTensor`][forebay._forebay.GpuTensor], or a `HostTensor` with
+        `device=None`. A `GpuTensor` can be handed over only once, in one of the two ways above. In
+        both, the consumer's CUDA stream waits for the batch, and forebay reuses the memory only
+        after the work queued on that stream.
 
-        With `export`, run all work on the memory on the stream you passed, and stop using the pointer when the
-        `with` block ends. [Raw pointers and streams](../guides/dlpack.md) explains the rules.
+        With `export`, run all work on the memory on the stream you passed, and stop using the
+        pointer when the `with` block ends. [Raw pointers and streams](../guides/dlpack.md) explains
+        the rules.
 
         View a `HostTensor` in place with `np.asarray(t)`.
 
         Args:
             device: The CUDA device index. `None` runs the pipeline on the CPU.
-            max_failures: Raise once more than this many samples could not be read. `None` sets no limit.
-            max_failure_rate: Raise once more than this fraction could not be read, after the first 1,000 samples.
+            max_failures: Raise once more than this many samples could not be read. `None` sets no
+                limit.
+            max_failure_rate: Raise once more than this fraction could not be read, after the first
+                1,000 samples.
             failed_step: What to do with a step in which every sample failed, as in
                 [`to_torch`][forebay.Pipeline.to_torch].
             tuning: Settings for threads, prefetching and IO. `None` keeps the current ones.
@@ -3513,13 +3592,15 @@ class Pipeline:
             print(batch["image"].shape)
         ```
 
-        By default the whole pipeline runs on the CPU. Pass a GPU index to decode and transform on that GPU and copy
-        the results back, for example to inspect what training would see.
+        By default the whole pipeline runs on the CPU. Pass a GPU index to decode and transform on
+        that GPU and copy the results back, for example to inspect what training would see.
 
         Args:
             device: The CUDA device to run on. `None` runs on the CPU.
-            max_failures: Raise once more than this many samples could not be read. `None` sets no limit.
-            max_failure_rate: Raise once more than this fraction could not be read, after the first 1,000 samples.
+            max_failures: Raise once more than this many samples could not be read. `None` sets no
+                limit.
+            max_failure_rate: Raise once more than this fraction could not be read, after the first
+                1,000 samples.
             failed_step: What to do with a step in which every sample failed, as in
                 [`to_torch`][forebay.Pipeline.to_torch].
             tuning: Settings for threads, prefetching and IO. `None` keeps the current ones.
@@ -3528,7 +3609,8 @@ class Pipeline:
             A pipeline that delivers NumPy arrays.
 
         Raises:
-            RuntimeError: The pipeline runs on the CPU but uses a GPU-only feature, such as NVDEC or a Triton kernel.
+            RuntimeError: The pipeline runs on the CPU but uses a GPU-only feature, such as NVDEC or
+                a Triton kernel.
             TypeError: An array is bfloat16, which NumPy does not have."""
         return replace(
             self.to_dlpack(
@@ -3543,7 +3625,7 @@ class Pipeline:
 
     @property
     def _lib(self) -> Library:
-        """This pipeline's array library adapter (forebay.arrays.Library), made once per pipeline."""
+        """This pipeline's array library adapter (forebay.arrays.Library), made once."""
         lib = self._state.get("_lib")
         if lib is None or lib.index != self._device or lib.name != self._library:
             from forebay.arrays import adapter
@@ -3554,7 +3636,8 @@ class Pipeline:
     def tuned(self, tuning: Tuning | None) -> Pipeline:
         """Apply runtime settings without choosing an output.
 
-        Use this for a pipeline that has no `to_*` call. The `to_*` methods take `tuning=` themselves.
+        Use this for a pipeline that has no `to_*` call. The `to_*` methods take `tuning=`
+        themselves.
 
         Args:
             tuning: The [`Tuning`][forebay.Tuning] to apply. `None` restores the defaults.
@@ -3603,9 +3686,10 @@ class Pipeline:
     def _distribution(self, by: str | None = None) -> tuple[I64, NDArray] | None:
         """Each row's group under `by`, and the plan's intended uses per epoch of each group.
 
-        `by`: a category attribute or one of integer values, such as a camera or source; `None` groups by the
-        attribute the plan's batch rule groups by, else by `label`. The intended uses are the rows' expected uses after `where`, `rows` and
-        the weights, summed per group. None when the rows have no such attribute or the plan samples units.
+        `by`: a category attribute or one of integer values, such as a camera or source; `None`
+        groups by the attribute the plan's batch rule groups by, else by `label`. The intended uses
+        are the rows' expected uses after `where`, `rows` and the weights, summed per group. None
+        when the rows have no such attribute or the plan samples units.
 
         Raises:
             ValueError: `by` names an attribute that does not group rows (fractions or tags)."""
@@ -3627,7 +3711,8 @@ class Pipeline:
         if attr not in a:
             if by is not None:
                 raise ValueError(
-                    f"diversity by {by!r}: the dataset has no such attribute (have {sorted(a.keys())})"
+                    f"diversity by {by!r}: the dataset has no such attribute (have "
+                    f"{sorted(a.keys())})"
                 )
             return None
         from forebay.spec import _groups
@@ -3662,9 +3747,10 @@ class Pipeline:
         return None if d is None else d[1]
 
     def _spec(self) -> tuple[NDArray | None, str | None, str, NDArray | None]:
-        """(weights or None, the engines' rule and policy names (rule None: no rule), groups or None).
+        """(weights or None, the engines' rule and policy names (None: no rule), groups or None).
 
-        Weights are float64 and groups uint32 arrays: the planners read them through the buffer protocol."""
+        Weights are float64 and groups uint32 arrays: the planners read them through the buffer
+        protocol."""
         from forebay.spec import Homogeneous, Term, compile_weights, rule_groups
 
         p = self.plan
@@ -3715,8 +3801,8 @@ class Pipeline:
             )
             self._check_label_rule(plain_w)
             return plain_w, rule, policy, None
-        # The working set (expected uses per row) is cached per plan and dataset version: a hit skips loading the
-        # attributes unless a rule groups by one.
+        # The working set (expected uses per row) is cached per plan and dataset version: a hit
+        # skips loading the attributes unless a rule groups by one.
         wkey = None if on_attr else _working.key(p, self._units)
         cached = None if wkey is None else _working.load(wkey)
         if cached is not None:
@@ -3746,7 +3832,7 @@ class Pipeline:
         elif p.rule is not None and not isinstance(self._units, _UnitTable) and units is None:
             self._check_label_rule(np.asarray(w))
         if isinstance(self._units, _UnitTable):
-            # Row-level spec over a unit table: one value per unit (the lane takes table weights per unit).
+            # Row-level spec over a unit table: one value per unit (the lane weights per unit).
             vid = np.asarray(self._units.video, np.int64)
             w = w[vid]
             groups = None if groups is None else groups[vid]
@@ -3758,7 +3844,7 @@ class Pipeline:
         )
 
     def _check_label_rule(self, w: NDArray | None) -> None:
-        """Check a batch rule over the rows' labels (`attr=None`) against the labels of the kept rows (`w > 0`)."""
+        """Check a rule over the labels (`attr=None`) against the kept rows' labels (`w > 0`)."""
         rule = self.plan.rule
         if rule is None or rule.attr is not None or not isinstance(rule, (Distinct, PerBatch)):
             return
@@ -3786,8 +3872,8 @@ class Pipeline:
     ) -> Pipeline:
         """Resize, crop, flip and augment images or video, then convert them to floating point.
 
-        The transforms match torchvision's, and their random draws come from the plan's seed, so a resumed run
-        repeats them exactly.
+        The transforms match torchvision's, and their random draws come from the plan's seed, so a
+        resumed run repeats them exactly.
 
         ```python
         train = forebay.Pipeline(plan, forebay.Image()).transform(
@@ -3803,19 +3889,19 @@ class Pipeline:
         | stage | transforms |
         |---|---|
         | sizing | `Resize`, `CenterCrop`, `RandomResizedCrop`, `ResizeShortestEdge` |
-        | geometric | `RandomScaleCrop`, `HFlip`, `VFlip`, `RandomAffine`; or `RandAugment` instead |
+        | geometric | `RandomScaleCrop`, `HFlip`, `VFlip`, `RandomAffine`; or `RandAugment` alone |
         | colour | `ColorJitter`, `RandomGrayscale`, `RandomGamma` |
         | blur and noise | `GaussianBlur` or `BoxBlur`, then `RandomNoise` |
         | normalisation | `Normalize` |
         | erasing | `RandomErasing`, `Occlude` |
 
-        Sizing transforms, and an `HFlip` right after them, run inside the decoder. The rest run on the whole
-        batch. The result is float32 in `[0, 1]` before `Normalize`, except that a chain of only sizing and
-        geometric transforms keeps uint8 images as uint8.
+        Sizing transforms, and an `HFlip` right after them, run inside the decoder. The rest run on
+        the whole batch. The result is float32 in `[0, 1]` before `Normalize`, except that a chain
+        of only sizing and geometric transforms keeps uint8 images as uint8.
 
-        Masks, boxes, points and optical flow follow the image's crop, flip and other geometric changes: the ones
-        their sources declare (`role=`, `belongs_to=`), and the keys an earlier `.map` declares
-        (`map(targets=)`):
+        Masks, boxes, points and optical flow follow the image's crop, flip and other geometric
+        changes: the ones their sources declare (`role=`, `belongs_to=`), and the keys an earlier
+        `.map` declares (`map(targets=)`):
 
         ```python
         pipe = (
@@ -3828,23 +3914,26 @@ class Pipeline:
         )
         ```
 
-        Read such columns before the chain that sizes the images. The [Transforms guide](../guides/augment.md)
-        shows the effect of each transform and how targets follow.
+        Read such columns before the chain that sizes the images. The
+        [Transforms guide](../guides/augment.md) shows the effect of each transform and how targets
+        follow.
 
         Args:
             *ops: The transforms, in the order above.
-            columns: The batch keys to transform. The default is the pipeline's only image (an `Image` of
-                `Role.IMAGE`), or `"video"` for clips. All frames of a clip get the same draw.
-            dtype: The output type, such as `torch.bfloat16`. With no transforms, this only converts the images,
-                to `[0, 1]`.
+            columns: The batch keys to transform. The default is the pipeline's only image (an
+                `Image` of `Role.IMAGE`), or `"video"` for clips. All frames of a clip get the same
+                draw.
+            dtype: The output type, such as `torch.bfloat16`. With no transforms, this only converts
+                the images, to `[0, 1]`.
 
         Returns:
             A pipeline with the transforms.
 
         Raises:
             TypeError: An argument is not a transform.
-            ValueError: The transforms are out of order or repeated, an image column is sized twice, a transform's
-                options are invalid, or a target cannot follow the sizing transforms."""
+            ValueError: The transforms are out of order or repeated, an image column is sized twice,
+                a transform's options are invalid, or a target cannot follow the sizing
+                transforms."""
         ops = tuple(
             frozen(o) for o in ops
         )  # (list arguments, as torchvision takes them, become tuples)
@@ -3867,10 +3956,10 @@ class Pipeline:
         # (row gathers and texts: any order, they read no pixels)
         if fused is not None and any(not isinstance(m, (Offsets, _TextStage)) for m in self._maps):
             raise ValueError(
-                f"transform: {', '.join(type(o).__name__ for o in fused.ops)} run in the decoder, before "
-                f"every stage, so they cannot follow the {type(self._maps[-1]).__name__} stage added "
-                f"before them: put the transform chain that sizes the images before .map() and the "
-                f"other stages"
+                f"transform: {', '.join(type(o).__name__ for o in fused.ops)} run in the decoder, "
+                f"before every stage, so they cannot follow the {type(self._maps[-1]).__name__} "
+                "stage added before them: put the transform chain that sizes the images before "
+                ".map() and the other stages"
             )
         from forebay.geometric import (
             FollowCrops,
@@ -3893,7 +3982,8 @@ class Pipeline:
             ]
             if not any(m.column in ecols for m in specs) and not vcols:
                 raise ValueError(
-                    f"transform: {what} size image and video columns, and none of {list(cols)} is one"
+                    f"transform: {what} size image and video columns, and none of {list(cols)} is "
+                    "one"
                 )
             etargets = (
                 None if targets is None else {self._engine_key(k): r for k, r in targets.items()}
@@ -3930,7 +4020,7 @@ class Pipeline:
         elif targets is not None:
             from forebay.geometric import _targets_of
 
-            # (targets named by a later chain follow the decoder's crops too, when an earlier chain sized the images)
+            # A later chain's targets follow the decoder's crops too if an earlier chain sized them.
             p = p._following(_targets_of(targets))
 
         native = [
@@ -3945,7 +4035,7 @@ class Pipeline:
             and dtype is None
             and all(isinstance(o, (RandomScaleCrop, HFlip, VFlip, RandomAffine)) for o in rest)
         ):
-            # Geometric ops only: every target, the columns included, keeps its dtype (uint8 stays uint8).
+            # Geometric ops only: every target, columns included, keeps its dtype (uint8 stays).
             geo = cast("tuple[_GeometricOp, ...]", rest)
             return replace(p, _maps=p._maps + (Geometric(geo, targets, cols),))
         if rest or dtype is not None:  # (dtype alone: a conversion to float in [0, 1])
@@ -3965,16 +4055,16 @@ class Pipeline:
         videos = [s.key for s in self._sources if isinstance(s, _VideoSrc)]
         if self._video is not None and len(videos) > 1:
             raise ValueError(
-                f"transform: the pipeline reads several videos ({', '.join(map(repr, videos))}): name the "
-                "ones to transform with columns="
+                f"transform: the pipeline reads several videos ({', '.join(map(repr, videos))}): "
+                "name the ones to transform with columns="
             )
         if self._video is not None:
             return (videos[0],) if videos else (VideoKey.VIDEO.value,)
         images = [s.key for s in self._sources if isinstance(s, _ImageSrc) and s.role is Role.IMAGE]
         if len(images) > 1:
             raise ValueError(
-                f"transform: the pipeline reads several images ({', '.join(map(repr, images))}): name the "
-                "ones to transform with columns="
+                f"transform: the pipeline reads several images ({', '.join(map(repr, images))}): "
+                "name the ones to transform with columns="
             )
         return (images[0],) if images else ("image",)
 
@@ -3997,11 +4087,12 @@ class Pipeline:
         )
         ```
 
-        Each image is combined with three others of its batch, and the boxes move with the pixels. The stage finds
-        its columns by role: the image's one `BOXES` follower (a source's, or a key a `.map` declares with
-        `targets=`), its first companion as the classes, and its other companions, which move with the boxes.
-        `batch[forebay.keys.kept_of(boxes)]` then gives each kept box's slot and index before the mosaic. See
-        [`Mosaic`][forebay.Mosaic] for the settings.
+        Each image is combined with three others of its batch, and the boxes move with the pixels.
+        The stage finds its columns by role: the image's one `BOXES` follower (a source's, or a key
+        a `.map` declares with `targets=`), its first companion as the classes, and its other
+        companions, which move with the boxes. `batch[forebay.keys.kept_of(boxes)]` then gives each
+        kept box's slot and index before the mosaic. See [`Mosaic`][forebay.Mosaic] for the
+        settings.
 
         Args:
             m: The mosaic settings.
@@ -4010,7 +4101,8 @@ class Pipeline:
             A pipeline with the stage.
 
         Raises:
-            ValueError: The image has no boxes follower, or several, or the boxes have no companion (the classes)."""
+            ValueError: The image has no boxes follower, or several, or the boxes have no companion
+                (the classes)."""
         m = frozen(m)
         from forebay import _declare
 
@@ -4020,12 +4112,13 @@ class Pipeline:
     def kernel(self, *kernels: Kernel) -> Pipeline:
         """Run your own Triton kernels on each batch.
 
-        A [`Kernel`][forebay.kernel.Kernel] declares which columns a kernel reads and writes. forebay compiles it
-        once per GPU, and launches it for each batch without Python code in between. Its outputs are added to the
-        batch. Kernels can take the plan's seed and the samples' draw keys, for reproducible random numbers.
+        A [`Kernel`][forebay.kernel.Kernel] declares which columns a kernel reads and writes.
+        forebay compiles it once per GPU, and launches it for each batch without Python code in
+        between. Its outputs are added to the batch. Kernels can take the plan's seed and the
+        samples' draw keys, for reproducible random numbers.
 
-        [Custom kernels and .map](../guides/kernels.md) has complete examples, and compares this with
-        [`map`][forebay.Pipeline.map]. Needs a CUDA output.
+        [Custom kernels and .map](../guides/kernels.md) has complete examples, and compares this
+        with [`map`][forebay.Pipeline.map]. Needs a CUDA output.
 
         Args:
             *kernels: The kernels, in order.
@@ -4037,7 +4130,7 @@ class Pipeline:
         return replace(self, _maps=self._maps + (KernelStage(kernels, self.plan.seed),))
 
     def heatmaps(self, hm: Heatmaps) -> Pipeline:
-        """Draw landmark points as Gaussian heatmaps, the training targets of many landmark detectors.
+        """Draw landmark points as Gaussian heatmaps, the targets of many landmark detectors.
 
         ```python
         pipe = (
@@ -4051,11 +4144,11 @@ class Pipeline:
         )
         ```
 
-        Adds `batch["heatmap"]`, one map per point: float32 `(B, K, H / stride, W / stride)`. Video clips have `T`
-        after `B`. The stage draws the one points follower of `Heatmaps(image=)` (a source's, or a key a `.map`
-        declares with `targets=`), in the coordinates its role says: `Role.POINTS` continuous, `Role.POINTS_INDEX`
-        pixel indices. Add this stage after the transforms that move the points. See [`Heatmaps`][forebay.Heatmaps]
-        for the settings.
+        Adds `batch["heatmap"]`, one map per point: float32 `(B, K, H / stride, W / stride)`. Video
+        clips have `T` after `B`. The stage draws the one points follower of `Heatmaps(image=)` (a
+        source's, or a key a `.map` declares with `targets=`), in the coordinates its role says:
+        `Role.POINTS` continuous, `Role.POINTS_INDEX` pixel indices. Add this stage after the
+        transforms that move the points. See [`Heatmaps`][forebay.Heatmaps] for the settings.
 
         Args:
             hm: The heatmap settings.
@@ -4083,8 +4176,8 @@ class Pipeline:
             loss = soft_cross_entropy(model(batch["image"]), batch["target"])
         ```
 
-        Adds `batch["target"]`, the soft labels `(B, num_classes)`. Add this stage after `transform`. See
-        [`Mixup`][forebay.Mixup] for the settings.
+        Adds `batch["target"]`, the soft labels `(B, num_classes)`. Add this stage after
+        `transform`. See [`Mixup`][forebay.Mixup] for the settings.
 
         Args:
             mx: The Mixup settings.
@@ -4097,13 +4190,13 @@ class Pipeline:
         return replace(self, _maps=self._maps + (MixupStage(mx),))
 
     def _text_outputs(self) -> list[str]:
-        """The token keys of this pipeline's tokenizing `forebay.Text` sources (their keys in `Tuning.text`)."""
+        """The token keys of this pipeline's tokenizing `Text` sources (keys in `Tuning.text`)."""
         from forebay.text import Text
 
         return [f.out for f in self._maps if isinstance(f, Text) and f.tokenizer is not None]
 
     def _maps_tuned(self) -> tuple[Any, ...]:
-        """The map stages as they run: `forebay.Text` stages with `Tuning.text[out].workers` (copies, made once).
+        """The map stages as they run: `Text` stages with `Tuning.text[out].workers` (copies, once).
 
         Raises:
             ValueError: `Tuning.text` names a stage this pipeline does not have."""
@@ -4152,29 +4245,30 @@ class Pipeline:
         pipe = forebay.Pipeline(plan, forebay.Image()).map(add_mean).to_torch("cuda:0")
         ```
 
-        Several calls run in order. The function must not remove or replace entries that forebay writes, such as
-        `row`; write results under new keys.
+        Several calls run in order. The function must not remove or replace entries that forebay
+        writes, such as `row`; write results under new keys.
 
-        On a PyTorch CUDA pipeline, the function runs ahead of time on a separate CUDA stream, so its GPU work
-        overlaps the training step. To benefit, it should only queue GPU work. Calls that wait for the GPU, such
-        as `.item()` and `.cpu()`, hold up the loop.
+        On a PyTorch CUDA pipeline, the function runs ahead of time on a separate CUDA stream, so
+        its GPU work overlaps the training step. To benefit, it should only queue GPU work. Calls
+        that wait for the GPU, such as `.item()` and `.cpu()`, hold up the loop.
 
-        A key the function adds that follows an image's geometry (boxes, points, a mask) declares what it is in
-        `targets`, as a source would with `role=` and `belongs_to=`: later transforms move it with its image, and
-        `mosaic` and `heatmaps` find it by its role.
+        A key the function adds that follows an image's geometry (boxes, points, a mask) declares
+        what it is in `targets`, as a source would with `role=` and `belongs_to=`: later transforms
+        move it with its image, and `mosaic` and `heatmaps` find it by its role.
 
         Args:
             fn: The function, from batch to batch.
             overlap: `False` runs the function on your own stream, when the batch is delivered.
-            targets: What the keys the function adds are: `{key: forebay.Target(role, belongs_to=)}`.
+            targets: What the keys the function adds are:
+                `{key: forebay.Target(role, belongs_to=)}`.
 
         Returns:
             A pipeline with the stage.
 
         Raises:
             TypeError: A target is not a `forebay.Target`.
-            ValueError: A target belongs to a key that is not declared an image (or, for a companion, a
-                follower), or a key is declared twice."""
+            ValueError: A target belongs to a key that is not declared an image (or, for a
+                companion, a follower), or a key is declared twice."""
         from forebay import _declare
 
         declared = list(self._declared)
@@ -4190,33 +4284,32 @@ class Pipeline:
     def _lanes_max_batches_out(self) -> int:
         """Return the output buffers per column the engines are given.
 
-        `max_batches_out`, and with prefetch what is held ahead: both queues, the map thread's batch and its
-        one-ahead launch, and the consumer's."""
+        `max_batches_out`, and with prefetch what is held ahead: both queues, the map thread's batch
+        and its one-ahead launch, and the consumer's."""
         prefetch = self._prefetch_depth()
         return self._max_batches_out + (2 * prefetch + 2 if prefetch > 0 else 0)
 
     def _prefetch_depth(self) -> int:
         """Batches produced (and mapped) ahead on helper threads.
 
-        to_torch(prefetch=) when set, else 2 without map
-        stages, with only forebay's own stages, or when a map stage does GIL-free host work (e.g. .text with forebay.text.Tokenizer: ~8 ms per batch of 256 in
-        Rust, then off the consumer's path; CLIP primed: inline 11.7k/s, 1 ahead 12.5k, 2 ahead
-        12.9k = open_clip's tokenizer in 4 processes, 3 ahead 12.6k), else 0 (Python stages hold the
-        GIL: a helper thread gained 0-3%)."""
+        to_torch(prefetch=) when set, else 2 without map stages, with only forebay's own stages, or
+        when a map stage does GIL-free host work (e.g. .text with forebay.text.Tokenizer: ~8 ms per
+        batch of 256 in Rust, then off the consumer's path; CLIP primed: inline 11.7k/s, 1 ahead
+        12.5k, 2 ahead 12.9k = open_clip's tokenizer in 4 processes, 3 ahead 12.6k), else 0 (Python
+        stages hold the GIL: a helper thread gained 0-3%)."""
         if self._prefetch is not None:
             return int(self._prefetch)
         if not self._maps:
-            # No map stages: still produce 2 ahead on a helper thread, so the lanes' uploads and kernels are
-            # issued off the training loop's thread (A100, ResNet-18: issued inline they waited for the loop's
-            # per-step host syncs and the batch upload ran after each step instead of during it, +17% per step).
+            # No map stages: still produce 2 ahead on a helper thread, so the lanes' uploads and
+            # kernels are issued off the loop's thread. Inline, they wait for the loop's host syncs
+            # and the upload runs after each step, not during it (A100, ResNet-18: +17% per step).
             return 2
         if any(getattr(f, "host_work", False) for f in self._maps):
             return 2
-        # Only forebay's own stages: on a device pipeline their work is kernel launches, and on the CPU native work on
-        # the stage pool with the GIL released, so a helper thread takes it off the training loop (ImageNet-500,
-        # .augment RandAugment + Normalize + RandomErasing, ResNet-style step on an RTX 2060 SUPER: 12.0k inline, 15.0k
-        # with 2 ahead). A user .map keeps running inline: its Python holds the GIL, and it may not expect another
-        # thread.
+        # Only forebay's own stages: their work is kernel launches (device) or GIL-free native work
+        # (CPU), so a helper thread takes it off the loop (RTX 2060 SUPER, ImageNet-500 RandAugment
+        # + Normalize + RandomErasing: 12.0k inline, 15.0k 2 ahead). A user .map runs inline: its
+        # Python holds the GIL, and it may not expect another thread.
         from forebay.augment import Augment
         from forebay.geometric import FollowCrops, Geometric
         from forebay.heatmap import HeatmapStage
@@ -4240,17 +4333,17 @@ class Pipeline:
         return 0
 
     def _pipelined(self, make_src: Callable[[Pipeline], _Gen]) -> _Gen:
-        """The batches of make_src(pipeline) after the map stages (if any), produced ahead when _prefetch > 0.
+        """make_src(pipeline)'s batches after the map stages (if any), ahead when _prefetch > 0.
 
-        Two helper threads: one gathers the engines' batches (issuing their uploads and kernels), one
-        runs the maps, so the consumer's step overlaps both and each batch costs the slowest stage
-        rather than their sum (RAFT primed: the engine gathers, Augment and uploads ran one after the
-        other on the training thread). Each thread works on its own copy of the pipeline's state;
-        every batch carries its step / position, restored when the consumer takes it, so
+        Two helper threads: one gathers the engines' batches (issuing their uploads and kernels),
+        one runs the maps, so the consumer's step overlaps both and each batch costs the slowest
+        stage rather than their sum (RAFT primed: the engine gathers, Augment and uploads ran one
+        after the other on the training thread). Each thread works on its own copy of the pipeline's
+        state; every batch carries its step / position, restored when the consumer takes it, so
         state_dict() stays exact. The consumer's stream waits for the map thread's work."""
         prefetch = self._prefetch_depth()
         post = self._epoch_post()
-        # Each step's failed samples, counted from the lane's batch before any map or collate can reshape it
+        # Each step's failed samples, counted before any map or collate can reshape the batch
         # (_timed_loop takes them in step order; the python stage adds its own).
         self._state["_fails"] = collections.deque()
         if prefetch <= 0:
@@ -4258,8 +4351,8 @@ class Pipeline:
             try:
                 yield from self._mapped(src)
             finally:
-                # (a map that raised leaves the source suspended, and its traceback keeps it: close it now, so what
-                # it holds goes with the loop)
+                # A map that raised leaves the source suspended and its traceback keeps it: close it
+                # so what it holds goes with the loop.
                 src.close()
             return
         import copy
@@ -4304,10 +4397,10 @@ class Pipeline:
         def side_stream() -> contextlib.AbstractContextManager[object]:
             """A private CUDA stream as this helper thread's current stream.
 
-            Torch's current stream is per
-            thread: the engines' DLPack hand-offs make the CURRENT stream wait for a batch's ready event, and on
-            the shared default stream - the training loop's - that wait for a batch produced ahead stalled the
-            step in flight until the batch's upload finished (A100 ResNet-18: +17% per step)."""
+            Torch's current stream is per thread: the engines' DLPack hand-offs make the CURRENT
+            stream wait for a batch's ready event, and on the shared default stream - the training
+            loop's - that wait for a batch produced ahead stalled the step in flight until the
+            batch's upload finished (A100 ResNet-18: +17% per step)."""
             if not cuda or self._device is None:
                 return contextlib.nullcontext()
             torch.cuda.set_device(self._device)
@@ -4321,7 +4414,7 @@ class Pipeline:
                         evg = None
                         if cuda:
                             evg = _cuda_event()
-                            evg.record()  # (after this batch's hand-off waits and label copies on the side stream)
+                            evg.record()  # after hand-off waits and label copies on the side stream
                         if not put(
                             q1,
                             (item, {k: pg._state[k] for k in keys if k in pg._state}, evg),
@@ -4362,7 +4455,7 @@ class Pipeline:
                         ev = None
                         if cuda:
                             ev = _cuda_event()
-                            ev.record()  # (this thread's side stream: the maps' work is queued before it)
+                            ev.record()  # side stream: the maps' work is queued before it
                         if not put(
                             q2,
                             (item, {k: pm._state[k] for k in keys if k in pm._state}, ev),
@@ -4425,16 +4518,16 @@ class Pipeline:
     def _per_step(self, gen: _Gen, post: Callable[[_Step], _Step] | None) -> _Gen:
         """Give every engine batch the plan's per-step work, before the maps.
 
-        That is `_epoch_post` (a partial epoch's padding trimmed, epochs, draw keys) and its failed samples counted
-        into `_state["_fails"]`, so a map or a custom collate that returns another structure can neither see the
-        padding nor hide a failure."""
+        That is `_epoch_post` (a partial epoch's padding trimmed, epochs, draw keys) and its failed
+        samples counted into `_state["_fails"]`, so a map or a custom collate that returns another
+        structure can neither see the padding nor hide a failure."""
         fails: collections.deque[int] = self._state["_fails"]
-        # (the python stage and the window lane count their own: a python stage's output may not be a dict)
+        # The python stage and window lane count their own: its output may not be a dict.
         route = self._route()
         own = len(route.branches) == 1 and route.engine is _routing.Engine.ROWS
-        # (list fields of a batch assembled in Python (rows, raw bytes, `.python`, decoders): gathered natively by
-        # its delivered rows here, on the consumer's side, overlapping the next batch's assembly; the native lanes
-        # and the joins deliver them already)
+        # List fields of a batch assembled in Python (rows, raw bytes, `.python`, decoders) are
+        # gathered natively here by its delivered rows, overlapping the next batch's assembly;
+        # native lanes and joins deliver them already.
         lists = _list_gather(self) if self._fields else None
         probe = offsets_of(next(iter(_list_fields(self)))) if lists is not None else ""
         lib = self._lib
@@ -4583,7 +4676,9 @@ class Pipeline:
             launched.clear()
 
     def _plan_fingerprint(self) -> tuple[str, dict[str, str]]:
-        """The plan's fingerprint (forebay._resume) with this pipeline's own sample settings, computed once per plan."""
+        """The plan's fingerprint (forebay._resume) with this pipeline's sample settings.
+
+        Computed once per plan."""
         cache = self._state.setdefault("_plan_fingerprints", {})
         key = id(self.plan)
         if key not in cache:
@@ -4591,7 +4686,7 @@ class Pipeline:
 
             tk, au, vd, im = self._tokens, self._audio, self._video, self._image
             own: dict[str, Any] = {}
-            # (a token pipeline's settings choose each sample's tokens: its window, boundaries, packing, FIM, mask)
+            # Token settings choose each sample's tokens: window, boundaries, packing, FIM, mask.
             if tk is not None:
                 own["tokens"] = {
                     "column": tk.column,
@@ -4602,7 +4697,7 @@ class Pipeline:
                     "packing": tk.packing,
                     "document_order": tk.document_order,
                 }
-            # (a lane's buckets, an audio budget and its clip limit choose which samples share a batch)
+            # A lane's buckets, an audio budget and its clip limit pick which samples share a batch.
             if im is not None and (im.buckets is not None or im.bucket_of is not None):
                 bucket_of = (
                     im.bucket_of
@@ -4616,7 +4711,7 @@ class Pipeline:
                 own["audio_max_seconds"] = au.max_seconds
             if vd is not None and (vd.buckets is not None or vd.sample_buckets is not None):
                 own["video_buckets"] = {"buckets": vd.buckets, "sample_buckets": vd.sample_buckets}
-            # (a .python stage that replaces failing samples delivers other samples than one that raises)
+            # A .python stage that replaces failing samples delivers others than one that raises.
             if self._python is not None:
                 own["failures"] = self._python.on_error
             elif self._decoders:  # (a decode engine replaces each failed example)
@@ -4631,10 +4726,11 @@ class Pipeline:
     def _pin_fingerprint(self) -> None:
         """Fingerprint the plan as this iteration opens its dataset, for the checkpoints it saves.
 
-        A manifest is versioned and can be re-published while an iterator reads the version it opened: the
-        fingerprint taken at the first `state_dict()` would then name the new version's rows. Taken here, a
-        checkpoint names what the iterator reads, and resuming on another version reports the difference. (Other
-        sources hash their keys, which is costly: they keep the fingerprint taken once.)"""
+        A manifest is versioned and can be re-published while an iterator reads the version it
+        opened: the fingerprint taken at the first `state_dict()` would then name the new version's
+        rows. Taken here, a checkpoint names what the iterator reads, and resuming on another
+        version reports the difference. (Other sources hash their keys, which is costly: they keep
+        the fingerprint taken once.)"""
         src = self.plan.dataset
         if not (isinstance(src, Dataset) and src.kind is SourceKind.MANIFEST):
             return
@@ -4648,18 +4744,21 @@ class Pipeline:
         self._state["_data"] = _resume.data_identity(self.plan)
 
     def _propose(self, step: int, position: int | None = None) -> None:
-        """Record where the stream continues after the batch being made: its next step and stream position.
+        """Record where the stream continues after the batch being made: next step and position.
 
-        A source calls it as it hands a batch on. Nothing is committed: `_commit` copies the proposal into the
-        progress `state_dict()` reports only once the batch is about to reach the caller, after its maps,
-        conversion and checks, so a batch that fails on the way is never counted as delivered."""
+        A source calls it as it hands a batch on. Nothing is committed: `_commit` copies the
+        proposal into the progress `state_dict()` reports only once the batch is about to reach the
+        caller, after its maps, conversion and checks, so a batch that fails on the way is never
+        counted as delivered."""
         st = self._state
         st[_NEXT_STEP] = step
         if position is not None:
             st[_NEXT_POSITION] = position
 
     def _commit(self) -> None:
-        """Make the batch about to be yielded the delivered one: its proposed step and position become progress."""
+        """Make the batch about to be yielded the delivered one.
+
+        Its proposed step and position become progress."""
         st = self._state
         if _NEXT_STEP in st:
             st["step"] = st[_NEXT_STEP]
@@ -4675,12 +4774,13 @@ class Pipeline:
         torch.save({"model": model.state_dict(), "data": pipe.state_dict()}, path)
         ```
 
-        It holds the next step, this rank's position in the sample stream, and a fingerprint of the plan.
-        [`load_state_dict`][forebay.Pipeline.load_state_dict] explains when a state can be loaded.
+        It holds the next step, this rank's position in the sample stream, and a fingerprint of the
+        plan. [`load_state_dict`][forebay.Pipeline.load_state_dict] explains when a state can be
+        loaded.
 
         Returns:
-            The state, as a [`ResumeState`][forebay.ResumeState]. It has no fingerprint when the plan's order is a
-            Python function."""
+            The state, as a [`ResumeState`][forebay.ResumeState]. It has no fingerprint when the
+            plan's order is a Python function."""
         from forebay import _resume
 
         d: ResumeState = {"step": self._state.get("step", self._start_step)}
@@ -4711,17 +4811,19 @@ class Pipeline:
                 train(batch)
         ```
 
-        The state can be loaded on a different number of GPUs, except for an audio [`Budget`][forebay.Budget],
-        whose batches depend on that number. It can be loaded with any [`Tuning`][forebay.Tuning], and after the
-        dataset was copied or moved. The plan, the dataset's rows and the settings that decide which samples share
-        a batch must be the same. See [Exact resume](../concepts/model.md#exact-resume).
+        The state can be loaded on a different number of GPUs, except for an audio
+        [`Budget`][forebay.Budget], whose batches depend on that number. It can be loaded with any
+        [`Tuning`][forebay.Tuning], and after the dataset was copied or moved. The plan, the
+        dataset's rows and the settings that decide which samples share a batch must be the same.
+        See [Exact resume](../concepts/model.md#exact-resume).
 
         Args:
             state: A state from [`state_dict`][forebay.Pipeline.state_dict].
 
         Raises:
-            ValueError: The state belongs to another plan or dataset (the message lists the differences), comes from
-                an incompatible forebay version, or was saved on another world size under a `Budget`."""
+            ValueError: The state belongs to another plan or dataset (the message lists the
+                differences), comes from an incompatible forebay version, or was saved on another
+                world size under a `Budget`."""
         if "plan" in state and not (
             self.plan.order is not None and callable(self.plan.order.source)
         ):
@@ -4729,9 +4831,10 @@ class Pipeline:
 
             if state.get("format") != _resume.FORMAT:
                 raise ValueError(
-                    f"forebay: this state's plan fingerprint is of format {state.get('format', 1)}, and "
-                    f"this forebay checks format {_resume.FORMAT}, so it cannot tell whether the plan is "
-                    "the same; pass the state without its 'plan' key to resume at the step regardless"
+                    "forebay: this state's plan fingerprint is of format "
+                    f"{state.get('format', 1)}, and this forebay checks format {_resume.FORMAT}, "
+                    "so it cannot tell whether the plan is the same; pass the state without its "
+                    "'plan' key to resume at the step regardless"
                 )
             fp, fields = self._plan_fingerprint()
             if state["plan"] != fp:
@@ -4752,10 +4855,11 @@ class Pipeline:
             now = self._data_identity()
             if now is not None and now != state["data"]:
                 raise ValueError(
-                    "forebay: the dataset was indexed again since this state was saved, and its rows' "
-                    "data changed (the manifest's rows and locations differ), so resuming here would "
-                    "train on other samples; resume against the version it was saved from, or pass the "
-                    "state without its 'data' key to resume at the step regardless"
+                    "forebay: the dataset was indexed again since this state was saved, and its "
+                    "rows' data changed (the manifest's rows and locations differ), so resuming "
+                    "here would train on other samples; resume against the version it was saved "
+                    "from, or pass the state without its 'data' key to resume at the step "
+                    "regardless"
                 )
         self._check_resume_layout(
             int(state["step"]), None if state.get("ranks") is None else int(state["ranks"])
@@ -4782,12 +4886,14 @@ class Pipeline:
     def _check_resume_layout(self, step: int, ranks: int | None) -> None:
         """Refuse a loaded state that this pipeline's plan cannot resume under its rank layout.
 
-        A budgeted audio plan groups clips into batches of at most `local_batch_size` clips and gives each step
-        `world_size` consecutive batches, so its batches past a step depend on the world size the run had before
-        it: a state saved on one world size names no step of the schedule on another.
+        A budgeted audio plan groups clips into batches of at most `local_batch_size` clips and
+        gives each step `world_size` consecutive batches, so its batches past a step depend on the
+        world size the run had before it: a state saved on one world size names no step of the
+        schedule on another.
 
         Raises:
-            ValueError: The state was saved past step 0 of a budgeted audio plan under another world size."""
+            ValueError: The state was saved past step 0 of a budgeted audio plan under another world
+                size."""
         au = self._audio
         if (
             au is None
@@ -4798,28 +4904,30 @@ class Pipeline:
         ):
             return
         raise ValueError(
-            f"forebay: this state was saved at step {step} on {ranks} ranks, and this "
-            f"pipeline runs on {self.plan.world_size}; a Budget plan's batches depend on the world size "
-            "(each rank's batch holds at most global_batch_size // world_size clips, and a step takes "
-            "world_size consecutive batches), so no step of this layout continues the saved one. Resume "
-            f"on {ranks} ranks, or pass the state without its 'ranks' key to replay this layout's "
-            "schedule to the saved step regardless"
+            f"forebay: this state was saved at step {step} on {ranks} ranks, and this pipeline "
+            f"runs on {self.plan.world_size}; a Budget plan's batches depend on the world size "
+            "(each "
+            "rank's batch holds at most global_batch_size // world_size clips, and a step takes "
+            "world_size consecutive batches), so no step of this layout continues the saved one. "
+            f"Resume on {ranks} ranks, or pass the state without its 'ranks' key to replay this "
+            "layout's schedule to the saved step regardless"
         )
 
     def positions_of(self, row: int, epochs: Iterable[int] = (0,)) -> list[int]:
         """Find where a dataset row is delivered.
 
-        Together with [`item_at`][forebay.Pipeline.item_at], this shows how training will see a sample, before it
-        gets there:
+        Together with [`item_at`][forebay.Pipeline.item_at], this shows how training will see a
+        sample, before it gets there:
 
         ```python
         position = pipe.positions_of(row=5, epochs=[89])[0]
         sample = pipe.item_at(position)  # cropped and augmented as in epoch 89
         ```
 
-        A position is a sample's index in the plan's whole stream, over all epochs and ranks. It is the value in
-        `batch["position"]`. In most plans its step is `position // plan.global_batch_size`. Nothing is read, and
-        most plans find the answer without stepping through earlier epochs.
+        A position is a sample's index in the plan's whole stream, over all epochs and ranks. It is
+        the value in `batch["position"]`. In most plans its step is
+        `position // plan.global_batch_size`. Nothing is read, and most plans find the answer
+        without stepping through earlier epochs.
 
         Args:
             row: The dataset row. For video it names the video, and for patches the volume.
@@ -4834,7 +4942,8 @@ class Pipeline:
 
         if isinstance(epochs, int):
             raise TypeError(
-                f"positions_of(epochs={epochs}): pass the epochs, such as [{epochs}] or range({epochs})"
+                f"positions_of(epochs={epochs}): pass the epochs, such as [{epochs}] or "
+                f"range({epochs})"
             )
         es = [int(e) for e in epochs]
         if self._media is not None:
@@ -4852,7 +4961,7 @@ class Pipeline:
         return out
 
     def _media_positions(self, row: int, epochs: Sequence[int]) -> list[int]:
-        """The positions of `row`'s real samples in a media plan's training epochs `epochs`, every rank's."""
+        """Positions of `row`'s real samples in a media plan's training `epochs`, every rank's."""
         mp = self._media
         assert mp is not None
         out: list[int] = []
@@ -4872,11 +4981,13 @@ class Pipeline:
         batch = pipe.batch_at(41_200)
         ```
 
-        Call it on the pipeline you train with, since CPU and GPU decoders can differ slightly. On several ranks, it
-        returns this rank's part. The pipeline's own position does not change. For many steps, iterate
-        [`steps`][forebay.Pipeline.steps] instead, since each call starts the pipeline anew.
+        Call it on the pipeline you train with, since CPU and GPU decoders can differ slightly. On
+        several ranks, it returns this rank's part. The pipeline's own position does not change. For
+        many steps, iterate [`steps`][forebay.Pipeline.steps] instead, since each call starts the
+        pipeline anew.
 
-        The result is exact as long as no read failed earlier in the run. Otherwise, pass `start_position`.
+        The result is exact as long as no read failed earlier in the run. Otherwise, pass
+        `start_position`.
 
         Args:
             step: The step.
@@ -4895,10 +5006,11 @@ class Pipeline:
         return cast(Batch, batch)
 
     def _iter_from(self, step: int, start_position: int | None, progress: bool = False) -> _Gen:
-        """Iterate a copy of this pipeline from `step`, at stream position `start_position` when given.
+        """Iterate a copy of this pipeline from `step`, at stream position `start_position` if set.
 
-        The pipeline's own resume point is unchanged. With `progress`, the copy reports its progress to this
-        pipeline (`state_dict`, `stats`): the step stream; without, it is an inspection that leaves it as it was."""
+        The pipeline's own resume point is unchanged. With `progress`, the copy reports its progress
+        to this pipeline (`state_dict`, `stats`): the step stream; without, it is an inspection that
+        leaves it as it was."""
         sub = replace(
             self,
             _start_step=step,
@@ -4914,9 +5026,9 @@ class Pipeline:
     def _step_of(self, position: int) -> int:
         """The step whose batch holds `position` on this rank, from the plan.
 
-        A plan the planner inverts directly places position p in step p // batch. Duration buckets, budgets and
-        window plans make their batches their own way, and reorder or regroup positions: the plan view is searched
-        over the position's epoch and the next."""
+        A plan the planner inverts directly places position p in step p // batch. Duration buckets,
+        budgets and window plans make their batches their own way, and reorder or regroup positions:
+        the plan view is searched over the position's epoch and the next."""
         import numpy as np
 
         if self._media is not None:
@@ -4939,8 +5051,8 @@ class Pipeline:
                         lowest = m if lowest is None else min(lowest, m)
                 if b <= a or (lowest is not None and lowest > position):
                     raise ValueError(
-                        f"item_at({position}): rank {rank} of {self.plan.world_size} does not deliver "
-                        "it"
+                        f"item_at({position}): rank {rank} of {self.plan.world_size} does not "
+                        "deliver it"
                     )
                 e += 1
         if self._positional():
@@ -4954,8 +5066,8 @@ class Pipeline:
             if len(hit):
                 return int(sm["step"][hit[0]])
         raise ValueError(
-            f"item_at({position}): no step of epochs {e} and {e + 1} delivers position {position} on "
-            f"rank {self.plan.rank} of {self.plan.world_size}"
+            f"item_at({position}): no step of epochs {e} and {e + 1} delivers position {position} "
+            f"on rank {self.plan.rank} of {self.plan.world_size}"
         )
 
     def item_at(
@@ -4963,11 +5075,13 @@ class Pipeline:
     ) -> dict[str, Any]:
         """Return one sample exactly as training will receive it, augmentation included.
 
-        Use it to check an augmentation on a particular image, or to look at a sample named in a log. For many
-        samples, iterate [`steps`][forebay.Pipeline.steps] instead, since each call starts the pipeline anew.
+        Use it to check an augmentation on a particular image, or to look at a sample named in a
+        log. For many samples, iterate [`steps`][forebay.Pipeline.steps] instead, since each call
+        starts the pipeline anew.
 
-        The result is exact as long as no read failed earlier in the run. A failed read moves all later samples on
-        by one. To reproduce a run after that, pass the step and position of a state saved shortly before:
+        The result is exact as long as no read failed earlier in the run. A failed read moves all
+        later samples on by one. To reproduce a run after that, pass the step and position of a
+        state saved shortly before:
 
         ```python
         sample = pipe.item_at(
@@ -4984,8 +5098,8 @@ class Pipeline:
             The sample's entries of its batch, with `step` added.
 
         Raises:
-            ValueError: Another rank delivers this position, `start_position` is given without `start_step`, or
-                failed reads moved the sample out of its batch."""
+            ValueError: Another rank delivers this position, `start_position` is given without
+                `start_step`, or failed reads moved the sample out of its batch."""
         import numpy as np
 
         p = self.plan
@@ -4994,8 +5108,8 @@ class Pipeline:
             i = position % p.global_batch_size
             if i // p.local_batch_size != rank:
                 raise ValueError(
-                    f"item_at({position}): rank {i // p.local_batch_size} of {size} delivers it, not "
-                    f"rank {rank}"
+                    f"item_at({position}): rank {i // p.local_batch_size} of {size} delivers it, "
+                    f"not rank {rank}"
                 )
         if start_position is not None and start_step is None:
             raise ValueError(
@@ -5008,9 +5122,9 @@ class Pipeline:
             hit = np.flatnonzero(np.asarray(batch.get("position", [])) == position)
             if not len(hit):
                 raise ValueError(
-                    f"item_at({position}): step {step}'s batch does not hold it: its read failed and was "
-                    "replaced, or a failed read before it moved it on (pass a saved state's start_step "
-                    "and start_position)"
+                    f"item_at({position}): step {step}'s batch does not hold it: its read failed "
+                    "and was replaced, or a failed read before it moved it on (pass a saved "
+                    "state's start_step and start_position)"
                 )
         else:
             step, batch, hit = self._find(position, start_step, start_position)
@@ -5021,9 +5135,10 @@ class Pipeline:
     def _sample_of(self, batch: Batch, slot: int) -> dict[str, Any]:
         """One sample's entries of a batch, each key cut by its declaration (`_outputs`).
 
-        A per-sample key gives the sample's entry. A token batch's `cu_seqlens`, offsets in the flattened
-        `(B * seq_len)` inputs, gives the offsets within the sample's window, from 0, and `max_seqlen` the longest of
-        those segments. Batch-wide counts (`failures`, `skipped`) are left out."""
+        A per-sample key gives the sample's entry. A token batch's `cu_seqlens`, offsets in the
+        flattened `(B * seq_len)` inputs, gives the offsets within the sample's window, from 0, and
+        `max_seqlen` the longest of those segments. Batch-wide counts (`failures`, `skipped`) are
+        left out."""
         from forebay._outputs import sample_of
 
         return sample_of(self._outputs(), batch, slot)
@@ -5031,9 +5146,9 @@ class Pipeline:
     def _outputs(self) -> dict[str, Output]:
         """The declarations of this pipeline's batch keys (`forebay._outputs.Output`, by key).
 
-        The metadata every batch carries, the token engine's keys, each tensor and its lengths, and each field with
-        its null mask when the column has nulls. Other engines' keys are undeclared: a sample takes a key whose length
-        is the batch's."""
+        The metadata every batch carries, the token engine's keys, each tensor and its lengths, and
+        each field with its null mask when the column has nulls. Other engines' keys are undeclared:
+        a sample takes a key whose length is the batch's."""
         from forebay import keys as K
         from forebay._outputs import Output, Place, Slicing
 
@@ -5120,11 +5235,13 @@ class Pipeline:
     def _find(
         self, position: int, start_step: int, start_position: int | None
     ) -> tuple[int, Batch, Any]:
-        """The step and batch holding `position` in a run resumed at (`start_step`, `start_position`), and its slots.
+        """The step, batch and slots holding `position` in a run resumed at the given start.
+
+        The run resumed at (`start_step`, `start_position`).
 
         Raises:
-            ValueError: The batches pass the position without holding it (its read failed), or it lies before the
-                state, or beyond the epoch after its own."""
+            ValueError: The batches pass the position without holding it (its read failed), or it
+                lies before the state, or beyond the epoch after its own."""
         import numpy as np
 
         _, end = self._epoch_bounds(int(self._planner().epochs_of([position])[0]) + 1)
@@ -5140,14 +5257,15 @@ class Pipeline:
         finally:
             it.close()
         raise ValueError(
-            f"item_at({position}): no batch from step {start_step} (at position {start_position}) holds "
-            "it: its read failed and it was replaced, or it lies before that state"
+            f"item_at({position}): no batch from step {start_step} (at position {start_position}) "
+            "holds it: its read failed and it was replaced, or it lies before that state"
         )
 
     def steps(self, start_step: int | None = None) -> _Gen:
         """Iterate over steps without end, continuing from one epoch into the next.
 
-        `for step, batch in pipe` does the same. Use it when the training loop counts steps rather than epochs:
+        `for step, batch in pipe` does the same. Use it when the training loop counts steps rather
+        than epochs:
 
         ```python
         for step, batch in pipe.steps():
@@ -5161,7 +5279,8 @@ class Pipeline:
                 [`load_state_dict`][forebay.Pipeline.load_state_dict], or at 0.
 
         Returns:
-            A generator of `(step, batch)` pairs. Closing it releases the pipeline's threads and buffers."""
+            A generator of `(step, batch)` pairs. Closing it releases the pipeline's threads and
+            buffers."""
         if start_step is None:
             return self.__iter__()
         return self._iter_from(start_step, None, progress=True)
@@ -5169,9 +5288,9 @@ class Pipeline:
     def stats(self) -> PipelineStats:
         """Return counters for the batches delivered so far.
 
-        They include the steps and samples delivered, the rate, how long the loop waited for batches, and a summary
-        of IO. Batches that raised before they reached the loop are not counted.
-        [`explain`][forebay.Pipeline.explain] interprets these numbers.
+        They include the steps and samples delivered, the rate, how long the loop waited for
+        batches, and a summary of IO. Batches that raised before they reached the loop are not
+        counted. [`explain`][forebay.Pipeline.explain] interprets these numbers.
 
         Returns:
             The counters. Empty before the first batch."""
@@ -5196,8 +5315,8 @@ class Pipeline:
         print(pipe.batch_schema())
         ```
 
-        It builds the next batch to find out, so your own [`map`][forebay.Pipeline.map] functions are included. The
-        pipeline's position does not change.
+        It builds the next batch to find out, so your own [`map`][forebay.Pipeline.map] functions
+        are included. The pipeline's position does not change.
 
         Returns:
             A [`BatchSchema`][forebay.schema.BatchSchema], which prints one line per key.
@@ -5274,10 +5393,10 @@ class Pipeline:
             failed = False
             raise
         finally:
-            # Iteration ended (exhausted, closed, or the loop broke out): every lane is signalled before any is
-            # waited for (a helper thread may be waiting in a lane's `next`), what stats() and explain() read is
-            # kept, and the lanes go. Holding the lanes kept their decoders, threads and device memory (~2 GB for
-            # a hybrid video lane) alive until the Pipeline was freed.
+            # Iteration ended (exhausted, closed, or broken out of): signal every lane before
+            # waiting for any (a helper thread may wait in a lane's `next`), keep what stats() and
+            # explain() read, and drop the lanes, which hold decoders, threads and device memory
+            # (~2 GB for a hybrid video lane).
             closing = list(lanes)
             for lane in closing:
                 lane.stop()
@@ -5289,7 +5408,7 @@ class Pipeline:
                     lane.close()
                 except RuntimeError as e:
                     late = late or e
-            # (an error after the last delivered batch, raised unless another one is already on its way)
+            # An error after the last delivered batch, raised unless another is already on its way.
             if late is not None and not failed:
                 raise late
 
@@ -5322,12 +5441,14 @@ class Pipeline:
             _trace.end("python.export", t0)
             now = time.perf_counter()
             n = n_of(item)
-            # (each step's failures, counted before the maps; absent for device sub-pipelines, whose batches count them)
+            # Each step's failures, counted before the maps; absent for device sub-pipelines, whose
+            # batches count them.
             fails = self._state.get("_fails")
             self._check_failures(st, item, fails.popleft() if fails else None, n)
             sup = self._state.get("_supervised")
-            # The one commit point: the batch made it through its maps, conversion and checks, so it is delivered.
-            # Its progress and the delivery counters change together, right before the caller gets it.
+            # The one commit point: the batch passed its maps, conversion and checks, so it is
+            # delivered. Its progress and delivery counters change together, right before the caller
+            # gets it.
             wait = now - t
             st["waits"].append(wait)
             st["wait_s"] += wait
@@ -5346,9 +5467,9 @@ class Pipeline:
     def _epoch_post(self) -> Callable[[_Step], _Step] | None:
         """What every delivered batch gets from the plan.
 
-        Its items' `epoch` and only its real items (each per-item value cut to them: views, no copies): at a
-        `Last.PARTIAL` epoch's end, and wherever an engine reports fewer than it holds (a budgeted epoch's last step
-        for a rank it has no batch left for).
+        Its items' `epoch` and only its real items (each per-item value cut to them: views, no
+        copies): at a `Last.PARTIAL` epoch's end, and wherever an engine reports fewer than it holds
+        (a budgeted epoch's last step for a rank it has no batch left for).
 
         None for a pipeline of device sub-pipelines (theirs did it)."""
         if self._devices and len(self._devices) > 1:
@@ -5376,17 +5497,18 @@ class Pipeline:
             rows = int(get().len)
             if rows < p.global_batch_size:
                 raise ValueError(
-                    f"Plan(last=forebay.Last.DROP): an epoch of {rows} items holds no whole batch of {p.global_batch_size}"
+                    f"Plan(last=forebay.Last.DROP): an epoch of {rows} items holds no whole batch "
+                    f"of {p.global_batch_size}"
                 )
 
-        # (made here, before the lanes' threads copy the state, so an order error recorded there reaches this thread)
+        # Made before the lanes' threads copy the state, so their order errors reach this thread.
         errors: list[BaseException] = self._state.setdefault("_order_errors", [])
-        # An order's next epoch is computed on this thread when an epoch starts, between batches, so the lanes
-        # find it cached and never wait for the GIL (made now, before the lanes copy the state).
+        # An order's next epoch is computed on this thread when an epoch starts, between batches,
+        # so the lanes find it cached and never wait for the GIL (made before they copy the state).
         order = self._order_source() if p.order is not None else None
         seen_epoch = [-1]
-        # Every key a lane writes is declared: forebay.keys for the lanes, and the pipeline's own names. (A
-        # .python function's batches hold what it and its collate return.)
+        # Every key a lane writes is declared: forebay.keys for the lanes, and the pipeline's own
+        # names. (A .python function's batches hold what it and its collate return.)
         declared: set[str] | None = (
             None
             if self._python is not None
@@ -5411,8 +5533,8 @@ class Pipeline:
                 undeclared = b.keys() - declared
                 if undeclared and not all(_derived(k, declared) for k in undeclared):
                     raise RuntimeError(
-                        f"forebay: an engine wrote {sorted(undeclared)}, which forebay.keys does not "
-                        "declare for this pipeline (a forebay bug: please report it)"
+                        f"forebay: an engine wrote {sorted(undeclared)}, which forebay.keys does "
+                        "not declare for this pipeline (a forebay bug: please report it)"
                     )
             if Meta.EPOCH not in b and Meta.POSITION in b:
                 b[Meta.EPOCH.value] = np.asarray(
@@ -5448,10 +5570,11 @@ class Pipeline:
     ) -> None:
         """Warn at the loop's first failed sample, and raise once the failure budget is exceeded.
 
-        The budget is `to_torch(max_failures=, max_failure_rate=)`, checked against the totals this batch would
-        make: `samples` is its delivered samples, not yet counted. `counted` is the step's failures counted before
-        the maps (`_per_step`); without it they are read from the batch (device sub-pipelines' dicts). The failures
-        are added to the statistics even when the batch is refused, so `stats()` and `explain()` show them."""
+        The budget is `to_torch(max_failures=, max_failure_rate=)`, checked against the totals this
+        batch would make: `samples` is its delivered samples, not yet counted. `counted` is the
+        step's failures counted before the maps (`_per_step`); without it they are read from the
+        batch (device sub-pipelines' dicts). The failures are added to the statistics even when the
+        batch is refused, so `stats()` and `explain()` show them."""
         bs = item[1] if isinstance(item[1], list) else [item[1]]
         # Failed samples: decode / read failures replaced in the batch, and unreadable items skipped
         # (the batch filled from the following ones).
@@ -5471,19 +5594,20 @@ class Pipeline:
         f, n = st["failures"], st["samples"] + samples
         if not before and self._max_failures != 0:
             warnings.warn(
-                f"forebay: {new} sample(s) of step {item[0]} failed to read or decode: a failed sample is "
-                "replaced, whole (every output of its slot), by another sample of its batch, and an "
-                "unreadable one is skipped for the samples after it (batch['failures'] and "
-                "batch['skipped'] count them); pipe.explain() shows "
-                "the engines' counters, and to_torch(max_failures=0) raises instead. Warned once per loop.",
+                f"forebay: {new} sample(s) of step {item[0]} failed to read or decode: a failed "
+                "sample is replaced, whole (every output of its slot), by another sample of its "
+                "batch, and an unreadable one is skipped for the samples after it "
+                "(batch['failures'] and batch['skipped'] count them); pipe.explain() shows the "
+                "engines' counters, and to_torch(max_failures=0) raises instead. Warned once per "
+                "loop.",
                 RuntimeWarning,
                 skip_file_prefixes=(os.path.dirname(os.path.abspath(__file__)),),
             )
         if self._max_failures is not None and f > self._max_failures:
             raise RuntimeError(
-                f"forebay: {f} failed samples in {n} delivered exceeds max_failures="
-                f"{self._max_failures} (each failed sample was replaced by another sample of its batch; "
-                f"pipe.stats() / pipe.explain() show the engines' counters)"
+                f"forebay: {f} failed samples in {n} delivered exceeds "
+                f"max_failures={self._max_failures} (each failed sample was replaced by another "
+                "sample of its batch; pipe.stats() / pipe.explain() show the engines' counters)"
             )
         if self._max_failure_rate is not None and n >= 1000 and f / n > self._max_failure_rate:
             raise RuntimeError(
@@ -5504,12 +5628,14 @@ class Pipeline:
         pipe.check()  # prints a report; raises on an error
         ```
 
-        It reports, for example, batch rules that the data cannot satisfy, oversampling that repeats reads, high
-        request counts, and documents that packing cuts off before any token that counts in the loss. Each issue
-        comes with a suggested fix. See [Explain and check](../concepts/explain.md).
+        It reports, for example, batch rules that the data cannot satisfy, oversampling that repeats
+        reads, high request counts, and documents that packing cuts off before any token that counts
+        in the loss. Each issue comes with a suggested fix. See
+        [Explain and check](../concepts/explain.md).
 
         Args:
-            plan: Also plan some steps and check what they contain. `False` checks only the settings.
+            plan: Also plan some steps and check what they contain. `False` checks only the
+                settings.
             steps: The number of steps to plan.
             print_report: Print the report.
             raise_on: Raise for issues of this severity or worse. `None` never raises.
@@ -5528,8 +5654,9 @@ class Pipeline:
     ) -> Across:
         """Measure how well a plan mixes its batches, without reading data.
 
-        A plan can mix well at the start and badly later on, or on another rank. This samples several stretches of the
-        first epochs, across all ranks, and compares their batches with independent random sampling.
+        A plan can mix well at the start and badly later on, or on another rank. This samples
+        several stretches of the first epochs, across all ranks, and compares their batches with
+        independent random sampling.
 
         ```python
         pipe.diversity(by="camera")
@@ -5539,12 +5666,13 @@ class Pipeline:
             windows: The number of stretches to plan.
             steps: The steps in each stretch.
             epochs: The number of epochs to spread them over.
-            by: The column whose groups should mix, such as a camera or a source. The default is the column of the
-                plan's batch rule, or else the label.
+            by: The column whose groups should mix, such as a camera or a source. The default is the
+                column of the plan's batch rule, or else the label.
 
         Returns:
-            For each stretch, its diversity (1 means as mixed as independent random sampling) and the groups it
-            missed. Also the lowest and median diversity, and how far apart repeats of a row are.
+            For each stretch, its diversity (1 means as mixed as independent random sampling) and
+            the groups it missed. Also the lowest and median diversity, and how far apart repeats of
+            a row are.
 
         Raises:
             ValueError: `by` is not a column that groups rows."""
@@ -5565,13 +5693,14 @@ class Pipeline:
         pipe.tradeoffs()  # prints a table; nothing is read
         ```
 
-        For each candidate, the table gives the estimated samples/s and what limits it, requests and MB per sample,
-        the cost of an epoch's requests, and the diversity of the batches. Candidates that no other beats on every
-        count are marked. See [Shuffling and IO cost](../concepts/shuffle.md).
+        For each candidate, the table gives the estimated samples/s and what limits it, requests and
+        MB per sample, the cost of an epoch's requests, and the diversity of the batches. Candidates
+        that no other beats on every count are marked. See
+        [Shuffling and IO cost](../concepts/shuffle.md).
 
         Args:
-            candidates: The plans to compare, each a dict of `Plan` arguments to change. `None` compares the shuffle
-                modes and several window sizes.
+            candidates: The plans to compare, each a dict of `Plan` arguments to change. `None`
+                compares the shuffle modes and several window sizes.
             steps: The number of steps to plan for each.
             print_report: Print the table.
             **estimate_kw: Measurements of your setup, passed to
@@ -5585,12 +5714,13 @@ class Pipeline:
         return tradeoffs(self, candidates, steps=steps, print_report=print_report, **estimate_kw)
 
     def _check_cpu(self) -> None:
-        """A CPU pipeline (device None) uses only what runs without CUDA; the GPU-only parts raise (named)."""
+        """A CPU pipeline (device None) runs only CUDA-free parts; GPU-only parts raise (named)."""
         if self._patches is not None and self._patches.decompress is Decompress.GPU:
             raise RuntimeError(
                 "forebay: Tensor(decompress=forebay.Decompress.GPU) needs a CUDA device, and this "
-                "pipeline runs on the CPU (to_numpy(), to_torch('cpu'), or no to_*() call): decompress on "
-                "the CPU (decompress=forebay.Decompress.CPU / AUTO) or pick a GPU with to_torch('cuda')"
+                "pipeline runs on the CPU (to_numpy(), to_torch('cpu'), or no to_*() call): "
+                "decompress on the CPU (decompress=forebay.Decompress.CPU / AUTO) or pick a GPU "
+                "with to_torch('cuda')"
             )
         for vd in [self._video, *self._more_videos] if self._video is not None else []:
             gpu_only = [
@@ -5604,15 +5734,17 @@ class Pipeline:
                 if on:
                     raise RuntimeError(
                         f"forebay: Video({what}) needs a CUDA device, and this pipeline runs on "
-                        "the CPU (to_numpy(), to_torch('cpu'), or no to_*() call): decode on the CPU "
-                        "(decode=forebay.VideoDecode.CPU / AUTO) or pick a GPU with to_torch('cuda')"
+                        "the CPU (to_numpy(), to_torch('cpu'), or no to_*() call): decode on the "
+                        "CPU "
+                        "(decode=forebay.VideoDecode.CPU / AUTO) or pick a GPU with "
+                        "to_torch('cuda')"
                     )
         for f in self._maps:
             if getattr(f, "cuda_only", False):
                 raise RuntimeError(
-                    f"forebay: the {type(f).__name__} stage runs on a CUDA device only so far; the CPU "
-                    "path (to_numpy(), to_torch('cpu'), or no to_*() call) runs .map stages and "
-                    "forebay.Text sources: pick a GPU with to_torch('cuda')"
+                    f"forebay: the {type(f).__name__} stage runs on a CUDA device only so far; the "
+                    "CPU path (to_numpy(), to_torch('cpu'), or no to_*() call) runs .map stages "
+                    "and forebay.Text sources: pick a GPU with to_torch('cuda')"
                 )
 
     def __iter__(self) -> _Gen:
@@ -5746,8 +5878,9 @@ class Pipeline:
     def _sized_columns(self) -> tuple[str, ...] | None:
         """The columns whose stored bytes size the window plan's blocks.
 
-        The plan's (`StorageWindow(columns=)`, else every stored column) for engines of rows; audio and video size
-        their own by their column. `None` leaves each engine its own column's bytes."""
+        The plan's (`StorageWindow(columns=)`, else every stored column) for engines of rows; audio
+        and video size their own by their column. `None` leaves each engine its own column's
+        bytes."""
         w = self.plan.window
         if w is None:
             return self._window_columns
@@ -5764,9 +5897,9 @@ class Pipeline:
     def _shared_window_plan(self) -> _forebay.WindowPlan | None:
         """The window plan every planner and engine of this pipeline reads, built once.
 
-        `None`: no window plan, or engines that build their own. The pipeline's planner builds it (`_planner`);
-        previews, epoch bounds, every engine of a join and the copies that iterate from a step then all compose the
-        same batches from this one plan."""
+        `None`: no window plan, or engines that build their own. The pipeline's planner builds it
+        (`_planner`); previews, epoch bounds, every engine of a join and the copies that iterate
+        from a step then all compose the same batches from this one plan."""
         if self._window_plan is not None:
             return self._window_plan
         if (self.plan.window is None and self.plan.rule is None) or not self._joinable_rows():
@@ -5781,8 +5914,8 @@ class Pipeline:
     def _shared_token_plan(self) -> _forebay.TokenPlan:
         """The token plan every planner and the engine of this token pipeline read, computed once.
 
-        Its windows or its packed bins: a corpus is packed once, whatever previews, counts or delivers its
-        samples."""
+        Its windows or its packed bins: a corpus is packed once, whatever previews, counts or
+        delivers its samples."""
         if self._token_plan is not None:
             return self._token_plan
         if "_token_plan" not in self._state:
@@ -5802,8 +5935,8 @@ class Pipeline:
     def _camera_buckets(self) -> tuple[int, ...]:
         """Each row's bucket for every camera of a bucketed join.
 
-        `bucket_of=`, else the bucket whose aspect ratio is nearest (log scale; the first of equals) the first
-        camera's, from its sizes in the manifest.
+        `bucket_of=`, else the bucket whose aspect ratio is nearest (log scale; the first of equals)
+        the first camera's, from its sizes in the manifest.
 
         Raises:
             ValueError: The manifest records no sizes of the first camera."""
@@ -5829,12 +5962,13 @@ class Pipeline:
         return out
 
     def _lane_subs(self) -> list[tuple[str, Self]]:
-        """The one-engine pipelines a joined pipeline runs, one per branch of its route, as `(name, pipeline)`.
+        """The one-engine pipelines a joined pipeline runs, per route branch: `(name, pipeline)`.
 
-        Execution and `plan_view` both use them, so a preview reads what the engines read. Every engine plans the
-        same rows, by the bytes of all their columns when a window or rule groups the reads (or the columns the plan
-        names), and reads the one window plan the pipeline shares; the first delivers the fields, except list
-        fields, which the join gathers by its delivered rows."""
+        Execution and `plan_view` both use them, so a preview reads what the engines read. Every
+        engine plans the same rows, by the bytes of all their columns when a window or rule groups
+        the reads (or the columns the plan names), and reads the one window plan the pipeline
+        shares; the first delivers the fields, except list fields, which the join gathers by its
+        delivered rows."""
         p = self.plan
         route = self._route()
         cols = tuple(c for b in route.branches for src in b.sources for c in src.columns)
@@ -5916,8 +6050,9 @@ class Pipeline:
     ) -> PlanView:
         """The plan view of a pipeline of several engines.
 
-        The first engine's samples and steps, with every engine's bytes and requests as columns of their own
-        (`bytes_<engine>`, `gets_<engine>`, ...) and summed into `bytes`, `reads`, `gets` and `fetched`."""
+        The first engine's samples and steps, with every engine's bytes and requests as columns of
+        their own (`bytes_<engine>`, `gets_<engine>`, ...) and summed into `bytes`, `reads`, `gets`
+        and `fetched`."""
         from forebay.plan_view import PlanView
 
         views = [(name, sub._plan_view(steps, start, shuffle)) for name, sub in self._lane_subs()]
@@ -5926,7 +6061,8 @@ class Pipeline:
         for name, v in views:
             if not np.array_equal(v.samples["row"], first.samples["row"]):
                 raise RuntimeError(
-                    f"forebay: plan_view: the {name} engine plans other rows than the {views[0][0]} engine"
+                    f"forebay: plan_view: the {name} engine plans other rows than the "
+                    f"{views[0][0]} engine"
                 )
             samples[f"bytes_{name}"] = v.samples["bytes"]
             for k in ("reads", "bytes", "gets", "fetched"):
@@ -5952,11 +6088,12 @@ class Pipeline:
     def _iter_joined(self, lanes: list[_Lane]) -> _Gen:
         """The engines of a joined route over one plan, as one native join.
 
-        Every engine takes the plan's groups from one shared feed and reports its failed examples; the native join
-        checks each step's examples agree, settles the failures of every engine once and resolves them all with the
-        same decision (`_forebay.Join`), so slot i of every output is one example and each failed example counts once.
-        A batch holds the first engine's keys, then each other engine's (a key it shares with an earlier one, other
-        than the example's identity, as `<engine's name>_<key>`)."""
+        Every engine takes the plan's groups from one shared feed and reports its failed examples;
+        the native join checks each step's examples agree, settles the failures of every engine once
+        and resolves them all with the same decision (`_forebay.Join`), so slot i of every output is
+        one example and each failed example counts once. A batch holds the first engine's keys, then
+        each other engine's (a key it shares with an earlier one, other than the example's identity,
+        as `<engine's name>_<key>`)."""
         from forebay._decode import decode_lane
 
         if any(
@@ -6052,8 +6189,8 @@ class Pipeline:
     ) -> tuple[Any, Callable[[Any], tuple[int, Batch]]]:
         """The audio engine and its batches: `of(engine.next())` is `(step, batch)`.
 
-        `feed`: the engine is one source of a join, which takes its rows from the shared feed and reports its failed
-        clips to the join."""
+        `feed`: the engine is one source of a join, which takes its rows from the shared feed and
+        reports its failed clips to the join."""
         lib = self._lib
         au = self._audio
         assert au is not None
@@ -6084,7 +6221,7 @@ class Pipeline:
             ) = got
             a = lib.wrap(audio)
             if au.channels == 1:
-                # [B, 1, S] -> [B, S]; forebay's own tensors (to_dlpack / to_numpy) reshape, they don't index.
+                # [B, 1, S] -> [B, S]; forebay's tensors (to_dlpack / to_numpy) reshape, not index.
                 own = isinstance(a, (_forebay.GpuTensor, _forebay.HostTensor))
                 a = a.reinterpret(a.dtype, [a.shape[0], a.shape[-1]]) if own else a[:, 0]
             batch = {
@@ -6119,10 +6256,11 @@ class Pipeline:
         feed: _forebay.JoinFeed | None = None,
         media: _forebay.MediaFeed | None = None,
     ) -> tuple[Any, Callable[[Any], _Step]]:
-        """The tensor engine (appended to `engines`) and the function that turns its `next()` into a step's batch.
+        """The tensor engine (appended to `engines`) and the function making batches of `next()`.
 
-        `feed`: the engine takes its groups from a native join's shared feed and reports its failures to that join.
-        `media`: the engine takes a media plan's steps, each of its key's batch size and tensor shapes."""
+        `feed`: the engine takes its groups from a native join's shared feed and reports its
+        failures to that join. `media`: the engine takes a media plan's steps, each of its key's
+        batch size and tensor shapes."""
         import numpy as np
 
         lib = self._lib
@@ -6168,7 +6306,7 @@ class Pipeline:
         return lane, batch_of
 
     def _positional(self) -> bool:
-        """Whether the plan is a function of the position: position `p` is in step `p // global_batch_size`."""
+        """Whether the plan is positional: position `p` is in step `p // global_batch_size`."""
         pl = self._planner()
         return isinstance(pl, _forebay.TokenPlanner) or pl.row_positions(0, []) is not None
 
@@ -6176,8 +6314,8 @@ class Pipeline:
         """Raise on plan settings a token pipeline does not take.
 
         Raises:
-            ValueError: The plan has a window, a rule, `where`, an order, an epoch size, `Runs`, or draws
-                other than `Draws.PER_USE`."""
+            ValueError: The plan has a window, a rule, `where`, an order, an epoch size, `Runs`, or
+                draws other than `Draws.PER_USE`."""
         p = self.plan
         off = [
             n
@@ -6194,8 +6332,9 @@ class Pipeline:
         ]
         if off:
             raise ValueError(
-                f"forebay: TokenWindows plans windows of token streams: Plan({', '.join(off)}) does "
-                "not apply (order them with shuffle=Shuffle.GLOBAL, Blocks or Shuffle.NONE)"
+                "forebay: TokenWindows plans windows of token streams: "
+                f"Plan({', '.join(off)}) does not apply (order them with shuffle=Shuffle.GLOBAL, "
+                "Blocks or Shuffle.NONE)"
             )
         if p.weights is not None and not (
             isinstance(p.weights, Mixture) and p.weights.proportion is not None
@@ -6206,9 +6345,10 @@ class Pipeline:
             )
 
     def _token_sources(self) -> tuple[NDArray, list[float]]:
-        """Each row's source code (0 .. k) and each source's weight, from `Plan(weights=Mixture(...))`.
+        """Each row's source code (0 .. k) and each source's weight, from `Plan(weights=Mixture())`.
 
-        A row `Plan(rows=)` leaves out has the code `_UNSELECTED`: the engine builds the streams without it.
+        A row `Plan(rows=)` leaves out has the code `_UNSELECTED`: the engine builds the streams
+        without it.
 
         Raises:
             ValueError: A source of the mixture has no selected rows."""
@@ -6246,7 +6386,8 @@ class Pipeline:
             }
             if any(not v >= 0 for v in named.values()):
                 raise ValueError("Mixture(proportion=): shares must be non-negative")
-            # Natural shares: each source's windows (a planner with even weights reads only the manifest).
+            # Natural shares: each source's windows (a planner with even weights reads only the
+            # manifest).
             listed = (
                 codes
                 if selected is None
@@ -6269,8 +6410,9 @@ class Pipeline:
             keep = [w > 0 for w in weights]
             if not all(keep):
                 raise ValueError(
-                    f"Mixture(proportion=): every source needs a positive share (zero for "
-                    f"{[str(uniq[i]) for i, k in enumerate(keep) if not k]}); index without them instead"
+                    "Mixture(proportion=): every source needs a positive share (zero for "
+                    f"{[str(uniq[i]) for i, k in enumerate(keep) if not k]}); index without them "
+                    "instead"
                 )
             out = (codes, weights)
         if selected is not None:
@@ -6387,7 +6529,7 @@ class Pipeline:
             ) = lane.next()
             t0 = _trace.start()
             positions = np.frombuffer(pos_b, np.int64)
-            # A Last.PARTIAL epoch's last step: its real samples, a prefix of the batch (the rest is padding).
+            # A Last.PARTIAL epoch's last step: its real samples are a prefix, the rest padding.
             n, seq = int(planner.valid(step)), tk.seq_len
             per_sample: dict[str, Any] = {
                 TokenKey.TOKENS.value: lib.wrap(tokens),
@@ -6456,8 +6598,8 @@ class Pipeline:
     ) -> tuple[Any, Callable[[Any], tuple[int, Batch, int]]]:
         """The video engine and its batches: `of(engine.next())` is `(step, batch, end position)`.
 
-        `feed`: the engine is one camera of a join, which takes its clips from the shared feed and reports its failed
-        clips to the join."""
+        `feed`: the engine is one camera of a join, which takes its clips from the shared feed and
+        reports its failed clips to the join."""
         lib = self._lib
         vd = self._video
         assert vd is not None
@@ -6535,7 +6677,7 @@ class Pipeline:
         return lane, of
 
     def _tensor_codecs(self, columns: Iterable[str]) -> dict[str, Codec]:
-        """How the dataset stores each column: `Codec.FBZC` for a compressed tensor, else `Codec.RAW`."""
+        """How each column is stored: `Codec.FBZC` for a compressed tensor, else `Codec.RAW`."""
         from forebay.kinds import _kinds_of
 
         ks = _kinds_of(self.plan.dataset)
@@ -6587,15 +6729,15 @@ class Pipeline:
             if decompress is Decompress.GPU:
                 raise RuntimeError(
                     f"forebay: {what} GPU needs a CUDA device, and this pipeline runs on the CPU "
-                    "(to_numpy(), to_torch('cpu'), or no to_*() call): use forebay.Decompress.CPU / "
-                    "AUTO or pick a GPU with to_torch('cuda')"
+                    "(to_numpy(), to_torch('cpu'), or no to_*() call): use forebay.Decompress.CPU "
+                    "/ AUTO or pick a GPU with to_torch('cuda')"
                 )
             return False
         if _nvcomp_path() is None:
             if decompress is Decompress.GPU:
                 raise ImportError(
-                    f"{what} forebay.Decompress.GPU needs nvCOMP: pip install nvidia-libnvcomp-cu13 "
-                    "(CUDA 13) or nvidia-libnvcomp-cu12"
+                    f"{what} forebay.Decompress.GPU needs nvCOMP: pip install "
+                    "nvidia-libnvcomp-cu13 (CUDA 13) or nvidia-libnvcomp-cu12"
                 )
             return False
         return True
@@ -6716,7 +6858,7 @@ class Pipeline:
         return (p.dataset._root, p.local_batch_size, vd.frames), kw
 
     def _feats_arg(self, vd: _Video) -> list[tuple[str, float | None, int, str, list[int]]]:
-        """The video engine's tensor columns: (column, rate or None, rows per clip, dtype, row shape)."""
+        """The video engine's tensor columns (column, rate or None, rows/clip, dtype, row shape)."""
         out: list[tuple[str, float | None, int, str, list[int]]] = []
         codecs = self._tensor_codecs(f[0] for f in vd.feats)
         for name, rate, seconds, dtype, shape in vd.feats:
@@ -6736,12 +6878,12 @@ class Pipeline:
     def _video_decode(self, vd: _Video) -> tuple[VideoDecode, int, int]:
         """Return (decoder, NVDEC sessions, CPU decode threads) of a video engine.
 
-        `vd.decode` with AUTO resolved for the pipeline's device (HYBRID on a CUDA device, CPU on the CPU); the
-        sessions and CPU decoders from `Tuning.video` (`sessions`, default one per NVDEC engine and at least 3; `cpu_decoders`), the decoders
-        defaulting to 0 with NVDEC, on the CPU to the pipeline's worker threads (the decode threads
-        also convert and resize there: K400 320p -> 16 x 224^2 on 12 threads, 6 / 12 decoders = 325 / 495
-        clips/s), else half the cores (on a GPU device the CPU decoders share the cores with the GPU engines'
-        work)."""
+        `vd.decode` with AUTO resolved for the pipeline's device (HYBRID on a CUDA device, CPU on
+        the CPU); the sessions and CPU decoders from `Tuning.video` (`sessions`, default one per
+        NVDEC engine and at least 3; `cpu_decoders`), the decoders defaulting to 0 with NVDEC, on
+        the CPU to the pipeline's worker threads (the decode threads also convert and resize there:
+        K400 320p -> 16 x 224^2 on 12 threads, 6 / 12 decoders = 325 / 495 clips/s), else half the
+        cores (on a GPU device the CPU decoders share the cores with the GPU engines' work)."""
         decode = vd.decode
         if decode is VideoDecode.AUTO:
             decode = VideoDecode.CPU if self._device is None else VideoDecode.HYBRID
@@ -6764,7 +6906,8 @@ class Pipeline:
     def _default_sessions(self) -> int:
         """Return the NVDEC sessions per video engine: one per engine of the device, and at least 3.
 
-        One engine is busy at 3; an A100's five engines measured 181 / 249 / 277 clips/s at 3 / 5 / 8 sessions."""
+        One engine is busy at 3; an A100's five engines measured 181 / 249 / 277 clips/s at 3 / 5 /
+        8 sessions."""
         if self._device is None:
             return 3
         from forebay.capabilities import device_nvdec_engines
@@ -6790,8 +6933,9 @@ class Pipeline:
     def _image_pool_kw(self) -> _LaneKw:
         """The image engine's GPU decoded pool size (window plans only).
 
-        `Tuning.image.gpu_pool_mb`, and each row's (width, height) from the dataset's attributes when it has
-        them: the pool then evicts by next use, and plan_view models its hits (none without them)."""
+        `Tuning.image.gpu_pool_mb`, and each row's (width, height) from the dataset's attributes
+        when it has them: the pool then evicts by next use, and plan_view models its hits (none
+        without them)."""
         if self.plan.window is None:
             return {}
         mb = (self._tuning.image.gpu_pool_mb or 0) if self._tuning is not None else 0
@@ -6827,9 +6971,10 @@ class Pipeline:
         """The (crop, flip) of an image batch's items as their decodes drew them.
 
         crop [B, 4] source x, y, w, h; flip [B], for map stages moving annotations with the image
-        (forebay.geometric.crop_points, Pipeline.transform's targets). The engine reports them, replayed from each
-        image's size as its decode read it (`drawn`, `flipped`); for images it did not read, an annotation set that
-        defines `width` and `height` replays the draws from those; otherwise NaN crops and no flips."""
+        (forebay.geometric.crop_points, Pipeline.transform's targets). The engine reports them,
+        replayed from each image's size as its decode read it (`drawn`, `flipped`); for images it
+        did not read, an annotation set that defines `width` and `height` replays the draws from
+        those; otherwise NaN crops and no flips."""
         import numpy as np
 
         if flipped and not np.isnan(drawn).any():
@@ -6857,10 +7002,12 @@ class Pipeline:
         return lib.host(np.full((len(rows), 4), np.nan, np.float32)), None
 
     def _stage_pool(self) -> CpuPool:
-        """The worker pool of this CPU pipeline's built-in stages: `Tuning.stages.threads` threads, else the cores.
+        """The worker pool of this CPU pipeline's built-in stages.
 
-        One per pipeline (made on first use), so the knob holds and pipelines in one process do not share
-        workers."""
+        It has `Tuning.stages.threads` threads, else one per core.
+
+        One per pipeline (made on first use), so the knob holds and pipelines in one process do not
+        share workers."""
         n = (
             self._process_cores()
             if self._tuning is None or self._tuning.stages.threads is None
@@ -6876,9 +7023,9 @@ class Pipeline:
 
         `forebay.host.cores()`, divided among the data-parallel processes that share the machine.
 
-        A data-parallel plan (`rank` size > 1) on a GPU counts one process per visible GPU, up to the world
-        size (torchrun: every rank sees every GPU of its node). Cores stated with `forebay.host.limits(cores=)`
-        are already the process's share and are not divided."""
+        A data-parallel plan (`rank` size > 1) on a GPU counts one process per visible GPU, up to
+        the world size (torchrun: every rank sees every GPU of its node). Cores stated with
+        `forebay.host.limits(cores=)` are already the process's share and are not divided."""
         from forebay.host import cores, stated_cores
 
         n, size = cores(), self.plan.world_size
@@ -6892,8 +7039,8 @@ class Pipeline:
         """The decode / worker threads of one engine.
 
         The set threads (to_torch(threads=), a Tuning), else this process's share of the cores
-        (`_process_cores`). (A100 box, 16 cores, rn18 input: threads 6 / 12 / 16 = 11.1k / 22.2k / 25.2k img/s
-        from a primed dataset, 10.7k / 18.6k / 17.6k as-is.)"""
+        (`_process_cores`). (A100 box, 16 cores, rn18 input: threads 6 / 12 / 16 = 11.1k / 22.2k /
+        25.2k img/s from a primed dataset, 10.7k / 18.6k / 17.6k as-is.)"""
         return self._process_cores() if self._threads is None else self._threads
 
     def _lane_threads(self, lanes: int) -> int:
@@ -6974,7 +7121,7 @@ class Pipeline:
         return (p.dataset._root, p.local_batch_size), kw
 
     def _resize(self, im: _Image) -> ResizeOn:
-        """Where this pipeline's image engine resizes: `im.resize`, AUTO resolved for the pipeline's device."""
+        """Where this pipeline's image engine resizes: `im.resize`, AUTO resolved for its device."""
         if im.resize is not ResizeOn.AUTO:
             return im.resize
         return ResizeOn.CPU if self._device is None else ResizeOn.GPU
@@ -6998,8 +7145,9 @@ class Pipeline:
             if on:
                 raise RuntimeError(
                     f"forebay: Image({what}) needs a CUDA device, and this pipeline runs on the "
-                    "CPU (to_numpy(), to_torch('cpu'), or no to_*() call): drop the option or pick a GPU "
-                    "with to_torch('cuda')"
+                    "CPU (to_numpy(), to_torch('cpu'), or no to_*() call): drop the option or pick "
+                    "a "
+                    "GPU with to_torch('cuda')"
                 )
 
     def _image_buckets(self) -> I64:
@@ -7042,10 +7190,9 @@ class Pipeline:
         p = self.plan
         weights, rule, policy, groups = self._spec()
         uses = self._box_uses
-        if (
-            uses > 1
-        ):  # (the other lanes of a box pipeline: its rows are used `samples` times per epoch, as the box
-            # engine's own plan uses them (`samples=`))
+        if uses > 1:
+            # The other lanes of a box pipeline use its rows `samples` times per epoch, as the box
+            # engine's plan does (`samples=`).
             if not isinstance(p.dataset, Dataset):
                 raise ValueError("forebay: Boxes reads a forebay.Dataset of volumes")
             weights = (
@@ -7066,9 +7213,9 @@ class Pipeline:
         if p.order is not None:
             kw["order"] = self._order_source()
         if p.window is not None or rule is not None:
-            # (a rule / bucket plan without a window of its own: StorageWindow()'s pool. Its arena holds four
-            # pools resident - 1.1 GiB for kohya's buckets - but smaller pools carried more leftovers
-            # than kohya (64 MiB: 78 vs 46, 128 MiB: 54); a stream bucket plan would need none.)
+            # A rule / bucket plan without a window: StorageWindow()'s pool. Its arena keeps four
+            # pools resident (1.1 GiB for kohya's buckets), but smaller pools carry more leftovers
+            # (kohya: 64 MiB 78 vs 46, 128 MiB 54); a stream bucket plan would need none.
             w = p.window or StorageWindow()
             # A pool larger than the data holds nothing more (the arena keeps four resident: a
             # 1 GiB pool over MSD spleen's 150 MB held 4.5 GiB): at most the data plus a block.
@@ -7106,7 +7253,8 @@ class Pipeline:
             or (au is not None and (au.buckets or au.budget is not None))
         ):
             raise ValueError(
-                "Plan(order=) does not apply to bucketed batches or image clips (they reorder units)"
+                "Plan(order=) does not apply to bucketed batches or image clips (they reorder "
+                "units)"
             )
         attrs = self._attributes()
         if isinstance(self._units, _UnitTable):
@@ -7127,10 +7275,11 @@ class Pipeline:
         return attrs.rows, attrs
 
     def _order_source(self) -> _forebay.EpochOrders:
-        """The engines' view of `Plan.order` (one per pipeline): validated epoch orders, epoch 0 computed now.
+        """The engines' view of `Plan.order` (one per pipeline): validated orders, epoch 0 made now.
 
-        The wrapper never raises inside an engine: a failing or invalid epoch is recorded and raised on the
-        consumer's thread at the next batch (`_epoch_post`), and the engine gets a valid stand-in meanwhile."""
+        The wrapper never raises inside an engine: a failing or invalid epoch is recorded and raised
+        on the consumer's thread at the next batch (`_epoch_post`), and the engine gets a valid
+        stand-in meanwhile."""
         if "_order" in self._state:
             src: _forebay.EpochOrders = self._state["_order"]
             return src
@@ -7165,8 +7314,9 @@ class Pipeline:
                     )
                 if a.min() < 0 or a.max() >= n:
                     raise ValueError(
-                        f"forebay.Order: epoch {e} has unit {int(a.min() if a.min() < 0 else a.max())}; "
-                        f"the plan has {n} (0 .. {n - 1})"
+                        f"forebay.Order: epoch {e} has unit "
+                        f"{int(a.min() if a.min() < 0 else a.max())}; the plan has {n} (0 .. "
+                        f"{n - 1})"
                     )
                 return a.astype("<u8").tobytes()
             except BaseException as ex:  # noqa: BLE001 (re-raised on the consumer's thread; a Ctrl-C too: an
@@ -7185,8 +7335,8 @@ class Pipeline:
     def _check_last(self, weights: NDArray | None) -> None:
         """Raise when the plan's `last` cannot apply.
 
-        Bucketed batches (a bucket's items wait for the bucket to fill, across epochs), or `Last.DROP` with an
-        epoch smaller than one batch."""
+        Bucketed batches (a bucket's items wait for the bucket to fill, across epochs), or
+        `Last.DROP` with an epoch smaller than one batch."""
         p = self.plan
         vd, au, im = self._video, self._audio, self._image
         bucketed = (
@@ -7196,15 +7346,15 @@ class Pipeline:
         )
         if bucketed:
             raise ValueError(
-                f"Plan(last={p.last}) does not apply to bucketed batches (a bucket's items wait for "
-                "the bucket to fill, across epochs)"
+                f"Plan(last={p.last}) does not apply to bucketed batches (a bucket's items wait "
+                "for the bucket to fill, across epochs)"
             )
         if p.last is Last.DROP and p.window is None:
             uses = float(np.sum(weights)) if weights is not None else None
             if uses is not None and uses < p.global_batch_size:
                 raise ValueError(
-                    f"Plan(last=forebay.Last.DROP): an epoch of {uses:.0f} uses holds no whole batch of "
-                    f"{p.global_batch_size}"
+                    f"Plan(last=forebay.Last.DROP): an epoch of {uses:.0f} uses holds no whole "
+                    f"batch of {p.global_batch_size}"
                 )
 
     def _data_bytes(self) -> int | None:
@@ -7235,8 +7385,9 @@ class Pipeline:
     def _planner(self) -> _Planner:
         """The engine planner of this pipeline (no IO beyond the manifest / indexes).
 
-        A pipeline of several engines plans with its first engine's planner, as every engine plans the same rows. A
-        window plan the planner builds becomes the one the pipeline shares (`_shared_window_plan`)."""
+        A pipeline of several engines plans with its first engine's planner, as every engine plans
+        the same rows. A window plan the planner builds becomes the one the pipeline shares
+        (`_shared_window_plan`)."""
         planner = (
             self._lane_subs()[0][1]._planner() if self._several_lanes() else self._one_planner()
         )
@@ -7280,8 +7431,8 @@ class Pipeline:
     def _epoch_bounds(self, epoch: int = 0) -> tuple[int, int]:
         """Return the first step of an epoch, and the first step after it.
 
-        By default (`Last.WRAP`), an epoch's last step can also hold the first samples of the next epoch. That step
-        counts towards the epoch of its first sample.
+        By default (`Last.WRAP`), an epoch's last step can also hold the first samples of the next
+        epoch. That step counts towards the epoch of its first sample.
 
         Args:
             epoch: The epoch, counted from 0.
@@ -7324,8 +7475,8 @@ class Pipeline:
     def _samples(self, epoch: int = 0) -> int:
         """The samples of training epoch `epoch` over every rank, exact (`Plan.samples`).
 
-        Its real samples: a `Last.PARTIAL` end's padding, a `Last.DROP` end's dropped samples and a budget plan's
-        filler batches left out. Read from the plan alone."""
+        Its real samples: a `Last.PARTIAL` end's padding, a `Last.DROP` end's dropped samples and a
+        budget plan's filler batches left out. Read from the plan alone."""
         if self._media is not None:
             return self._media.samples(epoch)
         if "_planner" not in self._state:
@@ -7341,9 +7492,9 @@ class Pipeline:
                 train(batch)
         ```
 
-        Step numbers continue across epochs: if epoch 0 has ten steps, epoch 1 starts at step 10. After
-        [`load_state_dict`][forebay.Pipeline.load_state_dict], the epoch that holds the saved step continues from
-        it, so a restarted loop repeats no samples.
+        Step numbers continue across epochs: if epoch 0 has ten steps, epoch 1 starts at step 10.
+        After [`load_state_dict`][forebay.Pipeline.load_state_dict], the epoch that holds the saved
+        step continues from it, so a restarted loop repeats no samples.
 
         Args:
             epoch: The epoch, counted from 0.
@@ -7363,8 +7514,9 @@ class Pipeline:
             object.__setattr__(self, "_resume_step", None)
             it = sub.steps()  # (the saved step and stream position, also at the epoch's first step)
         elif self._state.get("step") == a and self._state.get("position") is not None:
-            # The epoch right after the one this pipeline last ran: its stream position, which skipped unreadable
-            # items move past step x batch, as continuous iteration and a restored checkpoint have it.
+            # The epoch right after the one this pipeline last ran: its stream position (skipped
+            # unreadable items move it past step x batch), as continuous iteration and a restored
+            # checkpoint have it.
             start = a
             object.__setattr__(sub, "_start_step", a)
             object.__setattr__(sub, "_start_position", int(self._state["position"]))
@@ -7375,8 +7527,9 @@ class Pipeline:
         try:
             for _ in range(b - start):
                 item = next(it)
-                # The pipeline reports this iterator's progress, so its state_dict() resumes after this batch, and
-                # names the data and plan the iterator opened (a dataset indexed again since must not resume it).
+                # The pipeline reports this iterator's progress: its state_dict() resumes after this
+                # batch and names the data and plan the iterator opened (a dataset indexed again
+                # since must not resume it).
                 self._state["step"] = sub._state.get("step", item[0] + 1)
                 if "_data" in sub._state:
                     self._state["_data"] = sub._state["_data"]
@@ -7403,15 +7556,17 @@ class Pipeline:
         print(budget.text())
         ```
 
-        For each source of a [`Mixture`][forebay.Mixture], the report gives its samples, its share, and how many
-        times the run passes over it. This shows whether a small source repeats too often, or a large one is never
-        finished. With `loss_mask=True`, it also counts the tokens that contribute to the loss.
+        For each source of a [`Mixture`][forebay.Mixture], the report gives its samples, its share,
+        and how many times the run passes over it. This shows whether a small source repeats too
+        often, or a large one is never finished. With `loss_mask=True`, it also counts the tokens
+        that contribute to the loss.
 
         Args:
-            tokens: The budget in input tokens over all ranks, `seq_len` per sample. The report covers the fewest
-                steps that reach it.
-            epochs: The number of epochs the run will iterate. If they end before the budget, the report's
-                `shortfall` says by how much. `None` means the run does not stop at an epoch.
+            tokens: The budget in input tokens over all ranks, `seq_len` per sample. The report
+                covers the fewest steps that reach it.
+            epochs: The number of epochs the run will iterate. If they end before the budget, the
+                report's `shortfall` says by how much. `None` means the run does not stop at an
+                epoch.
 
         Returns:
             The report.
@@ -7423,7 +7578,7 @@ class Pipeline:
         return token_budget(self, tokens, epochs)
 
     def _token_source_names(self) -> list[str]:
-        """The name of each source of a token pipeline, by the engine's source code (`batch["source"]`)."""
+        """The name of each source of a token pipeline, by the engine's code (`batch["source"]`)."""
         from forebay.spec import _groups
 
         p = self.plan
@@ -7441,10 +7596,11 @@ class Pipeline:
         print(pipe.to_torch("cuda").resources().text())
         ```
 
-        Each entry names what is allocated, where (host, pinned host, GPU or disk), how much, and the setting that
-        changes it. The report compares the totals with what the machine has free, and suggests what to reduce. For a
-        remote dataset it also estimates the effect of a local cache. Call it after `to_torch` or another output
-        method, since the device changes the sizes.
+        Each entry names what is allocated, where (host, pinned host, GPU or disk), how much, and
+        the setting that changes it. The report compares the totals with what the machine has free,
+        and suggests what to reduce. For a remote dataset it also estimates the effect of a local
+        cache. Call it after `to_torch` or another output method, since the device changes the
+        sizes.
 
         Returns:
             The report, as a [`Resources`][forebay.resources.Resources]."""
@@ -7461,11 +7617,11 @@ class Pipeline:
         resolve: bool = False,
         media_sample: int = 32,
     ) -> PlanView:
-        """Plan some steps and return what this pipeline reads in each, without reading data or using a GPU.
+        """Plan some steps and return what this pipeline reads in each, without reading or a GPU.
 
-        [`Plan.view`][forebay.Plan.view] gives every sample's address from the plan alone. This view is the same
-        plan as this pipeline reads it: the reads and bytes of its sources, merged as its engines merge them, and
-        the hits of the decoded pools its `Tuning` sizes.
+        [`Plan.view`][forebay.Plan.view] gives every sample's address from the plan alone. This view
+        is the same plan as this pipeline reads it: the reads and bytes of its sources, merged as
+        its engines merge them, and the hits of the decoded pools its `Tuning` sizes.
 
         ```python
         pipe.view(steps=500).summary()  # GETs per sample, MB per GET, pool hits
@@ -7476,7 +7632,8 @@ class Pipeline:
             start: The first step. `None` starts where the pipeline would.
             shuffle: Plan with another shuffle, for comparison.
             columns: Columns of the dataset to add to the samples table.
-            resolve: For clips of video, also find each clip's start time, decoded frames, requests and bytes.
+            resolve: For clips of video, also find each clip's start time, decoded frames, requests
+                and bytes.
             media_sample: With `resolve`, the number of clips whose frames are counted exactly.
 
         Returns:
@@ -7495,7 +7652,7 @@ class Pipeline:
         media_sample: int = 32,
         columns: Sequence[str] = (),
     ) -> PlanView:
-        """What this pipeline reads in `steps` steps from `start`, without reading data (`Plan.view`)."""
+        """What this pipeline reads in `steps` steps from `start`, without reading (`Plan.view`)."""
         if self._media is not None:
             return self._media_view(steps, 0 if start is None else start, columns)
         view = self._plan_view(steps, start, shuffle, resolve, media_sample)
@@ -7569,12 +7726,13 @@ class Pipeline:
     def _packed_view(self, steps: int = 200, start: int | None = None) -> dict[str, NDArray]:
         """Each sample of this rank's steps `[start, start + steps)` as the token plan packs it.
 
-        Private until the Plan owns its units. Per sample: `step`, `slot`, `position`, `epoch` (the training
-        epoch), `source`, `source_epoch` (the epoch of the source's documents it packs: a training epoch can reach
-        into the next one), `bin` (its number in that source epoch) and `real` (not a `Last.PARTIAL` epoch end's
-        padding); its documents as values plus offsets (`documents`, `document_offsets`), with each document's
-        tokens in its source's stream (`document_first`, `document_end`). It reads the pipeline's one token plan:
-        nothing is packed again.
+        Private until the Plan owns its units. Per sample: `step`, `slot`, `position`, `epoch` (the
+        training epoch), `source`, `source_epoch` (the epoch of the source's documents it packs: a
+        training epoch can reach into the next one), `bin` (its number in that source epoch) and
+        `real` (not a `Last.PARTIAL` epoch end's padding); its documents as values plus offsets
+        (`documents`, `document_offsets`), with each document's tokens in its source's stream
+        (`document_first`, `document_end`). It reads the pipeline's one token plan: nothing is
+        packed again.
 
         Raises:
             ValueError: The pipeline does not pack documents."""
@@ -7609,10 +7767,11 @@ class Pipeline:
           resolve=True also each clip's start, span, frames decoded, GETs and bytes, from the
           videos' media indexes (small reads; the engine reads the same ones). Frames decoded are
           exact for `media_sample` clips whose media is read (the engine skips non-reference
-          pictures it does not show, which only the bytes tell) and scaled from them for the rest."""
+          pictures it does not show, which only the bytes tell) and scaled from them for the
+          rest."""
         from forebay.plan_view import PlanView
 
-        self._shared_window_plan()  # (the preview composes the batches the lanes will: one window plan)
+        self._shared_window_plan()  # the preview composes batches like the lanes: one window plan
         wire = None if shuffle is None else shuffle_of(shuffle, "plan_view(shuffle=)").value
         shuf = self.plan.shuffle if shuffle is None else shuffle_of(shuffle, "plan_view(shuffle=)")
         common = _ViewCommon(
@@ -7732,19 +7891,20 @@ class Pipeline:
     ) -> Ceiling:
         """Measure how fast training would run if data loading took no time.
 
-        It reads a few batches, then runs your training step on them repeatedly. No change to the loader can make
-        training faster than this.
+        It reads a few batches, then runs your training step on them repeatedly. No change to the
+        loader can make training faster than this.
 
         ```python
         ceiling = pipe.ceiling(lambda batch: train_step(batch["image"], batch["label"]))
         print(ceiling["samples_per_s"])
         ```
 
-        Later calls to [`explain`][forebay.Pipeline.explain] and [`Plan.view`][forebay.Plan.view] compare the
-        loader with this limit. The pipeline's position does not change.
+        Later calls to [`explain`][forebay.Pipeline.explain] and [`Plan.view`][forebay.Plan.view]
+        compare the loader with this limit. The pipeline's position does not change.
 
         Args:
-            step: Your training step, called with each batch. `None` measures the delivery of the batches alone.
+            step: Your training step, called with each batch. `None` measures the delivery of the
+                batches alone.
             steps: The number of timed steps.
             warmup: The number of untimed steps before them.
             batches: The number of different batches to read and reuse.
@@ -7814,9 +7974,10 @@ class Pipeline:
     def _iter_media(self, lanes: list[_Lane]) -> _Gen:
         """A media plan's steps, from the image and video engines in turn or from the tensor engine.
 
-        Each step comes from the image engine (its image steps) or the video engine (its clip steps), or every one
-        from the tensor engine (each step's tensors of its key's shapes). The engines run ahead on their own steps; each step's batch is taken from the engine of its medium, with
-        the plan's medium, frames, per-sample epochs, real slots and weights."""
+        Each step comes from the image engine (its image steps) or the video engine (its clip
+        steps), or every one from the tensor engine (each step's tensors of its key's shapes). The
+        engines run ahead on their own steps; each step's batch is taken from the engine of its
+        medium, with the plan's medium, frames, per-sample epochs, real slots and weights."""
         from forebay._media import MediaKey, Medium
 
         mp = self._media
@@ -7881,11 +8042,11 @@ class Pipeline:
         feed: _forebay.JoinFeed | None = None,
         media: _forebay.MediaFeed | None = None,
     ) -> tuple[Any, Callable[[Any], tuple[int, Batch, int]]]:
-        """The image engine (appended to `engines`) and the function that turns its `next()` into a step's batch.
+        """The image engine (appended to `engines`) and the function making batches of `next()`.
 
-        The function returns the step, its batch and the stream position after it. `feed`: the engine takes its groups
-        from a native join's shared feed and reports its failures to that join (an unreadable item keeps its
-        slot)."""
+        The function returns the step, its batch and the stream position after it. `feed`: the
+        engine takes its groups from a native join's shared feed and reports its failures to that
+        join (an unreadable item keeps its slot)."""
         lib = self._lib
         if self._image is None:
             raise ValueError("the pipeline reads no forebay.Image")
@@ -7979,7 +8140,7 @@ class Pipeline:
                     -1, t, 4
                 )  # (a copy: writable for the array library)
                 units = units.reshape(-1, t)[:, 0]  # (one unit per clip)
-                # (one position, epoch and draw key per clip, as its label: the lane reports them per frame)
+                # One position, epoch and draw key per clip, like its label (the lane: per frame).
                 positions, epochs, draws = (
                     np.ascontiguousarray(a.reshape(-1, t)[:, 0]) for a in (positions, epochs, draws)
                 )
@@ -8023,8 +8184,8 @@ class Pipeline:
         return lane, batch_of
 
 
-#: The keys of a camera's batch that are its own in a join of several cameras: its clip (`batch[column]`), and its
-#: frames, crops, audio and short clips (`camera_key(column, key)`). The others are the clip's, delivered once.
+#: A camera's own batch keys in a join of several cameras: its clip (`batch[column]`), and its
+#: frames, crops, audio and short clips (`camera_key(column, key)`). Others are the clip's, once.
 _CAMERA_OWN = frozenset(
     {
         VideoKey.VIDEO.value,
@@ -8045,7 +8206,8 @@ def _batch_part(of: Callable[[Any], tuple[Any, ...]], got: Any) -> Batch:
 class Epochs:
     """Wrap a pipeline as a data loader that yields one epoch per pass, for trainers.
 
-    Lightning, the Transformers `Trainer` and similar libraries expect an object like a torch `DataLoader`.
+    Lightning, the Transformers `Trainer` and similar libraries expect an object like a torch
+    `DataLoader`.
 
     ```python
     loader = forebay.Epochs(train_pipe.to_torch(device))
@@ -8056,7 +8218,8 @@ class Epochs:
     - Iterating yields the batches of the current epoch, then moves on to the next.
     - `len(loader)` is the number of steps in the current epoch.
     - `set_epoch(e)` selects an epoch.
-    - `state_dict()` and `load_state_dict()` save and restore the position, also in the middle of an epoch.
+    - `state_dict()` and `load_state_dict()` save and restore the position, also in the middle of an
+      epoch.
 
     [Training frameworks](../guides/trainers.md) has a tested example for each trainer.
 
@@ -8064,9 +8227,9 @@ class Epochs:
         pipe: The pipeline, with its output chosen.
         epoch: The first epoch.
         advance: Whether each pass moves to the next epoch. Use `False` for evaluation.
-        length: What `len()` returns after resuming in the middle of an epoch. `EpochLength.WHOLE` counts the
-            whole epoch, as Lightning expects. `LEFT` counts the steps that remain, as the Transformers `Trainer`
-            expects."""
+        length: What `len()` returns after resuming in the middle of an epoch. `EpochLength.WHOLE`
+            counts the whole epoch, as Lightning expects. `LEFT` counts the steps that remain, as
+            the Transformers `Trainer` expects."""
 
     def __init__(
         self,
@@ -8123,7 +8286,7 @@ class Epochs:
         )
 
 
-# (the public constructor, for inspect.signature and help(): the dataclass's other fields are builder state)
+# The public constructor for inspect.signature and help(); other fields are builder state.
 setattr(
     Pipeline,
     "__signature__",
@@ -8139,7 +8302,8 @@ _DATA_BYTES: dict[str, int | None] = {}
 def row_keys(x: Pipeline | Dataset | Pack) -> list[str]:
     """Return each row's key: its `source` (the path or URL it was indexed from), else its `id`.
 
-    The keys annotations join on, and what [`Order.from_keys`][forebay.Order.from_keys] maps to rows.
+    The keys annotations join on, and what [`Order.from_keys`][forebay.Order.from_keys] maps to
+    rows.
 
     Args:
         x: A Pipeline, Dataset or Pack.
@@ -8162,7 +8326,8 @@ def row_keys(x: Pipeline | Dataset | Pack) -> list[str]:
 def source_rows(x: Pipeline | Dataset | Pack) -> I64:
     """Map the rows of a primed dataset to the rows of the original.
 
-    Use it when a table of your own, such as boxes or landmarks, is in the order of the original dataset:
+    Use it when a table of your own, such as boxes or landmarks, is in the order of the original
+    dataset:
 
     ```python
     source = forebay.source_rows(pipe)
@@ -8212,10 +8377,10 @@ def trace(trace_path: str | os.PathLike[str], max_events: int = 2_000_000) -> Ge
             train(batch)
     ```
 
-    Open the file at [ui.perfetto.dev](https://ui.perfetto.dev). It shows the work of the decode threads and the
-    uploads, the planning of each step, the join of several sources and Python's work on each batch. On your own
-    thread, `python.wait` is time spent waiting for data, and `python.step` is your training step. Nsight Systems
-    shows the engine's events without this call.
+    Open the file at [ui.perfetto.dev](https://ui.perfetto.dev). It shows the work of the decode
+    threads and the uploads, the planning of each step, the join of several sources and Python's
+    work on each batch. On your own thread, `python.wait` is time spent waiting for data, and
+    `python.step` is your training step. Nsight Systems shows the engine's events without this call.
 
     Args:
         trace_path: The file to write, in Chrome's trace format.
@@ -8249,7 +8414,7 @@ def _nvtx_active(name: str) -> Generator[None]:
 
 
 def _nvtx_range(name: str) -> contextlib.AbstractContextManager[object]:
-    """An NVTX range (domain "forebay", beside the engine's) under Nsight Systems, else a no-op context.
+    """An NVTX range (domain "forebay", beside the engine's) under Nsight Systems, else a no-op.
 
     No array library needed."""
     if not _NVTX:

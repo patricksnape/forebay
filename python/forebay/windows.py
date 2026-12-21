@@ -1,10 +1,13 @@
-"""Windows over a chunked array: `forebay.index.zarr`, `Plan(units=forebay.Grid(...))` and `forebay.Tensor(<array>)`.
+"""Windows over a chunked array.
 
-A Zarr v3 array is indexed in place: the index records its chunk grid, codecs and each chunk's byte range, and copies
-nothing. The plan's `forebay.Grid` cuts it into windows, each a sample with its origin, so the plan shuffles, shards
-and resumes windows as it does rows, and another window size is another plan, not another index. The engine reads
-each step's chunks once, keeps decoded chunks for later steps in a pool (`forebay.tuning.Pools(decoded_pool_mb=)`),
-and cuts every window from them on its threads.
+Covers `forebay.index.zarr`, `Plan(units=forebay.Grid(...))` and `forebay.Tensor(<array>)`.
+
+A Zarr v3 array is indexed in place: the index records its chunk grid, codecs and each chunk's byte
+range, and copies nothing. The plan's `forebay.Grid` cuts it into windows, each a sample with its
+origin, so the plan shuffles, shards and resumes windows as it does rows, and another window size is
+another plan, not another index. The engine reads each step's chunks once, keeps decoded chunks for
+later steps in a pool (`forebay.tuning.Pools(decoded_pool_mb=)`), and cuts every window from them on
+its threads.
 """
 
 from __future__ import annotations
@@ -63,7 +66,9 @@ def _zarr_meta(path: str) -> dict[str, Any]:
 
 
 def _codecs(path: str, meta: dict[str, Any], item: int) -> tuple[bool, list[str]]:
-    """(big endian, the bytes-to-bytes codecs as written) of an array, or why the engine cannot decode it."""
+    """(big endian, the bytes-to-bytes codecs as written) of an array.
+
+    Or why the engine cannot decode it."""
     big, chain = False, []
     codecs = meta.get("codecs") or []
     if not codecs or codecs[0].get("name") != "bytes":
@@ -114,11 +119,12 @@ def _fill(meta: dict[str, Any], dtype: np.dtype[Any]) -> bytes:
 
 
 def index_zarr(manifest_dir: str, store_dir: str, array: str) -> Indexed:
-    """Index a Zarr v3 array in place: one dataset row, the array, read window by window under `forebay.Grid`.
+    """Index a Zarr v3 array in place: one dataset row, the array.
 
-    The index records the array's chunk grid, data type, codecs and each chunk's byte range beside the manifest,
-    and copies nothing. The array is a column named after it, of kind `Kind(Codec.ZARR, dtype, shape)`. Its windows
-    are the plan's: `Plan(units=forebay.Grid(array, size=(...)))`.
+    It is read window by window under `forebay.Grid`. The index records the array's chunk grid, data
+    type, codecs and each chunk's byte range beside the manifest, and copies nothing. The array is a
+    column named after it, of kind `Kind(Codec.ZARR, dtype, shape)`. Its windows are the plan's:
+    `Plan(units=forebay.Grid(array, size=(...)))`.
 
     ```python
     indexed = forebay.index.zarr("data/era5-index", "data/era5.zarr", "t2m")
@@ -135,9 +141,9 @@ def index_zarr(manifest_dir: str, store_dir: str, array: str) -> Indexed:
         An `Indexed`: the array as `.dataset`, ready for `forebay.Plan`.
 
     Raises:
-        ValueError: The store is not local or not Zarr v3, or its data type, chunk grid or codecs are ones the
-            engine does not read (sharding, `transpose`, codecs other than `zstd` and `blosc` with LZ4 or Zstandard
-            and byte or no shuffle)."""
+        ValueError: The store is not local or not Zarr v3, or its data type, chunk grid or codecs
+            are ones the engine does not read (sharding, `transpose`, codecs other than `zstd` and
+            `blosc` with LZ4 or Zstandard and byte or no shuffle)."""
     from forebay import Dataset
     from forebay._paths import location
     from forebay.kinds import Kind, set_kinds
@@ -181,7 +187,7 @@ def index_zarr(manifest_dir: str, store_dir: str, array: str) -> Indexed:
     os.makedirs(dest, exist_ok=True)
     name = os.path.basename(path.rstrip("/")) or "array"
     ix = index_table(dest, {"source": [path]})
-    # (the array is the dataset's chunked column: its kind routes a Tensor of it under a Grid to the box engine)
+    # (the array's kind routes a Tensor of it under a Grid to the box engine)
     set_kinds(
         Dataset(dest),
         {name: Kind(Codec.ZARR, dtype=dtype_of(dtype, "index.zarr"), shape=tuple(shape))},
@@ -210,8 +216,8 @@ def grid_windows(side: Mapping[str, Any], grid: Grid) -> tuple[list[int], list[i
     """The (size, stride, origin count) per axis of `grid` over the array `side` describes.
 
     Raises:
-        ValueError: `size` or `stride` does not have one entry per axis, an entry is not positive, or a window does
-            not fit the array."""
+        ValueError: `size` or `stride` does not have one entry per axis, an entry is not positive,
+            or a window does not fit the array."""
     names, shape, name = list(side["dims"]), [int(n) for n in side["shape"]], side["name"]
     axes = f"{len(shape)} axes ({', '.join(names)})"
     if len(grid.size) != len(shape):
@@ -230,7 +236,8 @@ def grid_windows(side: Mapping[str, Any], grid: Grid) -> tuple[list[int], list[i
         st = s if step is None else int(step)
         if s <= 0 or st <= 0:
             raise ValueError(
-                f"Grid({grid.column!r}): axis {d!r} has size {s} and stride {st}: both must be positive"
+                f"Grid({grid.column!r}): axis {d!r} has size {s} and stride {st}: "
+                "both must be positive"
             )
         if s > n:
             raise ValueError(
@@ -245,11 +252,12 @@ def grid_windows(side: Mapping[str, Any], grid: Grid) -> tuple[list[int], list[i
 def grid_index(dataset: Any, grid: Grid) -> Any:
     """The dataset of `grid`'s windows over the array `dataset` indexes: one row per window.
 
-    Each row holds its origin per axis as a column `origin_<axis>`. The dataset is built once beside the index, from
-    the manifest alone, and reused.
+    Each row holds its origin per axis as a column `origin_<axis>`. The dataset is built once beside
+    the index, from the manifest alone, and reused.
 
     Raises:
-        ValueError: `dataset` is not an index of `forebay.index.zarr` of `grid.column`, or as `grid_windows`."""
+        ValueError: `dataset` is not an index of `forebay.index.zarr` of `grid.column`, or as
+            `grid_windows`."""
     import hashlib
     import shutil
     import tempfile
@@ -265,8 +273,8 @@ def grid_index(dataset: Any, grid: Grid) -> Any:
             side: dict[str, Any] = json.load(f)
     except FileNotFoundError:
         raise ValueError(
-            f"forebay.Grid({grid.column!r}) cuts an array indexed by forebay.index.zarr ({uri} has no "
-            f"{SIDECAR})"
+            f"forebay.Grid({grid.column!r}) cuts an array indexed by forebay.index.zarr "
+            f"({uri} has no {SIDECAR})"
         ) from None
     if side["name"] != grid.column:
         raise ValueError(
@@ -317,15 +325,17 @@ def sidecar(pipe: Pipeline) -> dict[str, Any]:
             side: dict[str, Any] = json.load(f)
     except FileNotFoundError:
         raise ValueError(
-            f"forebay: forebay.Tensor of a Zarr array reads a dataset indexed by forebay.index.zarr ({uri} has no "
-            f"{SIDECAR})"
+            "forebay: forebay.Tensor of a Zarr array reads a dataset indexed by forebay.index.zarr "
+            f"({uri} has no {SIDECAR})"
         ) from None
     return side
 
 
 @dataclass(frozen=True)
 class Windowed:
-    """The function of a pipeline whose engine is a window engine (`forebay.Tensor(<array>)`): the engine reads, never called.
+    """The function of a pipeline whose engine is a window engine (`forebay.Tensor(<array>)`).
+
+    The engine reads; it is never called.
 
     Attributes:
         name: The batch key of the windows.
@@ -381,13 +391,15 @@ def iter_windows(pipe: Pipeline, engines: list[_Lane]) -> Generator[tuple[int, A
 def window_lane(
     pipe: Pipeline, engines: list[_Lane], feed: Any = None
 ) -> tuple[Any, Callable[[Any], tuple[int, dict[str, Any]]]]:
-    """The box engine of a pipeline's windows (appended to `engines`) and the function that makes its batches.
+    """The box engine of a pipeline's windows and the function that makes its batches.
+
+    The engine is appended to `engines`.
 
     Args:
         pipe: A pipeline with a window engine.
         engines: Receives the engine, so the caller can close it.
-        feed: A native join's shared feed (`_forebay.JoinFeed`): the engine takes its groups from it and reports its
-            failures to the join.
+        feed: A native join's shared feed (`_forebay.JoinFeed`): the engine takes its groups from it
+            and reports its failures to the join.
 
     Returns:
         The engine and the function.

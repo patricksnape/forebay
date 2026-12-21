@@ -3,18 +3,20 @@
 Shards may be local, on s3:// (listed by pattern) or http(s):// (pass the shard list);
 indexing reads only headers, with ranged reads.
 
-    python -m forebay.tools.index_shards SHARDS_DIR [--pattern '*.tar'] [--image-ext jpg,jpeg,png,webp]
+    python -m forebay.tools.index_shards SHARDS_DIR [--pattern '*.tar'] [--image-ext EXTS]
     forebay.index.shards(SHARDS_DIR, pattern="*.tar")
 
-Every shard under SHARDS_DIR matching `pattern` (recursive) is scanned once for its members' byte ranges;
-members group into samples by key within their shard (the member path up to the first '.' of its file
-name: `dir/abc.jpg` and `dir/abc.cls` are sample `dir/abc`); the same key in two shards is two samples. The manifest (SHARDS_DIR/_forebay, or
-MANIFEST_DIR/_forebay) points straight into the shards, so any source reads them with ranged reads (local, s3:// or
-http(s):// once SHARDS_DIR is uploaded or served as is; the object paths are rebased onto the dataset's directory):
-- image members (--image-ext) -> blob column `image` (`forebay.Image`'s), other binary members ->
-  a blob column per extension (e.g. `npy`, `seg.png`), readable by forebay.Bytes / forebay.Python / forebay.Tensor;
-- `.cls` -> integer scalar column `label`; `.txt`, `.json` and other small text members
-  (--text-ext) -> string scalar columns named by extension; `key` = the sample key, `shard` = its shard and
+Every shard under SHARDS_DIR matching `pattern` (recursive) is scanned once for its members' byte
+ranges; members group into samples by key within their shard (the member path up to the first '.' of
+its file name: `dir/abc.jpg` and `dir/abc.cls` are sample `dir/abc`); the same key in two shards is
+two samples. The manifest (SHARDS_DIR/_forebay, or MANIFEST_DIR/_forebay) points straight into the
+shards, so any source reads them with ranged reads (local, s3:// or http(s):// once SHARDS_DIR is
+uploaded or served as is; the object paths are rebased onto the dataset's directory):
+- image members (--image-ext, by default jpg,jpeg,png,webp) -> blob column `image`
+  (`forebay.Image`'s), other binary members -> a blob column per extension (e.g. `npy`,
+  `seg.png`), readable by forebay.Bytes / forebay.Python / forebay.Tensor;
+- `.cls` -> integer scalar column `label`; `.txt`, `.json` and other small text members (--text-ext)
+  -> string scalar columns named by extension; `key` = the sample key, `shard` = its shard and
   `source` = `<shard>#<key>`, unique across the dataset.
 Zip members stored uncompressed are byte ranges (zero copy). Deflated members (zip's default) get a
 virtual object (`<zip>#deflate@<offset>+<length>`): sources inflate them on read (forebay_io
@@ -59,8 +61,9 @@ def _tar_members(
 ) -> Iterator[tuple[str, int, int, bytes | None]]:
     """The regular members of a tar file (seekable file object).
 
-    Yields (member name, data offset, size, payload); payload: the bytes of members `keep(name)` selects (read while scanning, where they
-    sit right after their header: no second pass over the shard), else None."""
+    Yields (member name, data offset, size, payload); payload: the bytes of members `keep(name)`
+    selects (read while scanning, where they sit right after their header: no second pass over the
+    shard), else None."""
     with tarfile.open(fileobj=f, mode="r:") as t:
         for m in t:
             if m.isfile():
@@ -134,18 +137,18 @@ def index(
 ) -> Indexed:
     """Scan the shards in `shards_dir` with ranged reads and write the manifest (to `manifest_dir`).
 
-    `shards_dir`: the directory, `s3://` or `http(s)://` prefix the shards are in. `manifest_dir`: where the manifest
-    goes, `None` for `shards_dir`. `shard_paths`: the shards, as paths or URLs (relative ones start from
-    `shards_dir`), in place of listing `shards_dir` by `pattern`. `key`: fields to read from each sample key
-    (`forebay.index.Template`, matched against the whole key, e.g. `"{split}/{id}"`), added as columns.
+    `shards_dir`: the directory, `s3://` or `http(s)://` prefix the shards are in. `manifest_dir`:
+    where the manifest goes, `None` for `shards_dir`. `shard_paths`: the shards, as paths or URLs
+    (relative ones start from `shards_dir`), in place of listing `shards_dir` by `pattern`. `key`:
+    fields to read from each sample key (`forebay.index.Template`, matched against the whole key,
+    e.g. `"{split}/{id}"`), added as columns.
 
-    Shards: local, s3://; http(s):// with an explicit `shard_paths` list.
-    Reads headers only, read ahead.
-    `image_ext` lists the extensions read as the `image` column, whichever a sample has (some samples JPEG, others
-    PNG); a sample holding two of them (an image and a PNG mask) is an error naming it: pass the image's alone, and
-    the others become columns of their own.
-    Returns an `Indexed`: the indexed data as `.dataset`, ready for `forebay.Plan`, and the manifest version written
-    as `.manifest_path`."""
+    Shards: local, s3://; http(s):// with an explicit `shard_paths` list. Reads headers only, read
+    ahead. `image_ext` lists the extensions read as the `image` column, whichever a sample has (some
+    samples JPEG, others PNG); a sample holding two of them (an image and a PNG mask) is an error
+    naming it: pass the image's alone, and the others become columns of their own. Returns an
+    `Indexed`: the indexed data as `.dataset`, ready for `forebay.Plan`, and the manifest version
+    written as `.manifest_path`."""
     root = location(shards_dir)
     out = written_to(manifest_dir or shards_dir, shards_dir)[1]
     uris = _shards(root, pattern, shard_paths, endpoint)
@@ -198,16 +201,17 @@ def index(
                 texts.setdefault(sk, {})[ext] = raw.decode("utf-8", "replace").strip()
     blob_ext = sorted({e for k in order for e in samples[k]})
     col = {e: ("image" if e in image_ext else e) for e in blob_ext}
-    # Several image extensions (jpg and png): the one `image` column takes whichever a sample has. A sample with
-    # more than one is two fields (an image and its mask, say), not a choice: name the image one.
+    # The `image` column takes whichever image extension a sample has. A sample with two is two
+    # fields (an image and its mask, say), not a choice: the user names the image one.
     both = [(k, sorted(e for e in samples[sk] if e in image_ext)) for sk in order for k in (sk[1],)]
     both = [(k, es) for k, es in both if len(es) > 1]
     if both:
         k, es = both[0]
         raise ValueError(
-            f"forebay.index.shards: {len(both)} sample(s) hold several image extensions, so the one "
-            f"'image' column cannot choose; e.g. sample {k!r} has {es}. Pass image_ext=({es[0]!r},) "
-            f"(the image; the others become columns of their own, as {es[1]!r})"
+            f"forebay.index.shards: {len(both)} sample(s) hold several image extensions, so the "
+            f"one 'image' column cannot choose; e.g. sample {k!r} has {es}. Pass "
+            f"image_ext=({es[0]!r},) (the image; the others become columns of their own, as "
+            f"{es[1]!r})"
         )
     blobs: dict[str, tuple[list[int], list[int], list[int]]] = {}
     for n in sorted(set(col.values())):

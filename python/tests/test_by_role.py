@@ -1,11 +1,11 @@
-"""Roles are declared once, on the source (`role=`, `belongs_to=`) or by the `.map` that adds a key (`targets=`), and
-never on a column's `Kind`; the stages find their columns by role.
+"""Roles are declared once, on the source (`role=`, `belongs_to=`) or by the `.map` that adds a key
+(`targets=`), and never on a column's `Kind`; the stages find their columns by role.
 
-`Pipeline.mosaic` moves the image's `BOXES` follower and its companions, checked against the torch reference of the
-mosaic (`forebay.mosaic.apply_reference`) whether the boxes are a ragged source or lists a `.map` adds;
-`Pipeline.heatmaps` draws the image's points follower in the coordinates its role says, checked against
-`forebay.heatmap.apply_reference`. `Plan.attributes()` gives the attributes of what the plan samples, with no
-source."""
+`Pipeline.mosaic` moves the image's `BOXES` follower and its companions, checked against the torch
+reference of the mosaic (`forebay.mosaic.apply_reference`) whether the boxes are a ragged source or
+lists a `.map` adds; `Pipeline.heatmaps` draws the image's points follower in the coordinates its
+role says, checked against `forebay.heatmap.apply_reference`. `Plan.attributes()` gives the
+attributes of what the plan samples, with no source."""
 
 from __future__ import annotations
 

@@ -1,5 +1,5 @@
-"""Token pipelines: forebay.index.tokens over Megatron, NumPy, datatrove and raw files, and forebay.Tokens
-under forebay.TokenWindows."""
+"""Token pipelines: forebay.index.tokens over Megatron, NumPy, datatrove and raw files, and
+forebay.Tokens under forebay.TokenWindows."""
 
 from __future__ import annotations
 
@@ -15,7 +15,8 @@ import forebay
 
 
 def _megatron(path: Path, ids: np.ndarray, docs: list[int]) -> None:
-    """A Megatron .bin / .idx pair (index version 1) of `ids` split into documents of `docs` tokens."""
+    """A Megatron .bin / .idx pair (index version 1) of `ids` split into documents of `docs`
+    tokens."""
     path.with_suffix(".bin").write_bytes(ids.tobytes())
     code = {np.dtype(np.uint16): 8, np.dtype(np.int32): 4}[ids.dtype]
     lens = np.asarray(docs, np.int32)
@@ -39,7 +40,8 @@ def _tokens(
     document_order: forebay.DocumentOrder = forebay.DocumentOrder.STORAGE,
     **source: Any,
 ) -> forebay.Pipeline:
-    """`plan` cut into windows of `seq_len` tokens (`TokenWindows`), read by `forebay.Tokens(**source)`."""
+    """`plan` cut into windows of `seq_len` tokens (`TokenWindows`), read by
+    `forebay.Tokens(**source)`."""
     units = forebay.TokenWindows(seq_len, packing=packing, order=document_order)
     return forebay.Pipeline(dataclasses.replace(plan, units=units), forebay.Tokens(**source))
 
@@ -187,14 +189,15 @@ def _starts(cu: np.ndarray, b: int, seq: int) -> list[int]:
 
 
 def _boundaries(tokens: np.ndarray, ends: set[int], window: int, seq: int) -> list[int]:
-    """The segment starts the plan's documents put in one window: 0, then each document end inside its inputs."""
+    """The segment starts the plan's documents put in one window: 0, then each document end inside
+    its inputs."""
     t0 = window * seq
     return [0] + sorted(e - t0 for e in ends if t0 < e < t0 + seq)
 
 
 def test_megatron_documents_give_cu_seqlens_segments_and_positions(tmp_path: Path) -> None:
     ids = _stream(6000, 0).astype(np.uint16)
-    # File a: documents of 300, 900, 800 tokens; file b: one of 4000 (its start ends a's last document).
+    # File a: documents of 300, 900, 800 tokens; file b: one of 4000 (its start ends a's last).
     _megatron(tmp_path / "a", ids[:2000], [300, 900, 800])
     _megatron(tmp_path / "b", ids[2000:], [4000])
     ix = forebay.index.tokens(str(tmp_path), str(tmp_path / "*.bin"))
@@ -260,7 +263,7 @@ def test_fim_rewrites_documents_deterministically(tmp_path: Path) -> None:
     p, s, m = (
         (t == x).sum(axis=1) for x in (10, 11 + 1, 11)
     )  # prefix, suffix, middle sentinels per window
-    # Every rewrite holds one of each, in P..S..M or P S..M order; only a window's last rewrite can be cut short.
+    # Each rewrite holds one of each, in P..S..M or P S..M order; only a window's last can be cut.
     assert (p >= s).all() and (s >= m).all() and (p - m <= 1).all()
     segments = (t == 1).sum() + len(t)  # (each eos ends a segment; each window starts one)
     assert 0.3 < p.sum() / segments < 0.7, (p.sum(), segments)
@@ -440,8 +443,8 @@ def test_rows_build_the_streams_from_the_named_rows_alone(tmp_path: Path) -> Non
         for step, batch in pipe.epoch(0):
             t, cu = np.asarray(batch["tokens"]), np.asarray(batch["cu_seqlens"])
             for slot, w in enumerate(batch["window"]):
-                # Each window is the selected rows' stream: the one crossing from row 0 to row 2 joins them, and
-                # never holds a token of a row left out.
+                # Each window is the selected rows' stream: one crossing from row 0 to row 2 joins
+                # them, and never holds a token of a row left out.
                 np.testing.assert_array_equal(t[slot], stream[int(w) * 4 : int(w) * 4 + 5])
                 if (
                     rows == [0, 2] and int(w) == 2
@@ -543,7 +546,8 @@ def test_resume_needs_the_same_token_settings(tmp_path: Path) -> None:
 
 
 def test_tokenize_refuses_values_that_are_not_text(tmp_path: Path) -> None:
-    """A structured record (chat messages) or a number is an error, not its Python repr tokenized."""
+    """A structured record (chat messages) or a number is an error, not its Python repr
+    tokenized."""
     import json
 
     msgs = [{"role": "user", "content": "w1"}, {"role": "assistant", "content": "w2"}]
@@ -616,7 +620,7 @@ def test_packed_chunks_stay_bounded_across_epochs_on_several_ranks(tmp_path: Pat
                 held.append(lane.held())
         finally:
             lane.close()
-        # A pool is one chunk of 4 documents: the lane holds this pool's and the ones read ahead, never the epochs.
+        # A pool is a chunk of 4 documents: the lane holds it and those read ahead, not the epoch.
         assert max(c for c, _ in held) <= 8, (size, max(held))
 
 
@@ -634,7 +638,7 @@ def test_rows_with_a_mixture_keep_every_source(tmp_path: Path) -> None:
         fields_from_path=forebay.index.Template("{corpus}/**"),
     )
     mix = forebay.Mixture("corpus", proportion={"code": 0.5})
-    # Rows 0 and 3: the first file of each corpus (rows in path order: code/0 .. code/2, web/0 .. web/2).
+    # Rows 0 and 3: the first file of each corpus (path order: code/0 .. code/2, web/0 .. web/2).
     plan = forebay.Plan(ix.dataset, global_batch_size=8, seed=0, weights=mix, rows=[0, 3])
     pipe = _tokens(plan, seq_len=16).to_numpy()
     for step, b in pipe.steps():
@@ -650,9 +654,9 @@ def test_rows_with_a_mixture_keep_every_source(tmp_path: Path) -> None:
 def _documents(
     tmp_path: Path, name: str, n_docs: int, seed: int, base: int = 0, mask: bool = False
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """Two Megatron files under tmp_path/name of `n_docs` documents of 10 to 120 ids (ids base, base + 1, ...),
-    with a loss mask beside each when `mask` (every other id of a file counts). Returns the stream, the documents'
-    starts and the stream's loss mask (all ones without one)."""
+    """Two Megatron files under tmp_path/name of `n_docs` documents of 10 to 120 ids (ids base,
+    base + 1, ...), with a loss mask beside each when `mask` (every other id of a file counts).
+    Returns the stream, the documents' starts and the stream's loss mask (all ones without one)."""
     rng = np.random.default_rng(seed)
     lens = rng.integers(10, 120, size=n_docs)
     ids = (base + np.arange(int(lens.sum()))).astype(np.uint16)
@@ -702,8 +706,8 @@ def test_shuffled_documents_cut_windows_from_whole_documents(tmp_path: Path, shu
                 assert _starts(cu, slot, seq) == [0] + [
                     i for i in range(1, seq) if int(t[slot, i]) in first
                 ]
-        # Every token of the epoch's stream once, and each document whole and in order: a step from one id to
-        # the next is within a document, or from one document's end to another's start.
+        # Every token of the epoch once, each document whole and in order: each step between ids is
+        # within a document, or from one document's end to another's start.
         assert (stream >= 0).all() and len(np.unique(stream)) == len(stream), f"epoch {e}"
         for x, y in zip(stream[:-1], stream[1:]):
             assert y == x + 1 and int(y) not in first or (int(x) + 1 in ends and int(y) in first)
@@ -795,7 +799,8 @@ def test_document_order_rules(tmp_path: Path) -> None:
 
 
 def _sft_mixture(tmp_path: Path) -> tuple[Any, dict[str, np.ndarray]]:
-    """Two sources: web, with loss masks (every other id counts), and chat, without (every id counts)."""
+    """Two sources: web, with loss masks (every other id counts), and chat, without (every id
+    counts)."""
     _, _, web = _documents(tmp_path, "web", 60, seed=5, mask=True)
     _, _, chat = _documents(tmp_path, "chat", 30, seed=6, base=30_000)
     ix = forebay.index.tokens(
@@ -839,13 +844,13 @@ def test_token_budget_previews_each_source(tmp_path: Path, last: forebay.Last) -
         assert s.passes == pytest.approx(s.samples / windows[s.name])
         per_pass = int(masks[s.name][1 : windows[s.name] * 16 + 1].sum())
         assert s.supervised == round(s.passes * per_pass)
-    # The chat source is half the samples, and every target of it counts: far more supervised tokens than web's.
+    # Chat is half the samples and all its targets count: far more supervised tokens than web.
     chat, web = (budget.sources[names.index(k)] for k in ("chat", "web"))
     assert chat.share == pytest.approx(0.5, abs=0.01)
     assert chat.supervised_share == pytest.approx(1.0) and web.supervised_share == pytest.approx(
         0.5, abs=0.02
     )
-    # Over whole passes the preview's supervised count is what the batches carry (up to the last partial pass).
+    # Over whole passes the preview's supervised count is the batches' (to the last partial pass).
     for i, s in enumerate(budget.sources):
         assert supervised[i] == pytest.approx(s.supervised, rel=0.05)
     assert "chat" in budget.text() and "passes" in budget.text()
@@ -902,7 +907,8 @@ def _packed(
 
 
 def test_item_at_rebases_a_packed_samples_offsets(tmp_path: Path) -> None:
-    """Two seven-input samples of two four-id documents each: offsets [0, 4, 7, 11, 14]; the second's are [0, 4, 7]."""
+    """Two seven-input samples of two four-id documents each: offsets [0, 4, 7, 11, 14]; the
+    second's are [0, 4, 7]."""
     pipe = _packed(tmp_path, [4] * 8, 7, 2, forebay.Shuffle.NONE, False)
     _, b = next(iter(pipe))
     assert np.asarray(b["cu_seqlens"]).tolist() == [0, 4, 7, 11, 14] and b["max_seqlen"] == 4
@@ -917,7 +923,8 @@ def test_item_at_rebases_a_packed_samples_offsets(tmp_path: Path) -> None:
 def test_item_at_is_the_delivered_samples_slice(
     tmp_path: Path, shuffle: Any, loss_mask: bool
 ) -> None:
-    """Every sample of a few packed batches: item_at's tokens, mask, positions and boundaries are its batch's."""
+    """Every sample of a few packed batches: item_at's tokens, mask, positions and boundaries are
+    its batch's."""
     seq = 31
     lens = np.random.default_rng(4).integers(3, 40, size=150).tolist()
     pipe = _packed(tmp_path, lens, seq, 4, shuffle, loss_mask)
@@ -957,8 +964,9 @@ def _delivered(pipe: Any, steps: int, sources: int) -> np.ndarray:
 def test_a_token_budget_is_reached_by_the_fewest_steps_delivered(
     tmp_path: Path, last: forebay.Last
 ) -> None:
-    """Five windows of 4, batches of 2: 24 tokens are six samples. WRAP and DROP deliver 2 a step (three steps);
-    PARTIAL's epoch ends with one, so it takes a fourth step, into epoch 1: 7 samples, 28 tokens."""
+    """Five windows of 4, batches of 2: 24 tokens are six samples. WRAP and DROP deliver 2 a step
+    (three steps); PARTIAL's epoch ends with one, so it takes a fourth step, into epoch 1: 7
+    samples, 28 tokens."""
     _megatron(tmp_path / "a", np.arange(21, dtype=np.uint16), [21])
     ix = forebay.index.tokens(str(tmp_path), str(tmp_path / "*.bin"))
     pipe = _tokens(forebay.Plan(ix.dataset, global_batch_size=2, seed=0, last=last), 4).to_numpy()
@@ -977,7 +985,7 @@ def test_a_token_budget_is_reached_by_the_fewest_steps_delivered(
         assert int(fewer[0]) * 4 < asked, (asked, budget.steps)  # (one step fewer falls short)
         if asked == 24:
             assert (budget.steps, budget.sources[0].samples) == want
-    # One epoch of DROP or PARTIAL cannot hold 24 tokens (WRAP's fills its last batch from the next epoch): the
+    # One epoch of DROP or PARTIAL cannot hold 24 tokens (WRAP borrows from the next epoch): the
     # budget is all of its steps, and says what they lack.
     one = pipe.token_budget(24, epochs=1)
     assert one.tokens == int(_delivered(pipe, one.steps, 1)[0]) * 4

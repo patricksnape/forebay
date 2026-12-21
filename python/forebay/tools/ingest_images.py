@@ -2,11 +2,11 @@
 
     python -m forebay.tools.ingest_images DATASET_DIR IMAGES_DIR [--seed 0] [--endpoint URL]
 
-Each row keeps the original JPEG bytes verbatim in the media files (`image`; never one object per image) plus
-`label` (class index, sorted directory names), `width`, `height` and `source`; the manifest is written with
-them (`forebay.writer`). Rows are written in a seeded random order (as shard converters do) so runs of adjacent
-rows mix classes; pass --seed -1 to keep directory order. To read the images where they are instead, index
-them: `forebay.index.files`.
+Each row keeps the original JPEG bytes verbatim in the media files (`image`; never one object per
+image) plus `label` (class index, sorted directory names), `width`, `height` and `source`; the
+manifest is written with them (`forebay.writer`). Rows are written in a seeded random order (as
+shard converters do) so runs of adjacent rows mix classes; pass --seed -1 to keep directory order.
+To read the images where they are instead, index them: `forebay.index.files`.
 """
 
 from __future__ import annotations
@@ -55,7 +55,7 @@ def schema() -> dict[str, Any]:
 
 
 def batches(items: Sequence[tuple[int, str, int]], rows: int = 1024) -> Iterator[dict[str, Any]]:
-    """The rows of `items` ((id, path, label)) in batches of `rows`, with each image's bytes and size."""
+    """The rows of `items` (id, path, label) in batches of `rows`, with image bytes and sizes."""
     for s in range(0, len(items), rows):
         chunk = items[s : s + rows]
         data = [pathlib.Path(p).read_bytes() for _, p, _ in chunk]

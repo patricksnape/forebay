@@ -1,5 +1,6 @@
-"""forebay.Epochs: a pipeline as a trainer's data loader. One epoch per pass, its length the steps left after a
-resume, the epoch and position as checkpoint state, set_epoch, and evaluation passes that stay on one epoch."""
+"""forebay.Epochs: a pipeline as a trainer's data loader. One epoch per pass, its length the steps
+left after a resume, the epoch and position as checkpoint state, set_epoch, and evaluation passes
+that stay on one epoch."""
 
 import numpy as np
 import pytest

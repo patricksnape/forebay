@@ -1,4 +1,6 @@
-"""forebay.host: cores and RAM from affinity, cgroup v2 / v1 and limits() (sandboxes that hide theirs)."""
+"""forebay.host: cores and RAM from affinity, cgroup v2 / v1 and limits().
+
+limits() is for sandboxes that hide theirs."""
 
 import os
 
@@ -147,9 +149,8 @@ def test_tune_thread_grid_relative_to_cores(monkeypatch, tmp_path):
 
 
 def test_stated_cores_are_the_process_share(monkeypatch, tmp_path):
-    # A data-parallel GPU pipeline divides the detected cores among the GPUs it sees (torchrun: every rank sees
-    # every GPU of its node), but cores stated with limits() are already this process's share: 2 GPUs and 2
-    # stated cores give 2 decode threads, not 1.
+    # Detected cores are divided among the GPUs a rank sees, but cores stated with limits() are
+    # already this process's share: 2 GPUs and 2 stated cores give 2 decode threads, not 1.
     from test_dlpack import _folder
 
     import forebay

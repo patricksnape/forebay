@@ -1,9 +1,11 @@
-"""Patch assembly from GPU-decompressed volume chunks (the Triton port of forebay-gpu's patch_gather.cu).
+"""Patch assembly from GPU-decompressed volume chunks, in Triton.
 
-For the patch engine, decompress=forebay.Decompress.GPU. nvCOMP decompressed each chunk's image / label
-FBZC blob into `dec`, still byte-shuffled (img_elem > 1: byte k of element i at k * n + i); the
-gather reads the shuffled bytes directly. Voxels outside the volume (or of a failed slot / chunk)
-get the pad value (image) and 0 (label). Grid (ceil(pw / BLOCK), ph, pd x B); image out
+This is the Triton port of forebay-gpu's patch_gather.cu.
+
+For the patch engine, decompress=forebay.Decompress.GPU. nvCOMP decompressed each chunk's image /
+label FBZC blob into `dec`, still byte-shuffled (img_elem > 1: byte k of element i at k * n + i);
+the gather reads the shuffled bytes directly. Voxels outside the volume (or of a failed slot /
+chunk) get the pad value (image) and 0 (label). Grid (ceil(pw / BLOCK), ph, pd x B); image out
 [B, C, pd, ph, pw] of esize-byte elements, label out [B, 1, pd, ph, pw] uint8.
 
 Descriptors (read as int64 / int32 views): SlotDesc (80 bytes: i64 start[3]; i32 dims[3],
@@ -102,7 +104,9 @@ def patch_gather(
 
 @triton.jit
 def patch_intensity(src, dst, n, a0, scale, b0, lo, hi, clip, BLOCK: tl.constexpr):
-    """Write (src - a0) * scale + b0 in float32 to dst, clipped to [lo, hi] when clip != 0 (ScaleIntensityRange)."""
+    """Write (src - a0) * scale + b0 in float32 to dst, clipped to [lo, hi] when clip != 0.
+
+    This is ScaleIntensityRange."""
     i = tl.program_id(0).to(tl.int64) * BLOCK + tl.arange(0, BLOCK)
     m = i < n
     y = (tl.load(src + i, mask=m, other=0).to(tl.float32) - a0) * scale + b0

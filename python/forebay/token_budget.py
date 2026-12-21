@@ -1,11 +1,11 @@
-"""What a token budget trains on, worked out before training starts: `Pipeline.token_budget(tokens)`.
+"""What a token budget trains on, worked out before training: `Pipeline.token_budget(tokens)`.
 
-    budget = pipe.token_budget(2_000_000_000)   # no reads beyond the manifest and the document index
-    print(budget.text())                         # steps, and each source's samples, tokens and passes
+    budget = pipe.token_budget(2_000_000_000)  # reads only the manifest and the document index
+    print(budget.text())  # steps, and each source's samples, tokens and passes
     budget.sources[0].passes
 
-With `forebay.Tokens(loss_mask=True)`, each source's supervised targets come too: the method then reads the loss masks
-once (one byte per id).
+With `forebay.Tokens(loss_mask=True)`, each source's supervised targets come too: the method then
+reads the loss masks once (one byte per id).
 """
 
 from __future__ import annotations
@@ -27,10 +27,11 @@ class SourceBudget:
         samples: Its samples (windows, or packed samples) in the budget's steps.
         tokens: Its input tokens: `samples * seq_len` (a packed sample's padding included).
         share: Its share of the budget's samples.
-        passes: Its passes over its own data: `samples` over its samples per pass. A source weighted up repeats
-            (passes above 1), each pass in a fresh order.
-        supervised: The targets its samples count in the loss, with `forebay.Tokens(loss_mask=True)` (else None):
-            `passes` times the supervised targets of one pass over the source in its stored order.
+        passes: Its passes over its own data: `samples` over its samples per pass. A source weighted
+            up repeats (passes above 1), each pass in a fresh order.
+        supervised: The targets its samples count in the loss, with `forebay.Tokens(loss_mask=True)`
+            (else None): `passes` times the supervised targets of one pass over the source in its
+            stored order.
     """
 
     name: str
@@ -42,7 +43,7 @@ class SourceBudget:
 
     @property
     def supervised_share(self) -> float | None:
-        """The share of its input tokens whose target counts in the loss (None without a loss mask)."""
+        """Share of its input tokens whose target counts in the loss (None without a loss mask)."""
         if self.supervised is None:
             return None
         return self.supervised / self.tokens if self.tokens else 0.0
@@ -54,12 +55,15 @@ class TokenBudget:
 
     Args:
         asked: The budget asked for, in input tokens over all ranks.
-        steps: The fewest global steps whose delivered samples hold at least `asked` tokens, across epoch boundaries.
-            Each step delivers `global_batch_size * seq_len` tokens, but under `Last.PARTIAL` an epoch's last step
-            delivers only the epoch's remaining samples. With a limit on the epochs, at most their steps.
-        epochs: The pipeline's epochs those steps make (`steps` over `plan.steps(e)`, counting each epoch's own).
+        steps: The fewest global steps whose delivered samples hold at least `asked` tokens, across
+            epoch boundaries. Each step delivers `global_batch_size * seq_len` tokens, but under
+            `Last.PARTIAL` an epoch's last step delivers only the epoch's remaining samples. With a
+            limit on the epochs, at most their steps.
+        epochs: The pipeline's epochs those steps make (`steps` over `plan.steps(e)`, counting each
+            epoch's own).
         sources: Each source's samples, tokens, passes and supervised targets.
-        shortfall: The tokens asked for that the limited epochs do not deliver (0: the budget is reached).
+        shortfall: The tokens asked for that the limited epochs do not deliver (0: the budget is
+            reached).
     """
 
     asked: int
@@ -70,7 +74,7 @@ class TokenBudget:
 
     @property
     def tokens(self) -> int:
-        """The input tokens of the budget's steps (at most `steps * global_batch_size * seq_len`)."""
+        """Input tokens of the budget's steps (at most `steps * global_batch_size * seq_len`)."""
         return sum(s.tokens for s in self.sources)
 
     @property
@@ -83,8 +87,8 @@ class TokenBudget:
     def text(self) -> str:
         """Return the budget as text: the steps and epochs, then one line per source."""
         lines = [
-            f"token budget: {_count(self.asked)} tokens = {self.steps} steps ({self.epochs:.2f} epochs), "
-            f"{_count(self.tokens)} tokens delivered"
+            f"token budget: {_count(self.asked)} tokens = {self.steps} steps ({self.epochs:.2f} "
+            f"epochs), {_count(self.tokens)} tokens delivered"
         ]
         if self.shortfall:
             lines.append(
@@ -95,7 +99,10 @@ class TokenBudget:
         head = f"  {'source':<{w}}  {'samples':>10}  {'tokens':>8}  {'share':>6}  {'passes':>7}"
         lines.append(head + ("  supervised" if sup else ""))
         for s in self.sources:
-            line = f"  {s.name:<{w}}  {s.samples:>10}  {_count(s.tokens):>8}  {s.share:>6.1%}  {s.passes:>7.2f}"
+            line = (
+                f"  {s.name:<{w}}  {s.samples:>10}  {_count(s.tokens):>8}  {s.share:>6.1%}  "
+                f"{s.passes:>7.2f}"
+            )
             if sup:
                 line += f"  {_count(int(s.supervised or 0)):>8} ({s.supervised_share or 0.0:.0%})"
             lines.append(line)
@@ -129,8 +136,8 @@ def _count(n: int) -> str:
 def _steps_for(planner: Any, samples: int, batch: int, partial: bool) -> int:
     """The fewest global steps from step 0 that deliver at least `samples` samples.
 
-    Every step delivers `batch` samples but, under `Last.PARTIAL`, an epoch's last step, which delivers what is left
-    of the epoch. Every epoch is the same number of samples and steps."""
+    Every step delivers `batch` samples but, under `Last.PARTIAL`, an epoch's last step, which
+    delivers what is left of the epoch. Every epoch is the same number of samples and steps."""
     if not partial:
         return math.ceil(samples / batch)
     steps_e = int(planner.epoch_first_step(1)) - int(planner.epoch_first_step(0))
@@ -142,10 +149,11 @@ def _steps_for(planner: Any, samples: int, batch: int, partial: bool) -> int:
 
 
 def token_budget(pipe: Pipeline, tokens: int, epochs: int | None = None) -> TokenBudget:
-    """`Pipeline.token_budget`: the steps that hold `tokens`, and what each source contributes to them.
+    """`Pipeline.token_budget`: the steps that hold `tokens`, and each source's share of them.
 
     Raises:
-        ValueError: The pipeline is not a token pipeline, or `tokens` or `epochs` is not positive."""
+        ValueError: The pipeline is not a token pipeline, or `tokens` or `epochs` is not
+            positive."""
     from forebay import _forebay
     from forebay.options import Last
 

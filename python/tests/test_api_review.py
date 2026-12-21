@@ -1,7 +1,9 @@
-"""Chains that would run but deliver unexpected data or checkpoints are refused, or behave as written (CPU).
+"""Chains that would run but deliver unexpected data or checkpoints are refused, or behave as
+written (CPU).
 
-From the API review of 2026-12-08: decoder-side sizing with targets that would not follow, inputs a lane set would
-drop, a callback before a fused sizing transform, epoch-loop checkpoints and Arrow row selections."""
+From the API review of 2026-12-08: decoder-side sizing with targets that would not follow, inputs a
+lane set would drop, a callback before a fused sizing transform, epoch-loop checkpoints and Arrow
+row selections."""
 
 import io
 import itertools
@@ -410,7 +412,8 @@ def test_the_planners_first_use_order_matches_the_plan_view(ds):
 
 @pytest.fixture(scope="module")
 def sorted_ds(tmp_path_factory):
-    """64 rows stored by class (4 classes of 16) with a camera attribute that cycles every row (4 cameras)."""
+    """64 rows stored by class (4 classes of 16) with a camera attribute that cycles every row (4
+    cameras)."""
     from PIL import Image
 
     d = tmp_path_factory.mktemp("sorted")

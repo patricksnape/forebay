@@ -1,4 +1,5 @@
-"""Image transcodes in a prime: every format the image lanes read, and a JPEG source's chroma subsampling kept."""
+"""Image transcodes in a prime: every format the image lanes read, and a JPEG source's chroma
+subsampling kept."""
 
 import io
 import os

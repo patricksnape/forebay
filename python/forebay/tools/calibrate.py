@@ -1,6 +1,7 @@
 """Measure this machine's decode and transfer costs for forebay.explain().
 
-    python -m forebay.tools.calibrate [--video FILE ...] [--json-path ~/.cache/forebay/calibration.json]
+    python -m forebay.tools.calibrate [--video FILE ...]
+        [--json-path ~/.cache/forebay/calibration.json]
 
 explain() estimates gains from per-machine constants. Without a calibration they are the defaults
 fitted on an RTX 2060 SUPER + Ryzen 5 3600; with one (for the same GPU and CPU) they are this
@@ -15,7 +16,8 @@ machine's:
   K400 320p the synthetic 12 Mbit/s reference predicted 1.8x too slow).
 The synthetic clips carry film-grain noise (~12 Mbit/s at 720p): a clean test pattern decodes ~3x
 cheaper than real footage (2.0 vs 6.2 ns/px on a Ryzen 5 3600; K400 clips 5.2).
-- Pinned host -> GPU bandwidth, and nvCOMP zstd decompression rate when nvidia-libnvcomp is installed.
+- Pinned host -> GPU bandwidth, and nvCOMP zstd decompression rate when nvidia-libnvcomp is
+  installed.
 Needs ffmpeg (to make the test clips) and an NVIDIA GPU. Takes ~1 minute.
 """
 
@@ -348,7 +350,7 @@ def calibrate(videos: Sequence[str] = ()) -> JSON:
     with tempfile.TemporaryDirectory() as d:
         (p1, n1), (p2, n2) = _clip(d, 640, 360), _clip(d, 1280, 720)
         px1, px2 = 640 * 360, 1280 * 720
-        # time/frame = a + b * px  ->  PICTURE_PX = a / b; median of 3 fits (single runs vary ~+-30%).
+        # time/frame = a + b * px -> PICTURE_PX = a / b; median of 3 fits (single runs vary ~30%).
         fits: list[tuple[float, float, float, float]] = []
         for _ in range(3):
             f1, f2 = _nvdec_fps(p1, n1), _nvdec_fps(p2, n2)
@@ -392,8 +394,8 @@ def main() -> None:
     pp = c["picture_px"]
     print(f"{c['machine']['gpu']} / {c['machine']['cpu']} ({c['machine']['cores']} threads)")
     print(
-        f"NVDEC H.264 (3 sessions): {c['nvdec_fps_360p']:.0f} fps at 360p, {c['nvdec_fps_720p']:.0f} at 720p; fixed cost per "
-        f"picture ~ {pp / 1e6:.2f} MP"
+        f"NVDEC H.264 (3 sessions): {c['nvdec_fps_360p']:.0f} fps at 360p, "
+        f"{c['nvdec_fps_720p']:.0f} at 720p; fixed cost per picture ~ {pp / 1e6:.2f} MP"
         if pp is not None
         else "NVDEC: could not fit the fixed cost"
     )
@@ -404,8 +406,9 @@ def main() -> None:
     f = c.get("nvdec_files")
     if f:
         print(
-            f"NVDEC on your {f['files']} videos (3 sessions): {f['fps']:.0f} fps at {f['px'] / 1e3:.0f} kpx, "
-            f"{f['bytes_per_frame'] / 1e3:.1f} KB per frame (plan_view estimates scale from this)"
+            f"NVDEC on your {f['files']} videos (3 sessions): {f['fps']:.0f} fps at "
+            f"{f['px'] / 1e3:.0f} kpx, {f['bytes_per_frame'] / 1e3:.1f} KB per frame (plan_view "
+            "estimates scale from this)"
         )
     nv = c["nvcomp_zstd_gbps"]
     print(

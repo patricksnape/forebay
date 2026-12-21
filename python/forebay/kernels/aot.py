@@ -3,12 +3,14 @@
 Outputs cubin / PTX plus the launch metadata (name, num_warps, shared memory, the parameter count
 including Triton's scratch pointers, the source's sha256).
 
-    python -m forebay.kernels.aot OUT_DIR [ARCH]   # NAME.cubin / .ptx / .json for this GPU (or ARCH)
-    python -m forebay.kernels.aot --baseline DIR   # the sm_75 PTX + metadata release builds embed
-                                                   # (FOREBAY_TRITON_BASELINE=DIR; tools/build_wheel.sh)
-    python -m forebay.kernels.aot bundle DIR [--ptx | --arch 80 --arch 90] --kernels pkg.mod:KERNELS [--builtins]
-                                                   # a kernel cache to ship (forebay.kernels.cache(
-                                                   # DIR, compile=False))
+    # NAME.cubin / .ptx / .json for this GPU (or ARCH)
+    python -m forebay.kernels.aot OUT_DIR [ARCH]
+    # the sm_75 PTX + metadata release builds embed (FOREBAY_TRITON_BASELINE=DIR;
+    # tools/build_wheel.sh)
+    python -m forebay.kernels.aot --baseline DIR
+    # a kernel cache to ship (forebay.kernels.cache(DIR, compile=False))
+    python -m forebay.kernels.aot bundle DIR [--ptx | --arch 80 --arch 90]
+        --kernels pkg.mod:KERNELS [--builtins]
 """
 
 from __future__ import annotations
@@ -185,18 +187,22 @@ def compile_fn(
                     if (label, arch) not in _PTX_WARNED:
                         _PTX_WARNED.add((label, arch))
                         warnings.warn(
-                            f"forebay: GPU kernel {label} runs from cached PTX for sm_{a}, compiled by the "
-                            f"driver for sm_{arch} (may be slower than a cubin for this GPU)",
+                            f"forebay: GPU kernel {label} runs from cached PTX for sm_{a}, "
+                            f"compiled by the driver for sm_{arch} "
+                            "(may be slower than a cubin for this GPU)",
                             RuntimeWarning,
                             stacklevel=3,
                         )
                     return dict(hit, cubin=hit["ptx"].encode() + b"\0", source="ptx")
             if not compiling():
                 raise KernelNotCached(
-                    f"forebay: GPU kernel {label} for sm_{arch} is not in the kernel cache ({search_dirs() or 'none'}; "
-                    f"key {kernel_key(fn_name, sig, consts, warps, arch, sha)}) and compiling is off. Build it with "
-                    f"forebay.kernels.bundle(DIR, [your kernels], archs=({arch},)) (or ptx=True for one portable "
-                    f"bundle) and pass DIR to forebay.kernels.cache(DIR, compile=False)."
+                    f"forebay: GPU kernel {label} for sm_{arch} is not in the kernel cache "
+                    f"({search_dirs() or 'none'}; "
+                    f"key {kernel_key(fn_name, sig, consts, warps, arch, sha)}) "
+                    "and compiling is off. Build it with "
+                    f"forebay.kernels.bundle(DIR, [your kernels], archs=({arch},)) "
+                    "(or ptx=True for one portable bundle) and pass DIR to "
+                    "forebay.kernels.cache(DIR, compile=False)."
                 )
     else:  # (bundling: a kernel already in a cache is copied, not recompiled)
         key = kernel_key(fn_name, sig, consts, warps, arch, sha)
@@ -302,7 +308,8 @@ def bundle(
     for k in ks:
         if not k.variants:
             raise ValueError(
-                f"bundle: kernel {k.fn_name()} declares no variants (Kernel(..., variants=({{column: forebay.DType...}}, "
+                f"bundle: kernel {k.fn_name()} declares no variants "
+                f"(Kernel(..., variants=({{column: forebay.DType...}}, "
                 f"...)): the dtypes to prebuild)"
             )
     done: list[tuple[str, int]] = []

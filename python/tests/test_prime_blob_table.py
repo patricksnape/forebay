@@ -6,8 +6,8 @@ from forebay.priming import _blob_table
 
 
 def _reference(perm, cols, loc, transcode, derived, videos):
-    """The definition: rows in the new order, a row's columns together; a blob is (transcode, object, offset,
-    len), a derived index blob is its video's blob."""
+    """The definition: rows in the new order, a row's columns together; a blob is (transcode,
+    object, offset, len), a derived index blob is its video's blob."""
     uid, uid_row, seq, first = {}, {}, [], []
     refs = {c: np.empty(len(perm), np.int64) for c in cols}
     for new, r in enumerate(perm):

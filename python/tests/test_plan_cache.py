@@ -1,6 +1,8 @@
-"""The disk cache of a remote dataset's reads (forebay.tuning.IO(cache_mb=)): later epochs read the cached
-items from disk, a cache smaller than the dataset keeps what the plan reads soonest, and the batches never change.
-Needs an S3-compatible store: FOREBAY_S3_ENDPOINT and FOREBAY_S3_BUCKET (as the CI s3 job), with AWS_* keys."""
+"""The disk cache of a remote dataset's reads (forebay.tuning.IO(cache_mb=)).
+
+Later epochs read the cached items from disk, a cache smaller than the dataset keeps what the plan
+reads soonest, and the batches never change. Needs an S3-compatible store: FOREBAY_S3_ENDPOINT and
+FOREBAY_S3_BUCKET (as the CI s3 job), with AWS_* keys."""
 
 import io
 import os
@@ -143,8 +145,9 @@ def test_window_plans_read_later_epochs_from_disk(remote, tmp_path, lane):
 
 
 def test_prefetch_fills_the_cache_while_the_lane_waits(remote, tmp_path):
-    """A consumer that waits leaves the store idle: the items the plan reads next are fetched into the cache
-    meanwhile, well past what the lane reads ahead itself (a few steps of 4 items)."""
+    """A consumer that waits leaves the store idle: the plan's next items are fetched meanwhile.
+
+    They go into the cache, well past what the lane reads ahead itself (a few steps of 4 items)."""
     uri, _ = remote
 
     def entries(prefetch):
@@ -184,8 +187,9 @@ def test_a_cache_in_ram_serves_later_epochs(remote, tmp_path):
 
 @pytest.mark.skipif(os.environ.get("FOREBAY_GPU_TESTS") != "1", reason="GPU test")
 def test_gpu_direct_reads_cached_tensors_into_the_batch_on_the_gpu(remote, tmp_path):
-    """The tensor lane reads cached items with cuFile straight into the batch on the GPU: the same batches, and
-    later epochs fetch nothing and take every item from the cache."""
+    """The tensor lane reads cached items with cuFile straight into the batch on the GPU.
+
+    The batches are the same, and later epochs fetch nothing and take every item from the cache."""
     import torch
 
     uri, _ = remote
@@ -249,8 +253,8 @@ def test_a_small_cache_holds_part_of_the_dataset(remote, tmp_path):
             pass
     io_ = p.stats()["io"][0]
     reads, hits = int(io_.split(" reads")[0]), int(io_.split("cache hits ")[1].split(",")[0])
-    # Half the dataset fits, yet more than half the reads come from the disk: the items a merged read fetched
-    # alongside are kept when the plan reads them soon. The files stay within the cap.
+    # Half the dataset fits, yet over half the reads hit the disk: a merged read's extra items are
+    # kept when the plan reads them soon. The files stay within the cap.
     assert hits > 0.3 * reads
     held = sum(f.stat().st_size for f in tmp_path.rglob("*") if f.is_file())
     assert held <= size / 2
@@ -293,8 +297,9 @@ def remote_video(tmp_path_factory):
 
 
 def test_video_reads_later_epochs_from_disk(remote_video, tmp_path):
-    """Clips differ from epoch to epoch, so video keeps the pieces of each video its clips read: once every video's
-    clips have been read, the pieces they need are on disk."""
+    """Clips differ from epoch to epoch, so video keeps the pieces of each video its clips read.
+
+    Once every video's clips have been read, the pieces they need are on disk."""
 
     def run(tuning, n=4):
         plan = forebay.Plan(
@@ -319,14 +324,16 @@ def test_video_reads_later_epochs_from_disk(remote_video, tmp_path):
     t = forebay.Tuning(io=forebay.tuning.IO(cache_mb=64, cache_dir=str(tmp_path)))
     cached, _ = run(t)
     assert all(np.array_equal(a, b) for a, b in zip(plain, cached))
-    # (the 1 MiB pieces of these small videos are whole videos: a later run reads none from the store)
+    # (the 1 MiB pieces are whole videos here: a later run reads none from the store)
     _, again = run(t, 1)
     assert " 0.0 MB" in again[0], again
 
 
 def test_resources_model_the_cache(remote, tmp_path):
-    """Before a run: a remote pipeline without a cache is told which to add; with one, the share of each later
-    epoch it serves; tune's report carries the same suggestion."""
+    """Before a run: a remote pipeline without a cache is told which to add.
+
+    With one, it is told the share of each later epoch the cache serves; tune's report carries the
+    same suggestion."""
     uri, _ = remote
 
     def pipe(tuning):

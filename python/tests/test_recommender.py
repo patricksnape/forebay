@@ -1,6 +1,6 @@
-"""A recommender's Parquet table, indexed in place with `forebay.index.table` and read with `forebay.Fields`: int64 IDs
-past 2**53, nullable integer, float and categorical features, and a ragged history list, exact through delivery,
-previews and resume."""
+"""A recommender's Parquet table, indexed in place with `forebay.index.table` and read with
+`forebay.Fields`: int64 IDs past 2**53, nullable integer, float and categorical features, and a
+ragged history list, exact through delivery, previews and resume."""
 
 from __future__ import annotations
 

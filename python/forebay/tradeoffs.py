@@ -9,10 +9,11 @@ estimated with PlanView.estimate (the pipelined throughput model), giving per ca
 - diversity: distinct labels per batch vs i.i.d. sampling (1 = as random as i.i.d.), when the
   samples have labels,
 - well_formed: the share of batches that meet the plan's rule, when it has one.
-- pool_hits: the share of decode work the decoded pool serves (audio: clips; patches: chunks), when a
-  candidate's (or the pipeline's) Tuning sets decoded_pool_mb.
+- pool_hits: the share of decode work the decoded pool serves (audio: clips; patches: chunks),
+  when a candidate's (or the pipeline's) Tuning sets decoded_pool_mb.
 A candidate may carry `tuning` (a Tuning) besides Plan overrides, e.g. to compare pool sizes:
-{"window": StorageWindow(reuse=4), "tuning": Tuning(pools=forebay.tuning.Pools(decoded_pool_mb=2048))}.
+{"window": StorageWindow(reuse=4),
+"tuning": Tuning(pools=forebay.tuning.Pools(decoded_pool_mb=2048))}.
 Candidates no other candidate beats on samples/s, GETs and diversity at once are marked `pareto`.
 Every number is a pure function of the spec (deterministic), so the curve can be computed before
 training and re-checked any time.
@@ -36,7 +37,9 @@ USD_PER_1000_GET = 0.0004
 
 
 Candidate: TypeAlias = dict[str, Any]
-"""A candidate: `Plan` field overrides (shuffle, window, rule, ...), and optionally `tuning` (a `Tuning` for the pipeline)."""
+"""A candidate: `Plan` field overrides (shuffle, window, rule, ...).
+
+It optionally carries `tuning` (a `Tuning` for the pipeline)."""
 
 
 class TradeoffRow(TypedDict):
@@ -46,23 +49,24 @@ class TradeoffRow(TypedDict):
         plan: The candidate's label: its overrides, as text.
         overrides: The candidate's `Plan` overrides, and its `tuning` if it has one.
         samples_per_s: The estimated throughput.
-        binding: The stage that limits the estimate under its assumptions: IO, decode, host-to-device copy or
-            training.
+        binding: The stage that limits the estimate under its assumptions: IO, decode,
+            host-to-device copy or training.
         gets_per_sample: GET requests per sample.
         mb_per_sample: MB fetched per sample.
-        read_per_use: The bytes fetched divided by the bytes the samples use. Below 1 means reads are reused;
-            above 1 means bytes are read and not used.
+        read_per_use: The bytes fetched divided by the bytes the samples use. Below 1 means reads
+            are reused; above 1 means bytes are read and not used.
         usd_per_epoch: The cost of one epoch's GET requests, at object-storage prices.
-        diversity: Distinct labels per batch relative to independent sampling from the plan's label distribution,
-            where 1 is as random as independent draws: the median over windows spread through the first epochs
-            and the ranks (`forebay.tools.plan_metrics.diversity_across`). `None` when there are no labels.
+        diversity: Distinct labels per batch relative to independent sampling from the plan's label
+            distribution, where 1 is as random as independent draws: the median over windows spread
+            through the first epochs and the ranks
+            (`forebay.tools.plan_metrics.diversity_across`). `None` when there are no labels.
         diversity_min: The lowest window's diversity: where the plan mixes worst.
         missing: The most labels the plan uses that one window held none of.
         well_formed: The share of batches that meet the plan's rule. `None` when there is no rule.
         distinct_units: The number of distinct units in the planned steps.
         pool_hits: The decoded pool's share of the decode work. `None` when there is no pool.
-        pareto: Whether no other candidate beats this one on samples/s, GET requests and diversity at once. It
-            is set once every row exists.
+        pareto: Whether no other candidate beats this one on samples/s, GET requests and diversity
+            at once. It is set once every row exists.
     """
 
     plan: str
@@ -83,7 +87,7 @@ class TradeoffRow(TypedDict):
 
 
 def default_candidates(pipe: Pipeline) -> list[Candidate]:
-    """Return the plan overrides worth comparing for `pipe`: the classic plans and a small window grid.
+    """Return the plan overrides worth comparing for `pipe`: classic plans and a small window grid.
 
     Args:
         pipe: The pipeline to compare plans for. Pipelines with a rule get window plans only.
@@ -141,8 +145,10 @@ class Tradeoffs(list[TradeoffRow]):
     def text(self) -> str:
         """Return the table of candidates, Pareto rows marked with `*`."""
         head = (
-            f"{'plan':<58} {'samples/s':>10} {'bound':>7} {'GET/smp':>8} {'MB/smp':>7} {'read/use':>8} "
-            f"{'$/epoch':>8} {'divers.':>7} {'div.min':>7} {'missing':>7} {'rule ok':>7} {'pool':>6}"
+            f"{'plan':<58} {'samples/s':>10} {'bound':>7} {'GET/smp':>8} {'MB/smp':>7} "
+            f"{'read/use':>8} "
+            f"{'$/epoch':>8} {'divers.':>7} {'div.min':>7} {'missing':>7} {'rule ok':>7} "
+            f"{'pool':>6}"
         )
         lines = [head]
         for r in self:
@@ -155,9 +161,12 @@ class Tradeoffs(list[TradeoffRow]):
                 return format(v, fmt)
 
             lines.append(
-                f"{('* ' if r['pareto'] else '  ') + r['plan']:<58} {f(r['samples_per_s'], '10.0f')} "
-                f"{r['binding']:>7} {f(r['gets_per_sample'], '8.3f')} {f(r['mb_per_sample'], '7.3f')} "
-                f"{f(r['read_per_use'], '8.2f')} {f(r['usd_per_epoch'], '8.4f')} {f(r['diversity'], '7.2f')} "
+                f"{('* ' if r['pareto'] else '  ') + r['plan']:<58} "
+                f"{f(r['samples_per_s'], '10.0f')} "
+                f"{r['binding']:>7} {f(r['gets_per_sample'], '8.3f')} "
+                f"{f(r['mb_per_sample'], '7.3f')} "
+                f"{f(r['read_per_use'], '8.2f')} {f(r['usd_per_epoch'], '8.4f')} "
+                f"{f(r['diversity'], '7.2f')} "
                 f"{f(r.get('diversity_min'), '7.2f')} {f(r.get('missing'), '7d')} "
                 f"{f(r['well_formed'], '7.1%')} {f(r.get('pool_hits'), '6.0%')}"
             )
@@ -176,9 +185,10 @@ def tradeoffs(
 ) -> Tradeoffs:
     """Compare the cost and quality of candidate sampling and read plans, before training.
 
-    Each candidate is planned with `plan_view`, which reads no data, and estimated with `PlanView.estimate`, the
-    pipelined throughput model. `TradeoffRow` lists the numbers reported for each candidate. Every number depends
-    only on the spec, so the comparison can be made before training and repeated at any time with the same result.
+    Each candidate is planned with `plan_view`, which reads no data, and estimated with
+    `PlanView.estimate`, the pipelined throughput model. `TradeoffRow` lists the numbers reported
+    for each candidate. Every number depends only on the spec, so the comparison can be made before
+    training and repeated at any time with the same result.
     `Pipeline.tradeoffs()` calls this function.
 
     Besides `Plan` overrides, a candidate may carry `tuning`, for example to compare pool sizes:
@@ -196,9 +206,9 @@ def tradeoffs(
             `default_candidates(pipe)`.
         steps: The steps planned for each candidate.
         print_report: Print the table.
-        **estimate_kw: Arguments for `PlanView.estimate`, such as `latency_ms`, `bandwidth_gbps`, `concurrency`,
-            `decode_ms_per_sample`, `decode_threads` and `step_ms`. Without a decode cost, the comparison covers
-            IO only.
+        **estimate_kw: Arguments for `PlanView.estimate`, such as `latency_ms`, `bandwidth_gbps`,
+            `concurrency`, `decode_ms_per_sample`, `decode_threads` and `step_ms`. Without a decode
+            cost, the comparison covers IO only.
 
     Returns:
         A `Tradeoffs` with one row per candidate.

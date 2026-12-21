@@ -2,18 +2,19 @@
 
 New data types compose from the parts instead of being enumerated:
 
-- codec: how the bytes decode: jpeg / png / webp / avif / tiff / jpeg2000 / fbzc / raw (dtype, shape) / npy / h264 / hevc /
-  flac / wav / aac / utf8 / volume / zarr / opaque;
+- codec: how the bytes decode: jpeg / png / webp / avif / tiff / jpeg2000 / fbzc / raw (dtype,
+  shape) / npy / h264 / hevc / flac / wav / aac / utf8 / volume / zarr / opaque;
 - layout: dtype and shape for raw tensors (`None`: variable / decoded).
 
-A kind says how a column's bytes become data, never what the data is: whether a column is an image, a mask that
-follows one, or optical flow is its source's `role=` and `belongs_to=` in the pipeline (`forebay.Image`,
-`forebay.Tensor`), and priming takes the same declarations.
+A kind says how a column's bytes become data, never what the data is: whether a column is an
+image, a mask that follows one, or optical flow is its source's `role=` and `belongs_to=` in the
+pipeline (`forebay.Image`, `forebay.Tensor`), and priming takes the same declarations.
 
-The indexers write inferred defaults into the manifest (columns.arrow: `.jpg` -> jpeg, `.flo` -> raw float32 after
-its 12-byte header, a whole `.npy` file -> raw rows of its dtype after its header, ...). `set_kinds(ds, {...})`
-records corrections as `kinds.arrow` in a new manifest version; `kinds(ds)` merges both. Sources pick decoders by
-codec. Unknown data stays `opaque` (bytes for `forebay.Bytes` or `forebay.Python`).
+The indexers write inferred defaults into the manifest (columns.arrow: `.jpg` -> jpeg, `.flo` ->
+raw float32 after its 12-byte header, a whole `.npy` file -> raw rows of its dtype after its header,
+...). `set_kinds(ds, {...})` records corrections as `kinds.arrow` in a new manifest version;
+`kinds(ds)` merges both. Sources pick decoders by codec. Unknown data stays `opaque` (bytes for
+`forebay.Bytes` or `forebay.Python`).
 """
 
 from __future__ import annotations
@@ -50,15 +51,17 @@ class Kind:
     forebay.kinds.set_kinds(ds, {"flow": flow})
     ```
 
-    What the column is (an image, a mask, optical flow) is said on its source: `forebay.Tensor("flow",
-    role=forebay.Role.VECTOR_FIELD, belongs_to="img1")`.
+    What the column is (an image, a mask, optical flow) is said on its source:
+    `forebay.Tensor("flow", role=forebay.Role.VECTOR_FIELD, belongs_to="img1")`.
 
     Args:
         codec: The format of the bytes.
-        dtype: For raw tensors, the type of the elements. `None` when it varies or the codec defines it.
-        shape: For raw tensors, the shape. `None` when it varies or the codec defines it. An axis is `None` when
-            each row has its own length: `(None, 16)` is any number of rows of 16, and `(16, None, None, None)` a
-            latent whose frames and size vary (each row's lengths in `forebay.keys.dim_of(column, axis)`).
+        dtype: For raw tensors, the type of the elements. `None` when it varies or the codec
+            defines it.
+        shape: For raw tensors, the shape. `None` when it varies or the codec defines it. An axis is
+            `None` when each row has its own length: `(None, 16)` is any number of rows of 16, and
+            `(16, None, None, None)` a latent whose frames and size vary (each row's lengths in
+            `forebay.keys.dim_of(column, axis)`).
 
     Raises:
         TypeError: An argument has the wrong type, such as a string."""
@@ -86,7 +89,9 @@ class Kind:
 
     @staticmethod
     def from_dict(d: Mapping[str, Any]) -> "Kind":
-        """The kind of its JSON form (`as_dict`'s inverse); missing keys take the defaults, other keys are ignored.
+        """The kind of its JSON form (`as_dict`'s inverse).
+
+        Missing keys take the defaults; other keys are ignored.
 
         Args:
             d: A mapping with wire names, as columns.arrow / kinds.arrow store it.
@@ -128,8 +133,8 @@ def infer(path_or_ext: str, offset: int = 0) -> Kind:
 
     Args:
         path_or_ext: A path or an extension.
-        offset: Where in the file the column's bytes start. A `.flo` read at offset 12 is its raw float32
-            payload; at any other offset it is opaque (the whole file).
+        offset: Where in the file the column's bytes start. A `.flo` read at offset 12 is its raw
+            float32 payload; at any other offset it is opaque (the whole file).
 
     Returns:
         The inferred `Kind`.
@@ -165,8 +170,8 @@ def _dataset(ds: object, what: str) -> "Dataset":
 
     if not isinstance(ds, Dataset):
         raise TypeError(
-            f"forebay.kinds.{what}: pass a forebay.Dataset, not {type(ds).__name__} (open a directory "
-            "as forebay.Dataset(dataset_dir))"
+            f"forebay.kinds.{what}: pass a forebay.Dataset, not {type(ds).__name__} "
+            "(open a directory as forebay.Dataset(dataset_dir))"
         )
     return ds
 

@@ -16,14 +16,14 @@ pipe = (
 )
 ```
 
-One pass over `uint8 [B, 3, H, W]` (images) or `[B, T, 3, H, W]` (video: one draw per clip) writes the
-float output: the geometric resample (forebay.geometric's RandomScaleCrop / HFlip / VFlip, bilinear
-as grid_sample, no uint8 rounding in between), ColorJitter (brightness, contrast, saturation, hue in
-a per-sample random order, as torchvision), RandomGrayscale, RandomGamma, Normalize and
-RandomErasing, all per pixel in registers. Contrast blends with each image's mean grey after the
-ops before it, so a first launch computes per-block partial sums (no atomics: the result is
-bitwise reproducible). GaussianBlur is a neighbourhood op: with it the pass stops before Normalize,
-two separable Triton passes blur (reflect padding, torchvision's kernel), and a last pass
+One pass over `uint8 [B, 3, H, W]` (images) or `[B, T, 3, H, W]` (video: one draw per clip) writes
+the float output: the geometric resample (forebay.geometric's RandomScaleCrop / HFlip / VFlip,
+bilinear as grid_sample, no uint8 rounding in between), ColorJitter (brightness, contrast,
+saturation, hue in a per-sample random order, as torchvision), RandomGrayscale, RandomGamma,
+Normalize and RandomErasing, all per pixel in registers. Contrast blends with each image's mean grey
+after the ops before it, so a first launch computes per-block partial sums (no atomics: the result
+is bitwise reproducible). GaussianBlur is a neighbourhood op: with it the pass stops before
+Normalize, two separable Triton passes blur (reflect padding, torchvision's kernel), and a last pass
 normalises / erases.
 
 Semantics are torchvision.transforms.v2.functional's on float images (adjust_brightness,
@@ -67,12 +67,14 @@ _GEOMETRIC = (RandomScaleCrop, HFlip, VFlip, RandomAffine)
 
 @dataclass(frozen=True)
 class ColorJitter:
-    """Randomly change the brightness, contrast, saturation and hue of images, as torchvision's `ColorJitter`.
+    """Randomly change the brightness, contrast, saturation and hue of images.
+
+    It matches torchvision's `ColorJitter`.
 
     For brightness, contrast and saturation, a jitter of `x` draws a factor uniformly from
     `[max(0, 1 - x), 1 + x]`. Hue is shifted by a draw from `[-hue, hue]`. A jitter of 0 turns that
-    adjustment off. With probability `p`, a sample is jittered, as with torchvision's `RandomApply`; only the
-    augmented image columns change.
+    adjustment off. With probability `p`, a sample is jittered, as with torchvision's `RandomApply`;
+    only the augmented image columns change.
 
     Args:
         brightness: The brightness jitter.
@@ -81,10 +83,11 @@ class ColorJitter:
         saturation: The saturation jitter.
         hue: The largest hue shift, as a fraction of the colour wheel, in `[0, 0.5]`.
         p: The probability that a sample is jittered.
-        random_order: Apply the four adjustments in a random order per sample, as torchvision does. With
-            `False`, the order is brightness, contrast, saturation, hue.
-        asymmetric: The probability that a sample's columns get independent draws. Otherwise every column of
-            a sample gets the same jitter. RAFT's "asymmetric colour augmentation" uses 0.2.
+        random_order: Apply the four adjustments in a random order per sample, as torchvision does.
+            With `False`, the order is brightness, contrast, saturation, hue.
+        asymmetric: The probability that a sample's columns get independent draws. Otherwise every
+            column of a sample gets the same jitter. RAFT's "asymmetric colour augmentation" uses
+            0.2.
 
     Raises:
         ValueError: Raised by `Pipeline.transform` when `hue` is outside `[0, 0.5]`.
@@ -115,9 +118,9 @@ class RandomGamma:
     """Apply gamma correction, `x ** gamma`, with probability `p`, as torchvision's `adjust_gamma`.
 
     Args:
-        gamma: `(lo, hi)`, from which gamma is drawn uniformly. Or several ranges, `((lo, hi), ...)`: one range is
-            picked uniformly, then gamma is drawn from it. STAR and RwSa use `((0.25, 1.0), (1.0, 4.0))`, which
-            darkens and brightens equally often.
+        gamma: `(lo, hi)`, from which gamma is drawn uniformly. Or several ranges,
+            `((lo, hi), ...)`: one range is picked uniformly, then gamma is drawn from it. STAR and
+            RwSa use `((0.25, 1.0), (1.0, 4.0))`, which darkens and brightens equally often.
         p: The probability of correcting a sample.
 
     Attributes:
@@ -141,7 +144,9 @@ class RandomGamma:
 
 @dataclass(frozen=True)
 class GaussianBlur:
-    """Blur images with a Gaussian kernel with probability `p`, as torchvision's `GaussianBlur`, with reflect padding.
+    """Blur images with a Gaussian kernel with probability `p`, as torchvision's `GaussianBlur`.
+
+    Borders use reflect padding.
 
     Args:
         kernel_size: The side of the kernel, in pixels. It must be odd.
@@ -159,11 +164,13 @@ class GaussianBlur:
 
 @dataclass(frozen=True)
 class BoxBlur:
-    """Blur images with a `k x k` mean filter with probability `p`, as `cv2.blur` does, with reflect-101 borders.
+    """Blur images with a `k x k` mean filter with probability `p`, as `cv2.blur` does.
+
+    Borders use reflect-101 padding.
 
     Args:
-        size: `(lo, hi)`: each sample's `k` is `floor(U[lo, hi])` pixels, and `k` below 2 means no blur. STAR and
-            RwSa use `(0, 0.05 x the image side)`.
+        size: `(lo, hi)`: each sample's `k` is `floor(U[lo, hi])` pixels, and `k` below 2 means no
+            blur. STAR and RwSa use `(0, 0.05 x the image side)`.
         p: The probability of blurring a sample.
     """
 
@@ -175,13 +182,14 @@ class BoxBlur:
 class RandomNoise:
     """Add noise to every pixel with probability `p`.
 
-    With `Dist.UNIFORM`, the image is blended with uniform noise of 256 levels, `(1 - alpha) x + alpha n`, which is
-    STAR's and RwSa's "noise fusion". With `Dist.NORMAL`, `alpha x N(0, 1)` is added. The result is clamped to
-    `[0, 1]`. The noise is applied after any blur and before `Normalize`. It is keyed by the sample's draw key, so a
-    resumed run repeats it.
+    With `Dist.UNIFORM`, the image is blended with uniform noise of 256 levels,
+    `(1 - alpha) x + alpha n`, which is STAR's and RwSa's "noise fusion". With `Dist.NORMAL`,
+    `alpha x N(0, 1)` is added. The result is clamped to `[0, 1]`. The noise is applied after any
+    blur and before `Normalize`. It is keyed by the sample's draw key, so a resumed run repeats it.
 
     Args:
-        alpha: `(lo, hi)`, from which each sample's strength is drawn uniformly. STAR and RwSa use `(0, 0.5)`.
+        alpha: `(lo, hi)`, from which each sample's strength is drawn uniformly. STAR and RwSa use
+            `(0, 0.5)`.
         p: The probability of adding noise to a sample.
         dist: The [`forebay.Dist`][forebay.Dist]: `UNIFORM` blends, `NORMAL` adds.
 
@@ -199,11 +207,11 @@ class RandomNoise:
 
 @dataclass(frozen=True)
 class Normalize:
-    """Normalise each channel of `[0, 1]` floats as `(x - mean) / std`, as torchvision's `normalize`.
+    """Normalise `[0, 1]` floats per channel as `(x - mean) / std`, as torchvision's `normalize`.
 
     Args:
-        mean: The mean of each channel, on the `[0, 1]` scale: three, in RGB order, for RGB images, or one per
-            channel for images read with `forebay.Pixels`.
+        mean: The mean of each channel, on the `[0, 1]` scale: three, in RGB order, for RGB images,
+            or one per channel for images read with `forebay.Pixels`.
         std: The standard deviation of each channel, in the same order.
         bgr: Write the channels in BGR order, for models trained on images loaded with OpenCV.
     """
@@ -217,24 +225,25 @@ class Normalize:
 class RandomErasing:
     """Erase a random box in each image, as torchvision's and timm's `RandomErasing`.
 
-    The box is erased after `Normalize`, so it is filled in normalised units. With probability `p`, Forebay
-    draws a box whose area is a uniform fraction `scale` of the image and whose aspect ratio is log-uniform in
-    `ratio`, making up to 10 attempts to fit it in the image. The fill depends on `mode`:
+    The box is erased after `Normalize`, so it is filled in normalised units. With probability `p`,
+    Forebay draws a box whose area is a uniform fraction `scale` of the image and whose aspect ratio
+    is log-uniform in `ratio`, making up to 10 attempts to fit it in the image. The fill depends on
+    `mode`:
 
     - `forebay.EraseMode.CONST` fills the box with `value`;
     - `RAND` fills it with one colour drawn from `N(0, 1)`, as timm's `'rand'` mode;
     - `PIXEL` fills each pixel and channel with noise from `N(0, 1)`, as timm's `'pixel'` mode.
 
     timm's `create_transform` default is
-    `RandomErasing(0.25, (0.02, 1/3), (0.3, 1/0.3), mode=forebay.EraseMode.PIXEL)`. The noise is keyed by the
-    sample's draw key, so a resumed run repeats it.
+    `RandomErasing(0.25, (0.02, 1/3), (0.3, 1/0.3), mode=forebay.EraseMode.PIXEL)`. The noise is
+    keyed by the sample's draw key, so a resumed run repeats it.
 
     Args:
         p: The probability of erasing a box in a sample.
         scale: `(lo, hi)`: the box's area as a fraction of the image, drawn uniformly.
         ratio: `(lo, hi)`: the box's aspect ratio, width over height, drawn log-uniformly.
-        value: The fill for `mode=CONST`, in the output's units (normalised after `Normalize`). One number,
-            or one per channel.
+        value: The fill for `mode=CONST`, in the output's units (normalised after `Normalize`). One
+            number, or one per channel.
         mode: The [`forebay.EraseMode`][forebay.EraseMode] of the fill.
 
     Raises:
@@ -260,29 +269,32 @@ def _per_channel(v: float | Sequence[float]) -> list[float]:
 class Occlude:
     """Cover random boxes in each image, as the last augmentation.
 
-    With probability `p`, a sample gets between `count[0]` and `count[1]` boxes. Each box's height is drawn
-    uniformly from `[size[0], size[1])`, in pixels, or as a fraction of the image's height with
-    `relative=True`. Its width is drawn the same way and independently, unless `aspect_jitter` is set; then
-    the width is the height's value plus a uniform draw from `[-aspect_jitter, aspect_jitter]`, which keeps
-    boxes close to square. A box is placed by a uniform top-left corner, or by a uniform centre with
-    `centred=True`, and clipped at the image's edges. It is filled with the image's mean colour, or with
-    `fill`.
+    With probability `p`, a sample gets between `count[0]` and `count[1]` boxes. Each box's height
+    is drawn uniformly from `[size[0], size[1])`, in pixels, or as a fraction of the image's height
+    with `relative=True`. Its width is drawn the same way and independently, unless `aspect_jitter`
+    is set; then the width is the height's value plus a uniform draw from
+    `[-aspect_jitter, aspect_jitter]`, which keeps boxes close to square. A box is placed by a
+    uniform top-left corner, or by a uniform centre with `centred=True`, and clipped at the image's
+    edges. It is filled with the image's mean colour, or with `fill`.
 
-    RAFT's eraser is `Occlude(0.5, (1, 2), (50, 100), columns=("img2",))`. STAR's and RwSa's occlusion is
+    RAFT's eraser is `Occlude(0.5, (1, 2), (50, 100), columns=("img2",))`. STAR's and RwSa's
+    occlusion is
     `Occlude(0.4, (1, 1), (0.1, 0.4), relative=True, aspect_jitter=0.1, centred=True, fill=0)`.
 
     Args:
         p: The probability of occluding a sample.
         count: `(lo, hi)`: the number of boxes, a uniform integer from `lo` to `hi` inclusive.
-        size: `(lo, hi)`: the box height, and the width unless `aspect_jitter` is set. In pixels, or as a
-            fraction of the image's side with `relative=True`.
+        size: `(lo, hi)`: the box height, and the width unless `aspect_jitter` is set. In pixels, or
+            as a fraction of the image's side with `relative=True`.
         columns: The augmented columns to occlude. `None` occludes all of them.
-        relative: Read `size` as a fraction of the image's height for heights and of its width for widths.
-        aspect_jitter: The largest difference between a box's width and its height, in the units of `size`.
-            `None` draws the width independently.
+        relative: Read `size` as a fraction of the image's height for heights and of its width for
+            widths.
+        aspect_jitter: The largest difference between a box's width and its height, in the units of
+            `size`. `None` draws the width independently.
         centred: Place each box by its centre rather than its top-left corner.
-        fill: A constant fill in the input's 0 to 255 units, passed through `Normalize` when there is one, so
-            `0` is black. One number, or one per channel. `None` fills with the image's mean colour.
+        fill: A constant fill in the input's 0 to 255 units, passed through `Normalize` when there
+            is one, so `0` is black. One number, or one per channel. `None` fills with the image's
+            mean colour.
 
     Attributes:
         fill3: `fill` as three per-channel floats, or `None`.
@@ -364,8 +376,9 @@ def _check(ops: Sequence[AugOp]) -> None:
         rank.append(r)
     if rank != sorted(rank):
         raise ValueError(
-            "augment: ops apply in the order geometric, RandAugment, ColorJitter, RandomGrayscale, RandomGamma, "
-            "GaussianBlur / BoxBlur, RandomNoise, Normalize, RandomErasing, Occlude; pass them in that order"
+            "augment: ops apply in the order geometric, RandAugment, ColorJitter, RandomGrayscale, "
+            "RandomGamma, GaussianBlur / BoxBlur, RandomNoise, Normalize, RandomErasing, Occlude; "
+            "pass them in that order"
         )
     for ts in _ORDER[1:]:
         if sum(isinstance(o, ts) for o in ops) > 1:
@@ -376,7 +389,8 @@ def _check(ops: Sequence[AugOp]) -> None:
     if any(isinstance(o, RandAugment) for o in ops) and any(isinstance(o, _GEOMETRIC) for o in ops):
         raise ValueError(
             "augment: RandAugment works on the engine's uint8 output; do the crop / flip in the "
-            "image engine (timm: RandomResizedCrop + flip, then RandAugment), not augment's geometric ops"
+            "image engine (timm: RandomResizedCrop + flip, then RandAugment), "
+            "not augment's geometric ops"
         )
     for o in ops:
         if isinstance(o, GaussianBlur) and o.kernel_size % 2 == 0:
@@ -390,7 +404,7 @@ def _one(ops: Iterable[AugOp], t: type[_Op]) -> _Op | None:
 
 
 def _native_aug(ops: Sequence[AugOp]) -> _forebay.AugSpec:
-    """The photometric ops as forebay_plan::augment's spec (forebay._forebay.AugSpec, defined in Rust)."""
+    """The photometric ops as forebay_plan::augment's spec (forebay._forebay.AugSpec, in Rust)."""
     from forebay import _forebay as F
 
     f2: Callable[[Sequence[float]], tuple[float, float]] = lambda v: (float(v[0]), float(v[1]))  # noqa: E731
@@ -972,14 +986,15 @@ def fused(
 ) -> Array:
     """Augment a batch in one fused pass: the geometric resample, then the photometric ops.
 
-    On CUDA, the work runs in Rust as one call to `forebay._forebay.AugmentExec`, which makes the draws, uploads them
-    once and launches the Triton kernels. For host arrays, such as NumPy or CPU PyTorch, one call to
-    `forebay._forebay.CpuAugmentExec` makes the same draws and does the kernels' arithmetic on the CPU.
-    [`reference`][forebay.augment.reference], which applies torchvision op by op, is the reference to test against.
+    On CUDA, the work runs in Rust as one call to `forebay._forebay.AugmentExec`, which makes the
+    draws, uploads them once and launches the Triton kernels. For host arrays, such as NumPy or CPU
+    PyTorch, one call to `forebay._forebay.CpuAugmentExec` makes the same draws and does the
+    kernels' arithmetic on the CPU. [`reference`][forebay.augment.reference], which applies
+    torchvision op by op, is the reference to test against.
 
     Args:
-        x: `uint8 [N, 3, H, W]`, where `N = len(draw_keys) x frames`, or clips `[B, T, 3, H, W]`. Any DLPack array,
-            on a CUDA device or in host memory.
+        x: `uint8 [N, 3, H, W]`, where `N = len(draw_keys) x frames`, or clips `[B, T, 3, H, W]`.
+            Any DLPack array, on a CUDA device or in host memory.
         ops: The augmentation ops, in the order `Pipeline.transform` requires.
         draw_keys: Each sample's draw key (`batch["draw"]`).
         frames: The frames per sample. A clip's frames share its draws.
@@ -1019,20 +1034,21 @@ def fused(
 class Augment:
     """The map stage that [`Pipeline.transform`][forebay.Pipeline.transform] adds.
 
-    The `columns`, `uint8 [B, 3, H, W]` images or `[B, T, 3, H, W]` video, go through the fused kernels. The batch's
-    other spatial targets go through `forebay.geometric` with the same geometric draws.
+    The `columns`, `uint8 [B, 3, H, W]` images or `[B, T, 3, H, W]` video, go through the fused
+    kernels. The batch's other spatial targets go through `forebay.geometric` with the same
+    geometric draws.
 
     Args:
         ops: The augmentation ops, in the order `Pipeline.transform` requires.
         columns: The image columns to augment.
-        targets: `{column: role}` for the other spatial targets, as the sources and stages declare them. `None`:
-            none.
+        targets: `{column: role}` for the other spatial targets, as the sources and stages declare
+            them. `None`: none.
         dtype: The output dtype of the augmented columns. `None` means float32.
 
     Raises:
         TypeError: An op is not an augmentation op.
-        ValueError: The ops are out of order, an op kind appears twice, or an op's options are invalid. When the
-            stage is called: none of `columns` is in the batch.
+        ValueError: The ops are out of order, an op kind appears twice, or an op's options are
+            invalid. When the stage is called: none of `columns` is in the batch.
     """
 
     def __init__(

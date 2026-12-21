@@ -1,4 +1,5 @@
-"""Dataset.sql: the labels table of an indexed dataset (from its manifest) and of a primed one (Parquet)."""
+"""Dataset.sql: the labels table of an indexed dataset (from its manifest) and of a primed one
+(Parquet)."""
 
 import io
 import os
@@ -58,7 +59,7 @@ def test_primed_dataset_sql_reads_its_parquet_labels(tmp_path):
 
 
 def test_prime_for_dry_run_writes_nothing(tmp_path):
-    # A dry run estimates the primed size and returns without opening the primed dataset (none was written).
+    # A dry run estimates the primed size and returns without writing or opening the dataset.
     ds = _dataset(tmp_path)
     pipe = forebay.Pipeline(
         forebay.Plan(ds, global_batch_size=8, seed=0), forebay.Image()

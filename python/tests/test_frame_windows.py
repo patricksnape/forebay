@@ -1,10 +1,11 @@
-"""Clips of frame rows: every window of a run (`Tile(frames=, stride=)`, overlapping when the stride is shorter than
-the window) and a clip's tensor read at the row another column names (`Tensor(rows=forebay.RowAt(...))`).
+"""Clips of frame rows: every window of a run (`Tile(frames=, stride=)`, overlapping when the stride
+is shorter than the window) and a clip's tensor read at the row another column names
+(`Tensor(rows=forebay.RowAt(...))`).
 
-The dataset is MPI-Sintel's layout in small: each scene's frames as rows, in a clean and a final pass, the flow of
-each consecutive pair stored once, on the clean pass's row of the pair, and `flow_row` naming that row on every row.
-Every pair of each scene is one sample, its frames and its flow checked against the arrays written, and the plan
-counts them before any source exists."""
+The dataset is MPI-Sintel's layout in small: each scene's frames as rows, in a clean and a final
+pass, the flow of each consecutive pair stored once, on the clean pass's row of the pair, and
+`flow_row` naming that row on every row. Every pair of each scene is one sample, its frames and its
+flow checked against the arrays written, and the plan counts them before any source exists."""
 
 from __future__ import annotations
 
@@ -93,15 +94,15 @@ def test_every_pair_once_with_the_flow_of_its_clean_row(tmp_path: Path) -> None:
 
 def test_windows_longer_than_the_clip_and_their_tails(tmp_path: Path) -> None:
     ds, _ = _dataset(tmp_path)
-    # (alley's 5 frames: windows of 3 every 2 rows start at 0 and 2; cave's 3 frames are one window; each pass)
+    # (windows of 3 every 2 rows: alley's 5 frames start at 0 and 2, cave's 3 are one; each pass)
     plan = forebay.Plan(
         ds,
         global_batch_size=2,
         units=forebay.Clips(frames=2, group="scene", tile=forebay.Tile(frames=3, stride=2)),
     )
     assert plan.samples(epoch=0) == 2 * (2 + 1)
-    # (back to back, a remainder of half a window gets one ending at the run's end: alley's 5 frames give windows at
-    # 0, 2 and 3, cave's 3 frames at 0 and 1)
+    # (back to back, a remainder of half a window gets one ending at the run's end: alley's 5 frames
+    # give windows at 0, 2 and 3, cave's 3 frames at 0 and 1)
     plan = forebay.Plan(
         ds,
         global_batch_size=2,

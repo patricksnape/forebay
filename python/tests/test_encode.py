@@ -1,5 +1,6 @@
-"""Video re-encodes (forebay-encode): NVENC in-process and x264 in the ffmpeg program give the same keyframe grid,
-size and audio, and a primed dataset that re-encodes with either verifies against its source.
+"""Video re-encodes (forebay-encode): NVENC in-process and x264 in the ffmpeg program give the same
+keyframe grid, size and audio, and a primed dataset that re-encodes with either verifies against its
+source.
 GPU: FOREBAY_GPU_TESTS=1, an NVIDIA GPU and ffmpeg with libx264."""
 
 import os
@@ -60,7 +61,7 @@ def test_encode_video_keyframe_grid(tmp_path, encoder):
     _, stats = _forebay.ingest(dst)
     assert (stats["width"], stats["height"], stats["video_codec"]) == (214, 160, "h264")
     assert stats["frames"] == 50
-    # The first frame at or after each multiple of the GOP (25 fps: 0.5 s falls between frames 0.48 and 0.52).
+    # The first frame at or after each GOP multiple (25 fps: 0.5 s lies between 0.48 and 0.52).
     assert [round(t, 3) for t in stats["keyframe_times"]] == [0.0, 0.52, 1.0, 1.52]
     assert stats["audio_codec"] == "aac"
 

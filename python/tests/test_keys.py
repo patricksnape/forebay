@@ -1,4 +1,5 @@
-"""Keys forebay writes (forebay.keys): user names that collide are refused, and maps may not touch them."""
+"""Keys forebay writes (forebay.keys): user names that collide are refused, and maps may not touch
+them."""
 
 from __future__ import annotations
 

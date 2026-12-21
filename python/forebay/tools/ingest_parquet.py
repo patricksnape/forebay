@@ -3,15 +3,17 @@
 For Hugging Face image / audio datasets, LAION / DataComp-style
 tables with image bytes.
 
-    python -m forebay.tools.ingest_parquet DATASET_DIR 'data/train-*.parquet' --blob image [--blob audio]
+    python -m forebay.tools.ingest_parquet DATASET_DIR 'data/train-*.parquet' --blob image
+    [--blob audio]
 
 Parquet stores binary values inside encoded (usually compressed) pages, so they cannot be read as
-byte ranges; this copies each `--blob` column's bytes verbatim (no re-encode) into forebay's media files
-(`forebay.writer`) and keeps every other column (captions, labels, ids, metadata) as ordinary columns. A
-blob column may be plain binary or a Hugging Face struct {bytes, path} (the bytes are taken; a
-struct without bytes reads the file at `path`). Numbers, booleans, strings and lists of numbers keep their
-type; other column types (timestamps, structs, lists of strings) are stored as their text. All of them go into
-the manifest, where plans and `forebay.Text` read them. Needs pyarrow (to read the parquet).
+byte ranges; this copies each `--blob` column's bytes verbatim (no re-encode) into forebay's media
+files (`forebay.writer`) and keeps every other column (captions, labels, ids, metadata) as ordinary
+columns. A blob column may be plain binary or a Hugging Face struct {bytes, path} (the bytes are
+taken; a struct without bytes reads the file at `path`). Numbers, booleans, strings and lists of
+numbers keep their type; other column types (timestamps, structs, lists of strings) are stored as
+their text. All of them go into the manifest, where plans and `forebay.Text` read them. Needs
+pyarrow (to read the parquet).
 """
 
 from __future__ import annotations
@@ -79,10 +81,12 @@ def ingest(
     rows_per_batch: int = 1024,
     endpoint: str | None = None,
 ) -> str:
-    """Write the dataset `dataset_dir` from the files `parquet_paths` (paths or a glob), replacing one already there.
+    """Write the dataset `dataset_dir` from the files `parquet_paths` (paths or a glob).
 
-    `blobs`: the media columns. The rows' key column is `key` (default: an `id` column if present, else a new
-    row index)."""
+    A dataset already there is replaced.
+
+    `blobs`: the media columns. The rows' key column is `key` (default: an `id` column if present,
+    else a new row index)."""
     from forebay import writer as fl
 
     out = location(dataset_dir)

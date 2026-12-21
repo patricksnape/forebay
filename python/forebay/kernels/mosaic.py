@@ -1,12 +1,11 @@
 """YOLO Mosaic + RandomPerspective + RandomHSV + RandomFlip in one pass.
 
-Declared in forebay.mosaic as a
-forebay.Kernel, launched from Rust. Per output pixel: the flipped column's source point on the 2s x 2s
-canvas through M^-1 (cv2.warpAffine's inverse map; float32), grid_sample's bilinear in PyTorch's corner
-order over the canvas (each texel read from whichever of the 4 patches covers it, else the fill;
-zero padding of canvas - fill), rounded half to even; then OpenCV's 8-bit RGB -> HSV (fixed-point
-tables), the image's LUTs and OpenCV's float32 HSV -> RGB (truncation), as forebay.mosaic's
-reference."""
+Declared in forebay.mosaic as a forebay.Kernel, launched from Rust. Per output pixel: the flipped
+column's source point on the 2s x 2s canvas through M^-1 (cv2.warpAffine's inverse map; float32),
+grid_sample's bilinear in PyTorch's corner order over the canvas (each texel read from whichever of
+the 4 patches covers it, else the fill; zero padding of canvas - fill), rounded half to even; then
+OpenCV's 8-bit RGB -> HSV (fixed-point tables), the image's LUTs and OpenCV's float32 HSV -> RGB
+(truncation), as forebay.mosaic's reference."""
 
 import triton
 import triton.language as tl
@@ -42,7 +41,7 @@ def _texel(rect, b, xi, yi, S, CW, live):
 
 @triton.jit
 def _sample(img, inside, hit, off, c, S, fill):
-    """Channel c of a texel located by _texel, minus the fill (0 outside the canvas: zero padding)."""
+    """Channel c of the texel _texel located, minus the fill (0 off the canvas: zero padding)."""
     v = tl.load(img + off + c * S * S, mask=hit, other=0).to(tl.float32)
     v = tl.where(hit, v, fill)
     return tl.where(inside, v - fill, 0.0)
@@ -63,7 +62,7 @@ def mosaic_compose(img, out, prm, rect, lut, tabs, flip, S, CW, fill, HSV, BLOCK
     xs = tl.where(tl.load(flip + b) != 0, S - 1 - xo, xo)
     p = prm + b * 6
     # The source point and grid_sample's normalised grid in float32 (IEEE-rounded steps, the
-    # reference's operation order; float64 here ran at 1/32 rate on consumer GPUs for ~0.003 levels).
+    # reference's operation order): float64 runs at 1/32 rate on consumer GPUs for ~0.003 levels.
     xf = xs.to(tl.float32)
     yf = yo.to(tl.float32)
     a0 = tl.load(p).to(tl.float32)

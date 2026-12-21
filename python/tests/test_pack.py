@@ -1,4 +1,5 @@
-"""Image packs (fb.writer.build_pack / fb.Pack) iterate through the image lane. GPU: FOREBAY_GPU_TESTS=1 and an NVIDIA GPU."""
+"""Image packs (fb.writer.build_pack / fb.Pack) iterate through the image lane. GPU:
+FOREBAY_GPU_TESTS=1 and an NVIDIA GPU."""
 
 import os
 

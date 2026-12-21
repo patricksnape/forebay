@@ -1,12 +1,13 @@
-"""Joint image and clip batches (Wan-style), planned from the manifest alone and checked against an independent
-plain-Python computation over the same manifest.
+"""Joint image and clip batches (Wan-style), planned from the manifest alone and checked against an
+independent plain-Python computation over the same manifest.
 
-A video row's clip has the longest frame-count tier it holds (a shorter video is never used); each key (frames,
-height, width) has its own batch size. Two ranks end an epoch with keys incomplete: under `Last.WRAP` the leftovers
-carry into the next epoch with no filler, under `Last.PARTIAL` the last batches are completed with fillers that weigh
-nothing, and under `Last.DROP` they are dropped. Both ranks run the same steps, the weights make the ranks' losses
-sum to the step's mean, and a plan built afresh names the same samples at any step. Every rank's part of a step is
-images or clips, and a mixture counts samples. `forebay._media` is private until the API switch."""
+A video row's clip has the longest frame-count tier it holds (a shorter video is never used); each
+key (frames, height, width) has its own batch size. Two ranks end an epoch with keys incomplete:
+under `Last.WRAP` the leftovers carry into the next epoch with no filler, under `Last.PARTIAL` the
+last batches are completed with fillers that weigh nothing, and under `Last.DROP` they are dropped.
+Both ranks run the same steps, the weights make the ranks' losses sum to the step's mean, and a plan
+built afresh names the same samples at any step. Every rank's part of a step is images or clips, and
+a mixture counts samples. `forebay._media` is private until the API switch."""
 
 from __future__ import annotations
 
@@ -31,7 +32,8 @@ BATCH = {(f, h, w): {1: 8, 81: 2, 49: 3, 17: 5}[f] for f in (1, *TIERS) for h, w
 
 
 def _rows() -> dict[str, list[Any]]:
-    """43 images and 25 videos of various lengths (some shorter than every tier), landscape and portrait."""
+    """43 images and 25 videos of various lengths (some shorter than every tier), landscape and
+    portrait."""
     out: dict[str, list[Any]] = {"width": [], "height": [], "frames": [], "kind": []}
     for r in range(68):
         video = r % 8 in (1, 4, 6)
@@ -74,12 +76,13 @@ def _plan(
     )
 
 
-# ------------------------------------------------------------------------------------- the independent reference
+# ----------------------------------------------------------------------- the independent reference
 
 
 def _keys(ds: str) -> list[tuple[int, int] | None]:
-    """Each row's (frames, bucket) from the manifest: an image (at most one frame) or the longest tier the video
-    holds, the bucket nearest its aspect ratio; `None` for a video shorter than every tier."""
+    """Each row's (frames, bucket) from the manifest: an image (at most one frame) or the longest
+    tier the video holds, the bucket nearest its aspect ratio; `None` for a video shorter than every
+    tier."""
     a = forebay.attributes(forebay.Dataset(ds))
     out: list[tuple[int, int] | None] = []
     for w, h, f in zip(a["width"].tolist(), a["height"].tolist(), a["frames"].tolist()):
@@ -107,8 +110,9 @@ def reference(
     last: forebay.Last,
     carry: Any = None,
 ) -> tuple[Steps, Any]:
-    """An epoch's steps from its stream (`stream`: (row, position) per use, in order) and what the epoch before
-    left: per step, per rank, (medium, frames, bucket, [(row, position, real) per slot]); and what it leaves."""
+    """An epoch's steps from its stream (`stream`: (row, position) per use, in order) and what the
+    epoch before left: per step, per rank, (medium, frames, bucket,
+    [(row, position, real) per slot]); and what it leaves."""
     queues: dict[tuple[int, int], list[tuple[int, int]]]
     pending: dict[int, list[tuple[tuple[int, int], list[tuple[int, int]]]]]
     queues, pending = carry if carry is not None else ({}, {0: [], 1: []})
@@ -200,8 +204,9 @@ def _stream(mp: _media.MediaPlan, e: int, first: int) -> list[tuple[int, int]]:
 def test_two_ranks_match_the_reference_over_three_epochs(
     ds: str, shuffle: forebay.Shuffle, last: forebay.Last
 ) -> None:
-    """Every step of three epochs equals the reference computed from the manifest and each epoch's stream (the
-    storage order unshuffled), each epoch's end included: carried, padded with fillers or dropped by `last`."""
+    """Every step of three epochs equals the reference computed from the manifest and each epoch's
+    stream (the storage order unshuffled), each epoch's end included: carried, padded with fillers
+    or dropped by `last`."""
     mp = _plan(ds, shuffle=shuffle, last=last)
     keys = _keys(ds)
     first, carry = 0, None
@@ -226,8 +231,9 @@ def test_two_ranks_match_the_reference_over_three_epochs(
 
 
 def test_wrap_delivers_every_sample_once_across_epochs(ds: str) -> None:
-    """Under `Last.WRAP`, the steps of epochs 0 to 3 deliver each position once and in stream order per key, and
-    the samples left after them are fewer than one batch per key, plus a step's worth of batches per medium."""
+    """Under `Last.WRAP`, the steps of epochs 0 to 3 deliver each position once and in stream order
+    per key, and the samples left after them are fewer than one batch per key, plus a step's worth
+    of batches per medium."""
     mp = _plan(ds, shuffle=forebay.Shuffle.GLOBAL, last=forebay.Last.WRAP)
     _, b = mp.epoch_bounds(3)
     v = mp.view(b)
@@ -240,8 +246,8 @@ def test_wrap_delivers_every_sample_once_across_epochs(ds: str) -> None:
 
 
 def test_steps_weights_and_loss_at_the_epoch_end(ds: str) -> None:
-    """Both ranks run every step; fillers weigh 0, each step's weights sum to 1, and the ranks' weighted losses sum
-    to the mean loss of the step's real samples."""
+    """Both ranks run every step; fillers weigh 0, each step's weights sum to 1, and the ranks'
+    weighted losses sum to the mean loss of the step's real samples."""
     for last in (forebay.Last.PARTIAL, forebay.Last.WRAP):
         mp = _plan(ds, last=last)
         v = _epoch_view(mp, 0)
@@ -262,8 +268,8 @@ def test_steps_weights_and_loss_at_the_epoch_end(ds: str) -> None:
 
 @pytest.mark.parametrize("last", [forebay.Last.WRAP, forebay.Last.PARTIAL])
 def test_a_fresh_plan_names_the_same_samples_at_any_step(ds: str, last: forebay.Last) -> None:
-    """A resumed plan (built afresh) gives the same addresses at the last steps of epoch 0, the first of epoch 1
-    and further on; and the draw keys depend on the use alone, not on the ranks."""
+    """A resumed plan (built afresh) gives the same addresses at the last steps of epoch 0, the
+    first of epoch 1 and further on; and the draw keys depend on the use alone, not on the ranks."""
     mp = _plan(ds, shuffle=forebay.Shuffle.GLOBAL, last=last)
     a, b = mp.epoch_bounds(1)
     for s in (b - 1, a, a - 1, 0, b + 3):
@@ -280,8 +286,8 @@ def test_a_fresh_plan_names_the_same_samples_at_any_step(ds: str, last: forebay.
 
 
 def test_a_mixture_counts_samples_and_the_view_reports_both_shares(ds: str) -> None:
-    """With 30% of the samples images, the images' share of samples is about 30% and their share of steps follows
-    from the batch sizes, both as the reference counts them."""
+    """With 30% of the samples images, the images' share of samples is about 30% and their share of
+    steps follows from the batch sizes, both as the reference counts them."""
     mp = _plan(
         ds,
         shuffle=forebay.Shuffle.GLOBAL,
@@ -304,7 +310,8 @@ def test_a_mixture_counts_samples_and_the_view_reports_both_shares(ds: str) -> N
 
 
 def test_tiers_and_keys_come_from_the_manifest(ds: str) -> None:
-    """A clip's frames are its tier, whatever its video's length; an image's one; the cost frames x size."""
+    """A clip's frames are its tier, whatever its video's length; an image's one; the cost frames x
+    size."""
     mp = _plan(ds)
     v = _epoch_view(mp, 0)
     a = forebay.attributes(forebay.Dataset(ds))
@@ -321,8 +328,8 @@ def test_tiers_and_keys_come_from_the_manifest(ds: str) -> None:
 
 
 def test_tiers_held_at_a_frame_rate() -> None:
-    """At `fps`, a clip of n frames fits a video whose last frame is no earlier than the clip's: (n - 1) / fps <=
-    (frames - 1) / video_fps."""
+    """At `fps`, a clip of n frames fits a video whose last frame is no earlier than the clip's:
+    (n - 1) / fps <= (frames - 1) / video_fps."""
     c = forebay.Clips(frames=(81, 49), fps=16.0)
     assert c.tiers == (81, 49)
     held = c.frames_held(np.asarray([126, 125, 1, 200]), np.asarray([25.0, 25.0, 0.0, 30.0]))

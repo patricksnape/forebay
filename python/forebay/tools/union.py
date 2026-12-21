@@ -1,4 +1,4 @@
-"""Union several forebay datasets into one (tf.data's `sample_from_datasets` / `choose_from_datasets`).
+"""Union forebay datasets into one (tf.data's `sample_from_datasets` / `choose_from_datasets`).
 
 ```python
 forebay.tools.union.union(
@@ -12,15 +12,16 @@ plan = forebay.Plan(
 )
 ```
 
-The union is a manifest only (nothing copied): rows of every dataset in order, object indices offset, each dataset's
-objects named as it is found now; blob columns and scalar columns are the union (missing values: empty blobs /
-nulls) plus a `dataset` category column. A number or bool column keeps the dtype it was written with; where the
-datasets wrote it in different dtypes, it takes NumPy's `result_type` of them (int32 and int16: int32), except that
-int64 and uint64 make int64 when every value fits, and a type that cannot hold every value exactly (an integer past
-2**53 as a float) is refused. A dataset that lacks a number or bool column has nulls there (NaN in a float column).
-Declared categories stay categories, and a column that is text in every dataset that has it stays text. Mixtures,
-`where=`, rules, resume and `plan_view` then work across datasets like within one. All datasets live in one store
-(filesystem / bucket / host)."""
+The union is a manifest only (nothing copied): rows of every dataset in order, object indices
+offset, each dataset's objects named as it is found now; blob columns and scalar columns are the
+union (missing values: empty blobs / nulls) plus a `dataset` category column. A number or bool
+column keeps the dtype it was written with; where the datasets wrote it in different dtypes, it
+takes NumPy's `result_type` of them (int32 and int16: int32), except that int64 and uint64 make
+int64 when every value fits, and a type that cannot hold every value exactly (an integer past 2**53
+as a float) is refused. A dataset that lacks a number or bool column has nulls there (NaN in a float
+column). Declared categories stay categories, and a column that is text in every dataset that has it
+stays text. Mixtures, `where=`, rules, resume and `plan_view` then work across datasets like within
+one. All datasets live in one store (filesystem / bucket / host)."""
 
 from __future__ import annotations
 
@@ -65,10 +66,12 @@ def _objects_at(objects: Iterable[str], built_from: str, now: str) -> list[str]:
 
 
 def _common_dtype(column: str, arrays: Sequence[np.ndarray]) -> np.dtype[Any]:
-    """The dtype every dataset's values of a number or bool column fit: NumPy's `result_type`, refusing a loss.
+    """The dtype every dataset's values of a number or bool column fit, refusing a loss.
 
-    int64 with uint64 is int64 when every value fits it. An integer whose magnitude exceeds 2**53 never becomes a
-    float.
+    That is NumPy's `result_type`, except as follows.
+
+    int64 with uint64 is int64 when every value fits it. An integer whose magnitude exceeds 2**53
+    never becomes a float.
 
     Raises:
         ValueError: No dtype holds every value exactly."""
@@ -78,11 +81,13 @@ def _common_dtype(column: str, arrays: Sequence[np.ndarray]) -> np.dtype[Any]:
         if all(not len(a) or int(a.max()) <= np.iinfo(np.int64).max for a in ints):
             return np.dtype(np.int64)
         raise ValueError(
-            f"union: column {column!r} holds int64 and uint64 values past int64; no dtype holds both"
+            f"union: column {column!r} holds int64 and uint64 values past int64; "
+            "no dtype holds both"
         )
     if dt.kind == "f" and any(len(a) and max(-int(a.min()), int(a.max())) > 2**53 for a in ints):
         raise ValueError(
-            f"union: column {column!r} is a float in one dataset and an integer past 2**53 in another, "
+            f"union: column {column!r} is a float in one dataset "
+            "and an integer past 2**53 in another, "
             "which a float cannot hold exactly; write it with one type"
         )
     return np.dtype(dt)
@@ -97,11 +102,11 @@ def union(
     """Write the union manifest of several datasets.
 
     Args:
-        manifest_dir: Where to write the manifest, in the same store as the datasets. Open the union with
-            `forebay.Dataset(manifest_dir)`.
+        manifest_dir: Where to write the manifest, in the same store as the datasets. Open the union
+            with `forebay.Dataset(manifest_dir)`.
         datasets: The datasets, as [`forebay.Dataset`][forebay.Dataset].
-        names: One name per dataset, the values of the `dataset` column. `None` uses the last component of each
-            dataset's directory.
+        names: One name per dataset, the values of the `dataset` column. `None` uses the last
+            component of each dataset's directory.
         endpoint: The URL of an S3-compatible service. `None` uses AWS.
 
     Returns:
@@ -109,7 +114,8 @@ def union(
 
     Raises:
         TypeError: A dataset is not a `forebay.Dataset`.
-        ValueError: The names are not distinct, or the datasets and `manifest_dir` are not in one store.
+        ValueError: The names are not distinct, or the datasets and `manifest_dir` are not in one
+            store.
     """
     from forebay import Dataset
 
@@ -117,8 +123,8 @@ def union(
     for d in datasets:
         if not isinstance(d, Dataset):
             raise TypeError(
-                f"union(datasets=): forebay.Dataset values, not {type(d).__name__} (open a directory as "
-                "forebay.Dataset(dataset_dir))"
+                f"union(datasets=): forebay.Dataset values, not {type(d).__name__} "
+                "(open a directory as forebay.Dataset(dataset_dir))"
             )
     uris = [d.dataset_dir for d in datasets]
     names = (
@@ -180,8 +186,8 @@ def union(
                         for v, (rows, _, _) in zip(vs, parts)
                     ]
                 )
-    # (the parts' declared categories, and `dataset`: a category however many rows each dataset has; a column
-    # that is text in every dataset that has it stays text)
+    # (`dataset` is a category however many rows each dataset has; a column that is text in every
+    # dataset that has it stays text)
     cats = ["dataset", *dict.fromkeys(c for _, _, m in parts for c in m["category_columns"])]
     texts = [
         c

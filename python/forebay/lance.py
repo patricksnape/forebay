@@ -5,11 +5,11 @@ forebay.lance.index("s3://bucket/train.lance")
 ds = forebay.Dataset("s3://bucket/train.lance")
 ```
 
-Indexing adds a `_forebay` directory to the dataset, which records where each value is stored. Blob columns
-(`lance.blob.v2`) can be read in place, and so can plain binary columns of files in the legacy format (version 0.x).
-Plain binary columns of newer files cannot, because Lance encodes them in pages: store them as blob columns, or copy
-the dataset with [`forebay.prime`][forebay.prime]. Columns of numbers, booleans and strings, and lists of them,
-become attributes.
+Indexing adds a `_forebay` directory to the dataset, which records where each value is stored. Blob
+columns (`lance.blob.v2`) can be read in place, and so can plain binary columns of files in the
+legacy format (version 0.x). Plain binary columns of newer files cannot, because Lance encodes them
+in pages: store them as blob columns, or copy the dataset with [`forebay.prime`][forebay.prime].
+Columns of numbers, booleans and strings, and lists of them, become attributes.
 
 Needs pylance: `pip install 'forebay[lance]'`.
 """
@@ -34,7 +34,8 @@ _INLINE, _PACKED, _DEDICATED, _EXTERNAL = 0, 1, 2, 3
 def storage_options(lance_dir: str, endpoint: str | None = None) -> dict[str, str] | None:
     """Return the storage options pylance needs for the Lance dataset at `lance_dir`.
 
-    They are an S3 `endpoint`, and the process's AWS credentials as forebay's other S3 reads use them."""
+    They are an S3 `endpoint`, and the process's AWS credentials as forebay's other S3 reads use
+    them."""
     if not lance_dir.startswith("s3://"):
         return None
     opts: dict[str, str] = {}
@@ -75,19 +76,20 @@ def index(
     Args:
         lance_dir: The Lance dataset's directory (a local path or `s3://` prefix).
         blobs: The media columns (default: every blob column and plain binary column).
-        columns: The other columns to copy into the manifest (default: every column of numbers, booleans or
-            strings, or lists of numbers or strings).
+        columns: The other columns to copy into the manifest (default: every column of numbers,
+            booleans or strings, or lists of numbers or strings).
         manifest_dir: Where to write the manifest. `None` writes it into `lance_dir`.
         version: The Lance version to index (default: the latest).
         endpoint: The S3 endpoint for an S3-compatible store.
         batch_rows: Rows per scan batch.
 
     Returns:
-        An `Indexed`: the Lance dataset as `.dataset`, ready for `forebay.Plan`, and the manifest version written as
-        `.manifest_path`.
+        An `Indexed`: the Lance dataset as `.dataset`, ready for `forebay.Plan`, and the manifest
+        version written as `.manifest_path`.
 
     Raises:
-        ValueError: A media column is neither a blob column nor a plain binary column of a legacy data file.
+        ValueError: A media column is neither a blob column nor a plain binary column of a legacy
+            data file.
     """
     import pyarrow as pa
 
@@ -134,7 +136,7 @@ def index(
     )
     data_dir = f"{uri.rstrip('/')}/data"
     frags = {fr.fragment_id: fr.metadata for fr in ds.get_fragments()}
-    # Per media column and fragment: its data file, and for legacy binary columns every row's byte range.
+    # Per media column and fragment: its data file and, for legacy binary columns, each row's range.
     file_of: dict[str, dict[int, Any]] = {}
     legacy: dict[str, dict[int, list[tuple[int, int]]]] = {}
     for c in media:
@@ -153,8 +155,9 @@ def index(
         for fid, df in file_of[c].items():
             if df.file_major_version != 0 or df.base_id is not None:
                 raise ValueError(
-                    f"{c} is a plain binary column in a Lance {df.file_major_version}.{df.file_minor_version} data "
-                    "file, whose values are encoded in pages and cannot be read as byte ranges; write it as a blob "
+                    f"{c} is a plain binary column in a Lance "
+                    f"{df.file_major_version}.{df.file_minor_version} data file, whose values are "
+                    "encoded in pages and cannot be read as byte ranges; write it as a blob "
                     "column, or forebay.prime the dataset"
                 )
             legacy[c][fid] = legacy_binary_ranges(
@@ -320,11 +323,12 @@ def _metadata(msg: bytes) -> tuple[list[int], int]:
 def legacy_binary_ranges(
     data_file_path: str, field_id: int, fields: Sequence[int], endpoint: str | None = None
 ) -> list[tuple[int, int]]:
-    """Every row's `(start, length)` in a legacy (0.x) Lance data file for the plain binary field `field_id`.
+    """Rows' `(start, length)` in a legacy (0.x) Lance data file's plain binary field `field_id`.
 
-    The legacy format writes each batch of a binary column as its values, back to back, followed by `rows + 1`
-    little-endian i64 absolute positions; the page table (`(position, length)` i64 pairs per field and batch) points
-    at those positions. Only the footer, the metadata, the page table and the position arrays are read.
+    The legacy format writes each batch of a binary column as its values, back to back, followed by
+    `rows + 1` little-endian i64 absolute positions; the page table (`(position, length)` i64 pairs
+    per field and batch) points at those positions. Only the footer, the metadata, the page table
+    and the position arrays are read.
 
     Raises:
         ValueError: The file is not a legacy Lance file, or a range is invalid."""

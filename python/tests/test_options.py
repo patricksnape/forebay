@@ -1,5 +1,5 @@
-"""Options are enums and specs (forebay.options): strings are rejected with a hint naming the member, and
-members carry the wire names manifests and the Rust lanes use."""
+"""Options are enums and specs (forebay.options): strings are rejected with a hint naming the
+member, and members carry the wire names manifests and the Rust lanes use."""
 
 import os
 import re
@@ -176,7 +176,7 @@ def test_structured_specs_not_strings_or_tuples():
     def geometry(*ops):
         return _lane_geometry(fb.Pipeline(fb.Plan(_UNREAD), fb.Image()).transform(*ops)._image)
 
-    # Resize(256) is the short side (torchvision Resize(256) + CenterCrop(224)), not a squash to 256 x 224
+    # Resize(256) sizes the short side (as torchvision's), not a squash to 256 x 224.
     assert geometry(fb.Resize(256), fb.CenterCrop(224)) == ShortSide(256, (224, 224))
     assert geometry(fb.Resize((256, 320)), fb.CenterCrop(224)) == Squash((256, 320), (224, 224))
     assert geometry(fb.Resize((256, 256), fit=fb.Fit.CONTAIN), fb.CenterCrop(224)) == Letterbox(
@@ -224,6 +224,7 @@ def test_plan_source_must_be_a_forebay_dataset(tmp_path):
 
     _rejects(
         lambda: fb.Plan(ImageFolder()),
-        f'forebay.index.files(manifest_dir, "{tmp_path}/**/*.jpg", fields_from_path=forebay.index.IMAGE_FOLDER)',
+        f'forebay.index.files(manifest_dir, "{tmp_path}/**/*.jpg", '
+        "fields_from_path=forebay.index.IMAGE_FOLDER)",
     )
     _rejects(lambda: fb.Plan(object()), "expected a forebay.Dataset or forebay.Pack, got object")

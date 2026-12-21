@@ -1,17 +1,18 @@
-"""`to_torch(failed_step=)`: what a step whose every real example failed does, in every lane and join.
+"""`to_torch(failed_step=)`: what a step whose every real example failed does, in every lane and
+join.
 
-`forebay.FailedStep.RAISE` (the default) raises at that step, naming `failed_step=`. `DELIVER` delivers it: every
-output keeps its declared shape, each failed example's payload is zeros (ragged outputs empty, audio length 0,
-patches the pad value), its slot keeps the identity of its planned example (row, position, epoch, label, fields),
-and `failures` counts each failed example once. `batch["valid"]` (`forebay.keys.Meta.VALID`) is False at each
-slot delivered zeroed and True at every other, in every batch of a `DELIVER` run and in none of a `RAISE` run. Every
-rank keeps the same step count, a partial tail is delivered the same way, and a checkpoint resumes across the failed
-step. Beside other lanes (image + tensor, several
-cameras), a slot any lane failed is replaced in every lane, and a step no slot of which survived in every lane is
-lost as a whole.
+`forebay.FailedStep.RAISE` (the default) raises at that step, naming `failed_step=`. `DELIVER`
+delivers it: every output keeps its declared shape, each failed example's payload is zeros (ragged
+outputs empty, audio length 0, patches the pad value), its slot keeps the identity of its planned
+example (row, position, epoch, label, fields), and `failures` counts each failed example once.
+`batch["valid"]` (`forebay.keys.Meta.VALID`) is False at each slot delivered zeroed and True at
+every other, in every batch of a `DELIVER` run and in none of a `RAISE` run. Every rank keeps the
+same step count, a partial tail is delivered the same way, and a checkpoint resumes across the
+failed step. Beside other lanes (image + tensor, several cameras), a slot any lane failed is
+replaced in every lane, and a step no slot of which survived in every lane is lost as a whole.
 
-Every dataset has ROWS rows whose rows `BAD` fail: in batches of two in plan order (`Shuffle.NONE`) steps 2 and 4
-lose every example, the other steps none."""
+Every dataset has ROWS rows whose rows `BAD` fail: in batches of two in plan order (`Shuffle.NONE`)
+steps 2 and 4 lose every example, the other steps none."""
 
 from __future__ import annotations
 
@@ -40,11 +41,11 @@ pytestmark = pytest.mark.filterwarnings("ignore::RuntimeWarning")  # (the failur
 
 ROWS = 10
 BAD = (4, 5, 8, 9)
-#: Rows of the joined dataset whose image fails, and whose tensor fails: each lane alone replaces its own
-#: failures, but together they lose the steps of rows (4, 5) and (8, 9).
+#: The joined dataset's rows whose image fails, and whose tensor fails: each lane alone replaces its
+#: own failures, but together they lose the steps of rows (4, 5) and (8, 9).
 BAD_IMAGE, BAD_TENSOR = (4, 8), (5, 9)
 LOST = (2, 4)  # (the steps of BAD in batches of two)
-#: Frames stored as image rows, two per track, and the frames that fail: one in each of the last two tracks.
+#: Frames stored as image rows, two per track, and the failing ones (one in each of the last two).
 FRAMES, BAD_FRAMES = 8, (4, 7)
 
 
@@ -85,8 +86,8 @@ class Data:
 
     @staticmethod
     def _images(d: Path) -> str:
-        """Row i: a solid PNG of 10 * i + 5 (garbage for BAD), label i, uid 2**53 + i, a list `hist` of i % 3 values
-        and a (2, 3) float32 tensor of i + 1."""
+        """Row i: a solid PNG of 10 * i + 5 (garbage for BAD), label i, uid 2**53 + i, a list `hist`
+        of i % 3 values and a (2, 3) float32 tensor of i + 1."""
         schema = {
             "image": writer.Blob(),
             "label": np.int64,
@@ -111,8 +112,9 @@ class Data:
 
     @staticmethod
     def _frames(d: Path) -> str:
-        """FRAMES rows of video frames, two per track (`track` i // 2) with a box over the whole frame: the frames of
-        BAD_FRAMES are garbage, so tracks 0 and 1 decode and tracks 2 and 3 each have one failed frame."""
+        """FRAMES rows of video frames, two per track (`track` i // 2) with a box over the whole
+        frame: the frames of BAD_FRAMES are garbage, so tracks 0 and 1 decode and tracks 2 and 3
+        each have one failed frame."""
         schema = {
             "image": writer.Blob(),
             "uid": np.int64,
@@ -141,7 +143,8 @@ class Data:
 
     @staticmethod
     def _split(d: Path) -> str:
-        """As `_images`, with the images of BAD_IMAGE garbage and the tensors of BAD_TENSOR too long for (2, 3)."""
+        """As `_images`, with the images of BAD_IMAGE garbage and the tensors of BAD_TENSOR too long
+        for (2, 3)."""
         schema = {
             "image": writer.Blob(),
             "label": np.int64,
@@ -175,7 +178,8 @@ class Data:
 
     @staticmethod
     def _codec(d: Path, codec: Codec) -> str:
-        """Row i: a (2, 3) ragged float32 tensor of i + 1 (5 rows for BAD: too long for its column) and a uid."""
+        """Row i: a (2, 3) ragged float32 tensor of i + 1 (5 rows for BAD: too long for its column)
+        and a uid."""
         schema = {"t": writer.Tensor(DType.FLOAT32, (None, 3), codec), "uid": np.int64}
         writer.write(
             str(d),
@@ -236,8 +240,9 @@ class Data:
 
     @staticmethod
     def _videos(d: Path) -> str:
-        """Row i: a one-second video with audio, a second camera of the same file, a feature series of (2,) rows
-        (16 per video, all i + 1), label i and uid 2**53 + i. Failures are injected (`_inject`)."""
+        """Row i: a one-second video with audio, a second camera of the same file, a feature series
+        of (2,) rows (16 per video, all i + 1), label i and uid 2**53 + i. Failures are injected
+        (`_inject`)."""
         media, feats = [], []
         for i in range(ROWS):
             p = str(d / f"{i}.mp4")
@@ -340,8 +345,9 @@ def _label(b: dict[str, Any]) -> None:
 
 @dataclass(frozen=True)
 class Case:
-    """An executor: its dataset, pipeline, the checks of a lost slot and of a delivered one, the identity checks
-    of a whole batch, and the rows to inject failures for (`Fault.Decode`, video and patches)."""
+    """An executor: its dataset, pipeline, the checks of a lost slot and of a delivered one, the
+    identity checks of a whole batch, and the rows to inject failures for (`Fault.Decode`, video and
+    patches)."""
 
     ds: str
     make: Callable[[forebay.Plan], forebay.Pipeline]
@@ -543,8 +549,8 @@ def _batches(gen: Any, name: str, n: int | None = None) -> list[tuple[int, dict[
 
 
 def _on_output(valid: Any, b: dict[str, Any]) -> np.ndarray:
-    """`valid` as NumPy, after checking it is a bool per sample on the output device: the GPU of the batch's
-    payload for to_torch("cuda:0"), NumPy for to_numpy()."""
+    """`valid` as NumPy, after checking it is a bool per sample on the output device: the GPU of the
+    batch's payload for to_torch("cuda:0"), NumPy for to_numpy()."""
     gpu = [v for v in b.values() if getattr(getattr(v, "device", None), "type", None) == "cuda"]
     if not gpu:
         assert isinstance(valid, np.ndarray) and valid.dtype == np.bool_, valid
@@ -560,8 +566,8 @@ def _on_output(valid: Any, b: dict[str, Any]) -> np.ndarray:
 
 
 def _check(name: str, b: dict[str, Any]) -> int:
-    """Check a delivered batch: each slot of a failed row lost (zeroed, its planned identity, not `valid`), the
-    others intact and `valid`; returns its failures."""
+    """Check a delivered batch: each slot of a failed row lost (zeroed, its planned identity, not
+    `valid`), the others intact and `valid`; returns its failures."""
     c = CASES[name]
     rows = np.asarray(b["row"])
     rows = rows[:, 0] if rows.ndim > 1 else rows
@@ -569,8 +575,7 @@ def _check(name: str, b: dict[str, Any]) -> int:
         check(b)
     bad = BAD_IMAGE + BAD_TENSOR if c.ds == "split" else BAD
     valid = _on_output(b[forebay.keys.Meta.VALID], b)
-    # (a replaced slot holds its substitute's row, never a failed one: only the slots delivered zeroed hold a failed
-    # row)
+    # (a replaced slot holds its substitute's row: only slots delivered zeroed hold a failed row)
     np.testing.assert_array_equal(valid, [r not in bad for r in rows.tolist()])
     for i, r in enumerate(rows.tolist()):
         for check in c.lost if r in bad else c.good:
@@ -616,8 +621,8 @@ def test_deliver_zeroes_the_lost_step_and_keeps_its_identity(
 def test_valid_is_on_the_output_device_and_a_map_keeps_it(
     data: Data, name: str, device: str
 ) -> None:
-    """`valid` is a bool per sample on the output device (the loss is masked there), declared for item_at, and
-    reserved: a map stage that drops it raises."""
+    """`valid` is a bool per sample on the output device (the loss is masked there), declared for
+    item_at, and reserved: a map stage that drops it raises."""
     pipe = _pipe(data, name, device, forebay.FailedStep.DELIVER)
     gen = pipe.epoch(0)
     with _inject(name):
@@ -671,7 +676,7 @@ TAIL = [
 
 @pytest.mark.parametrize(("name", "device"), TAIL)
 def test_a_lost_partial_tail_is_delivered(data: Data, name: str, device: str) -> None:
-    # Batches of four: step 1 (rows 4..7) replaces its failed examples, the tail (rows 8, 9) loses both.
+    # Batches of four: step 1 (rows 4..7) replaces its failures; the tail (rows 8, 9) loses both.
     pipe = _pipe(data, name, device, forebay.FailedStep.DELIVER, batch=4)
     got = _batches(pipe.epoch(0), name)
     assert len(got) == pipe.plan.steps(0) == 3
@@ -684,8 +689,8 @@ def test_a_lost_partial_tail_is_delivered(data: Data, name: str, device: str) ->
 
 @pytest.mark.parametrize(("name", "device"), TAIL)
 def test_two_ranks_keep_the_same_step_count(data: Data, name: str, device: str) -> None:
-    # Global batches of four on two ranks: rank 0 holds rows 4, 5 of step 1 (lost) and rank 1 rows 6, 7 (intact);
-    # the tail's rows 8, 9 are rank 0's (lost), rank 1's tail is padding.
+    # Global batches of four on two ranks: step 1 is rows 4, 5 on rank 0 (lost) and 6, 7 on rank 1
+    # (intact); the tail's rows 8, 9 are rank 0's (lost), rank 1's tail is padding.
     counts = []
     for rank in range(2):
         pipe = _pipe(data, name, device, forebay.FailedStep.DELIVER, world=2, rank=rank)
@@ -696,8 +701,7 @@ def test_two_ranks_keep_the_same_step_count(data: Data, name: str, device: str) 
             _check(name, b)
         assert int(got[1][1]["failures"]) == (2 if rank == 0 else 0)
     assert counts[0] == counts[1] == 3
-    # Under RAISE, rank 0 raises at its lost step 1; rank 1 loses no step (the tail's real examples, rows 8 and 9,
-    # are rank 0's).
+    # Under RAISE, rank 0 raises at its lost step 1; rank 1 loses no step (rows 8, 9 are rank 0's).
     with pytest.raises(RuntimeError, match="step 1 failed"):
         _batches(
             _pipe(data, name, device, forebay.FailedStep.RAISE, world=2, rank=0).epoch(0), name
@@ -736,8 +740,8 @@ def test_a_checkpoint_resumes_across_the_lost_step(data: Data, name: str, device
 
 @pytest.mark.parametrize("device", ["cpu", pytest.param("cuda", marks=gpu)])
 def test_a_lost_step_of_image_clips_zeroes_every_frame(data: Data, device: str) -> None:
-    """A clip is one example: a step whose every clip shows a failed frame is delivered with every frame of its
-    clips zeroed, the frames that decoded included, and each clip counted once."""
+    """A clip is one example: a step whose every clip shows a failed frame is delivered with every
+    frame of its clips zeroed, the frames that decoded included, and each clip counted once."""
     plan = forebay.Plan(
         forebay.Dataset(data.get("frames")),
         global_batch_size=2,
@@ -771,8 +775,9 @@ def test_a_lost_step_of_image_clips_zeroes_every_frame(data: Data, device: str) 
 
 
 def test_engines_that_never_zero_deliver_valid_all_true(data: Data, tmp_path: Path) -> None:
-    """Under `DELIVER` every batch has `valid`, from engines that replace or raise but never zero (the Python stage,
-    tokens) too: all True. Under `RAISE` it is absent, and a field may then take the name."""
+    """Under `DELIVER` every batch has `valid`, from engines that replace or raise but never zero
+    (the Python stage, tokens) too: all True. Under `RAISE` it is absent, and a field may then take
+    the name."""
     plan = forebay.Plan(
         forebay.Dataset(data.get("images")),
         global_batch_size=4,

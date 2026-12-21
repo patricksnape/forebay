@@ -1,10 +1,12 @@
-"""A join of several lanes delivers one example per slot across its outputs, with failures resolved across lanes.
+"""A join of several lanes delivers one example per slot across its outputs, with failures resolved
+across lanes.
 
-Images beside a tensor are joined natively: both lanes take one plan's groups, an unreadable image keeps its slot
-(it does not skip to the next item) and is reported like a corrupt tensor, and the join replaces the failed
-example, whole, in both lanes, counting it once. Later steps keep their positions and a checkpoint resumes them.
-Several cameras are checked before their failures resolve: cameras that read different clips raise before the step
-is delivered, and the checkpoint still names that step."""
+Images beside a tensor are joined natively: both lanes take one plan's groups, an unreadable image
+keeps its slot (it does not skip to the next item) and is reported like a corrupt tensor, and the
+join replaces the failed example, whole, in both lanes, counting it once. Later steps keep their
+positions and a checkpoint resumes them. Several cameras are checked before their failures resolve:
+cameras that read different clips raise before the step is delivered, and the checkpoint still names
+that step."""
 
 from __future__ import annotations
 
@@ -27,7 +29,8 @@ pytestmark = pytest.mark.filterwarnings("ignore::RuntimeWarning", "ignore::UserW
 
 @pytest.fixture(scope="module")
 def rows(tmp_path_factory: pytest.TempPathFactory) -> str:
-    """Nine rows: an image of grey r and a raw int32 r; row 1's raw tensor is truncated (one byte)."""
+    """Nine rows: an image of grey r and a raw int32 r; row 1's raw tensor is truncated (one
+    byte)."""
     root = tmp_path_factory.mktemp("join")
     table: dict[str, list[Any]] = {"image": [], "raw": [], "label": []}
     for r in range(9):
@@ -45,8 +48,8 @@ def rows(tmp_path_factory: pytest.TempPathFactory) -> str:
     return str(root / "ds")
 
 
-#: Plan orders: row 1 is the first step's last example. After it, distinct rows, or row 7 repeated (repeats can
-#: hide a shift from a comparison of rows alone).
+#: Plan orders: row 1 is the first step's last example. After it, distinct rows, or row 7 repeated
+#: (repeats can hide a shift from a comparison of rows alone).
 ORDERS = {"distinct": [4, 5, 6, 1, 7, 8, 3, 2, 0], "repeated": [4, 5, 6, 1, 7, 7, 7, 7, 7]}
 #: An order without row 1: no lane fails.
 CLEAN = [4, 5, 6, 7, 8, 3, 2, 0]
@@ -73,8 +76,9 @@ def _joined(ds: str, order: list[int], prefetch: int | None = None) -> forebay.P
 def test_an_image_read_failure_beside_a_failed_tensor_is_one_replaced_example(
     rows: str, order: str, mode: str
 ) -> None:
-    """Row 1's image read fails and its tensor is truncated: one failed example, replaced in both lanes by slot 0;
-    step 1 keeps positions 4..7, and a checkpoint after step 0 resumes step 1 as the uninterrupted run delivers it."""
+    """Row 1's image read fails and its tensor is truncated: one failed example, replaced in both
+    lanes by slot 0; step 1 keeps positions 4..7, and a checkpoint after step 0 resumes step 1 as
+    the uninterrupted run delivers it."""
     pipe = _joined(rows, ORDERS[order], prefetch=2 if mode == "steps-prefetch" else None)
     forebay._forebay.inject_failures(io_rows=[1])
     try:
@@ -129,7 +133,8 @@ def test_a_join_without_failures_is_unchanged(rows: str) -> None:
 
 
 def test_a_failed_tensor_alone_is_still_replaced_whole(rows: str) -> None:
-    """No lane skips: the tensor lane's failed slot takes a healthy example in every lane, counted once."""
+    """No lane skips: the tensor lane's failed slot takes a healthy example in every lane, counted
+    once."""
     (s, b), *_ = list(_joined(rows, ORDERS["distinct"][:8]).epoch(0))
     assert s == 0 and int(b["failures"]) == 1
     assert 1 not in b["row"].tolist()
@@ -138,7 +143,8 @@ def test_a_failed_tensor_alone_is_still_replaced_whole(rows: str) -> None:
 
 
 def test_a_standalone_image_lane_still_skips_and_resumes(rows: str) -> None:
-    """Without a join, an unreadable image is skipped for the next item and a checkpoint resumes after it."""
+    """Without a join, an unreadable image is skipped for the next item and a checkpoint resumes
+    after it."""
     plan = forebay.Plan(
         forebay.Dataset(rows), global_batch_size=4, order=forebay.Order(ORDERS["distinct"])
     )
@@ -167,8 +173,8 @@ def test_a_standalone_image_lane_still_skips_and_resumes(rows: str) -> None:
 
 
 def test_a_caught_join_error_then_a_new_pipeline_finishes(rows: str) -> None:
-    """A step whose every example failed raises (failed_step=RAISE) and shuts its lanes down, and a new pipeline
-    opened straight after runs (bounded: a process that hangs fails the test)."""
+    """A step whose every example failed raises (failed_step=RAISE) and shuts its lanes down, and a
+    new pipeline opened straight after runs (bounded: a process that hangs fails the test)."""
     code = f"""
         import warnings
         warnings.simplefilter("ignore")
@@ -189,7 +195,7 @@ def test_a_caught_join_error_then_a_new_pipeline_finishes(rows: str) -> None:
                 forebay._forebay.inject_failures()
             assert len(list(pipe({CLEAN!r}).epoch(0))) == 2
         print("ok")
-        """
+        """  # noqa: E501
     out = subprocess.run(
         [sys.executable, "-c", textwrap.dedent(code)], capture_output=True, text=True, timeout=120
     )
@@ -198,8 +204,8 @@ def test_a_caught_join_error_then_a_new_pipeline_finishes(rows: str) -> None:
 
 @pytest.fixture(scope="module")
 def cameras(tmp_path_factory: pytest.TempPathFactory) -> str:
-    """Six one-second videos as two cameras (`media`, `side`); the side camera's file of row 1 is removed after
-    indexing, so only that camera fails to read it."""
+    """Six one-second videos as two cameras (`media`, `side`); the side camera's file of row 1 is
+    removed after indexing, so only that camera fails to read it."""
     if shutil.which("ffmpeg") is None:
         pytest.skip("needs ffmpeg")
     d = tmp_path_factory.mktemp("cameras")
@@ -238,10 +244,10 @@ def cameras(tmp_path_factory: pytest.TempPathFactory) -> str:
 
 
 def test_a_clip_one_camera_cannot_read_is_replaced_in_every_camera(cameras: str) -> None:
-    """The cameras join natively over one shared clip plan: a clip the side camera cannot read (its file is gone)
-    fails in that camera only, and the join replaces it, whole, by another clip of the step in both cameras, so the
-    cameras never read different clips. Reference: the slot's every output is its donor's, and the failure counts
-    once."""
+    """The cameras join natively over one shared clip plan: a clip the side camera cannot read (its
+    file is gone) fails in that camera only, and the join replaces it, whole, by another clip of the
+    step in both cameras, so the cameras never read different clips. Reference: the slot's every
+    output is its donor's, and the failure counts once."""
     plan = forebay.Plan(
         forebay.Dataset(cameras),
         global_batch_size=3,
@@ -285,9 +291,11 @@ def test_cameras_without_failures_are_unchanged(cameras: str, tmp_path: Path) ->
     assert got == [[0, 2, 3], [4, 5, 0]]
 
 
-# A join on a storage window: every lane reads one window plan, built once by the first lane, through the shared feed.
+# A join on a storage window: every lane reads one window plan, built once by the first lane,
+# through the shared feed.
 
-#: Rows of the windowed join, and each row's tensor bytes (a few rows per 1 MiB block, two blocks per 2 MiB pool).
+#: Rows of the windowed join, and each row's tensor bytes (a few rows per 1 MiB block, two blocks
+#: per 2 MiB pool).
 WINDOW_ROWS, MASK = 32, 256 * 1024
 
 
@@ -357,8 +365,9 @@ def _rows(pipe: forebay.Pipeline, steps: int) -> list[list[int]]:
 
 @pytest.mark.parametrize("device", ["cpu", "gpu"])
 def test_a_windowed_join_delivers_its_preview(windowed: str, device: str) -> None:
-    """Image and tensor on one storage window: delivery is the plan view, every step, and with reuse=1 the epoch
-    holds every row once; the image alone previews and delivers its own (image-sized) windows the same way."""
+    """Image and tensor on one storage window: delivery is the plan view, every step, and with
+    reuse=1 the epoch holds every row once; the image alone previews and delivers its own
+    (image-sized) windows the same way."""
     _device(device)
     pipe = _window_join(windowed, device)
     view = pipe.plan.view(steps=WINDOW_ROWS // 4).samples["row"].reshape(-1, 4).tolist()
@@ -373,8 +382,8 @@ def test_a_windowed_join_delivers_its_preview(windowed: str, device: str) -> Non
 
 
 def test_a_windowed_join_resumes_mid_window(windowed: str) -> None:
-    """A checkpoint taken inside a window (its second step still to come) resumes that step and the rest as the
-    uninterrupted run delivers them."""
+    """A checkpoint taken inside a window (its second step still to come) resumes that step and the
+    rest as the uninterrupted run delivers them."""
     pipe = _window_join(windowed, "cpu")
     windows = pipe.plan.view(steps=WINDOW_ROWS // 4).steps["window"].tolist()
     k = next(
@@ -410,7 +419,8 @@ def test_windowed_join_ranks_split_the_single_rank_plan(windowed: str) -> None:
 def test_a_failed_image_in_a_windowed_join_is_replaced_in_both_lanes(
     windowed: str, device: str
 ) -> None:
-    """An unreadable image keeps its slot, and the join replaces the example, whole, in both lanes (counted once)."""
+    """An unreadable image keeps its slot, and the join replaces the example, whole, in both lanes
+    (counted once)."""
     _device(device)
     pipe = _window_join(windowed, device)
     planned = pipe.plan.view(steps=2).samples["row"].reshape(-1, 4).tolist()

@@ -1,10 +1,10 @@
 """RandAugment's kernels (launched from Rust by the augment executor).
 
-randaugment_hist (per image
-R / G / B / gray histograms, only for images whose op needs them), randaugment_lut (every LUT op's tables in
-one launch), randaugment_mean (the gray mean PIL's contrast blends with), randaugment_apply (one layer's op per
-image: LUT, PIL affine, or a blend with a degenerate image). Op kinds / LUT ops are Rust enums
-(forebay_plan::augment::{RaKind, LutOp}), read as constexprs."""
+randaugment_hist (per image R / G / B / gray histograms, only for images whose op needs them),
+randaugment_lut (every LUT op's tables in one launch), randaugment_mean (the gray mean PIL's
+contrast blends with), randaugment_apply (one layer's op per image: LUT, PIL affine, or a blend with
+a degenerate image). Op kinds / LUT ops are Rust enums (forebay_plan::augment::{RaKind, LutOp}),
+read as constexprs."""
 
 import triton
 import triton.language as tl

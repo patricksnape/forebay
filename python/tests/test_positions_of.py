@@ -1,5 +1,6 @@
-"""Pipeline.positions_of(), item_at() and batch_at(): where a row will be delivered (absolute positions), and the
-sample and batch there, before training reaches them: the same samples and random draws as the run."""
+"""Pipeline.positions_of(), item_at() and batch_at(): where a row will be delivered (absolute
+positions), and the sample and batch there, before training reaches them: the same samples and
+random draws as the run."""
 
 import numpy as np
 import pytest
@@ -137,8 +138,9 @@ def test_draws_per_use_is_the_default_and_keys_on_the_use(ds):
 
 
 def test_a_failed_read_s_shift_is_replayed_from_the_run_s_cursor(tmp_path):
-    """Row 0's file is gone: the run replaces it and every later sample moves one position on. batch_at(step)
-    alone gives the plan's batch; with the cursor the run saved before the step, the run's own."""
+    """Row 0's file is gone: the run replaces it and every later sample moves one position on.
+    batch_at(step) alone gives the plan's batch; with the cursor the run saved before the step, the
+    run's own."""
     import os
 
     paths = []
@@ -242,7 +244,8 @@ def test_a_budgeted_audio_epoch_delivers_every_clip_and_positions_are_found(wavs
     ],
 )
 def test_a_budget_that_cannot_be_planned_is_refused(wavs, budget):
-    """The budget's cost rule is checked by the time the pipeline opens: positive limits and quadratic term."""
+    """The budget's cost rule is checked by the time the pipeline opens: positive limits and
+    quadratic term."""
     with pytest.raises((RuntimeError, ValueError), match="positive"):
         plan = forebay.Plan(
             forebay.Dataset(wavs),
@@ -255,7 +258,8 @@ def test_a_budget_that_cannot_be_planned_is_refused(wavs, budget):
 
 
 def test_a_budgeted_epoch_over_two_ranks_counts_every_clip_once(wavs):
-    """Ranks run the same steps; a rank whose share of the last step is past the epoch gets an empty batch."""
+    """Ranks run the same steps; a rank whose share of the last step is past the epoch gets an empty
+    batch."""
     rows, steps = [], []
     for rank in (0, 1):
         plan = forebay.Plan(
@@ -276,7 +280,7 @@ def test_a_budgeted_epoch_over_two_ranks_counts_every_clip_once(wavs):
             rows += np.asarray(b["row"]).tolist()
             for p in np.asarray(b["position"]).tolist():
                 assert pipe.item_at(int(p))["position"] == p
-        # The view shows what is delivered: a filler batch's clips (another rank's again) are not this rank's.
+        # The view shows what is delivered: a filler batch's clips (another rank's) are not ours.
         # (the last step first, then all of them: the planner's scan restarts for an earlier step)
         last = len(batches) - 1
         tail = plan.view(steps=1, start=last).samples

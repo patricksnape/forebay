@@ -1,11 +1,11 @@
 """The names of the entries that forebay writes into batches.
 
-Every batch has the entries in [`Meta`][forebay.keys.Meta], and each engine adds its own, such as those in
-[`ImageKey`][forebay.keys.ImageKey]. The members are strings, so `batch["row"]` and `batch[forebay.keys.Meta.ROW]`
-are the same.
+Every batch has the entries in [`Meta`][forebay.keys.Meta], and each engine adds its own, such as
+those in [`ImageKey`][forebay.keys.ImageKey]. The members are strings, so `batch["row"]` and
+`batch[forebay.keys.Meta.ROW]` are the same.
 
-Entries that belong to one of your columns are named after it, joined to it with `_`. Functions such as
-[`length_of`][forebay.keys.length_of] return these names:
+Entries that belong to one of your columns are named after it, joined to it with `_`. Functions such
+as [`length_of`][forebay.keys.length_of] return these names:
 
 ```python
 offsets = batch[forebay.keys.offsets_of("history")]  # batch["history_offsets"]
@@ -14,8 +14,8 @@ crop = batch[forebay.keys.meta_of("rgb", forebay.keys.ImageKey.CROP)]  # batch["
 
 A derived name that is also a column of the dataset raises when the pipeline is made, naming both.
 
-Your own columns and stages cannot use a name that the pipeline's engines write. A `.map` function must keep these
-entries as they are."""
+Your own columns and stages cannot use a name that the pipeline's engines write. A `.map` function
+must keep these entries as they are."""
 
 from __future__ import annotations
 
@@ -60,14 +60,15 @@ class Meta(StrEnum):
     STEP = "step"
     """The step a sample belongs to (`Pipeline.item_at`)."""
     VALID = "valid"
-    """Whether each sample holds its data (bool, on the output device, like the label). False for a sample of a step
-    delivered zeroed because every sample of it failed to read. Present only with
-    `to_torch(failed_step=forebay.FailedStep.DELIVER)` (or the same argument of the other `to_*` methods): mask the
-    loss with it."""
+    """Whether each sample holds its data (bool, on the output device, like the label).
+
+    False for a sample of a step delivered zeroed because every sample of it failed to read.
+    Present only with `to_torch(failed_step=forebay.FailedStep.DELIVER)` (or the same argument of
+    the other `to_*` methods): mask the loss with it."""
 
 
-#: The internal batch key under which an engine reports the slots it delivered zeroed (a step whose every sample
-#: failed, under `FailedStep.DELIVER`). The pipeline turns it into `Meta.VALID` and no stage sees it.
+#: The internal batch key of the slots an engine delivered zeroed (a step whose every sample failed,
+#: under `FailedStep.DELIVER`). The pipeline turns it into `Meta.VALID`; no stage sees it.
 _ZEROED = "_zeroed"
 
 
@@ -140,7 +141,7 @@ class PatchKey(StrEnum):
     CLASS = "class"
     """The class each patch was centred on."""
     REPLACED = "replaced"
-    """Failed patches replaced, whole, by another patch of the batch, as (slot, source slot) pairs."""
+    """Failed patches replaced whole by another patch of the batch, as (slot, source slot) pairs."""
 
 
 class TokenKey(StrEnum):
@@ -186,7 +187,7 @@ def length_of(column: str) -> str:
 
 
 def dim_of(column: str, axis: int) -> str:
-    """The column of each row's length along axis `axis` of a tensor whose shape varies there: `<column>_dim<axis>`.
+    """`<column>_dim<axis>`: the column of each row's length on `axis` of a tensor varying there.
 
     `forebay.writer.Tensor` records it for every `None` axis past the first.
 
@@ -218,8 +219,9 @@ def is_null_of(column: str) -> str:
 def offsets_of(column: str) -> str:
     """The key of a ragged output's offsets: `<column>_offsets`.
 
-    A ragged output (a list field, a decoder's ragged output) holds every sample's rows end to end; its offsets
-    are `B + 1` int64 values from 0, so sample `i` is `batch[column][offsets[i]:offsets[i + 1]]`.
+    A ragged output (a list field, a decoder's ragged output) holds every sample's rows end to end;
+    its offsets are `B + 1` int64 values from 0, so sample `i` is
+    `batch[column][offsets[i]:offsets[i + 1]]`.
 
     Args:
         column: The ragged output's key."""
@@ -235,9 +237,10 @@ def tokens_of(text: str) -> str:
 
 
 def kept_of(column: str) -> str:
-    """The key of where each kept element of follower `column` comes from (`Pipeline.mosaic`): `<column>_kept`.
+    """The key of where each kept element of follower `column` comes from: `<column>_kept`.
 
-    Per sample, int64 `[n, 2]`: each kept element's slot and index in the batch before the stage.
+    See `Pipeline.mosaic`. Per sample, int64 `[n, 2]`: each kept element's slot and index in the
+    batch before the stage.
 
     Args:
         column: The follower's key."""
@@ -247,8 +250,8 @@ def kept_of(column: str) -> str:
 def _derived(key: str) -> tuple[str, ...]:
     """The keys forebay derives from output `key`: its lengths, offsets, null and padding masks.
 
-    A source's `name=` renames them with it. Its per-axis lengths (`dim_of`) and its per-camera copies
-    (`camera_key`) are named from it too.
+    A source's `name=` renames them with it. Its per-axis lengths (`dim_of`) and its per-camera
+    copies (`camera_key`) are named from it too.
 
     Args:
         key: The output's key."""
@@ -258,8 +261,8 @@ def _derived(key: str) -> tuple[str, ...]:
 def camera_key(camera: str, key: str) -> str:
     """The key of one camera's copy of a key, in a batch of several cameras: `<camera>_<key>`.
 
-    Each camera's clip is its own key, `batch[camera]`; its frame numbers, crops, audio and short-clip count are
-    `camera_key(camera, forebay.keys.VideoKey.FRAME)` and so on.
+    Each camera's clip is its own key, `batch[camera]`; its frame numbers, crops, audio and
+    short-clip count are `camera_key(camera, forebay.keys.VideoKey.FRAME)` and so on.
 
     Args:
         camera: The camera's key (its `forebay.Video`'s name).
@@ -292,12 +295,16 @@ def field_of(column: str, name: str) -> str:
 
 
 def _copy_key(name: str, key: str) -> str:
-    """`<name>_<key>`: source `name`'s own copy of an engine key in a joined batch (`camera_key`, `meta_of`)."""
+    """`<name>_<key>`: source `name`'s copy of an engine key in a joined batch.
+
+    See `camera_key` and `meta_of`."""
     return f"{name}_{key}"
 
 
 def _copied() -> frozenset[str]:
-    """The keys a camera, or an engine joined after the first, may deliver as its own copy (`<name>_<key>`)."""
+    """The keys a camera, or an engine joined after the first, may deliver as its own copy.
+
+    The copy's key is `<name>_<key>`."""
     return frozenset(
         m.value for e in (ImageKey, VideoKey, AudioKey, PatchKey, TokenKey) for m in e
     ) - {m.value for m in Meta}

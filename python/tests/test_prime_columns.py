@@ -1,4 +1,5 @@
-"""prime_for primes only the blob columns its pipeline reads, so a skipped column does not sit between rows."""
+"""prime_for primes only the blob columns its pipeline reads, so a skipped column does not sit
+between rows."""
 
 import io
 
@@ -42,8 +43,8 @@ def test_prime_for_skips_unread_columns(tmp_path):
     off, ln = (np.asarray(m[f"image_{k}"], np.int64) for k in ("offset", "len"))
     order = np.argsort(off)
     gaps = off[order][1:] - (off[order][:-1] + ln[order][:-1])
-    # Nothing but Arrow's own framing between rows: a global shuffle primes one row per record batch, whose
-    # metadata is a few hundred bytes (the aux column, 5,000 bytes a row, would show).
+    # Only Arrow's framing between rows: a global shuffle primes one row per record batch (a few
+    # hundred bytes of metadata; the 5,000-byte aux column would show).
     assert gaps.max() < 1024
     step, b = next(iter(rep.pipeline.to_numpy()))
     assert b["image"].shape == (16, 3, 32, 32)

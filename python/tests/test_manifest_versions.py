@@ -1,6 +1,7 @@
-"""Versioned manifests: each write publishes a new version, one penstock file (`_forebay/vNNNNNNNN.penstock`); a
-writer claims its number first (`vNNNNNNNN.claim`, create-only), so racing writers take different numbers and no
-number is used twice; readers see the newest published version."""
+"""Versioned manifests: each write publishes a new version, one penstock file
+(`_forebay/vNNNNNNNN.penstock`); a writer claims its number first (`vNNNNNNNN.claim`, create-only),
+so racing writers take different numbers and no number is used twice; readers see the newest
+published version."""
 
 import os
 import zipfile
@@ -50,7 +51,7 @@ def test_a_claimed_number_is_never_reused(tmp_path):
     ds = _index(tmp_path, [0, 1])
     man = ds.dataset_dir + "/_forebay"
     first = open(ds.manifest_path(), "rb").read()
-    # Another writer has claimed 2 and is still uploading: its version is invisible, and the next writer takes 3.
+    # Another writer claimed 2 and is still uploading: its version is invisible; the next takes 3.
     _table.put(f"{man}/v00000002.claim", b"", create=True)
     assert ds.manifest_path().endswith("v00000001.penstock")
     out = M.write_manifest(ds.dataset_dir, {}, {"label": np.asarray([7, 8])}, [], "test")
@@ -83,7 +84,7 @@ def test_amend_publishes_the_next_version_and_rebases(tmp_path, monkeypatch):
     assert open(f"{man}/v00000001.penstock", "rb").read() == v1
     assert list(_table.read(f"{out}/extra.arrow")["x"]) == [0, 1, 2]
     assert M.read_meta(man)["rows"] == 3
-    # Another writer publishes between this amendment's read and its claim: the amendment moves onto that version.
+    # Another writer publishes between this amendment's read and claim: it moves onto that version.
     real, calls = M.versions, []
 
     def racing(dest, endpoint=None):
@@ -123,7 +124,7 @@ def test_no_manifest_is_a_clear_error(tmp_path):
 
 
 def test_a_manifest_published_elsewhere_reads_the_files_where_they_are(tmp_path):
-    # (its objects lie outside its own root: read as named, not rebased onto it as a moved dataset's would be)
+    # Its objects lie outside its root: read as named, not rebased as a moved dataset's would be.
     (tmp_path / "files").mkdir()
     for i in range(4):
         (tmp_path / "files" / f"{i}.txt").write_bytes(bytes([65 + i]) * (5 + i))
@@ -146,8 +147,8 @@ def test_a_manifest_published_elsewhere_reads_the_files_where_they_are(tmp_path)
 
 
 def test_a_manifest_of_another_format_version_is_refused_naming_the_fix(tmp_path):
-    """Format version 3 names a blob's locations `<column>_object`, `_offset`, `_len`; an older manifest is indexed
-    again, not read with the wrong names."""
+    """Format version 3 names a blob's locations `<column>_object`, `_offset`, `_len`; an older
+    manifest is indexed again, not read with the wrong names."""
     pa = pytest.importorskip("pyarrow")
     import io
 

@@ -1,5 +1,6 @@
-"""Video media indexes (DATASET/_forebay_media) are named by content: a later index build of the same dataset
-(other videos, or the same in another order) never changes the files an earlier manifest version names."""
+"""Video media indexes (DATASET/_forebay_media) are named by content: a later index build of the
+same dataset (other videos, or the same in another order) never changes the files an earlier
+manifest version names."""
 
 import os
 import shutil
@@ -56,5 +57,5 @@ def test_a_second_index_build_keeps_the_first_manifest_s_indexes(tmp_path):
         {"media": [str(b), str(a)], "label": [1, 0]},
         file_columns={"media": forebay.index.File()},
     )
-    # (the first version's files, unchanged; the reordered build found the same indexes under the same names)
+    # (the first version's files, unchanged: the reordered build found the same indexes and names)
     assert _sidecars(ds) == first

@@ -27,8 +27,9 @@ class Diversity(TypedDict):
     distinct_iid: float
     #: distinct labels per batch / the i.i.d. expectation.
     diversity: float
-    #: What the expectation draws from: "plan" (the plan's intended label distribution) or "window" (the viewed
-    #: samples' own labels, when no distribution is known: a window that misses labels still scores high).
+    #: What the expectation draws from: "plan" (the plan's intended label distribution) or
+    #: "window" (the viewed samples' own labels, when no distribution is known: a window that
+    #: misses labels still scores high).
     baseline: str
     #: Labels the plan intends to use that no viewed batch holds (None with the "window" baseline).
     missing_labels: int | None
@@ -44,11 +45,14 @@ class Diversity(TypedDict):
 def diversity(
     view: "PlanView", intended: NDArray | None = None, groups: NDArray | None = None
 ) -> Diversity:
-    """Per-batch diversity of the samples' groups against i.i.d. sampling, temporal and cross-epoch structure.
+    """Per-batch diversity of the samples' groups against i.i.d. sampling, and its structure.
 
-    `groups`: each viewed sample's group (a category attribute's code per sample); None means its label.
-    `intended`: each group's expected uses per epoch under the plan (`Pipeline._distribution()`), the distribution
-    the i.i.d. expectation draws from; None falls back to the viewed samples' own groups.
+    The structure is temporal and cross-epoch.
+    `groups`: each viewed sample's group (a category attribute's code per sample); None means its
+    label.
+    `intended`: each group's expected uses per epoch under the plan (`Pipeline._distribution()`),
+    the distribution the i.i.d. expectation draws from; None falls back to the viewed samples' own
+    groups.
 
     Returns scalar metrics plus per-step arrays ("distinct_per_step", "step")."""
     sm = view.samples
@@ -60,7 +64,7 @@ def diversity(
     steps, labels, rows, epochs = steps[order], labels[order], rows[order], epochs[order]
     uniq_steps, start = np.unique(steps, return_index=True)
     bounds = list(start) + [len(steps)]
-    # The label frequencies batches are compared with: the plan's intended ones, else the viewed samples' own.
+    # Compare with the plan's intended label frequencies, else the viewed samples' own.
     missing: int | None = None
     if intended is not None and np.asarray(intended).sum() > 0:
         want = np.asarray(intended, np.float64)
@@ -84,8 +88,8 @@ def diversity(
     overlap = np.array(
         [len(sets[i] & sets[i + 1]) / max(len(sets[i]), 1) for i in range(len(sets) - 1)]
     )
-    # Cross-epoch pair recurrence: of row pairs that share a batch in epoch e, the share that share one
-    # again in epoch e + 1 (i.i.d. ~ batch / rows). Sampled over 4,000 rows.
+    # Cross-epoch pair recurrence: of row pairs sharing a batch in epoch e, the share that share
+    # one again in epoch e + 1 (i.i.d. ~ batch / rows). Sampled over 4,000 rows.
     rng = np.random.default_rng(0)
     ue = np.unique(epochs)
     recur: float | None = None
@@ -96,7 +100,7 @@ def diversity(
         rec: list[float] = []
 
         def first_steps(e: int) -> tuple[NDArray, NDArray]:
-            """The probe rows used in epoch `e` and the step of each one's first use, sorted by row."""
+            """The probe rows used in epoch `e` and each one's first-use step, sorted by row."""
             m = (epochs == e) & np.isin(rows, probe)
             r, i = np.unique(rows[m], return_index=True)
             return r, steps[m][i]
@@ -107,8 +111,8 @@ def diversity(
             return int((n * (n - 1) // 2).sum())
 
         for e0, e1 in zip(ue[:-1], ue[1:]):
-            # (counted, not enumerated: pairs per batch grow as the batch squared. A row used more than once in an
-            # epoch counts at its first use.)
+            # (counted, not enumerated: pairs grow as the batch squared; a repeated row counts at
+            # its first use)
             r0, s0 = first_steps(e0)
             r1, s1 = first_steps(e1)
             both, i0, i1 = np.intersect1d(r0, r1, assume_unique=True, return_indices=True)
@@ -162,7 +166,7 @@ class Across(TypedDict):
     diversity_median: float
     #: The most intended groups any one window held none of (None with the "window" baseline).
     missing_max: int | None
-    #: Steps between consecutive uses of one row within a window (None when no row repeats in a window).
+    #: Steps between consecutive uses of one row within a window (None when no row repeats).
     repeat_steps_min: int | None
     repeat_steps_median: float | None
 
@@ -170,13 +174,14 @@ class Across(TypedDict):
 def diversity_across(
     pipe: "Pipeline", windows: int = 8, steps: int = 50, epochs: int = 2, by: str | None = None
 ) -> Across:
-    """Diversity of a plan's batches in windows spread through its first `epochs` epochs and across its ranks.
+    """Diversity of a plan's batches in windows spread through its first epochs and its ranks.
 
-    One window of `steps` steps measures only where it is: a plan can mix well at its start and cluster later,
-    or on another rank. The windows start evenly through each epoch, one straddles each epoch boundary, and they
-    take the ranks of a data-parallel plan in turn. Each is compared with the plan's intended distribution of
-    `by` (`Pipeline._distribution`): a category attribute, such as a camera or source, or `None` for the attribute
-    the plan's batch rule groups by, else the label.
+    The windows cover the first `epochs` epochs. One window of `steps` steps measures only where it
+    is: a plan can mix well at its start and cluster later, or on another rank. The windows start
+    evenly through each epoch, one straddles each epoch boundary, and they take the ranks of a
+    data-parallel plan in turn. Each is compared with the plan's intended distribution of `by`
+    (`Pipeline._distribution`): a category attribute, such as a camera or source, or `None` for the
+    attribute the plan's batch rule groups by, else the label.
 
     Raises:
         ValueError: `by` is not a category attribute of the dataset."""

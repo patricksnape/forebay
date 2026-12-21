@@ -1,9 +1,10 @@
-"""Plan.view's requests and bytes against a transport that counts them: a local HTTP server serving the dataset.
+"""Plan.view's requests and bytes against a transport that counts them: a local HTTP server serving
+the dataset.
 
-The lanes read ahead of the consumer, so the test waits until reading stops (the read-ahead is full), then requires
-the GET requests and bytes the server saw to equal the plan's for a prefix of it: whole steps for the image lane, whose
-reads merge, and whole samples for the tensor lane, which reads one per sample. Every read, merged ranges included, is
-as planned."""
+The lanes read ahead of the consumer, so the test waits until reading stops (the read-ahead is
+full), then requires the GET requests and bytes the server saw to equal the plan's for a prefix of
+it: whole steps for the image lane, whose reads merge, and whole samples for the tensor lane, which
+reads one per sample. Every read, merged ranges included, is as planned."""
 
 import email.utils
 import http.server
@@ -133,7 +134,8 @@ class _Handler(http.server.SimpleHTTPRequestHandler):
 
 @pytest.fixture(scope="module")
 def served(tmp_path_factory):
-    """512 rows written packed (64 per group): a 4 KB tensor and a 32 x 32 PNG each, served over HTTP."""
+    """512 rows written packed (64 per group): a 4 KB tensor and a 32 x 32 PNG each, served over
+    HTTP."""
     from PIL import Image
 
     from forebay import writer
@@ -202,16 +204,16 @@ def test_the_plan_view_predicts_the_requests_and_bytes_read(served, lane, shuffl
 
 
 def test_a_dataset_written_again_at_the_same_url_is_read_afresh(tmp_path):
-    """The local mirror of a remote manifest is the penstock's own: index parts of an earlier dataset written to
-    the same URL (the same version number) are never read for the new one."""
+    """The local mirror of a remote manifest is the penstock's own: index parts of an earlier
+    dataset written to the same URL (the same version number) are never read for the new one."""
     from forebay import writer
 
     srv = _Server(str(tmp_path))
     threading.Thread(target=srv.serve_forever, daemon=True).start()
     url = f"http://127.0.0.1:{srv.server_address[1]}/ds"
     try:
-        # (each dataset is written to its own directory and served at the same URL: Windows refuses to overwrite
-        # files the first one's reads still hold open)
+        # Each dataset gets its own directory behind the same URL: Windows refuses to overwrite
+        # files the first one's reads still hold open.
         for first, rows in ((0, 96), (1000, 160)):
             srv.root = str(tmp_path / str(first))
             with writer.Writer(

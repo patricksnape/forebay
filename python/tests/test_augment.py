@@ -69,7 +69,7 @@ def test_fused_matches_torchvision(name):
     out = A.fused(x, ops, pos)
     assert out.shape == ref.shape and out.dtype == torch.float32
     err = (out - ref).abs().max().item()
-    # Float rounding only (measured: 0 .. 1e-6 per op, 1e-5 for the resample, 7e-5 for whole chains).
+    # Float rounding only (measured: 0..1e-6 per op, 1e-5 resample, 7e-5 whole chains).
     tol = 2e-4 if name in ("simclr", "all_no_blur") else 5e-5 if name == "geometric" else 5e-6
     assert err < tol, f"{name}: max |fused - torchvision| = {err}"
 
@@ -117,8 +117,8 @@ def test_video_one_draw_per_clip():
 
 
 def test_a_clip_s_frames_are_cropped_and_transformed_alike():
-    # A clip of identical frames stays identical frame to frame through random crops, flips, affines and
-    # colour: each clip draws once, and every frame goes through the same transform.
+    # Identical frames stay identical through random crops, flips, affines and colour: each clip
+    # draws once.
     ops = [
         fb.RandomScaleCrop((40, 56)),
         fb.HFlip(0.5),
@@ -221,8 +221,9 @@ def test_affine_alone_equals_torchvision():
 
 
 def test_affine_points_follow_the_image():
-    """Points land where the image moved their pixels, through crop, flip and affine, for any draw keys: each
-    pixel stores its own source coordinates, read back at the mapped points."""
+    """Points land where the image moved their pixels, through crop, flip and affine, for any keys.
+
+    Each pixel stores its own source coordinates, read back at the mapped points."""
     import torch.nn.functional as F
 
     op = [

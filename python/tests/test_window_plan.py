@@ -1,6 +1,6 @@
-"""A window plan's grouping belongs to the plan: the columns named to size its windows decide its blocks and
-batches, whichever sources the pipeline binds, and one window plan, built once, serves the preview, the epoch
-bounds, every lane of a join and a resume.
+"""A window plan's grouping belongs to the plan: the columns named to size its windows decide its
+blocks and batches, whichever sources the pipeline binds, and one window plan, built once, serves
+the preview, the epoch bounds, every lane of a join and a resume.
 
 `StorageWindow(columns=)` names the columns; without it every stored column sizes the windows."""
 
@@ -18,7 +18,8 @@ import forebay
 
 pytestmark = pytest.mark.filterwarnings("ignore::RuntimeWarning", "ignore::UserWarning")
 
-#: Rows, each row's mask bytes, and the window (a few rows per 1 MiB block, two blocks per 2 MiB pool).
+#: Rows, each row's mask bytes, and the window (a few rows per 1 MiB block, two blocks per 2 MiB
+#: pool).
 ROWS, MASK, BATCH = 32, 256 * 1024, 4
 
 
@@ -81,7 +82,8 @@ def _previewed(pipe: forebay.Pipeline, epoch: int = 0) -> list[list[int]]:
 
 
 def _stored(ds: str, columns: tuple[str, ...]) -> list[int]:
-    """Each row's stored bytes over `columns`, from the files the rows were indexed from (not the manifest)."""
+    """Each row's stored bytes over `columns`, from the files the rows were indexed from (not the
+    manifest)."""
     ext = {"image": "png", "mask": "bin"}
     return [
         sum(os.path.getsize(Path(ds).parent / f"{r}.{ext[c]}") for c in columns)
@@ -90,7 +92,8 @@ def _stored(ds: str, columns: tuple[str, ...]) -> list[int]:
 
 
 def _blocks(lens: list[int], block: int) -> list[int]:
-    """Runs of adjacent rows up to `block` bytes (a row larger than a block is a block of its own)."""
+    """Runs of adjacent rows up to `block` bytes (a row larger than a block is a block of its
+    own)."""
     out = [0]
     for n in lens:
         if out[-1] and out[-1] + n > block:
@@ -103,8 +106,9 @@ def _blocks(lens: list[int], block: int) -> list[int]:
 def test_named_columns_decide_the_grouping_whatever_the_pipeline_binds(
     ds: str, device: str
 ) -> None:
-    """The image alone and the image joined with its mask plan, preview and deliver the same batches, whether the
-    plan names both columns or none (every stored column); naming the image alone groups by its bytes and differs."""
+    """The image alone and the image joined with its mask plan, preview and deliver the same
+    batches, whether the plan names both columns or none (every stored column); naming the image
+    alone groups by its bytes and differs."""
     if device == "gpu":
         if os.environ.get("FOREBAY_GPU_TESTS") != "1":
             pytest.skip("needs FOREBAY_GPU_TESTS=1")
@@ -123,7 +127,8 @@ def test_named_columns_decide_the_grouping_whatever_the_pipeline_binds(
 
 
 def test_the_blocks_are_cut_by_the_named_columns(ds: str) -> None:
-    """The shared plan's blocks are runs of rows up to block_mb of the named columns' stored bytes."""
+    """The shared plan's blocks are runs of rows up to block_mb of the named columns' stored
+    bytes."""
     for cols in (("image",), ("mask",), ("image", "mask")):
         plan = _pipe(ds, False, _window(columns=cols))._shared_window_plan()
         assert plan is not None and plan.units == ROWS
@@ -131,8 +136,9 @@ def test_the_blocks_are_cut_by_the_named_columns(ds: str) -> None:
 
 
 def test_one_window_plan_serves_preview_bounds_lanes_and_copies(ds: str) -> None:
-    """The pipeline builds its window plan once: the planner that counts epochs, every lane of a join and a copy
-    that iterates from a step all hold that very plan, and the copy delivers the steps the preview shows."""
+    """The pipeline builds its window plan once: the planner that counts epochs, every lane of a
+    join and a copy that iterates from a step all hold that very plan, and the copy delivers the
+    steps the preview shows."""
     pipe = _pipe(ds, True, _window(columns=("image", "mask")))
     shared = pipe._shared_window_plan()
     assert shared is not None
@@ -147,8 +153,8 @@ def test_one_window_plan_serves_preview_bounds_lanes_and_copies(ds: str) -> None
 
 
 def test_a_resume_continues_the_same_grouping(ds: str) -> None:
-    """A pipeline built afresh from a state saved half way through delivers the rest of the epoch's batches, and
-    every epoch matches its preview."""
+    """A pipeline built afresh from a state saved half way through delivers the rest of the epoch's
+    batches, and every epoch matches its preview."""
     sized = _window(reuse=2, columns=("image", "mask"))
     pipe = _pipe(ds, True, sized, weights=np.full(ROWS, 1.5))
     want = _previewed(pipe)
@@ -167,8 +173,8 @@ def test_a_resume_continues_the_same_grouping(ds: str) -> None:
 
 
 def test_the_sizing_columns_default_to_every_stored_column(ds: str, tmp_path: Path) -> None:
-    """With no column named, every stored column sizes the windows; a column the dataset does not store raises, as
-    do named columns under a lane that does not read a shared window plan."""
+    """With no column named, every stored column sizes the windows; a column the dataset does not
+    store raises, as do named columns under a lane that does not read a shared window plan."""
     assert _window()._columns_of(forebay.Dataset(ds)) == ("image", "mask")
     with pytest.raises(ValueError, match="no stored column"):
         _pipe(ds, False, _window(columns=("depth",))).plan.epoch_bounds(0)

@@ -1,12 +1,13 @@
 """Arrow tables and whole objects without pyarrow.
 
-forebay's own Arrow IPC files (manifests, annotations) are read and written through the native extension, on
-local disks, S3 (`endpoint=` for S3-compatible stores) and HTTP.
+forebay's own Arrow IPC files (manifests, annotations) are read and written through the native
+extension, on local disks, S3 (`endpoint=` for S3-compatible stores) and HTTP.
 
-A table is a dict of columns: NumPy arrays for numbers and booleans, lists of `str | None` for strings, and object
-arrays of NumPy arrays for lists of numbers (tags). An integer or bool column with nulls is a NumPy masked array in
-its own dtype (masked: null, 0 beneath), so an int64 ID stays exact; a float column's nulls are NaN. A list of numbers
-with null items (a ragged axis of a kind's shape) is a masked array the same way, written and read."""
+A table is a dict of columns: NumPy arrays for numbers and booleans, lists of `str | None` for
+strings, and object arrays of NumPy arrays for lists of numbers (tags). An integer or bool column
+with nulls is a NumPy masked array in its own dtype (masked: null, 0 beneath), so an int64 ID stays
+exact; a float column's nulls are NaN. A list of numbers with null items (a ragged axis of a kind's
+shape) is a masked array the same way, written and read."""
 
 from __future__ import annotations
 
@@ -43,8 +44,9 @@ def size(uri: str, endpoint: str | None = None) -> int:
 def stat(uri: str, endpoint: str | None = None) -> tuple[int, str]:
     """Return the size of the object at `uri` and its identity tag.
 
-    The tag is the object's ETag on an object store (else its version, else its last-modified time), or a local
-    file's modification time; replacing the object, even with one of the same size, changes it.
+    The tag is the object's ETag on an object store (else its version, else its last-modified time),
+    or a local file's modification time; replacing the object, even with one of the same size,
+    changes it.
 
     Raises:
         FileNotFoundError: There is no such object."""
@@ -52,7 +54,7 @@ def stat(uri: str, endpoint: str | None = None) -> tuple[int, str]:
 
 
 def get_range(uri: str, offset: int, length: int, endpoint: str | None = None) -> bytes:
-    """Return bytes `[offset, offset + length)` of the object at `uri` (the range lies within the object)."""
+    """Return bytes `[offset, offset + length)`, a range within the object at `uri`."""
     return _forebay.store_get_range(uri, offset, length, endpoint)
 
 
@@ -63,8 +65,8 @@ def put(uri: str, data: bytes, endpoint: str | None = None, create: bool = False
         uri: Where to write.
         data: The bytes.
         endpoint: The S3 endpoint for an S3-compatible store.
-        create: Write only if nothing is there yet (S3 conditional write; locally an atomic link), else raise
-            `FileExistsError`: a commit point no two writers can both claim."""
+        create: Write only if nothing is there yet (S3 conditional write; locally an atomic link),
+            else raise `FileExistsError`: a commit point no two writers can both claim."""
     _forebay.store_put(uri, data, endpoint, create)
 
 
@@ -79,12 +81,16 @@ def listing(uri: str, endpoint: str | None = None) -> list[tuple[str, int]]:
 
 
 def listing_modified(uri: str, endpoint: str | None = None) -> list[tuple[str, int, int]]:
-    """Return the objects under `uri`, recursively: `(path relative to uri, size, modified ns since the epoch)`, sorted."""
+    """Return the objects under `uri`, recursively and sorted.
+
+    Each is `(path relative to uri, size, modified ns since the epoch)`."""
     return _forebay.store_list_modified(uri, endpoint)
 
 
 def listing_stat(uri: str, endpoint: str | None = None) -> list[tuple[str, int, str]]:
-    """Return the objects under `uri`, recursively: `(path relative to uri, size, identity tag)`, sorted (see `stat`)."""
+    """Return the objects under `uri`, recursively and sorted.
+
+    Each is `(path relative to uri, size, identity tag)` (see `stat`)."""
     return _forebay.store_list_stat(uri, endpoint)
 
 
@@ -99,7 +105,9 @@ def tolist(col: Any) -> list[Any]:
 
 
 def from_tuple(c: tuple[Any, ...]) -> Any:
-    """A column from its native tuple form (see forebay-columns): a NumPy array, or a list of strings or lists."""
+    """A column from its native tuple form (see forebay-columns).
+
+    That is a NumPy array, or a list of strings or lists."""
     kind = c[0]
     if kind == "num":  # (a bytearray from Rust: the array is writable without a copy)
         a = np.frombuffer(c[2], dtype=np.uint8 if c[1] == "bool" else c[1])
@@ -169,7 +177,7 @@ def _encode_column(name: str, v: Any, nullable: bool) -> tuple[Any, ...]:
         return ("strs", [None if x is None else list(x) for x in seq], nullable)
     if all(isinstance(x, (np.ndarray, list, tuple)) for x in seq):  # lists of numbers (tags)
         parts = [x if isinstance(x, np.ma.MaskedArray) else np.asarray(x) for x in seq]
-        # (the dtype of the lists that hold values: an empty list, float64 to NumPy, widens no int64 list)
+        # (the non-empty lists' dtype: an empty list, float64 to NumPy, widens no int64 list)
         held = [p.dtype for p in parts if p.size]
         dt = np.result_type(*held) if held else np.dtype(np.int32)
         cat = (
@@ -200,7 +208,7 @@ def encode(
     metadata: Mapping[str, str] | None = None,
     required: Sequence[str] = (),
 ) -> bytes:
-    """Encode a table as a zstd-compressed Arrow IPC file; columns in `required` are marked non-nullable."""
+    """Encode a table as a zstd-compressed Arrow IPC file; `required` columns are non-nullable."""
     cols = [(k, _encode_column(k, v, k not in required)) for k, v in table.items()]
     return _forebay.arrow_encode(cols, batch_rows, None if metadata is None else dict(metadata))
 

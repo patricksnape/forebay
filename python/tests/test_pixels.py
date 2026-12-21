@@ -1,4 +1,5 @@
-"""forebay.Pixels: images at their stored depth and channels through the image lane (CPU and GPU)."""
+"""forebay.Pixels: images at their stored depth and channels through the image lane (CPU and
+GPU)."""
 
 import os
 import struct
@@ -14,7 +15,8 @@ DEVICES = ["cpu"] + (["cuda:0"] if GPU else [])
 
 
 def _tiff(path, a):
-    """An uncompressed TIFF of `a` ([H, W] or [H, W, C]; uint8 / uint16 / float32), every band a sample."""
+    """An uncompressed TIFF of `a` ([H, W] or [H, W, C]; uint8 / uint16 / float32), every band a
+    sample."""
     a = a if a.ndim == 3 else a[..., None]
     h, w, c = a.shape
     data = np.ascontiguousarray(a).astype(a.dtype.newbyteorder("<")).tobytes()

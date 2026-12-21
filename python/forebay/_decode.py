@@ -1,9 +1,10 @@
 """Decoders on the CPU: `forebay.Decoder` and the decode engine that runs one.
 
-A decoder is Rust code linked into forebay's build and registered by name (see the guide "Custom formats"). The
-engine plans the steps, reads each row's bytes of the decoder's column, runs the decoder on its threads, replaces a failed example with another of its batch, and delivers the outputs the decoder declares. A pipeline runs one engine
-per decoded column; several join natively, as the pipeline's other engines do. The interface is unstable until
-forebay 0.1.
+A decoder is Rust code linked into forebay's build and registered by name (see the guide "Custom
+formats"). The engine plans the steps, reads each row's bytes of the decoder's column, runs the
+decoder on its threads, replaces a failed example with another of its batch, and delivers the
+outputs the decoder declares. A pipeline runs one engine per decoded column; several join natively,
+as the pipeline's other engines do. The interface is unstable until forebay 0.1.
 """
 
 from __future__ import annotations
@@ -33,12 +34,14 @@ class DecoderOutput(NamedTuple):
     Attributes:
         name: Its batch key.
         dtype: Its element type.
-        ragged: Whether each sample has its own number of rows. A ragged output arrives as its rows concatenated
-            over the batch, `(rows, *shape)`, beside `batch[forebay.keys.offsets_of(name)]` (`B + 1` int64 offsets
-            from 0) and `batch[forebay.keys.length_of(name)]` (`B` int64 row counts).
+        ragged: Whether each sample has its own number of rows. A ragged output arrives as its rows
+            concatenated over the batch, `(rows, *shape)`, beside
+            `batch[forebay.keys.offsets_of(name)]` (`B + 1` int64 offsets from 0) and
+            `batch[forebay.keys.length_of(name)]` (`B` int64 row counts).
         shape: The shape of one sample (fixed) or of one row (ragged).
-        nullable: Whether a sample can be null: the batch then carries `batch[forebay.keys.is_null_of(name)]`, a
-            bool mask, True at each null (whose values are zero, or no rows).
+        nullable: Whether a sample can be null: the batch then carries
+            `batch[forebay.keys.is_null_of(name)]`, a bool mask, True at each null (whose values are
+            zero, or no rows).
     """
 
     name: str
@@ -50,12 +53,15 @@ class DecoderOutput(NamedTuple):
 
 @dataclass(frozen=True)
 class Decoder:
-    """A decoder of this build, for a column whose format has no `Kind` codec: `forebay.Tensor(column, decoder=)`.
+    """A decoder of this build, for a column whose format has no `Kind` codec.
 
-    Unstable until forebay 0.1. A decoder turns each row's bytes of one blob column into the outputs it declares, on
-    the engine's threads. The decoders are Rust code linked into forebay's build, listed by
-    `forebay.Decoder.available()`; the guide [Custom formats](../guides/custom-formats.md) shows how to add one. A
-    decoder also reads its column's [`Kind`][forebay.kinds.Kind] from the dataset's manifest.
+    Use it as `forebay.Tensor(column, decoder=)`.
+
+    Unstable until forebay 0.1. A decoder turns each row's bytes of one blob column into the outputs
+    it declares, on the engine's threads. The decoders are Rust code linked into forebay's build,
+    listed by `forebay.Decoder.available()`; the guide [Custom formats](../guides/custom-formats.md)
+    shows how to add one. A decoder also reads its column's [`Kind`][forebay.kinds.Kind] from the
+    dataset's manifest.
 
     ```python
     pipe = forebay.Pipeline(plan, forebay.Tensor("cloud", decoder=forebay.Decoder("pointcloud")))
@@ -63,8 +69,8 @@ class Decoder:
 
     Args:
         name: The decoder's registered name, such as `"pointcloud"`.
-        options: The decoder's options: settings that change what it delivers (bools, ints, floats, strings or
-            lists of ints).
+        options: The decoder's options: settings that change what it delivers (bools, ints, floats,
+            strings or lists of ints).
         column: The blob column it decodes; the source that holds the decoder sets it.
     """
 
@@ -81,15 +87,15 @@ class Decoder:
         return dict(_forebay.decoders())
 
     def outputs(self, kind: Kind | None = None) -> list[DecoderOutput]:
-        """Return the outputs this decoder declares for its column, its options and the column's kind.
+        """Return the outputs this decoder declares for its column, options and column kind.
 
         Args:
-            kind: The column's kind, as `forebay.kinds.kinds(dataset)[column]` gives it. `None`: the column has
-                none (a decoder that needs one refuses).
+            kind: The column's kind, as `forebay.kinds.kinds(dataset)[column]` gives it. `None`: the
+                column has none (a decoder that needs one refuses).
 
         Raises:
-            ValueError: No decoder of this build has the name (the error lists those that exist), or the decoder
-                refuses the options or the kind."""
+            ValueError: No decoder of this build has the name (the error lists those that exist), or
+                the decoder refuses the options or the kind."""
         from forebay import _forebay
 
         k = (
@@ -111,7 +117,9 @@ class Decoder:
 
 @dataclass(frozen=True)
 class Decoded:
-    """One decode engine of a pipeline (`Tensor(decoder=)`, a column of rows of different lengths): its decoder."""
+    """One decode engine of a pipeline: its decoder.
+
+    The engine reads `Tensor(decoder=)`, a column of rows of different lengths."""
 
     decoder: Decoder
     #: The decoder's column's kind in the pipeline's dataset (None without one).
@@ -173,15 +181,17 @@ RAW_BYTES = "raw_bytes"
 def decode_lane(
     pipe: Pipeline, engines: list[_Lane], feed: Any = None
 ) -> tuple[Any, Callable[[Any], tuple[int, Any]]]:
-    """Open a pipeline's decode engine, and the function that turns its `next()` into a step's batch.
+    """Open a pipeline's decode engine, and the function turning its `next()` into a step's batch.
 
-    The engine decodes the pipeline's one decoder's column (`Tensor(decoder=)`), or its one raw byte column, whose batch
-    holds the samples' bytes as a list.
+    The engine decodes the pipeline's one decoder's column (`Tensor(decoder=)`), or its one raw byte
+    column, whose batch holds the samples' bytes as a list.
 
     Args:
-        pipe: A pipeline with one decoder and no other engine, or with one raw byte column and no other engine.
+        pipe: A pipeline with one decoder and no other engine, or with one raw byte column and no
+            other engine.
         engines: Receives the engine, so the caller can close it.
-        feed: A native join's `JoinFeed`: the engine takes its groups from it and reports its failures to the join.
+        feed: A native join's `JoinFeed`: the engine takes its groups from it and reports its
+            failures to the join.
 
     Returns:
         The engine, and the function of its `next()` that returns `(step, batch)`.
@@ -265,7 +275,9 @@ def decode_lane(
 
 
 def iter_decoded(pipe: Pipeline, engines: list[_Lane]) -> Generator[tuple[int, Any], None, None]:
-    """Run a pipeline of one decoder, or one raw byte column: the engine plans, reads and decodes each step.
+    """Run a pipeline of one decoder, or one raw byte column.
+
+    The engine plans, reads and decodes each step.
 
     Args:
         pipe: A pipeline with one decoder, or one raw byte column.

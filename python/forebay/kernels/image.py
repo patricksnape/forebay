@@ -1,13 +1,14 @@
 """The image engine's kernels.
 
-image_crop_resize: batched crop + resize (the Triton port of forebay-gpu's crop_resize.cu): packed RGB images of
-different sizes in one staging buffer -> planar uint8 [B, 3, dh, dw]. MODE 0: downscaling averages
-n x n bilinear samples over the output pixel's footprint (n = ceil(scale), capped at 4); MODE 1:
-PIL / torchvision antialiased bicubic (a = -0.5, support 2 x the downscale, normalised weights); MODE 2: area
-averaging (OpenCV's INTER_AREA): every source pixel under the footprint, weighted by its overlap, over the
-footprint's area (past the image: black where the crop pads, the edge pixel where it clamps); MODE 3: nearest, the
-source pixel under the output pixel's centre, floor(c0 + (u + 1/2) s) in float32 with one fused multiply-add (the
-CPU path's nearest_into computes the same), so values such as mask labels never blend.
+image_crop_resize: batched crop + resize (the Triton port of forebay-gpu's crop_resize.cu): packed
+RGB images of different sizes in one staging buffer -> planar uint8 [B, 3, dh, dw]. MODE 0:
+downscaling averages n x n bilinear samples over the output pixel's footprint (n = ceil(scale),
+capped at 4); MODE 1: PIL / torchvision antialiased bicubic (a = -0.5, support 2 x the downscale,
+normalised weights); MODE 2: area averaging (OpenCV's INTER_AREA): every source pixel under the
+footprint, weighted by its overlap, over the footprint's area (past the image: black where the crop
+pads, the edge pixel where it clamps); MODE 3: nearest, the source pixel under the output pixel's
+centre, floor(c0 + (u + 1/2) s) in float32 with one fused multiply-add (the CPU path's nearest_into
+computes the same), so values such as mask labels never blend.
 
 descs: the CropDesc array (40 bytes each: u64 offset; i32 width, height; f32 x, y, w, h; i32 flip),
 passed three times as int64 / int32 / float32 views."""
@@ -95,8 +96,8 @@ def image_crop_resize(staging, d64, d32, df, out, dw, dh, MODE, BLOCK: tl.conste
         g = g * norm
         bl = bl * norm
     if MODE == 2:
-        # Area averaging: the footprint [x0, x0 + sx) x [y0, y0 + sy) in source pixels; each source pixel it
-        # touches weighs its overlap (per item: the tap counts are this program's scalars).
+        # Area averaging over the footprint [x0, x0 + sx) x [y0, y0 + sy): each source pixel weighs
+        # its overlap (the tap counts are per-item scalars of this program).
         fx0 = cx + ox.to(tl.float32) * sx
         fy0 = cy + dy.to(tl.float32) * sy
         ax0 = libdevice.floor(fx0)
@@ -126,7 +127,7 @@ def image_crop_resize(staging, d64, d32, df, out, dw, dh, MODE, BLOCK: tl.conste
         g = g * area
         bl = bl * area
     if MODE == 3:
-        # Nearest: the source pixel under the output pixel's centre (black past the image where the crop pads).
+        # Nearest: the source pixel under the output pixel's centre (black where the crop pads).
         xx = libdevice.floor(libdevice.fma(ox.to(tl.float32) + 0.5, sx, cx))
         yy = libdevice.floor(libdevice.fma(dy.to(tl.float32) + 0.5, sy, cy))
         take = live
@@ -191,7 +192,7 @@ def image_crop_resize(staging, d64, d32, df, out, dw, dh, MODE, BLOCK: tl.conste
 
 @triton.jit
 def _px_store(o, v, live):
-    """Store `v` at `o` in its element type: integers rounded and clamped to their range, floats as they are."""
+    """Store `v` at `o` in its element type: ints rounded and clamped to range, floats unchanged."""
     if o.dtype.element_ty == tl.uint8:
         tl.store(o, tl.minimum(tl.maximum(libdevice.rint(v), 0.0), 255.0).to(tl.uint8), mask=live)
     elif o.dtype.element_ty == tl.uint16:
@@ -206,9 +207,9 @@ def _px_store(o, v, live):
 def image_crop_resize_px(staging, d64, d32, df, out, dw, dh, MODE, C, BLOCK: tl.constexpr):
     """Crop and resize, as image_crop_resize, for any sample layout.
 
-    C interleaved channels of staging's element type (uint8, uint16, float32) -> planar [B, C, dh, dw] of the same
-    type. One program per (item, pixel block, channel); the four modes compute what image_crop_resize computes,
-    channel by channel. Descriptor offsets are in bytes."""
+    C interleaved channels of staging's element type (uint8, uint16, float32) -> planar [B, C, dh,
+    dw] of the same type. One program per (item, pixel block, channel); the four modes compute what
+    image_crop_resize computes, channel by channel. Descriptor offsets are in bytes."""
     b = tl.program_id(0)
     k = tl.program_id(2)
     offs = tl.program_id(1) * BLOCK + tl.arange(0, BLOCK)
@@ -328,8 +329,9 @@ def image_crop_resize_px(staging, d64, d32, df, out, dw, dh, MODE, C, BLOCK: tl.
 def pixel_normalize(x, out, mean, istd, C, HW, SCALE, BLOCK: tl.constexpr):
     """`Normalize` for image layouts other than 8-bit RGB.
 
-    out = (x * SCALE - mean[c]) * istd[c], float32, for x [B, C, H, W] of uint8, uint16 or float32 (SCALE: 1 / the
-    dtype's maximum, or 1 for floats). One program per (item and channel, pixel block)."""
+    out = (x * SCALE - mean[c]) * istd[c], float32, for x [B, C, H, W] of uint8, uint16 or float32
+    (SCALE: 1 / the dtype's maximum, or 1 for floats). One program per (item and channel, pixel
+    block)."""
     bc = tl.program_id(0)
     c = bc % C
     offs = tl.program_id(1) * BLOCK + tl.arange(0, BLOCK)

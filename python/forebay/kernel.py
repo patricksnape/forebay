@@ -1,7 +1,7 @@
-"""Run your own Triton kernels as stages of a pipeline, with [`Pipeline.kernel`][forebay.Pipeline.kernel].
+"""Run your own Triton kernels as pipeline stages with [`Pipeline.kernel`][forebay.Pipeline.kernel].
 
-Write the Triton function as usual. Then declare, with a [`Kernel`][forebay.kernel.Kernel], what each of its
-parameters is bound to:
+Write the Triton function as usual. Then declare, with a [`Kernel`][forebay.kernel.Kernel], what
+each of its parameters is bound to:
 
 ```python
 @triton.jit
@@ -28,8 +28,8 @@ brighten_images = forebay.Kernel(
 pipe = pipe.kernel(brighten_images)  # adds batch["bright"]
 ```
 
-forebay compiles the kernel once for each data type and GPU, caches it on disk, and launches it for every batch
-without running Python.
+forebay compiles the kernel once for each data type and GPU, caches it on disk, and launches it for
+every batch without running Python.
 
 ## Bindings
 
@@ -37,10 +37,10 @@ Bind every parameter that is not a `tl.constexpr`:
 
 | binding | the kernel receives |
 |---|---|
-| [`forebay.In(column)`][forebay.kernel.In] | a pointer to a batch column, or to the output of an earlier kernel |
+| [`forebay.In(column)`][forebay.kernel.In] | a pointer to a batch column, or an earlier output |
 | [`forebay.Out(...)`][forebay.kernel.Out] | a pointer to a new column, which forebay allocates |
 | a NumPy array | a pointer to a constant table, uploaded once |
-| an `int`, or an expression such as [`numel`][forebay.kernel.numel] or [`dim`][forebay.kernel.dim] | an `int32` |
+| an `int`, or an expression such as [`numel`][forebay.kernel.numel] or `dim` | an `int32` |
 | [`forebay.kernel.i64(...)`][forebay.kernel.i64] | an `int64` |
 | a `float` | a `float32` |
 | `forebay.kernel.DRAWS` | a pointer to the samples' draw keys, `int64`, one per sample |
@@ -51,15 +51,17 @@ Shapes, numbers and grids can depend only on the shapes of the inputs and on the
 
 ## Several kernels and random numbers
 
-Kernels in one stage run in order, and can read the outputs of earlier ones. Set `keep=False` on an output that the
-batch does not need. For random numbers, bind `DRAWS` and call `forebay.kernels.rand.uniform(draw, op, k)` in the
-kernel. The numbers are then the same after a resume and on any number of GPUs.
+Kernels in one stage run in order, and can read the outputs of earlier ones. Set `keep=False` on an
+output that the batch does not need. For random numbers, bind `DRAWS` and call
+`forebay.kernels.rand.uniform(draw, op, k)` in the kernel. The numbers are then the same after a
+resume and on any number of GPUs.
 
 ## Machines without a compiler
 
-List the data types in `Kernel(variants=)`, build the kernels ahead of time with `forebay.kernels.bundle`, and ship
-the directory. On the other machines, `forebay.kernels.cache(dir, compile=False)` loads from it, and a kernel that
-is missing raises `KernelNotCached`."""
+List the data types in `Kernel(variants=)`, build the kernels ahead of time with
+`forebay.kernels.bundle`, and ship the directory. On the other machines,
+`forebay.kernels.cache(dir, compile=False)` loads from it, and a kernel that is missing raises
+`KernelNotCached`."""
 
 from __future__ import annotations
 
@@ -107,9 +109,9 @@ _SHORT: dict[str, str] = {
     "int64": "i64",
 }
 
-#: A compiled kernel (forebay.kernels.aot.compile_fn): the launch metadata (str / int values: name, arch,
-#: num_warps, shared, params, user_params, block, source_sha256, label, triton) plus "cubin" (bytes), "ptx" (str)
-#: and "source" ("cached" / "compiled" / "ptx"). Any on purpose: a heterogeneous record written to / read from JSON.
+#: A compiled kernel (forebay.kernels.aot.compile_fn): launch metadata (str / int: name, arch,
+#: num_warps, shared, params, user_params, block, source_sha256, label, triton), "cubin" (bytes),
+#: "ptx" (str) and "source" ("cached" / "compiled" / "ptx"). Any: a mixed record kept as JSON.
 Compiled: TypeAlias = dict[str, Any]
 
 #: One postfix step of an expression: (kind, column, axis, value).
@@ -121,12 +123,13 @@ _Op: TypeAlias = tuple[str, str | None, int, int]
 
 
 class Expr:
-    """An integer expression over the shapes of a kernel's inputs, evaluated in Rust for every batch.
+    """An integer expression over a kernel's input shapes, evaluated in Rust for every batch.
 
     Build one from [`dim`][forebay.kernel.dim], [`numel`][forebay.kernel.numel] and
-    [`samples`][forebay.kernel.samples], integers, the operators `+`, `-`, `*` and `//`, and the functions
-    [`cdiv`][forebay.kernel.cdiv], [`minimum`][forebay.kernel.minimum] and [`maximum`][forebay.kernel.maximum]. An
-    expression can then stand for a kernel argument, an entry of the launch grid or an entry of an output's shape.
+    [`samples`][forebay.kernel.samples], integers, the operators `+`, `-`, `*` and `//`, and the
+    functions [`cdiv`][forebay.kernel.cdiv], [`minimum`][forebay.kernel.minimum] and
+    [`maximum`][forebay.kernel.maximum]. An expression can then stand for a kernel argument, an
+    entry of the launch grid or an entry of an output's shape.
 
     ```python
     n = forebay.kernel.numel("image")
@@ -134,8 +137,8 @@ class Expr:
     ```
 
     Args:
-        ops: The expression's steps in postfix order, as `(kind, column, axis, value)`. Build expressions with the
-            functions above rather than writing these.
+        ops: The expression's steps in postfix order, as `(kind, column, axis, value)`. Build
+            expressions with the functions above rather than writing these.
     """
 
     __slots__ = ("ops",)
@@ -263,7 +266,8 @@ def dims(column: str, start: int = 0, stop: int | None = None) -> Dims:
         stop: One past the last dimension. `None` runs to the end.
 
     Returns:
-        A [`Dims`][forebay.kernel.Dims], usable among the entries of an [`Out`][forebay.kernel.Out]'s `shape`, as in
+        A [`Dims`][forebay.kernel.Dims], usable among the entries of an
+        [`Out`][forebay.kernel.Out]'s `shape`, as in
         `shape=(forebay.kernel.dims("image", 0, 2), 3)`.
     """
     return Dims(column, start, stop)
@@ -280,7 +284,9 @@ def like(column: str) -> tuple[Dims]:
 
 @dataclass(frozen=True)
 class DTypeLike:
-    """An output dtype that follows an input column's (made by [`dtype_like`][forebay.kernel.dtype_like]).
+    """An output dtype that follows an input column's.
+
+    [`dtype_like`][forebay.kernel.dtype_like] makes one.
 
     Args:
         column: An input batch column.
@@ -332,7 +338,7 @@ class In:
 
 @dataclass(frozen=True, init=False)
 class Out:
-    """An output column for a custom kernel: allocated on the executor's stream and passed to the kernel as a pointer.
+    """A custom kernel's output column: allocated on the executor's stream, passed as a pointer.
 
     ```python
     forebay.Out("bright", forebay.DType.FLOAT32, forebay.kernel.like("image"))
@@ -342,12 +348,13 @@ class Out:
     Args:
         column: The batch column the output is delivered as.
         dtype: A [`forebay.DType`][forebay.DType], a library dtype, or
-            [`forebay.kernel.dtype_like(column)`][forebay.kernel.dtype_like] for an input column's dtype.
-        shape: The dimensions, each an integer, an expression, or [`forebay.kernel.dims`][forebay.kernel.dims] to
-            splice in an input column's dimensions.
+            [`forebay.kernel.dtype_like(column)`][forebay.kernel.dtype_like] for an input column's
+            dtype.
+        shape: The dimensions, each an integer, an expression, or
+            [`forebay.kernel.dims`][forebay.kernel.dims] to splice in an input column's dimensions.
         zero: Fill the buffer with zeros before the launches. Otherwise it is not initialised.
-        keep: Deliver the output. With `False`, the buffer is scratch space for the stage's later launches and is
-            not delivered.
+        keep: Deliver the output. With `False`, the buffer is scratch space for the stage's later
+            launches and is not delivered.
     """
 
     column: str
@@ -379,10 +386,10 @@ class Out:
 
 @dataclass(frozen=True)
 class Name:
-    """A kernel's registered name per variant: `base`, then the short dtype name of each column in `by`.
+    """A kernel's registered name per variant: `base`, then each `by` column's short dtype name.
 
-    `forebay.kernel.Name("augment_post", "out_ptr")` names `augment_post_u8`, `augment_post_f32`, ... by
-    the dtype of `out_ptr`.
+    `forebay.kernel.Name("augment_post", "out_ptr")` names `augment_post_u8`, `augment_post_f32`,
+    ... by the dtype of `out_ptr`.
 
     Args:
         base: The name's prefix.
@@ -420,8 +427,9 @@ class _Special:
 
 
 SEED, DRAWS = _Special("SEED"), _Special("DRAWS")
-"""`SEED`: the plan seed (`int64`). `DRAWS`: the samples' draw keys (`int64` pointer, one per sample): the plan
-seed and the sample's use folded into one key (`batch["draw"]`), as `forebay.random` describes."""
+"""`SEED`: the plan seed (`int64`). `DRAWS`: the samples' draw keys (`int64` pointer, one per
+sample): the plan seed and the sample's use folded into one key (`batch["draw"]`), as
+`forebay.random` describes."""
 
 
 #: What a kernel argument can be bound to.
@@ -432,10 +440,10 @@ Binding: TypeAlias = (
 
 @dataclass(frozen=True, eq=False, init=False)
 class Kernel:
-    """Declare a Triton kernel: its function, what its parameters are bound to, and how many programs to launch.
+    """Declare a Triton kernel: its function, parameter bindings and how many programs to launch.
 
-    Pass it to [`Pipeline.kernel`][forebay.Pipeline.kernel], or try it on arrays with [`run`][forebay.kernel.run].
-    The top of this page has an example and the list of bindings.
+    Pass it to [`Pipeline.kernel`][forebay.Pipeline.kernel], or try it on arrays with
+    [`run`][forebay.kernel.run]. The top of this page has an example and the list of bindings.
 
     Args:
         fn: The `@triton.jit` function, or `"module:name"`.
@@ -444,8 +452,8 @@ class Kernel:
         constexprs: The value of each `tl.constexpr` parameter.
         num_warps: Triton's `num_warps`.
         name: A name for the kernel. `None` derives one from the function and the declaration.
-        variants: The data types of the input columns to compile ahead of time, as `{column: dtype}` dicts.
-            Otherwise the kernel is compiled when the first batch arrives.
+        variants: The data types of the input columns to compile ahead of time, as `{column: dtype}`
+            dicts. Otherwise the kernel is compiled when the first batch arrives.
 
     Raises:
         TypeError: `name` has the wrong type, or contains `{`."""
@@ -470,7 +478,8 @@ class Kernel:
     ) -> None:
         if isinstance(name, str) and "{" in name:
             raise TypeError(
-                f"Kernel(name={name!r}): placeholders are not accepted, pass forebay.kernel.Name(base, *columns)"
+                f"Kernel(name={name!r}): placeholders are not accepted, "
+                "pass forebay.kernel.Name(base, *columns)"
             )
         if name is not None and not isinstance(name, (str, Name)):
             raise TypeError(f"Kernel(name=): a str or forebay.kernel.Name (got {name!r})")
@@ -530,8 +539,8 @@ class Kernel:
     def declaration_sha256(self) -> str:
         """The sha256 of everything but the input dtypes that decides the binary.
 
-        That is the source, each argument's binding type (output dtypes included), the constexprs and
-        `num_warps`: two declarations of one function never share a registered name.
+        That is the source, each argument's binding type (output dtypes included), the constexprs
+        and `num_warps`: two declarations of one function never share a registered name.
         """
 
         def tag(b: Binding) -> str:
@@ -690,7 +699,8 @@ class KernelStage:
         seed: The plan seed, bound to `forebay.kernel.SEED`.
 
     Raises:
-        ValueError: An output column is declared twice, or a shape / number reads an output of the stage.
+        ValueError: An output column is declared twice, or a shape / number reads an output of the
+            stage.
     """
 
     #: Runs on a CUDA device only (a CPU pipeline raises at iteration; see `Pipeline.to_numpy`).
@@ -745,7 +755,8 @@ class KernelStage:
     def _column(self, c: str) -> None:
         if c in self._out_index:
             raise ValueError(
-                f"kernel stage: {c!r} is an output of the stage; shapes and numbers read inputs only"
+                f"kernel stage: {c!r} is an output of the stage; "
+                "shapes and numbers read inputs only"
             )
         if c not in self._col_index:
             self._col_index[c] = len(self.inputs)
@@ -861,7 +872,8 @@ class KernelStage:
     def _ensure(self, dtypes: Mapping[str, str], device: int) -> None:
         """Compile and register every launch's variant for this GPU.
 
-        Built-ins go through `forebay.kernels.ensure_compiled`; they fall back to the wheel's prebuilt PTX.
+        Built-ins go through `forebay.kernels.ensure_compiled`; they fall back to the wheel's
+        prebuilt PTX.
         """
         from forebay import _forebay
         from forebay.kernels import ensure_compiled
@@ -892,7 +904,8 @@ class KernelStage:
             batch: The batch dict; its GPU arrays are the inputs.
 
         Returns:
-            A copy of the batch with the `keep=True` outputs added, as arrays of the inputs' library.
+            A copy of the batch with the `keep=True` outputs added, as arrays of the inputs'
+            library.
 
         Raises:
             ValueError: The batch holds no GPU array to run on.
@@ -981,8 +994,8 @@ def run(
         kernels: One kernel or several, run in order.
         arrays: The input columns, `{column: array}` (DLPack arrays on the GPU).
         seed: The plan seed, bound to `forebay.kernel.SEED`.
-        draws: The samples' draw keys, bound to `forebay.kernel.DRAWS` (in a pipeline, `batch["draw"]`). `None`
-            binds no keys.
+        draws: The samples' draw keys, bound to `forebay.kernel.DRAWS` (in a pipeline,
+            `batch["draw"]`). `None` binds no keys.
 
     Returns:
         `{output column: array}` of the `keep=True` outputs, as arrays of the inputs' library.

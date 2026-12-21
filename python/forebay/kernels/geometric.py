@@ -1,12 +1,11 @@
 """The geometric targets' kernel (forebay.geometric.apply on CUDA).
 
-geometric_warp: x [B, C, H, W]
-(any strides, uint8 / float / half) resampled through the batch's maps exactly as the grid_sample
-reference (forebay.geometric.apply_reference): the grid in float64 normalised to float32,
-grid_sample's unnormalisation (align_corners False), bilinear with zero padding (corner weights in
-PyTorch's order) or nearest (the pixel under the sample point, floor, as the image decoder's nearest resize);
-vector fields through the forward linear map;
-pixels outside the pre-affine image take the fill; uint8 rounds half to even and clamps."""
+geometric_warp: x [B, C, H, W] (any strides, uint8 / float / half) resampled through the batch's
+maps exactly as the grid_sample reference (forebay.geometric.apply_reference): the grid in float64
+normalised to float32, grid_sample's unnormalisation (align_corners False), bilinear with zero
+padding (corner weights in PyTorch's order) or nearest (the pixel under the sample point, floor, as
+the image decoder's nearest resize); vector fields through the forward linear map; pixels outside
+the pre-affine image take the fill; uint8 rounds half to even and clamps."""
 
 import triton
 import triton.language as tl
@@ -148,7 +147,7 @@ def geometric_warp(
 
 @triton.jit
 def _fwd_rows(f, px, py):
-    """The forward maps f (float32 [3, 3] per engine) of points, in torch's float32 operation order."""
+    """The forward maps f (float32 [3, 3] per engine) of points, in torch's float32 op order."""
     ox = libdevice.add_rn(
         libdevice.add_rn(
             libdevice.mul_rn(tl.load(f + 0), px), libdevice.mul_rn(tl.load(f + 1), py)

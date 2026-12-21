@@ -1,9 +1,10 @@
 """Binding a pipeline's sources to its plan: `forebay.Pipeline(plan, *sources)`.
 
-Each source is checked against the plan's unit (a source that cannot read it raises, naming the `units=` it needs),
-and the plan's unit and batching are compiled with the sources into the engines' configuration: a video engine's
-unit table, an image engine's clip units, the audio engine's spans and buckets, the box engine's boxes and centres,
-the token engine's windows, or a media plan over image and video rows. Nothing here reads data beyond the manifest.
+Each source is checked against the plan's unit (a source that cannot read it raises, naming the
+`units=` it needs), and the plan's unit and batching are compiled with the sources into the engines'
+configuration: a video engine's unit table, an image engine's clip units, the audio engine's spans
+and buckets, the box engine's boxes and centres, the token engine's windows, or a media plan over
+image and video rows. Nothing here reads data beyond the manifest.
 """
 
 from __future__ import annotations
@@ -95,16 +96,16 @@ def check(plan: Plan, sources: Sequence[Any]) -> None:
 
     Raises:
         TypeError: A source is not a forebay source.
-        ValueError: A source does not read the plan's unit, two sources read one column, or two deliver one batch
-            key."""
+        ValueError: A source does not read the plan's unit, two sources read one column, or two
+            deliver one batch key."""
     u = plan.units
     seen: dict[str, str] = {}
     named: dict[str, str] = {}
     for s in sources:
         if not isinstance(s, SOURCES):
             raise TypeError(
-                f"forebay.Pipeline(plan, *sources): {type(s).__name__} is not a source (forebay.Image, "
-                "Video, Audio, Tokens, Text, Tensor, Fields, Bytes or Python)"
+                f"forebay.Pipeline(plan, *sources): {type(s).__name__} is not a source "
+                "(forebay.Image, Video, Audio, Tokens, Text, Tensor, Fields, Bytes or Python)"
             )
         reads = READS[type(s)]
         if not isinstance(u, reads):
@@ -115,8 +116,8 @@ def check(plan: Plan, sources: Sequence[Any]) -> None:
                     "forebay.Video(audio=forebay.ClipAudio())"
                 )
             raise ValueError(
-                f"Pipeline: {_name(s)} reads {' or '.join(t.__name__ for t in reads)}, but the plan's "
-                f"units are {_unit_repr(u)}: use Plan(units={want})"
+                f"Pipeline: {_name(s)} reads {' or '.join(t.__name__ for t in reads)}, but the "
+                f"plan's units are {_unit_repr(u)}: use Plan(units={want})"
             )
         if (
             isinstance(s, Tensor)
@@ -124,19 +125,21 @@ def check(plan: Plan, sources: Sequence[Any]) -> None:
             and not (isinstance(u, Clips) and u.group is not None)
         ):
             raise ValueError(
-                f"Pipeline: {_name(s)} with rows=forebay.RowAt(...) reads the tensor of a clip of frame rows "
-                "at the row its window's first row names: Plan(units=forebay.Clips(group=...))"
+                f"Pipeline: {_name(s)} with rows=forebay.RowAt(...) reads the tensor of a clip of "
+                "frame rows at the row its window's first row names: "
+                "Plan(units=forebay.Clips(group=...))"
             )
         if isinstance(s, Text) and isinstance(u, Clips) and u.group is not None:
             raise ValueError(
-                f"Pipeline: {_name(s)} reads one text per sample: clips of frames stored as rows have a "
-                "row per frame (read the text of a clip's video row with Clips over a video column)"
+                f"Pipeline: {_name(s)} reads one text per sample: clips of frames stored as rows "
+                "have a row per frame (read the text of a clip's video row with Clips over a "
+                "video column)"
             )
         for k in keys(s):
             if k in named:
                 raise ValueError(
-                    f"Pipeline: {named[k]} and {_name(s)} both deliver batch key {k!r}: give one of them "
-                    "a name= of its own"
+                    f"Pipeline: {named[k]} and {_name(s)} both deliver batch key {k!r}: give one "
+                    "of them a name= of its own"
                 )
             named[k] = _name(s)
         cols: tuple[str, ...]
@@ -170,13 +173,14 @@ def check(plan: Plan, sources: Sequence[Any]) -> None:
             if s.belongs_to not in ok:
                 what = "an image" if s.role is not Role.NONE else "a follower"
                 raise ValueError(
-                    f"Pipeline: {_name(s)} belongs_to={s.belongs_to!r}, which is not {what} of this "
-                    f"pipeline (its {what.split()[1]}s: {sorted(ok) or 'none'})"
+                    f"Pipeline: {_name(s)} belongs_to={s.belongs_to!r}, which is not {what} of "
+                    f"this pipeline (its {what.split()[1]}s: {sorted(ok) or 'none'})"
                 )
     if isinstance(plan.batching, Budget) and plan.last is Last.DROP:
         raise ValueError(
-            "Plan(batching=forebay.Budget(...), last=forebay.Last.DROP): a budget's epoch ends carry "
-            "into the next epoch (Last.WRAP) or are delivered as smaller batches (Last.PARTIAL)"
+            "Plan(batching=forebay.Budget(...), last=forebay.Last.DROP): a budget's epoch ends "
+            "carry into the next epoch (Last.WRAP) or are delivered as smaller batches "
+            "(Last.PARTIAL)"
         )
 
 
@@ -210,7 +214,9 @@ def nearest(
 
 
 def _bucket_of(pipe: Pipeline, b: Buckets, column: str) -> Any:
-    """`Buckets(of=)` for the engines: the given assignment, or the nearest sizes by a metric the engine lacks."""
+    """`Buckets(of=)` for the engines.
+
+    The given assignment, or the nearest sizes by a metric the engine lacks."""
     if b.of is not None or b.metric is BucketMetric.LOG_ASPECT:
         return b.of
     from forebay import _forebay
@@ -332,8 +338,8 @@ def _image_clips(p: Pipeline, plan: Plan, src: Image, sources: Sequence[Any]) ->
             shape = t.shape or (k.shape if k is not None else None)
             if dtype is None or shape is None or None in shape:
                 raise ValueError(
-                    f"Pipeline: {_name(t)} beside clips of frames: give dtype= and shape= (the column "
-                    "records none)"
+                    f"Pipeline: {_name(t)} beside clips of frames: give dtype= and shape= (the "
+                    "column records none)"
                 )
             if extra is not None:
                 raise ValueError("Pipeline: clips of frames deliver one tensor column per clip")
@@ -361,8 +367,8 @@ def _image(p: Pipeline, plan: Plan, src: Image, first: bool, sources: Sequence[A
     if src.select is not None:
         if not isinstance(plan.units, Rows) or plan.units != Rows():
             raise ValueError(
-                f"Pipeline: {_name(src)} with select=forebay.Tiles(...) reads whole rows: Plan(units="
-                "forebay.Rows())"
+                f"Pipeline: {_name(src)} with select=forebay.Tiles(...) reads whole rows: "
+                "Plan(units=forebay.Rows())"
             )
         return p._add_lane(
             Decoder("image_tiles", column=src.column, options={"tile": int(src.select.side)})
@@ -416,7 +422,8 @@ def _audio(p: Pipeline, plan: Plan, src: Audio) -> Pipeline:
     if isinstance(b, Buckets):
         if b.seconds is None:
             raise ValueError(
-                "Plan(batching=forebay.Buckets(sizes=)) buckets images or clips; audio takes seconds="
+                "Plan(batching=forebay.Buckets(sizes=)) buckets images or clips; audio takes "
+                "seconds="
             )
         buckets = b.seconds
     elif isinstance(b, Budget):
@@ -477,7 +484,7 @@ def _tensor(p: Pipeline, plan: Plan, t: Tensor, has_video: bool) -> Pipeline:
             decompress=t.decompress,
         )
     if k is not None and k.codec in (Codec.VOLUME, Codec.ZARR):
-        # (a chunked array: the box engine cuts it, a box or a window per sample; the routing table names it)
+        # (a chunked array: the box engine cuts a box or window of it per sample)
         if k.codec is Codec.ZARR:
             if not plan.__dict__.get("_grid"):
                 raise ValueError(
@@ -501,9 +508,9 @@ def _tensor(p: Pipeline, plan: Plan, t: Tensor, has_video: bool) -> Pipeline:
         return p._add_tensor(t.column, dtype=t.dtype or k.dtype or DType.UINT8, shape=list(u.shape))
     if k is not None and k.shape is not None and None in k.shape[1:] and t.shape is None:
         raise ValueError(
-            f"Pipeline: {_name(t)} varies past its first axis {k.shape}: batches of one shape need a plan "
-            "that keys samples by shape (Plan(units=forebay.Clips(frames=(...)), batching=forebay.Buckets("
-            "batch=)))"
+            f"Pipeline: {_name(t)} varies past its first axis {k.shape}: batches of one shape need "
+            "a plan that keys samples by shape (Plan(units=forebay.Clips(frames=(...)), "
+            "batching=forebay.Buckets(batch=)))"
         )
     ragged = k is not None and k.shape is not None and len(k.shape) > 0 and k.shape[0] is None
     if (k is not None and k.codec is Codec.NPY) or (ragged and t.pad is None and t.shape is None):
@@ -512,8 +519,8 @@ def _tensor(p: Pipeline, plan: Plan, t: Tensor, has_video: bool) -> Pipeline:
     shape: Any = t.shape if t.shape is not None else (k.shape if k is not None else None)
     if dtype is None or shape is None:
         raise ValueError(
-            f"Pipeline: {_name(t)}: the column records no dtype and shape (its Kind): give dtype= and "
-            "shape="
+            f"Pipeline: {_name(t)}: the column records no dtype and shape (its Kind): give dtype= "
+            "and shape="
         )
     if t.pad is not None:
         shape = (int(t.pad), *shape[1:]) if shape and shape[0] is None else (int(t.pad), *shape)
@@ -542,9 +549,9 @@ def _boxes(p: Pipeline, plan: Plan, sources: Sequence[Any]) -> Pipeline:
     ]
     if not arrays:
         raise ValueError(
-            "Pipeline: Plan(units=forebay.Boxes(...)) cuts boxes of a volume dataset's arrays: read them "
-            "with forebay.Tensor('image') (and forebay.Tensor('label', role=forebay.Role.MASK, "
-            "belongs_to='image'))"
+            "Pipeline: Plan(units=forebay.Boxes(...)) cuts boxes of a volume dataset's arrays: "
+            "read them with forebay.Tensor('image') (and forebay.Tensor('label', "
+            "role=forebay.Role.MASK, belongs_to='image'))"
         )
     main = next((t for t in arrays if t.column == "image"), arrays[0])
     c = u.centre
@@ -590,8 +597,9 @@ def _media(pipe: Pipeline, plan: Plan, sources: Sequence[Any]) -> Pipeline:
     b = plan.batching
     if not isinstance(u, Clips) or not isinstance(b, Buckets) or b.batch is None:
         raise ValueError(
-            "Plan(units=forebay.Clips(frames=(...))): frame-count tiers batch each key at its own size: "
-            "give batching=forebay.Buckets(sizes=[...], batch={(frames, height, width): n, ...})"
+            "Plan(units=forebay.Clips(frames=(...))): frame-count tiers batch each key at its own "
+            "size: give batching=forebay.Buckets(sizes=[...], batch={(frames, height, width): n, "
+            "...})"
         )
     mp = media_plan(plan)
     image = next((s.column for s in sources if isinstance(s, Image)), None)
@@ -604,14 +612,15 @@ def _media(pipe: Pipeline, plan: Plan, sources: Sequence[Any]) -> Pipeline:
             )
         if isinstance(s, Image) and s.name is not None:
             raise ValueError(
-                f"Pipeline: {_name(s)} under a media plan: an image row is a one-frame clip, delivered "
-                "under the Video's name (forebay.Video(name=)), not a name of its own"
+                f"Pipeline: {_name(s)} under a media plan: an image row is a one-frame clip, "
+                "delivered under the Video's name (forebay.Video(name=)), not a name of its own"
             )
     out = _media.pipeline(mp, image=image, video=video, tensors=tensors)
     fields = [n for s in sources if isinstance(s, Fields) for n in s.names]
     if fields:
         raise ValueError(
-            "Pipeline: a media plan's batches carry no Fields yet; read them by batch['row'] in a .map"
+            "Pipeline: a media plan's batches carry no Fields yet; read them by batch['row'] in a "
+            ".map"
         )
     out = replace(out, _sources=tuple(sources), _start_step=pipe._start_step)
     return replace(out, _names=names(out, sources))
@@ -620,8 +629,8 @@ def _media(pipe: Pipeline, plan: Plan, sources: Sequence[Any]) -> Pipeline:
 def _media_tensor(plan: Plan, t: Tensor) -> Any:
     """A media plan's tensor spec of `t`.
 
-    Its dtype and shape come from the column's `Kind` unless given, each varying axis sized by the writer's length
-    column (`forebay.keys.dim_of`) unless `sizes=` names others."""
+    Its dtype and shape come from the column's `Kind` unless given, each varying axis sized by the
+    writer's length column (`forebay.keys.dim_of`) unless `sizes=` names others."""
     from forebay import _media
     from forebay.keys import dim_of
 
@@ -630,9 +639,9 @@ def _media_tensor(plan: Plan, t: Tensor) -> Any:
     shape = t.shape if t.shape is not None else k.shape if k is not None else None
     if dtype is None or shape is None:
         raise ValueError(
-            f"Pipeline: {_name(t)} under a media plan: the column records no dtype and shape (its Kind): "
-            "give dtype= and shape= (None on each axis that varies, with sizes= naming the columns that "
-            "size them)"
+            f"Pipeline: {_name(t)} under a media plan: the column records no dtype and shape (its "
+            "Kind): give dtype= and shape= (None on each axis that varies, with sizes= naming the "
+            "columns that size them)"
         )
     if t.pad is not None:
         if t.sizes or None in shape[1:]:
@@ -646,7 +655,7 @@ def _media_tensor(plan: Plan, t: Tensor) -> Any:
 
 
 def media_plan(plan: Plan) -> Any:
-    """The media plan of a plan of frame-count tiers (`Clips(frames=(...))` with `Buckets(batch=)`)."""
+    """The media plan of frame-count tiers (`Clips(frames=(...))` with `Buckets(batch=)`)."""
     from forebay import _media
 
     got = plan.__dict__.get("_media_plan")
@@ -682,8 +691,8 @@ def bind(pipe: Pipeline, sources: Sequence[Any]) -> Pipeline:
 
         if not any(isinstance(s, Tensor) and s.column == plan.units.column for s in sources):
             raise ValueError(
-                f"Pipeline: Plan(units=forebay.Grid({plan.units.column!r}, ...)) reads windows of that "
-                f"array: give forebay.Tensor({plan.units.column!r})"
+                f"Pipeline: Plan(units=forebay.Grid({plan.units.column!r}, ...)) reads windows of "
+                f"that array: give forebay.Tensor({plan.units.column!r})"
             )
         plan = replace(plan, dataset=grid_index(plan.dataset, plan.units), units=Rows())
         object.__setattr__(plan, "_grid", True)
@@ -695,8 +704,8 @@ def bind(pipe: Pipeline, sources: Sequence[Any]) -> Pipeline:
         p = replace(p, _units=video_units(plan, u))
     elif isinstance(u, Clips) and not any(isinstance(s, Image) for s in sources):
         raise ValueError(
-            "Pipeline: Plan(units=forebay.Clips(...)) reads clips with forebay.Video (or forebay.Image "
-            "for frames stored as rows)"
+            "Pipeline: Plan(units=forebay.Clips(...)) reads clips with forebay.Video (or "
+            "forebay.Image for frames stored as rows)"
         )
     for i, v in enumerate(videos):
         p = _video(p, plan, v, i == 0, sources)
@@ -761,7 +770,7 @@ def bind(pipe: Pipeline, sources: Sequence[Any]) -> Pipeline:
             "forebay.Image or forebay.Video"
         )
     p = replace(p, _names=names(p, sources))
-    p._check_lanes()  # (the engines of the sources, and whether they combine: raised when the pipeline is made)
+    p._check_lanes()  # (whether the sources' engines combine: raises when the pipeline is made)
     check_derived(p)
     return p
 
@@ -769,8 +778,9 @@ def bind(pipe: Pipeline, sources: Sequence[Any]) -> Pipeline:
 def derived_keys(p: Pipeline) -> dict[str, str]:
     """The batch keys `p` derives from its sources' keys, each with what it is.
 
-    Lengths, offsets and null masks of ragged and nullable outputs, a decoder's further outputs, a text's tokens,
-    each joined camera's and further image's own copies (`camera_key`, `meta_of`) and a mosaic's kept-box sources."""
+    Lengths, offsets and null masks of ragged and nullable outputs, a decoder's further outputs, a
+    text's tokens, each joined camera's and further image's own copies (`camera_key`, `meta_of`) and
+    a mosaic's kept-box sources."""
     from forebay import _list_fields
     from forebay import _routing
     from forebay._routing import Engine
@@ -859,11 +869,12 @@ def check_derived(p: Pipeline) -> None:
 
 
 def engine_keys(p: Pipeline, s: Any) -> tuple[str, ...]:
-    """The keys the engine of source `s` writes its output under, in the order of `forebay.sources.keys(s)`.
+    """The keys source `s`'s engine writes its output under, in `forebay.sources.keys(s)` order.
 
-    A source's engine writes its column's key (an image, a tensor, a field), or a fixed one (`"video"` for the one
-    camera, `"audio"`, `"tokens"`); several cameras write each camera's column, and a decoder its first output.
-    `Text` and the neighbour rows of `Fields(rows=)` are stages that write the source's own keys."""
+    A source's engine writes its column's key (an image, a tensor, a field), or a fixed one
+    (`"video"` for the one camera, `"audio"`, `"tokens"`); several cameras write each camera's
+    column, and a decoder its first output. `Text` and the neighbour rows of `Fields(rows=)` are
+    stages that write the source's own keys."""
     from forebay.keys import VideoKey
 
     if isinstance(s, Image):
@@ -893,9 +904,9 @@ def engine_keys(p: Pipeline, s: Any) -> tuple[str, ...]:
 def names(p: Pipeline, sources: Sequence[Any]) -> tuple[tuple[str, str], ...]:
     """The renames of a pipeline's batches.
 
-    `(engine key, batch key)` of each source whose name is not the key its engine writes (`engine_keys`), and of a
-    decoder's further outputs (`forebay.keys.field_of`). An image under a media plan is delivered in the clips' key,
-    the Video's."""
+    `(engine key, batch key)` of each source whose name is not the key its engine writes
+    (`engine_keys`), and of a decoder's further outputs (`forebay.keys.field_of`). An image under a
+    media plan is delivered in the clips' key, the Video's."""
     from forebay.keys import field_of
     from forebay.kinds import _kinds_of
 
@@ -919,9 +930,9 @@ def names(p: Pipeline, sources: Sequence[Any]) -> tuple[tuple[str, str], ...]:
 def addressed(plan: Plan) -> tuple[Any, ...]:
     """The source that reads the column a plan's unit addresses, for the plan's own counts and view.
 
-    Rows of images: the dataset's image column (`"image"`, else the first column of images), else the rows alone;
-    clips: the video column (or the frames stored as image rows); spans: the audio column; boxes: the volume's image
-    array; token windows: the token column."""
+    Rows of images: the dataset's image column (`"image"`, else the first column of images), else
+    the rows alone; clips: the video column (or the frames stored as image rows); spans: the audio
+    column; boxes: the volume's image array; token windows: the token column."""
     from forebay.kinds import IMAGE_CODECS
 
     u = plan.units
@@ -950,7 +961,9 @@ def addressed(plan: Plan) -> tuple[Any, ...]:
 
 
 def _image_column(plan: Plan, codecs: Sequence[Codec]) -> str | None:
-    """The dataset's column of one of `codecs`: the default name of its source when it has one, else the first."""
+    """The dataset's column of one of `codecs`.
+
+    The default name of its source when it has one, else the first."""
     kinds = _kinds(plan)
     cols = [c for c, k in kinds.items() if k.codec in codecs]
     if not kinds:
@@ -962,7 +975,7 @@ def _image_column(plan: Plan, codecs: Sequence[Codec]) -> str | None:
 
 
 def counting(plan: Plan) -> Pipeline:
-    """The pipeline whose planner answers a plan's counts and view (`Plan.samples`, `steps`, `view`)."""
+    """The pipeline whose planner answers `Plan.samples`, `steps` and `view`."""
     from forebay import Pipeline
     from forebay.python_stage import FieldsOf, _Python
 
@@ -972,7 +985,7 @@ def counting(plan: Plan) -> Pipeline:
     if not srcs:
         return replace(Pipeline(plan), _python=_Python(FieldsOf(), ()))
     p = Pipeline(plan, *srcs)
-    # (the plan's addresses need no output size: a nominal one, so images of many sizes count without a transform)
+    # (a nominal output size: counting needs none, and images of many sizes then need no transform)
     if p._image is not None and p._image.size is None:
         p = replace(p, _image=replace(p._image, size=(1, 1)))
     if p._video is not None and p._video.size is None:

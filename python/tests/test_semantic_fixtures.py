@@ -1,10 +1,12 @@
-"""Semantic fixtures: what the token, tensor, fields and image paths deliver, pinned by golden digests.
+"""Semantic fixtures: what the token, tensor, fields and image paths deliver, pinned by golden
+digests.
 
-Each case runs a small dataset through a pipeline and digests, step by step, every delivered key: logical rows and
-positions, draw keys, payload bytes, offsets (`cu_seqlens`), masks and failure counts, plus the checkpoint after a
-few steps. The digests are recorded in `GOLDEN`; a change to what any of these paths delivers changes a digest.
-The same cases check that previews (`item_at`, `batch_at`, `Plan.view`) agree with delivery, tails included, that a
-checkpoint resumes the same batches, and that the digests do not depend on runtime tuning (threads, look-ahead).
+Each case runs a small dataset through a pipeline and digests, step by step, every delivered key:
+logical rows and positions, draw keys, payload bytes, offsets (`cu_seqlens`), masks and failure
+counts, plus the checkpoint after a few steps. The digests are recorded in `GOLDEN`; a change to
+what any of these paths delivers changes a digest. The same cases check that previews (`item_at`,
+`batch_at`, `Plan.view`) agree with delivery, tails included, that a checkpoint resumes the same
+batches, and that the digests do not depend on runtime tuning (threads, look-ahead).
 
 `python test_semantic_fixtures.py` prints the digests of the installed build, to record them."""
 
@@ -30,11 +32,12 @@ gpu = pytest.mark.skipif(
     os.environ.get("FOREBAY_GPU_TESTS") != "1", reason="needs FOREBAY_GPU_TESTS=1"
 )
 
-# ----------------------------------------------------------------------------------------------- datasets
+# ----------------------------------------------------------------------------------------- datasets
 
 
 def _megatron(path: Path, ids: np.ndarray, docs: list[int]) -> None:
-    """A Megatron .bin / .idx pair (index version 1) of `ids` split into documents of `docs` tokens."""
+    """A Megatron .bin / .idx pair (index version 1) of `ids` split into documents of `docs`
+    tokens."""
     path.with_suffix(".bin").write_bytes(ids.tobytes())
     lens = np.asarray(docs, np.int32)
     ptrs = np.concatenate([[0], np.cumsum(lens[:-1].astype(np.int64) * ids.itemsize)]).astype(
@@ -115,7 +118,8 @@ IMAGES = 12
 
 
 def _image_ds(root: Path) -> forebay.Dataset:
-    """PNG images (lossless: the decoded pixels are exact on any build) in two class folders, sizes vary."""
+    """PNG images (lossless: the decoded pixels are exact on any build) in two class folders, sizes
+    vary."""
     from PIL import Image
 
     rng = np.random.default_rng(3)
@@ -129,7 +133,7 @@ def _image_ds(root: Path) -> forebay.Dataset:
     ).dataset
 
 
-# ----------------------------------------------------------------------------------------------- digests
+# ------------------------------------------------------------------------------------------ digests
 
 
 def _host(v: Any) -> Any:
@@ -189,7 +193,8 @@ def _state(pipe: forebay.Pipeline) -> dict[str, Any]:
 def _record(
     pipe: forebay.Pipeline, epochs: int = 2, k: int = 3
 ) -> tuple[str, list[tuple[int, dict[str, Any]]]]:
-    """`(digest, delivered)`: the digest of every batch of `epochs` epochs and of the checkpoint after `k` steps."""
+    """`(digest, delivered)`: the digest of every batch of `epochs` epochs and of the checkpoint
+    after `k` steps."""
     got = _run(pipe, epochs)
     gen = pipe.steps()
     _take(gen, k)
@@ -197,7 +202,7 @@ def _record(
     return hashlib.sha256(json.dumps(rec, sort_keys=True).encode()).hexdigest()[:16], got
 
 
-# ----------------------------------------------------------------------------------------------- cases
+# -------------------------------------------------------------------------------------------- cases
 
 TOKEN_SHUFFLES: dict[str, Callable[[], Any]] = {
     "none": lambda: forebay.Shuffle.NONE,
@@ -418,7 +423,7 @@ def test_previews_agree_with_delivery_tails_included(data: Data, case: str) -> N
         assert item["step"] == step
         want = pipe._sample_of(b, slot)
         _same(want, item, [k for k in want if k != "step"])
-    # Plan.view: the rows and positions delivered, step by step (padding slots of a partial tail dropped).
+    # Plan.view: the rows and positions delivered, step by step (a partial tail's padding dropped).
     if not case.startswith("fields"):
         view = pipe.view(steps=len(got), start=0).samples
         rows = np.concatenate([b["row"] for _, b in got])
@@ -494,7 +499,7 @@ def test_a_failed_example_is_replaced_whole_and_counted(data: Data) -> None:
     failures = 0
     for _, b in got:
         rows = np.asarray(b["row"])
-        # (rows of 4 and 5 rows do not fit the declared 3: each is replaced, whole, by another row of its batch)
+        # Rows of 4 and 5 rows exceed the declared 3: each is replaced by another row of its batch.
         assert not (1 + rows % 5 > 3).any(), rows
         for i, row in enumerate(rows):
             np.testing.assert_array_equal(np.asarray(b["fixed"])[i], _ramp(int(row)))

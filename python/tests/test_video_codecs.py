@@ -1,9 +1,11 @@
-"""The video lane's CPU codecs beyond H.264 / HEVC / AV1: MPEG-4 Part 2 (mp4), VP9 (webm and mp4) and VP8 (webm).
+"""The video lane's CPU codecs beyond H.264 / HEVC / AV1: MPEG-4 Part 2 (mp4), VP9 (webm and mp4)
+and VP8 (webm).
 
-Every delivered frame is compared with FFmpeg's own decode of the same file and frame, converted with swscale's
-BT.601 limited-range bilinear maths (the lane's conversion; at most one level apart). The pipelines: on the CPU, and
-on a CUDA device with `AUTO` (NVDEC beside CPU threads: these codecs go to the CPU threads) and with `CPU`.
-`decode=NVDEC` raises at the first clip NVDEC does not decode, naming the codec."""
+Every delivered frame is compared with FFmpeg's own decode of the same file and frame, converted
+with swscale's BT.601 limited-range bilinear maths (the lane's conversion; at most one level apart).
+The pipelines: on the CPU, and on a CUDA device with `AUTO` (NVDEC beside CPU threads: these codecs
+go to the CPU threads) and with `CPU`. `decode=NVDEC` raises at the first clip NVDEC does not
+decode, naming the codec."""
 
 from __future__ import annotations
 
@@ -30,7 +32,7 @@ gpu = pytest.mark.skipif(
 
 H, W, FPS, SECONDS = 72, 96, 16, 3
 
-#: name -> (file extension, encoder options): each video is `testsrc2` with a keyframe every 16 frames.
+#: name -> (file extension, encoder options): `testsrc2` with a keyframe every 16 frames.
 ENCODINGS: dict[str, tuple[str, list[str]]] = {
     "mpeg4": ("mp4", ["-c:v", "mpeg4", "-q:v", "4"]),
     "mpeg4_bframes": ("mp4", ["-c:v", "mpeg4", "-q:v", "4", "-bf", "2"]),
@@ -84,7 +86,8 @@ def _ffmpeg(*args: str) -> None:
 
 
 def _reference(path: str) -> np.ndarray:
-    """Every frame of `path` in display order, decoded by FFmpeg and converted to RGB [N, H, W, 3]."""
+    """Every frame of `path` in display order, decoded by FFmpeg and converted to RGB
+    [N, H, W, 3]."""
     out = subprocess.run(
         [
             "ffmpeg",
@@ -217,7 +220,7 @@ def test_cpu_decode_matches_ffmpeg(videos: dict[str, Any], name: str) -> None:
 def test_cuda_pipelines_match_ffmpeg(
     videos: dict[str, Any], name: str, decode: forebay.VideoDecode
 ) -> None:
-    # AUTO on a GPU: NVDEC sessions and CPU threads share the queue; NVDEC leaves these codecs to the CPU threads.
+    # AUTO on a GPU: NVDEC leaves these codecs to the CPU threads that share its queue.
     _check(videos, name, 0, decode=decode)
 
 

@@ -1,7 +1,8 @@
 """The sampling spec: which rows (`where`), how often (weights), and what a batch may hold (rules).
 
-The spec works over any attribute (annotations or the dataset's own columns). Everything compiles to per-row
-arrays the deterministic planner consumes: expected uses per epoch (0 = excluded) and group codes.
+The spec works over any attribute (annotations or the dataset's own columns). Everything compiles to
+per-row arrays the deterministic planner consumes: expected uses per epoch (0 = excluded) and group
+codes.
 
 ```python
 plan = forebay.Plan(
@@ -18,11 +19,12 @@ Weight terms multiply. Their semantics are explicit:
 
 - `Balance(attr, alpha=0)`: group g's share of uses ~ `n_g ** alpha` (0: every group equal; 1: as
   stored; 0.5: temperature sampling). Tags (several per row): the rarest of a row's tags counts.
-- `Mixture(attr, proportion= | repeat= | count=)`: exactly one. `proportion`: shares of the epoch per
-  group (normalised; groups not named keep their natural share of the rest). `repeat`: expected uses
-  of each row of a group per epoch (unnamed groups: 1). `count`: uses per epoch for the whole group.
-- `RepeatFactor(attr, thresh)`: LVIS repeat factors, `r = max(1, sqrt(thresh / f))` with `f` the share of
-  rows having the value; a row takes the largest over its tags.
+- `Mixture(attr, proportion= | repeat= | count=)`: exactly one. `proportion`: shares of the epoch
+  per group (normalised; groups not named keep their natural share of the rest). `repeat`: expected
+  uses of each row of a group per epoch (unnamed groups: 1). `count`: uses per epoch for the whole
+  group.
+- `RepeatFactor(attr, thresh)`: LVIS repeat factors, `r = max(1, sqrt(thresh / f))` with `f` the
+  share of rows having the value; a row takes the largest over its tags.
 - `Weight(attr)`: a numeric column used as each row's weight.
 
 Epoch size: `epoch_size` if given, else fixed by count / repeat terms, else the rows that pass
@@ -119,11 +121,11 @@ _FUNCS = {"abs": np.abs, "isnan": np.isnan}
 def where_mask(expr: str, attrs: AttrsLike) -> NDArray:
     """Return which rows satisfy a `where` expression.
 
-    The names in the expression are attributes. A category compares by its name, as in `subject == 'S01'`, or by
-    its code. Membership is written `x in ['a', 'b']`, and a tag test `'rare' in tags`. The expression may use
-    comparisons, `and`, `or`, `not`, `in`, arithmetic, `abs()` and `isnan()`. A missing number (NaN) fails
-    every comparison except `!=`. The expression is compiled to SQL by `where_sql` and run by DataFusion,
-    Forebay's SQL engine.
+    The names in the expression are attributes. A category compares by its name, as in
+    `subject == 'S01'`, or by its code. Membership is written `x in ['a', 'b']`, and a tag test
+    `'rare' in tags`. The expression may use comparisons, `and`, `or`, `not`, `in`, arithmetic,
+    `abs()` and `isnan()`. A missing number (NaN) fails every comparison except `!=`. The expression
+    is compiled to SQL by `where_sql` and run by DataFusion, Forebay's SQL engine.
 
     Args:
         expr: The expression.
@@ -153,7 +155,7 @@ def _ident(name: str) -> str:
 
 
 def where_sql(expr: str, attrs: AttrsLike) -> tuple[str, list[str]]:
-    """Compile a `where` expression (see `where_mask`) to a SQL condition over the attributes' columns.
+    """Compile a `where` expression (`where_mask`) to a SQL condition over the attributes' columns.
 
     Category and tags names become their codes; tags columns are lists of codes.
 
@@ -383,7 +385,7 @@ class Term:
 
     @property
     def absolute(self) -> bool:
-        """Whether the term fixes uses per epoch (count / repeat) rather than redistributing them."""
+        """Whether the term fixes uses per epoch (count / repeat), not redistributing them."""
         return False
 
     def __mul__(self, other: "Term") -> "Product":
@@ -446,11 +448,11 @@ class Balance(Term):
 
     Args:
         attr: The column to balance: a category, tags, or whole numbers.
-        alpha: How much of the original imbalance to keep. 0 draws all groups equally often, and 1 keeps the stored
-            proportions.
-        multi: For tags, how a sample with several of them is weighted. `Multi.RAREST` uses its rarest tag.
-            `Multi.SUM` adds up the weights of all its tags, as mmdet3d's `CBGSDataset` does, and never draws a
-            sample without tags.
+        alpha: How much of the original imbalance to keep. 0 draws all groups equally often, and 1
+            keeps the stored proportions.
+        multi: For tags, how a sample with several of them is weighted. `Multi.RAREST` uses its
+            rarest tag. `Multi.SUM` adds up the weights of all its tags, as mmdet3d's `CBGSDataset`
+            does, and never draws a sample without tags.
 
     Raises:
         TypeError: `multi` is not a `forebay.Multi`."""
@@ -511,10 +513,11 @@ class Mixture(Term):
 
     Args:
         attr: The column that names each row's group. It must be a category, not tags.
-        proportion: The share of the epoch for each group, from 0 to 1. Groups that you do not name divide the
-            remainder by their size. The epoch keeps its length, so more of one group means less of the others.
-        repeat: How many times each row of a group is used per epoch. Rows of other groups are used once. The epoch
-            becomes longer or shorter accordingly.
+        proportion: The share of the epoch for each group, from 0 to 1. Groups that you do not name
+            divide the remainder by their size. The epoch keeps its length, so more of one group
+            means less of the others.
+        repeat: How many times each row of a group is used per epoch. Rows of other groups are used
+            once. The epoch becomes longer or shorter accordingly.
         count: How many samples to draw from each group per epoch, in total.
 
     Raises:
@@ -581,9 +584,10 @@ class RepeatFactor(Term):
     )
     ```
 
-    A category that appears in a fraction `f` of the images has a repeat factor of `max(1, sqrt(thresh / f))`. Each
-    image is used as often as its rarest category asks for. No image is used less than once, so epochs become
-    longer. This matches detectron2's `RepeatFactorTrainingSampler`.
+    A category that appears in a fraction `f` of the images has a repeat factor of
+    `max(1, sqrt(thresh / f))`. Each image is used as often as its rarest category asks for. No
+    image is used less than once, so epochs become longer. This matches detectron2's
+    `RepeatFactorTrainingSampler`.
 
     Args:
         attr: The column with each row's category, or its tags.
@@ -624,13 +628,15 @@ class Weight(Term):
     )
     ```
 
-    A row with twice the weight is drawn twice as often. A row with weight 0, or with no value, is never drawn.
+    A row with twice the weight is drawn twice as often. A row with weight 0, or with no value, is
+    never drawn.
 
     Args:
         attr: The column.
 
     Raises:
-        ValueError: The column is not numeric or has negative values. Raised when the plan is first used."""
+        ValueError: The column is not numeric or has negative values. Raised when the plan is first
+            used."""
 
     attr: str
 
@@ -657,8 +663,10 @@ def compile_weights(
         attrs: The attributes the spec refers to.
         where: A [`where_mask`][forebay.spec.where_mask] expression, or `None` to keep every row.
         weights: The weight terms, or `None` for uniform.
-        epoch_size: Uses per epoch. `None`: fixed by count / repeat terms, else the rows that pass `where`.
-        keep: A bool mask of the rows to consider (`Plan(rows=)`), combined with `where`; `None`: every row.
+        epoch_size: Uses per epoch. `None`: fixed by count / repeat terms, else the rows that pass
+            `where`.
+        keep: A bool mask of the rows to consider (`Plan(rows=)`), combined with `where`; `None`:
+            every row.
 
     Returns:
         A float64 array: expected uses per row (0 = excluded).
@@ -692,12 +700,14 @@ def compile_weights(
 class Rule:
     """The base class of batch rules, for `Plan(rule=)`.
 
-    Use [`Distinct`][forebay.Distinct], [`Homogeneous`][forebay.Homogeneous] or [`PerBatch`][forebay.PerBatch].
-    Rules need a window plan (`Plan(window=)`), which composes each batch from a pool of rows.
+    Use [`Distinct`][forebay.Distinct], [`Homogeneous`][forebay.Homogeneous] or
+    [`PerBatch`][forebay.PerBatch]. Rules need a window plan (`Plan(window=)`), which composes each
+    batch from a pool of rows.
 
     Args:
         attr: The column that the rule looks at. `None` uses the label.
-        policy: What to do with a sample that fits no batch. `RulePolicy.CARRY` keeps it for a later batch.
+        policy: What to do with a sample that fits no batch. `RulePolicy.CARRY` keeps it for a later
+            batch.
         min_share: The fraction of batches that must satisfy the rule. Below it,
             [`Pipeline.check`][forebay.Pipeline.check] reports an error. 0 accepts any plan.
 
@@ -746,7 +756,8 @@ class Distinct(Rule):
     Args:
         attr: The column whose values must all differ within a batch. `None` uses the label.
         policy: What to do with a sample that fits no batch. See [`RulePolicy`][forebay.RulePolicy].
-        min_share: The fraction of batches that must satisfy the rule, checked by `Pipeline.check`."""
+        min_share: The fraction of batches that must satisfy the rule, checked by
+            `Pipeline.check`."""
 
     _wire = "distinct"
 
@@ -767,7 +778,8 @@ class Homogeneous(Rule):
     Args:
         attr: The column that is the same for all rows of a batch. `None` uses the label.
         policy: What to do with a sample that fits no batch. See [`RulePolicy`][forebay.RulePolicy].
-        min_share: The fraction of batches that must satisfy the rule, checked by `Pipeline.check`."""
+        min_share: The fraction of batches that must satisfy the rule, checked by
+            `Pipeline.check`."""
 
     _wire = "homogeneous"
 
@@ -827,7 +839,7 @@ def rule_groups(attrs: AttrsLike, rule: Rule) -> NDArray:
 
 
 # ---------------------------------------------------------------------------------------------
-# units: what one sample is (video): an annotated interval, or fixed windows over videos or intervals
+# units: a video sample is an annotated interval, or fixed windows over videos or intervals
 
 
 @dataclass(frozen=True)
@@ -844,9 +856,9 @@ class Intervals:
     )
     ```
 
-    The spans come from an annotation set added with `Annotator.from_table(start=, end=)`. Each span has the columns
-    of its annotation and those of its video, so filters, weights and rules can use both. See
-    [Annotations](../guides/annotations.md).
+    The spans come from an annotation set added with `Annotator.from_table(start=, end=)`. Each span
+    has the columns of its annotation and those of its video, so filters, weights and rules can use
+    both. See [Annotations](../guides/annotations.md).
 
     Args:
         set: The name of the annotation set."""
@@ -865,14 +877,16 @@ class TimeWindows:
     )
     ```
 
-    Each window has the columns of its video or span. A video or span shorter than `seconds` is one window.
+    Each window has the columns of its video or span. A video or span shorter than `seconds` is one
+    window.
 
     Args:
         seconds: The length of a window, in seconds.
-        stride: The time between the starts of two windows, in seconds. `None` places them back to back.
+        stride: The time between the starts of two windows, in seconds. `None` places them back to
+            back.
         within: The annotation set whose spans to cut. `None` cuts whole videos.
-        min_tail: The shortest remainder, in seconds, that gets a window of its own. That window ends at the end of
-            the video or span. `None` means half of `seconds`."""
+        min_tail: The shortest remainder, in seconds, that gets a window of its own. That window
+            ends at the end of the video or span. `None` means half of `seconds`."""
 
     seconds: float
     stride: float | None = None
@@ -956,8 +970,8 @@ def _windows(
 def unit_attributes(attrs: AttrsLike, units: Intervals | TimeWindows) -> UnitAttributes:
     """The unit table of `units` over a dataset's attributes.
 
-    Each unit has its row's attributes, its interval's columns (`Intervals` / `TimeWindows(within=)`),
-    `seconds` (its length) and `row` (its video, a category).
+    Each unit has its row's attributes, its interval's columns (`Intervals` /
+    `TimeWindows(within=)`), `seconds` (its length) and `row` (its video, a category).
 
     Args:
         attrs: The dataset's attributes.
@@ -967,8 +981,8 @@ def unit_attributes(attrs: AttrsLike, units: Intervals | TimeWindows) -> UnitAtt
         The units' attributes and the unit table.
 
     Raises:
-        ValueError: A named interval set is missing, `TimeWindows` needs a `duration_s` attribute and there is
-            none, or the units are empty.
+        ValueError: A named interval set is missing, `TimeWindows` needs a `duration_s` attribute
+            and there is none, or the units are empty.
         TypeError: `units` is not `Intervals` or `TimeWindows`.
     """
 

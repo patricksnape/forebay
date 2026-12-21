@@ -1,11 +1,11 @@
 """Units from data: the plan's units compiled into the tables the engines read.
 
 They are compiled from the dataset's annotation sets and columns.
-Each spec compiles from the manifest alone into a video engine's unit table (each unit's row, span and crop box,
-read natively per sample) or the image engine's clip units (clips of runs of frame rows, or one-frame clips of a box
-of an image row). No media is read. The specs are [`forebay.Rows`][forebay.Rows] and
-[`forebay.Clips`][forebay.Clips]; [`forebay.RowOffsets`][forebay.RowOffsets] compiles to the native neighbour-row
-gather.
+Each spec compiles from the manifest alone into a video engine's unit table (each unit's row, span
+and crop box, read natively per sample) or the image engine's clip units (clips of runs of frame
+rows, or one-frame clips of a box of an image row). No media is read. The specs are
+[`forebay.Rows`][forebay.Rows] and [`forebay.Clips`][forebay.Clips];
+[`forebay.RowOffsets`][forebay.RowOffsets] compiles to the native neighbour-row gather.
 """
 
 from __future__ import annotations
@@ -43,7 +43,9 @@ def _boxes(
 def _spans(
     ds: Dataset | Pack, within: str | None, attrs: Any
 ) -> tuple[dict[str, Any] | None, np.ndarray, np.ndarray, np.ndarray]:
-    """(the span set or None, each span's row, start, end in seconds); whole rows span [0, frames / fps)."""
+    """(the span set or None, each span's row, start, end in seconds).
+
+    Whole rows span [0, frames / fps)."""
     if within is None:
         if "frames" not in attrs or "fps" not in attrs:
             raise ValueError(
@@ -53,7 +55,8 @@ def _spans(
         return None, np.arange(len(n)), np.zeros(len(n)), n / np.asarray(attrs["fps"], float)
     if within not in attrs.intervals:
         raise ValueError(
-            f"within={within!r}: no annotation set of spans of that name (have {sorted(attrs.intervals)})"
+            f"within={within!r}: no annotation set of spans of that name "
+            f"(have {sorted(attrs.intervals)})"
         )
     it = attrs.intervals[within]
     return (
@@ -81,13 +84,14 @@ def _view_boxes(
 
 
 def unit_table(ds: Dataset | Pack, clips: Clips) -> _UnitTable:
-    """The video engine's unit table of `clips` over `ds`, from the manifest and annotation sets alone.
+    """The video engine's unit table of `clips` over `ds`, from the manifest and annotation sets.
 
-    Units run span by span (row by row without `within=`), each span's clips in time order and each clip's views
-    in order, so a unit's view number is `clip * views + view`.
+    Units run span by span (row by row without `within=`), each span's clips in time order and each
+    clip's views in order, so a unit's view number is `clip * views + view`.
 
     Raises:
-        ValueError: A named set or column is missing, or views need frame sizes the dataset does not record."""
+        ValueError: A named set or column is missing, or views need frame sizes the dataset does not
+            record."""
     import forebay
     from forebay import _forebay
 
@@ -117,7 +121,8 @@ def unit_table(ds: Dataset | Pack, clips: Clips) -> _UnitTable:
     box: list[tuple[float, float, float, float]] = []
     if len(clips.tiers) > 1:
         raise ValueError(
-            "Clips(frames=(...)): frame-count tiers are a media plan's: batch them with Buckets(batch=)"
+            "Clips(frames=(...)): frame-count tiers are a media plan's: "
+            "batch them with Buckets(batch=)"
         )
     frames = clips.tiers[0]
     stride = clips.stride or 1
@@ -152,10 +157,11 @@ def unit_table(ds: Dataset | Pack, clips: Clips) -> _UnitTable:
 
 
 def _anchored(attrs: Any, clips: Clips) -> _UnitTable:
-    """The units of `Clips(at=, offsets=, clamp=)`: one per row, its frames at the row's anchor plus the offsets.
+    """The units of `Clips(at=, offsets=, clamp=)`: one per row.
 
-    A unit spans its frames' times and one frame period past the last, with a thousandth of a period to spare, so
-    that float rounding cannot cut it short. An episode (the rows of one `clamp` value) spans its first anchor to one
+    A unit's frames are at the row's anchor plus the offsets. It spans its frames' times and one
+    frame period past the last, with a thousandth of a period to spare, so that float rounding
+    cannot cut it short. An episode (the rows of one `clamp` value) spans its first anchor to one
     period past its last: the frames it may read.
 
     Raises:
@@ -191,7 +197,8 @@ def clip_units(ds: Dataset | Pack, rows: Rows) -> ClipUnits:
     One unit per row, or per span of `within=`, each the box `crop` of its row's image.
 
     Raises:
-        ValueError: `crop` is not given (a one-frame clip unit is a box), or a named set or column is missing."""
+        ValueError: `crop` is not given (a one-frame clip unit is a box), or a named set or column
+            is missing."""
     import forebay
     from forebay.clips import ClipUnits
 
@@ -207,7 +214,8 @@ def clip_units(ds: Dataset | Pack, rows: Rows) -> ClipUnits:
     else:
         if rows.within not in attrs.intervals:
             raise ValueError(
-                f"within={rows.within!r}: no annotation set of that name (have {sorted(attrs.intervals)})"
+                f"within={rows.within!r}: no annotation set of that name "
+                f"(have {sorted(attrs.intervals)})"
             )
         it = attrs.intervals[rows.within]
         first = np.asarray(it["row"], np.int64)
@@ -218,11 +226,14 @@ def clip_units(ds: Dataset | Pack, rows: Rows) -> ClipUnits:
 def logical_order(
     ds: Dataset | Pack, spec: RowOffsets
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """The rows in logical episode order: (`order`, each row's place in it, the group of each row in order).
+    """The rows in logical episode order.
+
+    Returns (`order`, each row's place in it, the group of each row in order).
 
     Raises:
-        ValueError: A column is missing, two rows of a group share an `order` value, or (without `order`) a
-            group's rows are not contiguous, as after a priming that permuted the rows."""
+        ValueError: A column is missing, two rows of a group share an `order` value, or (without
+            `order`) a group's rows are not contiguous, as after a priming that permuted the
+            rows."""
     from forebay.annotations import _manifest_scalars
 
     table = _manifest_scalars(ds, text=False)
@@ -235,9 +246,9 @@ def logical_order(
         runs = g[np.r_[0, np.flatnonzero(g[1:] != g[:-1]) + 1]] if len(g) else g
         if len(np.unique(runs)) != len(runs):
             raise ValueError(
-                f"RowOffsets(group={spec.group!r}): the rows of a group are not contiguous (a primed or "
-                "shuffled layout): give order= (a column that orders each group's rows, such as the "
-                "frame index)"
+                f"RowOffsets(group={spec.group!r}): the rows of a group are not contiguous "
+                "(a primed or shuffled layout): give order= (a column that orders each group's "
+                "rows, such as the frame index)"
             )
     else:
         o = np.asarray(table[spec.order])
@@ -255,11 +266,11 @@ def logical_order(
 def row_offsets(
     ds: Dataset | Pack, column: str, spec: RowOffsets, key: str = "row", out: str | None = None
 ) -> Offsets:
-    """The stage that adds `column` at each sample's neighbour rows (`spec`), as `batch[out]` with its padding mask.
+    """The stage that adds `column` at each sample's neighbour rows (`spec`), as `batch[out]`.
 
-    `column` is a number column of the dataset or a list column whose lists all have one length; its values are
-    read once, here, from the manifest, and gathered natively per batch. `key` is the batch key of each sample's
-    row.
+    It comes with its padding mask. `column` is a number column of the dataset or a list column
+    whose lists all have one length; its values are read once, here, from the manifest, and gathered
+    natively per batch. `key` is the batch key of each sample's row.
 
     Raises:
         ValueError: `column` is missing or its lists differ in length, or as `logical_order`."""
@@ -274,8 +285,8 @@ def row_offsets(
         lens = {len(x) for x in v}
         if len(lens) > 1:
             raise ValueError(
-                f"RowOffsets: the lists of {column!r} differ in length ({sorted(lens)[:4]}): a neighbour "
-                "row's value needs one shape"
+                f"RowOffsets: the lists of {column!r} differ in length ({sorted(lens)[:4]}): "
+                "a neighbour row's value needs one shape"
             )
         v = np.stack([np.asarray(x) for x in v]) if len(v) else v.astype(np.float32)
     order, positions, groups = logical_order(ds, spec)
@@ -289,11 +300,12 @@ def row_offsets(
 def group_units(ds: Dataset | Pack, clips: Clips, column: str) -> ClipUnits:
     """The image engine's clip units of `Clips(group=)` over frame rows.
 
-    One unit per run of consecutive rows that share a `group` value, its box the `crop` columns of the run's first
-    row (else the whole stored image of `column`).
+    One unit per run of consecutive rows that share a `group` value, its box the `crop` columns of
+    the run's first row (else the whole stored image of `column`).
 
     Raises:
-        ValueError: A named column is missing, or the dataset records no sizes of `column` to box whole frames."""
+        ValueError: A named column is missing, or the dataset records no sizes of `column` to box
+            whole frames."""
     import forebay
     from forebay import _forebay
     from forebay.clips import ClipUnits
@@ -321,8 +333,8 @@ def group_units(ds: Dataset | Pack, clips: Clips, column: str) -> ClipUnits:
         wh = _forebay.size_columns(column, list(attrs.keys()))
         if wh is None:
             raise ValueError(
-                f"Clips(group=): the dataset records no sizes of image column {column!r} to box whole "
-                "frames: give crop="
+                f"Clips(group=): the dataset records no sizes of image column {column!r} "
+                "to box whole frames: give crop="
             )
         w, h = (np.asarray(attrs[c], float)[starts] for c in wh)
         boxes = [(0.0, 0.0, float(x), float(y)) for x, y in zip(w, h)]
@@ -330,11 +342,12 @@ def group_units(ds: Dataset | Pack, clips: Clips, column: str) -> ClipUnits:
 
 
 def tile_units(units: ClipUnits, tile: Tile) -> ClipUnits:
-    """`units` (runs of frame rows) cut into windows of `tile.frames` rows (`Clips(group=, tile=Tile(frames=))`).
+    """`units` (runs of frame rows) cut into windows of `tile.frames` rows.
 
-    Windows start every `tile.stride` rows (back to back without one); a remainder of at least `tile.min_tail` rows
-    (half a window without one) gets a last window that ends at the run's end, and a run shorter than a window is one
-    window. Each window keeps its run's box."""
+    As `Clips(group=, tile=Tile(frames=))`. Windows start every `tile.stride` rows (back to back
+    without one); a remainder of at least `tile.min_tail` rows (half a window without one) gets a
+    last window that ends at the run's end, and a run shorter than a window is one window. Each
+    window keeps its run's box."""
     from forebay.clips import ClipUnits
 
     assert tile.frames is not None
@@ -364,8 +377,8 @@ def rows_at(ds: Dataset | Pack, at: RowAt, rows: Sequence[int]) -> list[int]:
     """The rows `at` names on each of `rows` (`Tensor(rows=forebay.RowAt(column))`).
 
     Raises:
-        ValueError: The column is missing, is not integers, has no value on one of `rows`, or names a row outside the
-            dataset."""
+        ValueError: The column is missing, is not integers, has no value on one of `rows`, or names
+            a row outside the dataset."""
     import forebay
 
     attrs = forebay.attributes(ds)
@@ -386,7 +399,8 @@ def rows_at(ds: Dataset | Pack, at: RowAt, rows: Sequence[int]) -> list[int]:
     if len(bad):
         r = int(idx[bad[0]])
         raise ValueError(
-            f"RowAt({at.column!r}): row {r} names {'no row' if missing[bad[0]] else int(got[bad[0]])} "
+            f"RowAt({at.column!r}): row {r} names "
+            f"{'no row' if missing[bad[0]] else int(got[bad[0]])} "
             f"(the dataset has {len(v)} rows)"
         )
     out: list[int] = got.tolist()

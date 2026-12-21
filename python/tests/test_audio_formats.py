@@ -1,5 +1,5 @@
-"""The audio lane decodes the common containers (WAV, FLAC, MP3, Ogg Vorbis / Opus, M4A) and takes an integer
-`duration` column. Needs ffmpeg; the lane runs on the CPU."""
+"""The audio lane decodes the common containers (WAV, FLAC, MP3, Ogg Vorbis / Opus, M4A) and takes
+an integer `duration` column. Needs ffmpeg; the lane runs on the CPU."""
 
 import os
 import shutil
@@ -72,8 +72,9 @@ def test_audio_lane_decodes(tmp_path, ext, codec):
 
 
 def test_clip_audio_ignores_rounded_container_timestamps(tmp_path):
-    """An MP4 whose sample table lists AAC frames of 1023 / 1025 samples (muxer rounding; each decodes to 1024):
-    clip audio is placed by the decoded samples, so every cut equals the contiguous decode."""
+    """An MP4 whose sample table lists AAC frames of 1023 / 1025 samples (muxer rounding; each
+    decodes to 1024): clip audio is placed by the decoded samples, so every cut equals the
+    contiguous decode."""
     av = pytest.importorskip("av")
     src, dst = str(tmp_path / "src.mp4"), str(tmp_path / "jitter.mp4")
     subprocess.run(

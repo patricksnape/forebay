@@ -1,4 +1,6 @@
-"""NumPy `.npy` headers, read once when data is indexed, with forebay-codec's parser (through the extension)."""
+"""NumPy `.npy` headers, read once when data is indexed, with forebay-codec's parser.
+
+The parser is reached through the extension."""
 
 from __future__ import annotations
 
@@ -16,7 +18,7 @@ from forebay.tools import _manifest as M
 if TYPE_CHECKING:
     from forebay.kinds import Kind
 
-#: Bytes read first: the whole header of almost every `.npy` (NumPy pads its headers to 64 or 128 bytes).
+#: Bytes read first: the whole header of almost any `.npy` (NumPy pads headers to 64 or 128 bytes).
 _HEAD = 4096
 
 #: A file column's value: (uri, offset, length or None for the rest of the file), or None.
@@ -29,7 +31,8 @@ class Header:
 
     Attributes:
         descr: The dtype as the header writes it (`<f4`, `|u1`, `>i8`).
-        dtype: The element type when it is a number type stored little-endian (or in single bytes); else None.
+        dtype: The element type when it is a number type stored little-endian (or in single bytes);
+            else None.
         big_endian: Whether the elements are stored big-endian.
         shape: The array's shape.
         fortran_order: Whether the array is stored in Fortran order.
@@ -50,7 +53,8 @@ def read_header(uri: str, endpoint: str | None = None) -> Header:
     """The header of the `.npy` file at `uri`, checked to be followed by all of its data.
 
     Raises:
-        ValueError: The file is not a `.npy` array, or is shorter than its header says; the error names it."""
+        ValueError: The file is not a `.npy` array, or is shorter than its header says; the error
+            names it."""
     with M.open_ranged(uri, endpoint, block=_HEAD) as f:
         head = f.read(_HEAD)
         try:
@@ -73,14 +77,17 @@ def read_header(uri: str, endpoint: str | None = None) -> Header:
 def column_ranges(
     column: str, refs: Sequence[Ref], endpoint: str | None = None
 ) -> tuple[list[Ref], Kind]:
-    """A column of `.npy` files as the byte ranges of their data, and the column's kind; each header is read once.
+    """A column of `.npy` files as the byte ranges of their data, and the column's kind.
 
-    The kind is raw rows of the files' dtype, the first axis ragged: `Kind(Codec.RAW, dtype, (None, *row))`. A
-    zero-dimensional array is one row.
+    Each header is read once.
+
+    The kind is raw rows of the files' dtype, the first axis ragged:
+    `Kind(Codec.RAW, dtype, (None, *row))`. A zero-dimensional array is one row.
 
     Raises:
-        ValueError: A file is not a `.npy` array, is truncated, holds big-endian data or no number type, is in
-            Fortran order, or has another dtype or row shape than the column's first file; the error names it."""
+        ValueError: A file is not a `.npy` array, is truncated, holds big-endian data or no number
+            type, is in Fortran order, or has another dtype or row shape than the column's first
+            file; the error names it."""
     from forebay.kinds import Kind
 
     def head(u: str) -> Header:
@@ -111,8 +118,8 @@ def column_ranges(
             first = (u, h.dtype, h.shape[1:])
         elif (h.dtype, h.shape[1:]) != first[1:]:
             raise ValueError(
-                f"{where}: {h.dtype.value} rows of shape {h.shape[1:]}, but the column's first file "
-                f"{first[0]} has {first[1].value} rows of shape {first[2]}"
+                f"{where}: {h.dtype.value} rows of shape {h.shape[1:]}, but the column's first "
+                f"file {first[0]} has {first[1].value} rows of shape {first[2]}"
             )
     if first is None:
         raise ValueError(f"forebay.index: column {column!r}: no .npy files")

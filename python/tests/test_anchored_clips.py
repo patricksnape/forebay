@@ -1,13 +1,14 @@
-"""`forebay.Clips(at=, clamp=, offsets=)`: one clip per row, anchored at the row's time in a shared video and kept
-inside its episode, as LeRobot reads video frames for `delta_timestamps`.
+"""`forebay.Clips(at=, clamp=, offsets=)`: one clip per row, anchored at the row's time in a shared
+video and kept inside its episode, as LeRobot reads video frames for `delta_timestamps`.
 
-The dataset is LeRobot's layout with one row per frame: every row names the one video holding all episodes back to
-back, with its episode and its time in that video. The reference is LeRobot's query logic written out per sample
-(lerobot `datasets/utils.delta_window` and the reader's `_get_query_timestamps`): the rows `idx + round(delta * fps)`
-clamped to the episode's rows, each decoded at its own time in the video, padded where the clamp moved it. Every
-frame of the video shows its own number as its grey level, so the delivered pixels say which frame each is. The same
-clips through lerobot_pusht's hand-built unit table over a one-row index give identical batches, on the CPU and
-with NVDEC."""
+The dataset is LeRobot's layout with one row per frame: every row names the one video holding all
+episodes back to back, with its episode and its time in that video. The reference is LeRobot's query
+logic written out per sample (lerobot `datasets/utils.delta_window` and the reader's
+`_get_query_timestamps`): the rows `idx + round(delta * fps)` clamped to the episode's rows, each
+decoded at its own time in the video, padded where the clamp moved it. Every frame of the video
+shows its own number as its grey level, so the delivered pixels say which frame each is. The same
+clips through lerobot_pusht's hand-built unit table over a one-row index give identical batches, on
+the CPU and with NVDEC."""
 
 from __future__ import annotations
 
@@ -79,8 +80,8 @@ def _episodes() -> tuple[np.ndarray, np.ndarray, np.ndarray]:
 
 
 def _lerobot(idx: int) -> tuple[list[int], list[bool]]:
-    """LeRobot's frames for row `idx`: each delta's clamped row decoded at its time in the video (a frame number
-    here), and whether the clamp moved it."""
+    """LeRobot's frames for row `idx`: each delta's clamped row decoded at its time in the video (a
+    frame number here), and whether the clamp moved it."""
     ep, ts, from_ts = _episodes()
     rows = [i for i in range(len(ep)) if ep[i] == ep[idx]]
     start, end = rows[0], rows[-1] + 1
@@ -110,7 +111,8 @@ CLIPS = forebay.Clips(len(OFFSETS), offsets=OFFSETS, at="video_time", clamp="epi
 def _batches(
     ds: forebay.Dataset, units: forebay._UnitTable | None = None, mode: str = "cpu"
 ) -> list[dict[str, Any]]:
-    """The batches of the public pipeline over CLIPS, or (`units`) of the video engine reading a hand-built table."""
+    """The batches of the public pipeline over CLIPS, or (`units`) of the video engine reading a
+    hand-built table."""
     decode, device = MODES[mode]
     plan = forebay.Plan(
         ds,
@@ -159,8 +161,9 @@ def test_anchored_clips_match_lerobot(video: str, tmp_path: Path, mode: str) -> 
 
 
 def test_anchored_clips_are_lerobot_pushts_unit_table(video: str, tmp_path: Path) -> None:
-    """The compiled units equal lerobot_pusht's hand-built table (per frame: its anchor plus the first offset to a
-    hair over the last frame, clamped to its episode), and both deliver the same frames."""
+    """The compiled units equal lerobot_pusht's hand-built table (per frame: its anchor plus the
+    first offset to a hair over the last frame, clamped to its episode), and both deliver the same
+    frames."""
     ds = _per_frame(video, tmp_path)
     got = _units.unit_table(ds, CLIPS)
     ep, ts, from_ts = _episodes()

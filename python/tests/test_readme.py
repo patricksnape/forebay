@@ -1,4 +1,5 @@
-"""The README's examples are the docs snippets the suite runs: its copy of each must match the snippet exactly."""
+"""The README's examples are the docs snippets the suite runs: its copy of each must match the
+snippet exactly."""
 
 import pathlib
 import re

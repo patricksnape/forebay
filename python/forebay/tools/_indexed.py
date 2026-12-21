@@ -1,4 +1,7 @@
-"""What an indexer published (`forebay.index.files`, `table`, `shards`, `tfrecord`, `lines`, `forebay.lance.index`)."""
+"""What an indexer published.
+
+The indexers are `forebay.index.files`, `table`, `shards`, `tfrecord`, `lines` and
+`forebay.lance.index`."""
 
 from __future__ import annotations
 
@@ -17,8 +20,8 @@ class Indexed:
     `forebay.Plan(indexed.dataset, ...)` samples the indexed data.
 
     Attributes:
-        dataset: The indexed data as a `forebay.Dataset`. It reads the dataset's current manifest, so a later
-            index of the same dataset is what it reads then.
+        dataset: The indexed data as a `forebay.Dataset`. It reads the dataset's current manifest,
+            so a later index of the same dataset is what it reads then.
         manifest_path: The manifest version this call published (a `.penstock` file).
         rows: The rows indexed.
         columns: The manifest's columns: the media columns, then the attributes.
@@ -31,10 +34,11 @@ class Indexed:
 
 
 def written_to(manifest_dir: str, files_dir: str | None) -> tuple[str, str | None]:
-    """The indexers' `(dataset_uri, out)` for a manifest written to `manifest_dir` of files under `files_dir`.
+    """The indexers' `(dataset_uri, out)` for a manifest in `manifest_dir` of files in `files_dir`.
 
-    `dataset_uri` is what relative paths start from and `out` the `_forebay` directory the manifest is published
-    to, `None` when that is the dataset's own (`files_dir` `None` or `manifest_dir`)."""
+    `dataset_uri` is what relative paths start from and `out` the `_forebay` directory the manifest
+    is published to, `None` when that is the dataset's own (`files_dir` `None` or
+    `manifest_dir`)."""
     from forebay._paths import location
 
     if files_dir is None or location(files_dir).rstrip("/\\") == location(manifest_dir).rstrip(
@@ -53,7 +57,9 @@ def indexed(
     out: str | None,
     endpoint: str | None,
 ) -> Indexed:
-    """The `Indexed` of a manifest published for `dataset_uri` (to `out`, a `_forebay` directory, when given)."""
+    """The `Indexed` of a manifest published for `dataset_uri`.
+
+    It is published to `out`, a `_forebay` directory, when given."""
     from forebay import Dataset
 
     root = dataset_uri

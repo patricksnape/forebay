@@ -47,14 +47,14 @@ def bounds(groups: npt.ArrayLike) -> tuple[I64, I64]:
     return starts[seg], ends[seg]
 
 
-#: NumPy dtype names that forebay's tensors carry (values of another dtype are gathered for host batches only).
+#: NumPy dtype names forebay's tensors carry; other dtypes are gathered for host batches only.
 _DTYPES = frozenset(
     {"uint8", "int16", "uint16", "int32", "int64", "float16", "float32", "float64", "bool"}
 )
 
 
 def _exec(values: NDArray, deltas: Sequence[int], start: I64, end: I64) -> _forebay.OffsetsExec:
-    """The Rust gather over `values` (C-contiguous; read in place, so keep it alive with the exec)."""
+    """The Rust gather over `values` (C-contiguous; read in place: keep it alive with the exec)."""
     from forebay import _forebay
 
     row = values.shape[1:]
@@ -84,7 +84,9 @@ def _host(
 def gather(
     values: npt.ArrayLike, anchors: npt.ArrayLike, deltas: Iterable[int], start: I64, end: I64
 ) -> tuple[NDArray, npt.NDArray[np.bool_]]:
-    """Gather the rows at `anchor + delta`, clamped to each anchor's group (LeRobot `delta_window`), in Rust.
+    """Gather the rows at `anchor + delta`, clamped to each anchor's group, in Rust.
+
+    This is LeRobot's `delta_window`.
 
     Args:
         values: Array `[N, ...]` to gather from.
@@ -122,9 +124,9 @@ class Offsets:
         key: Batch column holding the anchor rows: `"unit"` for video units, `"row"` for row
             datasets.
         out: Output column name.
-        positions: Each anchor's index into `values`, by the anchor (`batch[key]`) itself: `values` in another
-            order than the anchors' index, such as a dataset's rows in logical episode order. `None`: the anchor
-            is the index.
+        positions: Each anchor's index into `values`, by the anchor (`batch[key]`) itself: `values`
+            in another order than the anchors' index, such as a dataset's rows in logical episode
+            order. `None`: the anchor is the index.
 
     Raises:
         ValueError: `groups` does not have one id per row of `values`.

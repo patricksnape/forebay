@@ -1,4 +1,5 @@
-"""Spatial targets follow the image decoder's crops: masks, points and boxes after RandomResizedCrop and HFlip."""
+"""Spatial targets follow the image decoder's crops: masks, points and boxes after RandomResizedCrop
+and HFlip."""
 
 import os
 
@@ -18,8 +19,8 @@ S = 64  # (the stored images' side)
 
 @pytest.fixture(scope="module")
 def ds(tmp_path_factory):
-    """32 rows: a 64 x 64 PNG with a bright square, the square as a uint8 mask tensor and a mask PNG (label 7),
-    and its four corners as points and one box."""
+    """32 rows: a 64 x 64 PNG with a bright square, the square as a uint8 mask tensor and a mask PNG
+    (label 7), and its four corners as points and one box."""
     from PIL import Image
 
     d = tmp_path_factory.mktemp("follow")

@@ -1,6 +1,6 @@
-"""Conversations with images: forebay.index.tokenize(column=forebay.index.Chat(images=...)) and the image_tiles
-decoder against SmolVLM's processor, TRL's collator and the model's loss. Skipped without transformers, trl, torch
-and the processor (from the Hugging Face hub or its cache)."""
+"""Conversations with images: forebay.index.tokenize(column=forebay.index.Chat(images=...)) and the
+image_tiles decoder against SmolVLM's processor, TRL's collator and the model's loss. Skipped
+without transformers, trl, torch and the processor (from the Hugging Face hub or its cache)."""
 
 from __future__ import annotations
 
@@ -112,8 +112,8 @@ def _reference(
 def test_ids_labels_and_pixels_match_the_processor(
     tmp_path: Path, processor: Any, chosen: tuple[int, ...], cut: bool
 ) -> None:
-    """0, 1 and 2 images, and a long assistant turn after an image cut in its text 20 ids before its end: TRL's
-    collator's batch (which refuses a cut through an image)."""
+    """0, 1 and 2 images, and a long assistant turn after an image cut in its text 20 ids before its
+    end: TRL's collator's batch (which refuses a cut through an image)."""
     import torch
     from PIL import Image
     from vlm_chat_map import vlm_inputs
@@ -145,7 +145,7 @@ def test_ids_labels_and_pixels_match_the_processor(
         assert torch.equal(got[key], ref[key]), key
     d = (got["pixel_values"] - ref["pixel_values"]).abs() * 127.5  # (in 8-bit levels)
     assert float(d.mean()) < 0.5 and float(d.max()) <= 16, (float(d.mean()), float(d.max()))
-    # The image index: each image's first id is the processor's first token around it, its frames add up.
+    # Each image's first id is the processor's first token around it, and its frames add up.
     ids, starts = batch["input_ids"], batch["image_starts"]
     offs, img_offs = (
         batch[forebay.keys.offsets_of("input_ids")],
@@ -163,7 +163,8 @@ def test_ids_labels_and_pixels_match_the_processor(
 
 
 def test_loss_mask_counts_the_assistant_turn_only(tmp_path: Path, processor: Any) -> None:
-    """The mask is 1 exactly on the ids the assistant message adds (its text and end of utterance)."""
+    """The mask is 1 exactly on the ids the assistant message adds (its text and end of
+    utterance)."""
     src = _data(tmp_path, RECORDS[1:2])
     forebay.index.tokenize(
         str(tmp_path / "ds"), src, processor, column=forebay.index.Chat(images="images")
@@ -188,8 +189,8 @@ def test_loss_mask_counts_the_assistant_turn_only(tmp_path: Path, processor: Any
 
 
 def test_a_cut_through_an_image_drops_the_image(tmp_path: Path, processor: Any) -> None:
-    """With max_length inside the second image's ids, the conversation ends before that image, which is gone with its
-    pixels; the first image survives whole."""
+    """With max_length inside the second image's ids, the conversation ends before that image, which
+    is gone with its pixels; the first image survives whole."""
     from PIL import Image
 
     src = _data(tmp_path, RECORDS[2:3])
@@ -219,7 +220,8 @@ def test_a_cut_through_an_image_drops_the_image(tmp_path: Path, processor: Any) 
 
 @pytest.mark.filterwarnings("ignore:forebay. 1 sample")
 def test_a_corrupt_image_replaces_the_whole_conversation(tmp_path: Path, processor: Any) -> None:
-    """A failed image fails its example: the slot holds another conversation of the batch, ids and pixels alike."""
+    """A failed image fails its example: the slot holds another conversation of the batch, ids and
+    pixels alike."""
     src = _data(tmp_path, RECORDS[:3])
     forebay.index.tokenize(
         str(tmp_path / "ds"), src, processor, column=forebay.index.Chat(images="images")
@@ -247,7 +249,8 @@ def test_a_corrupt_image_replaces_the_whole_conversation(tmp_path: Path, process
 
 
 def test_the_model_loss_matches_trl_collator(tmp_path: Path, processor: Any) -> None:
-    """SmolVLM's loss on forebay's batch is the loss on TRL's collator's batch of the same conversations."""
+    """SmolVLM's loss on forebay's batch is the loss on TRL's collator's batch of the same
+    conversations."""
     import torch
     import transformers
     from vlm_chat_map import vlm_inputs

@@ -1,5 +1,6 @@
-"""The docs' code examples (docs/snippets/*.py) run as written in one scratch directory, where the `make_*.py`
-ones have made the toy data the others read. GPU: FOREBAY_GPU_TESTS=1 and an NVIDIA GPU."""
+"""The docs' code examples (docs/snippets/*.py) run as written in one scratch directory, where the
+`make_*.py` ones have made the toy data the others read. GPU: FOREBAY_GPU_TESTS=1 and an NVIDIA
+GPU."""
 
 import importlib.util
 import os
@@ -36,7 +37,8 @@ def _run(name, cwd):
 
 @pytest.fixture(scope="module")
 def workdir(tmp_path_factory):
-    """The scratch directory, with the toy data the snippets read made first (so any order, or one snippet, runs)."""
+    """The scratch directory, with the toy data the snippets read made first (so any order, or one
+    snippet, runs)."""
     d = tmp_path_factory.mktemp("docs")
     for name in _snippets():
         if name.startswith("make_"):
@@ -45,7 +47,8 @@ def workdir(tmp_path_factory):
     return d
 
 
-#: Snippets that read what another (not a make_*) writes: that one runs first, in the same directory.
+#: Snippets that read what another (not a make_*) writes: that one runs first, in the same
+#: directory.
 NEEDS = {"manifest_read.py": "ingest_shards.py"}
 
 
@@ -66,7 +69,7 @@ def test_snippet(name, workdir):
         "zarr",
         "xarray",
     ):
-        # (found, not imported: Keras imported here, without the snippet's backend, would import TensorFlow)
+        # (found, not imported: Keras imported without the snippet's backend imports TensorFlow)
         if (
             re.search(rf"^(import|from) {dep}\b", src, re.M)
             and importlib.util.find_spec(dep) is None

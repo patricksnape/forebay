@@ -1,10 +1,10 @@
 """What each batch key means, declared by the pipeline that delivers it.
 
-Each output declares how one sample is cut from it (its slicing), its dtype where the pipeline fixes it, where it
-lives (host metadata or the output device), whether its values come with a null mask, and which output its
-offsets index. `Pipeline.item_at` cuts a sample by these declarations, and `validate` checks a delivered batch
-against them. A key no declaration covers is cut as a per-sample array when its length is the batch's, and left
-out of a sample otherwise.
+Each output declares how one sample is cut from it (its slicing), its dtype where the pipeline fixes
+it, where it lives (host metadata or the output device), whether its values come with a null mask,
+and which output its offsets index. `Pipeline.item_at` cuts a sample by these declarations, and
+`validate` checks a delivered batch against them. A key no declaration covers is cut as a per-sample
+array when its length is the batch's, and left out of a sample otherwise.
 """
 
 from __future__ import annotations
@@ -25,15 +25,16 @@ class Slicing(enum.Enum):
     SAMPLE = "sample"
     """The first axis indexes the samples: a sample's value is `value[slot]`."""
     OFFSETS = "offsets"
-    """Offsets into another output's samples flattened end to end. With a `span`, every sample has `span` elements
-    and may hold several segments (`cu_seqlens`): a sample's offsets are those within its own span, rebased to
-    start at 0. Without one, there are `B + 1` offsets, one segment per sample (a `RAGGED` output's): a sample's
-    offsets are `[0, its rows]`."""
+    """Offsets into another output's samples flattened end to end. With a `span`, every sample has
+    `span` elements and may hold several segments (`cu_seqlens`): a sample's offsets are those
+    within its own span, rebased to start at 0. Without one, there are `B + 1` offsets, one segment
+    per sample (a `RAGGED` output's): a sample's offsets are `[0, its rows]`."""
     RAGGED = "ragged"
-    """Every sample's rows concatenated along the first axis, with `B + 1` offsets in the output `offsets` names:
-    a sample's value is `value[offsets[slot]:offsets[slot + 1]]`."""
+    """Every sample's rows concatenated along the first axis, with `B + 1` offsets in the output
+    `offsets` names: a sample's value is `value[offsets[slot]:offsets[slot + 1]]`."""
     LONGEST = "longest"
-    """The longest segment of an `OFFSETS` output (`max_seqlen`): a sample's is the longest of its own segments."""
+    """The longest segment of an `OFFSETS` output (`max_seqlen`): a sample's is the longest of its
+    own segments."""
     BATCH = "batch"
     """One value for the whole batch (a count such as `failures`): not part of a sample."""
 
@@ -57,8 +58,10 @@ class Output:
         place: Where it lives.
         null_mask: The key of its null mask, for values with nulls (0 at each null).
         mask_of: For a null mask, the key whose nulls it marks.
-        of: For `OFFSETS`, the output whose samples the offsets index; for `LONGEST`, the `OFFSETS` output.
-        span: For `OFFSETS`, the elements of one sample in the flattened axis (`None`: one segment per sample).
+        of: For `OFFSETS`, the output whose samples the offsets index; for `LONGEST`, the `OFFSETS`
+            output.
+        span: For `OFFSETS`, the elements of one sample in the flattened axis (`None`: one segment
+            per sample).
         offsets: For `RAGGED`, the key of its offsets."""
 
     slicing: Slicing
@@ -86,7 +89,7 @@ def _dtype_name(v: Any) -> str:
 
 
 def output_of(outputs: Mapping[str, Output], key: str, value: Any, n: int) -> Output:
-    """The declaration of `key`, or the one inferred from its value for an undeclared key (`n`: samples)."""
+    """The declaration of `key`, or one inferred from its value if undeclared (`n`: samples)."""
     o = outputs.get(key)
     if o is not None:
         return o
@@ -134,8 +137,7 @@ def validate(outputs: Mapping[str, Output], batch: Mapping[str, Any]) -> list[st
     bad: list[str] = []
     for k, o in outputs.items():
         if k not in batch:
-            # (a batch-wide count is reported by the lanes that keep it; a null mask comes with a column that has
-            # nulls)
+            # Batch counts and null masks may be absent: lanes report them only when they have them.
             if o.slicing is not Slicing.BATCH and o.mask_of is None:
                 bad.append(f"{k}: declared, not delivered")
             continue

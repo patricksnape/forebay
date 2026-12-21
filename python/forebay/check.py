@@ -6,13 +6,14 @@ Two levels:
   with more uses than there are steps), weights that need more reuse than the window allows,
   `where` keeping almost nothing, window settings that defeat themselves. These also run (as
   Python warnings, errors included) when iteration starts, and do not stop it.
-- plan checks (`plan=True`; plan_view over `steps`, no IO): the share of batches that meet the
-  rule as planned (an error below the rule's `min_share`), GETs per sample on remote sources, over-reads, and patch padding.
-  For packed documents with a loss mask they also count the documents packing cuts and those that lose every
-  supervised target to the cut, which reads the document index and the cut documents' loss masks.
+- plan checks (`plan=True`; plan_view over `steps`, no IO): the share of batches that meet the rule
+  as planned (an error below the rule's `min_share`), GETs per sample on remote sources, over-reads,
+  and patch padding. For packed documents with a loss mask they also count the documents packing
+  cuts and those that lose every supervised target to the cut, which reads the document index and
+  the cut documents' loss masks.
 
-Every finding carries a measured number and the change that addresses it. `check()` raises `CheckFailed` when it
-finds an error, unless `raise_on=None`.
+Every finding carries a measured number and the change that addresses it. `check()` raises
+`CheckFailed` when it finds an error, unless `raise_on=None`.
 """
 
 from __future__ import annotations
@@ -37,7 +38,7 @@ GETS_PER_SAMPLE_MAX = 0.5
 
 @dataclass
 class Issue:
-    """One problem `Pipeline.check()` found: what it is, the measured number, and the change that fixes it.
+    """One problem `Pipeline.check()` found: what it is, the measured number, and the fix.
 
     Args:
         severity: `Severity.ERROR` (the spec cannot do what it says), `Severity.WARNING` (costly or
@@ -87,7 +88,8 @@ def _units_and_groups(pipe: Pipeline) -> tuple[F64 | None, Rule | None, I64 | No
 def _tuning_issues(pipe: Pipeline) -> list[Issue]:
     """Tuning sections set for engines the pipeline does not have.
 
-    They are ignored, which is almost always a slip: an image pool on a video pipeline measured no pool at all."""
+    They are ignored, which is almost always a slip: an image pool on a video pipeline measured no
+    pool at all."""
     from forebay.tuning import _lanes
 
     t = getattr(pipe, "_tuning", None)
@@ -110,7 +112,8 @@ def _tuning_issues(pipe: Pipeline) -> list[Issue]:
                     Severity.WARNING,
                     f"tuning.{name} is ignored",
                     f"{sec} is set, but the pipeline has no {' or '.join(sorted(needs))} engine",
-                    f"set the section of the engine the pipeline has ({', '.join(sorted(lanes)) or 'none'})",
+                    "set the section of the engine the pipeline has "
+                    f"({', '.join(sorted(lanes)) or 'none'})",
                 )
             )
     texts = set(pipe._text_outputs()) if hasattr(pipe, "_text_outputs") else set()
@@ -161,8 +164,8 @@ def _spec_checks(pipe: Pipeline) -> list[Issue]:
                 Issue(
                     Severity.WARNING,
                     "oversampling costs reads",
-                    f"some units are used up to {mx:.1f}x per epoch; without a window plan each use is "
-                    f"another read",
+                    f"some units are used up to {mx:.1f}x per epoch; without a window plan each "
+                    "use is another read",
                     f"Plan(window=forebay.StorageWindow(reuse={min(16, math.ceil(mx))})): a read "
                     f"serves up to `reuse` uses",
                 )
@@ -201,8 +204,9 @@ def _spec_checks(pipe: Pipeline) -> list[Issue]:
                     Issue(
                         Severity.ERROR if rule.policy is RulePolicy.STRICT else Severity.WARNING,
                         "Distinct cannot hold",
-                        f"{len(over)} {rule.attr!r} values have more uses per epoch ({over.max():.0f}) than "
-                        f"there are steps ({steps:.0f}): >= {share:.1%} of uses must share a batch",
+                        f"{len(over)} {rule.attr!r} values have more uses per epoch "
+                        f"({over.max():.0f}) than there are steps ({steps:.0f}): >= {share:.1%} of "
+                        "uses must share a batch",
                         "lower those values' weights (Balance) or use a coarser attribute",
                     )
                 )
@@ -222,9 +226,11 @@ def _spec_checks(pipe: Pipeline) -> list[Issue]:
                     Issue(
                         Severity.WARNING,
                         "Homogeneous leftovers",
-                        f"{len(small)} of {len(gu)} {rule.attr!r} values have fewer uses per epoch than a "
-                        f"batch ({p.global_batch_size}): {small.sum() / total:.1%} of uses cannot fill a batch of their own",
-                        "merge small groups (derive a coarser attribute) or policy=forebay.RulePolicy.RELAX",
+                        f"{len(small)} of {len(gu)} {rule.attr!r} values have fewer uses per epoch "
+                        f"than a batch ({p.global_batch_size}): {small.sum() / total:.1%} of uses "
+                        "cannot fill a batch of their own",
+                        "merge small groups (derive a coarser attribute) or "
+                        "policy=forebay.RulePolicy.RELAX",
                     )
                 )
         elif isinstance(rule, PerBatch):
@@ -254,7 +260,8 @@ def _spec_checks(pipe: Pipeline) -> list[Issue]:
                     Issue(
                         Severity.ERROR,
                         "PerBatch cannot hold",
-                        f"{len(gu)} {rule.attr!r} values < {p.global_batch_size // k} needed per batch",
+                        f"{len(gu)} {rule.attr!r} values < {p.global_batch_size // k} needed per "
+                        "batch",
                         "lower the batch or k",
                     )
                 )
@@ -265,7 +272,8 @@ def _spec_checks(pipe: Pipeline) -> list[Issue]:
                     Severity.WARNING,
                     "window holds few blocks",
                     f"pool {win.pool_mb} MB / block {win.block_mb} MB: a window mixes at most "
-                    f"{max(1, win.pool_mb // max(win.block_mb, 1))} blocks (low diversity, rules fail)",
+                    f"{max(1, win.pool_mb // max(win.block_mb, 1))} blocks (low diversity, rules "
+                    "fail)",
                     "StorageWindow(pool_mb >= 8 x block_mb)",
                 )
             )
@@ -277,9 +285,9 @@ def _spec_checks(pipe: Pipeline) -> list[Issue]:
                 Issue(
                     Severity.WARNING,
                     "GPU decoded pool smaller than a window",
-                    f"gpu_pool_mb={gpu_pool_mb} for windows of {win.pool_mb} MB compressed: decoded "
-                    f"images are ~4-10x their JPEG bytes and a unit's uses spread over its window, so "
-                    f"most reuses miss",
+                    f"gpu_pool_mb={gpu_pool_mb} for windows of {win.pool_mb} MB compressed: "
+                    "decoded images are ~4-10x their JPEG bytes and a unit's uses spread over its "
+                    "window, so most reuses miss",
                     f"forebay.tuning.Image(gpu_pool_mb >= {8 * win.pool_mb}) or a smaller pool_mb",
                 )
             )
@@ -289,7 +297,8 @@ def _spec_checks(pipe: Pipeline) -> list[Issue]:
                     Severity.INFO,
                     "GPU decoded pool without reuse",
                     "every unit is used once per read: the pool only adds whole-image decodes",
-                    "StorageWindow(reuse > 1) with oversampling weights, or no pool (forebay.tuning.Image(gpu_pool_mb=0))",
+                    "StorageWindow(reuse > 1) with oversampling weights, or no pool "
+                    "(forebay.tuning.Image(gpu_pool_mb=0))",
                 )
             )
     if pipe._patches is not None and pipe._patches.samples > 1 and win is None:
@@ -298,7 +307,8 @@ def _spec_checks(pipe: Pipeline) -> list[Issue]:
                 Severity.INFO,
                 "patches re-read their volume",
                 f"{pipe._patches.samples} patches per volume, each reading its chunks",
-                f"Plan(window=forebay.StorageWindow(reuse={pipe._patches.samples})) reads a volume once for all of them",
+                f"Plan(window=forebay.StorageWindow(reuse={pipe._patches.samples})) reads a volume "
+                "once for all of them",
             )
         )
     return out
@@ -339,10 +349,11 @@ def _plan_checks(pipe: Pipeline, steps: int) -> list[Issue]:
             Issue(
                 Severity.ERROR,
                 f"{type(rule).__name__} rule met in {share:.1%} of batches",
-                f"over {len(np.unique(sm['step']))} planned steps, below min_share={rule.min_share:g} "
-                f"(policy {rule.policy!r})",
-                "smaller StorageWindow(block_mb) or larger pool_mb mixes more groups per window; or a coarser "
-                f"attribute; or {type(rule).__name__}(..., min_share=...) to accept the plan",
+                f"over {len(np.unique(sm['step']))} planned steps, below "
+                f"min_share={rule.min_share:g} (policy {rule.policy!r})",
+                "smaller StorageWindow(block_mb) or larger pool_mb mixes more groups per window; "
+                f"or a coarser attribute; or {type(rule).__name__}(..., min_share=...) to accept "
+                "the plan",
             )
         )
     remote = "://" in pipe.plan.dataset._root
@@ -353,8 +364,10 @@ def _plan_checks(pipe: Pipeline, steps: int) -> list[Issue]:
             Issue(
                 Severity.WARNING,
                 "many requests per sample",
-                f"{gps:.2f} GETs per sample on {pipe.plan.dataset._root} (each ~20-50 ms on object storage)",
-                "Plan(window=forebay.StorageWindow(...)) or shuffle=forebay.Runs(k) merges reads; pipe.tradeoffs() compares them",
+                f"{gps:.2f} GETs per sample on {pipe.plan.dataset._root} (each ~20-50 ms on object "
+                "storage)",
+                "Plan(window=forebay.StorageWindow(...)) or shuffle=forebay.Runs(k) merges reads; "
+                "pipe.tradeoffs() compares them",
             )
         )
     over = s.get("over_read")
@@ -386,7 +399,8 @@ def _plan_checks(pipe: Pipeline, steps: int) -> list[Issue]:
                 Issue(
                     Severity.INFO,
                     "padded patches",
-                    f"{pad / len(sm['row']):.1%} of patches extend past their volume (padded with pad_value)",
+                    f"{pad / len(sm['row']):.1%} of patches extend past their volume (padded with "
+                    "pad_value)",
                     "smaller patches or resample volumes at ingest",
                 )
             )
@@ -394,7 +408,7 @@ def _plan_checks(pipe: Pipeline, steps: int) -> list[Issue]:
 
 
 def _cut_issues(pipe: Pipeline, seq_len: int) -> list[Issue]:
-    """The documents `DocumentPacking` cuts to a sample, and those left with no supervised target."""
+    """The documents `DocumentPacking` cuts to a sample, and those keeping no supervised target."""
     from forebay import _forebay
 
     planner = pipe._planner()
@@ -405,10 +419,10 @@ def _cut_issues(pipe: Pipeline, seq_len: int) -> list[Issue]:
             Issue(
                 Severity.WARNING,
                 "packing cuts away every supervised target",
-                f"{lost} of {documents} documents are longer than a sample ({seq_len + 1} ids) and no target "
-                f"they keep counts in the loss ({cut} documents are cut in all)",
-                "a larger seq_len, or shorter prompts when preparing the data (cut the prompt, keep the "
-                "answer), or leave these documents out",
+                f"{lost} of {documents} documents are longer than a sample ({seq_len + 1} ids) and "
+                f"no target they keep counts in the loss ({cut} documents are cut in all)",
+                "a larger seq_len, or shorter prompts when preparing the data (cut the prompt, "
+                "keep the answer), or leave these documents out",
             )
         ]
     if cut:
@@ -416,8 +430,8 @@ def _cut_issues(pipe: Pipeline, seq_len: int) -> list[Issue]:
             Issue(
                 Severity.INFO,
                 "packing cuts long documents",
-                f"{cut} of {documents} documents are longer than a sample ({seq_len + 1} ids): their ids "
-                "past it are never delivered",
+                f"{cut} of {documents} documents are longer than a sample ({seq_len + 1} ids): "
+                "their ids past it are never delivered",
                 "a larger seq_len keeps them whole",
             )
         ]
@@ -445,16 +459,16 @@ def check(
 ) -> CheckReport:
     """Check a pipeline's spec, and optionally its plan, before reading a byte.
 
-    Spec checks are instant (attributes and the compiled spec only). Plan checks run `plan_view` over
-    `steps` planned steps (no IO). Plan checks are skipped when a spec check found an error.
+    Spec checks are instant (attributes and the compiled spec only). Plan checks run `plan_view`
+    over `steps` planned steps (no IO). Plan checks are skipped when a spec check found an error.
 
     Args:
         pipe: The pipeline to check.
         plan: Also run the plan checks.
         steps: Planned steps the plan checks cover.
         print_report: Print the report.
-        raise_on: Raise `CheckFailed` when an issue is this severe or worse: `Severity.ERROR` (the default),
-            `Severity.WARNING` for a strict run, or `None` to only return the report.
+        raise_on: Raise `CheckFailed` when an issue is this severe or worse: `Severity.ERROR` (the
+            default), `Severity.WARNING` for a strict run, or `None` to only return the report.
 
     Returns:
         A `CheckReport`, worst issue first.
@@ -478,8 +492,8 @@ def check(
 def warn_on_start(pipe: Pipeline) -> None:
     """Emit the spec checks as Python warnings, at iteration start.
 
-    Errors and warnings are both reported as warnings and do not stop iteration (`check()` raises on errors); a
-    check that itself fails is skipped.
+    Errors and warnings are both reported as warnings and do not stop iteration (`check()` raises on
+    errors); a check that itself fails is skipped.
 
     Args:
         pipe: The pipeline starting to iterate.

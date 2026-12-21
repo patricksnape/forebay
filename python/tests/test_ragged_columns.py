@@ -1,12 +1,13 @@
 """Any number of columns of rows of different lengths, read unpadded, in one pipeline.
 
-Each such column (a `Kind` whose first axis is None, read without `pad=` or `shape=`) arrives as its rows end to end
-beside `forebay.keys.offsets_of(column)` and `length_of(column)`, decoded by a decode engine of its own; the engines
-join natively with each other and with the pipeline's other engines (images, padded tensors). A graph is the
-example: node features `[n_atoms, F]` and edges `[n_bonds, 2]`, a different number of each per row.
+Each such column (a `Kind` whose first axis is None, read without `pad=` or `shape=`) arrives as its
+rows end to end beside `forebay.keys.offsets_of(column)` and `length_of(column)`, decoded by a
+decode engine of its own; the engines join natively with each other and with the pipeline's other
+engines (images, padded tensors). A graph is the example: node features `[n_atoms, F]` and edges
+`[n_bonds, 2]`, a different number of each per row.
 
-Row r's arrays encode r (`_nodes`, `_edges`, `_feats`), so every delivered slot is checked against its `row`, and a
-corrupt row in one column replaces the whole example in every column."""
+Row r's arrays encode r (`_nodes`, `_edges`, `_feats`), so every delivered slot is checked against
+its `row`, and a corrupt row in one column replaces the whole example in every column."""
 
 from __future__ import annotations
 
@@ -33,7 +34,8 @@ BAD_NODES, BAD_EDGES = (5,), (11, 17)
 
 
 def _nodes(r: int) -> np.ndarray:
-    """Row r's node features: 1 + r % 3 nodes of 4 features, node k's features 100 * r + 4 * k + j."""
+    """Row r's node features: 1 + r % 3 nodes of 4 features, node k's features 100 * r + 4 * k +
+    j."""
     n = 1 + r % 3
     return (100 * r + np.arange(n * 4, dtype=np.float32)).reshape(n, 4)
 
@@ -53,7 +55,8 @@ WANT = {"nodes": _nodes, "edges": _edges, "feats": _feats}
 
 @pytest.fixture(scope="module")
 def graphs(tmp_path_factory: pytest.TempPathFactory) -> str:
-    """Row r: three ragged columns, a padded-to-be `boxes` (1 + r % 4 boxes of r), an image of grey 10 * r and label r."""
+    """Row r: three ragged columns, a padded-to-be `boxes` (1 + r % 4 boxes of r), an image of grey
+    10 * r and label r."""
     d = tmp_path_factory.mktemp("graphs") / "ds"
     schema = {
         "nodes": writer.Tensor(DType.FLOAT32, (None, 4)),
@@ -82,7 +85,8 @@ def graphs(tmp_path_factory: pytest.TempPathFactory) -> str:
 
 @pytest.fixture(scope="module")
 def corrupt(tmp_path_factory: pytest.TempPathFactory) -> str:
-    """The nodes and edges of `graphs` as stored rows, with BAD_NODES' nodes and BAD_EDGES' edges cut short."""
+    """The nodes and edges of `graphs` as stored rows, with BAD_NODES' nodes and BAD_EDGES' edges
+    cut short."""
     d = tmp_path_factory.mktemp("corrupt") / "ds"
     nodes = [
         _nodes(r).tobytes()[:-4] if r in BAD_NODES else _nodes(r).tobytes() for r in range(ROWS)
@@ -116,7 +120,8 @@ def _host(b: dict[str, Any]) -> dict[str, Any]:
 
 
 def _check(b: dict[str, Any], columns: tuple[str, ...], key: dict[str, str] | None = None) -> None:
-    """Assert every slot of each ragged column holds its row's array, with offsets from 0 and lengths."""
+    """Assert every slot of each ragged column holds its row's array, with offsets from 0 and
+    lengths."""
     rows = np.asarray(b["row"])
     np.testing.assert_array_equal(np.asarray(b["label"]), rows)
     for c in columns:

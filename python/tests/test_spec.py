@@ -52,8 +52,8 @@ def test_where():
 
 
 def test_where_matches_numpy_semantics():
-    """The SQL-compiled filter gives NumPy's answers: NaN fails all but `!=`, true division, the divisor's sign
-    for `%`, chained comparisons, tags lists."""
+    """The SQL-compiled filter gives NumPy's answers: NaN fails all but `!=`, true division, the
+    divisor's sign for `%`, chained comparisons, tags lists."""
     a = attrs()
     q = a["q"].copy()
     q[::7] = np.nan
@@ -170,8 +170,9 @@ def test_importers_parse(tmp_path, monkeypatch):
         rows_t["scene"] == ["indoor"] and ints_t["start"] == [1.5] and ints_t["label"] == ["smile"]
     )
     xml = (
-        '<annotations><track id="0" label="smile"><box frame="10" outside="0"/><box frame="11" outside="0"/>'
-        '<box frame="12" outside="1"/><box frame="20" outside="0"/></track><tag frame="5" label="blur"/></annotations>'
+        '<annotations><track id="0" label="smile"><box frame="10" outside="0"/><box frame="11" '
+        'outside="0"/><box frame="12" outside="1"/><box frame="20" outside="0"/></track><tag '
+        'frame="5" label="blur"/></annotations>'
     )
     (tmp_path / "v.xml").write_text(xml)
     a.from_cvat_video(str(tmp_path / "v.xml"), file="v1.mp4", fps=10)
@@ -216,11 +217,13 @@ def test_unit_attributes():
     assert np.isclose(w[u["action"] == 0].sum(), w[u["action"] == 1].sum())
     assert rule_groups(u, PerBatch("row", k=2)).tolist() == [0, 0, 2, 1]
 
-    # Windows within intervals: 2 s every 1 s; a short interval is one unit; tails (>= 1 s) end at the span's end.
+    # Windows within intervals: 2 s every 1 s; a short interval is one unit; tails (>= 1 s) end at
+    # the span's end.
     u = unit_attributes(a, TimeWindows(2.0, stride=1.0, within="ev"))
     spans = list(zip(u.row.tolist(), u.start.tolist(), u.end.tolist()))
     assert spans[:2] == [(0, 1.0, 3.0), (0, 2.0, 4.0)]
-    # [1, 4]: 1-3, 2-4; [5, 9.5]: 5-7, 6-8, 7-9; [0, 7.5]: 0-2 .. 5-7 (0.5 s tails < 1 s: none); [0.5, 1.5]: one.
+    # [1, 4]: 1-3, 2-4; [5, 9.5]: 5-7, 6-8, 7-9; [0, 7.5]: 0-2 .. 5-7 (0.5 s tails < 1 s: none);
+    # [0.5, 1.5]: one.
     assert spans[2:5] == [(0, 5.0, 7.0), (0, 6.0, 8.0), (0, 7.0, 9.0)] and spans[10] == (
         2,
         5.0,
@@ -248,13 +251,15 @@ def test_unit_attributes():
 
 
 def test_clip_windows():
-    """The image engine's frame clips (`forebay.clips`, compiled from `Clips(group=)`) split into fixed windows."""
+    """The image engine's frame clips (`forebay.clips`, compiled from `Clips(group=)`) split into
+    fixed windows."""
     from forebay.clips import ClipExtra, ClipUnits, FrameClips
 
     box = (0.0, 0.0, 10.0, 10.0)
     u = ClipUnits(first=[0, 100, 200], rows=[50, 5, 20], box=[box] * 3, extra_row=[7, 8, 9])
     cl = FrameClips(8, u, window_stride=8).windowed()
-    # 50 rows: 0, 8, .. 40 (6 full; 2-row tail < 4: none); 5 rows: one short window; 20 rows: 0, 8 + tail 12.
+    # 50 rows: 0, 8, .. 40 (6 full; 2-row tail < 4: none); 5 rows: one short window; 20 rows: 0, 8
+    # + tail 12.
     assert list(zip(cl.units.first, cl.units.rows)) == [
         (0, 8),
         (8, 8),

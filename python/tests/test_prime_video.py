@@ -1,5 +1,5 @@
-"""prime_for over a video column with any name, written to a path relative to the current directory, reads back
-through the same pipeline. GPU: FOREBAY_GPU_TESTS=1, an NVIDIA GPU and ffmpeg."""
+"""prime_for over a video column with any name, written to a path relative to the current directory,
+reads back through the same pipeline. GPU: FOREBAY_GPU_TESTS=1, an NVIDIA GPU and ffmpeg."""
 
 import os
 import shutil
@@ -63,7 +63,8 @@ def test_prime_for_named_video_column_relative_out(tmp_path, monkeypatch):
 
 
 def test_per_video_gops_go_through_the_shard_plan(tmp_path, monkeypatch):
-    """A `{source row: seconds}` GOP map is saved with the plan (gops.arrow) and each video encodes at its own."""
+    """A `{source row: seconds}` GOP map is saved with the plan (gops.arrow) and each video encodes
+    at its own."""
     from forebay import _shards
 
     monkeypatch.chdir(tmp_path)
@@ -133,9 +134,9 @@ def test_per_video_gops_go_through_the_shard_plan(tmp_path, monkeypatch):
 
 
 def test_primed_pipeline_keeps_units_crop_boxes_and_buckets(tmp_path, monkeypatch):
-    """Annotated spans with crop boxes, and per-video buckets are keyed by the source's rows and its pixels: on the
-    primed dataset (rows reordered, videos downscaled to what the buckets need) they follow their videos, the boxes
-    scaled, so the clips are the same clips."""
+    """Annotated spans with crop boxes, and per-video buckets are keyed by the source's rows and its
+    pixels: on the primed dataset (rows reordered, videos downscaled to what the buckets need) they
+    follow their videos, the boxes scaled, so the clips are the same clips."""
     import numpy as np
 
     monkeypatch.chdir(tmp_path)
@@ -143,7 +144,10 @@ def test_primed_pipeline_keeps_units_crop_boxes_and_buckets(tmp_path, monkeypatc
     sizes = [(160, 120), (96, 128), (128, 96)]  # (w, h)
     for i, (w, h) in enumerate(sizes):
         # (smooth and position-coded: red = x, green = y; a crop off by a few pixels shows)
-        src = f"nullsrc=s={w}x{h}:d=3:r=16,geq=r='X*255/W':g='Y*255/H':b='128+100*sin(T*2+{i})',format=yuv420p"
+        src = (
+            f"nullsrc=s={w}x{h}:d=3:r=16,geq=r='X*255/W':g='Y*255/H':"
+            f"b='128+100*sin(T*2+{i})',format=yuv420p"
+        )
         subprocess.run(
             [
                 "ffmpeg",

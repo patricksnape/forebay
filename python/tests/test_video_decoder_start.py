@@ -1,5 +1,5 @@
-"""A video decoder that cannot start (its device memory) stops the lane with the reason, not a bare stop or a lane
-running on fewer decoders. GPU: FOREBAY_GPU_TESTS=1, an NVIDIA GPU and ffmpeg."""
+"""A video decoder that cannot start (its device memory) stops the lane with the reason, not a bare
+stop or a lane running on fewer decoders. GPU: FOREBAY_GPU_TESTS=1, an NVIDIA GPU and ffmpeg."""
 
 import os
 import shutil

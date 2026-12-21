@@ -1,9 +1,10 @@
 """Corrupt JPEGs among good ones: each one fails alone, on every decode path.
 
-A JPEG whose header breaks off inside a Huffman table, or whose frame has no scan before the data ends, is one
-failed sample: the decoder that met it decodes the images after it as before (same pixels, same sizes), so the
-failures of an epoch are exactly its corrupt samples and the lane never stalls. Each check runs in a subprocess
-with a time limit, so a stalled lane fails the test instead of hanging the suite."""
+A JPEG whose header breaks off inside a Huffman table, or whose frame has no scan before the data
+ends, is one failed sample: the decoder that met it decodes the images after it as before (same
+pixels, same sizes), so the failures of an epoch are exactly its corrupt samples and the lane never
+stalls. Each check runs in a subprocess with a time limit, so a stalled lane fails the test instead
+of hanging the suite."""
 
 from __future__ import annotations
 
@@ -25,8 +26,8 @@ gpu = pytest.mark.skipif(
 )
 
 ROWS = 64
-#: Corrupt rows and how: the header cut inside a Huffman table's counts, the header cut inside a table's values with
-#: no marker after it (a frame with no scan), the entropy-coded data ended early after the scan header.
+#: Corrupt rows and how: the header cut inside a Huffman table's counts, the header cut inside a
+#: table's values with no marker after it (no scan), the entropy-coded data ended early.
 BAD = {5: "table", 13: "scanless", 29: "data", 41: "table", 50: "scanless"}
 
 
@@ -51,16 +52,16 @@ def _corrupt(j: bytes, how: str) -> bytes:
     else:
         sos = _segment(j, 0xDA)
         at = sos + 2 + int.from_bytes(j[sos + 2 : sos + 4], "big") + 16
-        # (an end marker 16 bytes into the entropy-coded data: every crop's decode reaches it; garbage alone
-        # can decode without an error above the rows a crop needs)
+        # (an end marker 16 bytes in, which every crop's decode reaches; garbage alone can decode
+        # without an error above the rows a crop needs)
         return j[:at] + b"\xff\xd9" + _garbage(max(len(j) - at, 1024))
     return j[:at] + _garbage(max(len(j) - at, 1024))
 
 
 @pytest.fixture(scope="module")
 def jpegs(tmp_path_factory: pytest.TempPathFactory) -> str:
-    """64 solid-grey JPEGs (row i is 3 * i grey) of seven widths and five heights, labelled i; the rows of `BAD`
-    corrupted."""
+    """64 solid-grey JPEGs (row i is 3 * i grey) of seven widths and five heights, labelled i; the
+    rows of `BAD` corrupted."""
     d = tmp_path_factory.mktemp("jpegs")
     paths = []
     for i in range(ROWS):
@@ -100,7 +101,7 @@ _CHECK = """
             n += int(b["failures"])
         failures.append(n)
     print(json.dumps({{"failures": failures, "wrong": wrong[:5]}}))
-"""
+"""  # noqa: E501
 
 
 @pytest.mark.parametrize(
@@ -114,8 +115,8 @@ _CHECK = """
 )
 @pytest.mark.parametrize("threads", [1, 3])
 def test_each_corrupt_jpeg_fails_alone(jpegs: str, device: str, jpeg: str, threads: int) -> None:
-    # (nvJPEG decodes entropy-coded data that ends early without an error, as missing data: on that path only the
-    # broken headers fail, and the early-ended rows deliver what nvJPEG made of them)
+    # (nvJPEG decodes early-ended entropy-coded data without an error: on that path only the
+    # broken headers fail, and those rows deliver what nvJPEG made of them)
     lenient = sorted(r for r, how in BAD.items() if how == "data") if jpeg == "GPU" else []
     bad = sorted(set(BAD) - set(lenient))
     code = _CHECK.format(

@@ -1,9 +1,12 @@
-"""Audio joins the other sources of its rows (images, tensors, decoded and raw byte columns), and of its spans (a
-span's row's tensors), through the one coordinator. Each joined output is checked against its source decoded alone,
-slot by slot; a clip that fails to decode is replaced, whole, by another example of its batch in every source.
+"""Audio joins the other sources of its rows and of its spans, through the one coordinator.
 
-Row r holds an image of grey level r, a 16 kHz tone of 0.2 + 0.05 * (r % 4) seconds, a tensor of value r and a label
-r. The clips of BAD rows of the `failed` dataset are garbage of the same length."""
+The other sources of its rows are images, tensors, decoded and raw byte columns; of its spans, a
+span's row's tensors. Each joined output is checked against its source decoded alone, slot by slot;
+a clip that fails to decode is replaced, whole, by another example of its batch in every source.
+
+Row r holds an image of grey level r, a 16 kHz tone of 0.2 + 0.05 * (r % 4) seconds, a tensor of
+value r and a label r. The clips of BAD rows of the `failed` dataset are garbage of the same
+length."""
 
 from __future__ import annotations
 
@@ -119,8 +122,10 @@ def test_audio_joins_images_and_tensors_of_its_rows(media: tuple[str, str], devi
 def test_a_failed_clip_is_replaced_whole_in_every_source(
     media: tuple[str, str], device: str
 ) -> None:
-    """A clip that fails to decode is replaced by another example of its step in the audio, the image and the
-    tensor alike: the slot's every output is its donor's, as the clean run delivers the donor."""
+    """A clip that fails to decode is replaced by another example of its step in every source.
+
+    The audio, the image and the tensor alike: the slot's every output is its donor's, as the clean
+    run delivers the donor."""
 
     def run(ds: str) -> list[tuple[int, dict[str, Any]]]:
         return _steps(
@@ -153,8 +158,9 @@ def test_a_failed_clip_is_replaced_whole_in_every_source(
 
 @pytest.mark.parametrize("device", DEVICES)
 def test_audio_spans_join_their_rows_tensors(media: tuple[str, str], device: str) -> None:
-    """A span of audio (`Spans(seconds=)`) joins its row's tensor: the span is the one the audio reads alone, the tensor
-    its row's."""
+    """A span of audio (`Spans(seconds=)`) joins its row's tensor.
+
+    The span is the one the audio reads alone, the tensor its row's."""
     ds = media[0]
     joined = _steps(_audio(ds, RAW, seconds=0.1), device)
     alone = _steps(_audio(ds, seconds=0.1), device)

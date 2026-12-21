@@ -1,4 +1,6 @@
-"""YOLO (ultralytics) Mosaic + RandomPerspective as a batch stage on the GPU ([`Pipeline.mosaic`][forebay.Pipeline.mosaic]).
+"""YOLO (ultralytics) Mosaic + RandomPerspective as a batch stage on the GPU.
+
+Used by [`Pipeline.mosaic`][forebay.Pipeline.mosaic].
 
 Each output image is a mosaic of its own image and 3 partners from the batch on a 2s x 2s canvas
 (fill 114), the four pinned at a centre (xc, yc) ~ U[s/2, 3s/2) (ultralytics Mosaic._mosaic4
@@ -45,28 +47,32 @@ _OP = int(_D.Mosaic)  # (the draw op ids are defined in Rust)
 
 @dataclass(frozen=True)
 class Mosaic:
-    """Apply ultralytics YOLO's Mosaic, RandomPerspective, RandomHSV and horizontal flip, with the boxes moved to match.
+    """Apply ultralytics YOLO's Mosaic, RandomPerspective, RandomHSV and horizontal flip to a batch.
 
-    Each output image is a mosaic of its own image and 3 partners from the batch, laid out on a `2s x 2s` canvas and
-    warped back to `s x s`; the `forebay.mosaic` module describes the steps. The stage reads the `image` column,
-    `uint8 [B, 3, s, s]` with the long side letterboxed at the top left, along with `batch["image_size"]` and the
-    image's boxes and classes, and transforms the boxes and classes with the images.
+    Each output image is a mosaic of its own image and 3 partners from the batch, laid out on a
+    `2s x 2s` canvas and warped back to `s x s`; the `forebay.mosaic` module describes the steps.
+    The stage reads the `image` column, `uint8 [B, 3, s, s]` with the long side letterboxed at the
+    top left, along with `batch["image_size"]` and the image's boxes and classes, and transforms the
+    boxes and classes with the images.
 
     Args:
         imgsz: The output side `s`, in pixels.
-        p: The probability of building a mosaic for a sample. Otherwise the sample's own `s x s` image goes through
-            the warp alone.
+        p: The probability of building a mosaic for a sample. Otherwise the sample's own `s x s`
+            image goes through the warp alone.
         degrees: The rotation, drawn from `U(-degrees, degrees)`, in degrees.
         translate: The translation, as a fraction of `s`: the image's centre lands at
             `s x U(0.5 - translate, 0.5 + translate)` on each axis.
         scale: The scale, drawn from `U(1 - scale, 1 + scale)`.
         shear: The shear, drawn from `U(-shear, shear)` degrees on each axis.
         fill: The value, from 0 to 255, of the canvas and the warp's border. ultralytics uses 114.
-        hsv: The gains `(h, s, v)` of ultralytics' RandomHSV, applied after the warp; `None` turns it off. It uses
-            OpenCV's 8-bit HSV conversion, with fixed-point tables, and one lookup table per image.
-        fliplr: The probability of flipping an image and its boxes horizontally, as ultralytics' RandomFlip.
+        hsv: The gains `(h, s, v)` of ultralytics' RandomHSV, applied after the warp; `None` turns
+            it off. It uses OpenCV's 8-bit HSV conversion, with fixed-point tables, and one lookup
+            table per image.
+        fliplr: The probability of flipping an image and its boxes horizontally, as ultralytics'
+            RandomFlip.
 
-    `Pipeline.mosaic` finds the boxes and classes by role: the image's `BOXES` follower and its first companion.
+    `Pipeline.mosaic` finds the boxes and classes by role: the image's `BOXES` follower and its
+    first companion.
     """
 
     imgsz: int = 640
@@ -308,7 +314,7 @@ def inv3(m: npt.ArrayLike) -> F64:
 
 
 def warp(canvas: torch.Tensor, M: npt.ArrayLike, s: int, fill: float) -> torch.Tensor:
-    """Apply `cv2.warpAffine(canvas, M[:2], (s, s), INTER_LINEAR, borderValue=fill)` to a float batch.
+    """Apply `cv2.warpAffine(canvas, M[:2], (s, s), INTER_LINEAR, borderValue=fill)` to a batch.
 
     Args:
         canvas: Float `[B, 3, H, W]` canvases.
@@ -371,7 +377,7 @@ BLOCK = 256
 
 
 def kernels(m: Mosaic, x: str = "x", key: str = "image") -> list[K.Kernel]:
-    """Build the Mosaic composition as a `forebay.Kernel` declaration (the user kernel interface; prebuilt into the wheel).
+    """Build the Mosaic composition as a `forebay.Kernel` declaration (user kernel API; prebuilt).
 
     Composes the `uint8 [B, 3, s, s]` column `x` into `key`, from the per-batch tables `_prm`,
     `_rect`, `_lut`, `_tabs`, `_flip` that `forebay_plan::augment::mosaic_tables` makes.
@@ -412,7 +418,7 @@ def kernels(m: Mosaic, x: str = "x", key: str = "image") -> list[K.Kernel]:
 
 
 def declarations() -> list[K.Kernel]:
-    """Return the built-in kernel declarations of this module (`forebay.kernels.aot` prebuilds them)."""
+    """Return this module's built-in kernel declarations (`forebay.kernels.aot` prebuilds them)."""
     return kernels(Mosaic())
 
 
@@ -423,7 +429,7 @@ _CPU_EXECS: dict[Mosaic, _forebay.CpuMosaicExec] = {}
 
 
 def _cpu_exec(m: Mosaic) -> _forebay.CpuMosaicExec | None:
-    """The CPU executor of `m` (forebay_augment; cached per spec), or None when the extension has none."""
+    """The CPU executor of `m` (forebay_augment; cached per spec), or None if there is none."""
     from forebay import _forebay
 
     if not hasattr(_forebay, "CpuMosaicExec"):
@@ -441,11 +447,12 @@ def apply(
 ) -> tuple[Array, list[Array], list[Array]]:
     """Build the mosaics of a batch.
 
-    On CUDA the draws and boxes are made on the host in Rust (`forebay_plan::augment::mosaic_tables`)
-    and the images composed by one kernel launched from Rust (`forebay.kernel`, the user kernel
-    interface); on host arrays (NumPy, CPU PyTorch) the same tables and composition run in Rust on
-    the CPU (`forebay._forebay.CpuMosaicExec`); `apply_reference` is the torch implementation.
-    Boxes and classes come back as host arrays of the images' library.
+    On CUDA the draws and boxes are made on the host in Rust
+    (`forebay_plan::augment::mosaic_tables`) and the images composed by one kernel launched from
+    Rust (`forebay.kernel`, the user kernel interface); on host arrays (NumPy, CPU PyTorch) the same
+    tables and composition run in Rust on the CPU (`forebay._forebay.CpuMosaicExec`);
+    `apply_reference` is the torch implementation. Boxes and classes come back as host arrays of the
+    images' library.
 
     Args:
         images: `uint8 [B, 3, s, s]` images.
@@ -489,8 +496,8 @@ def apply(
     s = int(m.imgsz)
     if dtype_name(images.dtype) != "uint8" or tuple(images.shape[1:]) != (3, s, s):
         raise ValueError(
-            f"mosaic: uint8 images [B, 3, {s}, {s}] on the GPU expected, got {dtype_name(images.dtype)} "
-            f"{list(images.shape)}"
+            f"mosaic: uint8 images [B, 3, {s}, {s}] on the GPU expected, got "
+            f"{dtype_name(images.dtype)} {list(images.shape)}"
         )
     t, packed = _forebay.mosaic_tables(
         _native(m), pos, hw, [host(b, np.float64) for b in boxes], [host(c, np.int64) for c in cls]
@@ -508,7 +515,7 @@ def apply(
 def _per_image(
     packed: tuple[bytearray, bytearray, list[int]], like: Array
 ) -> tuple[list[Array], list[Array]]:
-    """Return the packed output boxes `[m, 4]` and classes `[m]` as per-image host arrays of `like`'s library.
+    """Return packed boxes `[m, 4]` and classes `[m]` as per-image host arrays of `like`'s library.
 
     One array each is split into views (PyTorch, NumPy); other libraries get each piece wrapped."""
     from forebay.arrays import library, wrap_like
@@ -614,18 +621,20 @@ def apply_reference(
 class MosaicStage:
     """The pipeline map stage: the image, the boxes and class columns replaced by their mosaics.
 
-    The boxes and their companions come per image, as lists of arrays (keys a `.map` adds), ragged, as every image's
-    rows end to end beside `forebay.keys.offsets_of(key)`, or padded, `(B, n, ...)` beside
-    `forebay.keys.length_of(key)` (a `Tensor` source's, `pad=n`); each is delivered as it came, a padded one padded
-    to `n` or to the longest image's rows when a mosaic holds more.
+    The boxes and their companions come per image, as lists of arrays (keys a `.map` adds), ragged,
+    as every image's rows end to end beside `forebay.keys.offsets_of(key)`, or padded, `(B, n, ...)`
+    beside `forebay.keys.length_of(key)` (a `Tensor` source's, `pad=n`); each is delivered as it
+    came, a padded one padded to `n` or to the longest image's rows when a mosaic holds more.
 
     Args:
         m: The Mosaic spec.
         boxes: The key of each image's `[n, 4]` boxes, as `(x0, y0, x1, y1)`.
         cls: The key of each image's `[n]` class ids.
-        companions: More columns with one element per box (per image, like the classes), moved with the boxes.
-        kept: The batch key of where each kept box comes from (`None`: not written): per image, int64 `[n, 2]`, the
-            slot of the batch whose boxes it was (a mosaic takes boxes from four images) and its index in them.
+        companions: More columns with one element per box (per image, like the classes), moved with
+            the boxes.
+        kept: The batch key of where each kept box comes from (`None`: not written): per image,
+            int64 `[n, 2]`, the slot of the batch whose boxes it was (a mosaic takes boxes from four
+            images) and its index in them.
         image: The key of the images.
     """
 
@@ -657,7 +666,8 @@ class MosaicStage:
         """Build the batch's mosaics.
 
         Args:
-            batch: Column name to array; needs the image, `image_size`, `position` and the boxes / class columns.
+            batch: Column name to array; needs the image, `image_size`, `position` and the boxes /
+                class columns.
 
         Returns:
             A new batch with the image, boxes and class columns replaced.
@@ -687,8 +697,8 @@ class MosaicStage:
             )
             out[self.image], got = img, {self.boxes: bx, self.cls: cl}
         else:
-            # (one selection for every companion: the boxes carry their batch-wide index through the mosaic in place
-            # of the classes, and each companion is gathered at the indices kept)
+            # One selection for all companions: the boxes carry their batch-wide index through the
+            # mosaic in place of the classes, and each companion is gathered at the kept indices.
             counts = [len(b) for b in per[self.boxes]]
             first = np.concatenate([[0], np.cumsum(counts)]).astype(np.int64)
             ids = [np.arange(first[i], first[i + 1], dtype=np.int64) for i in range(len(counts))]
@@ -706,8 +716,8 @@ class MosaicStage:
                 col = per[c]
                 if len(col) != len(counts) or any(len(v) != n for v, n in zip(col, counts)):
                     raise ValueError(
-                        f"Mosaic: companion {c!r} does not have one element per box of {self.boxes!r} "
-                        "in every image"
+                        f"Mosaic: companion {c!r} does not have one element per box of "
+                        f"{self.boxes!r} in every image"
                     )
                 flat = np.concatenate([_host(v) for v in col]) if counts else np.zeros(0)
                 got[c] = [_like(flat[k], col[0] if len(col) else None) for k in at]
@@ -769,7 +779,7 @@ def _padded(parts: list[Any], like: Any, like_lengths: Any) -> tuple[Any, Any]:
 
 
 def _joined(parts: list[Any], like: Any, like_offsets: Any) -> tuple[Any, Any]:
-    """Per-image rows as a ragged column, `(values, offsets)`, in the library and device of `like`."""
+    """Per-image rows as a ragged column, `(values, offsets)`, in `like`'s library and device."""
     host = [_host(p) for p in parts]
     o = np.concatenate([[0], np.cumsum([len(p) for p in host])]).astype(np.int64)
     flat = np.concatenate(host) if host else _host(like)[:0]

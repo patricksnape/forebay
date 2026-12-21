@@ -1,6 +1,6 @@
-"""What a loop receives does not depend on the payload's structure: a custom collate or map that returns a tuple
-gets the same epoch end and the same failure accounting as a dict, and a replaced sample is named by what it
-holds."""
+"""What a loop receives does not depend on the payload's structure: a custom collate or map that
+returns a tuple gets the same epoch end and the same failure accounting as a dict, and a replaced
+sample is named by what it holds."""
 
 import numpy as np
 import pytest
@@ -95,8 +95,8 @@ def test_python_batches_become_torch_tensors_on_the_cpu(nine):
 
 
 def test_a_rank_with_no_items_left_gets_an_empty_batch_of_the_same_structure(nine):
-    """Nine rows over two ranks, batches of four: rank 1's last batch is empty, and keeps the function's
-    structure, so the ranks stay on the same step."""
+    """Nine rows over two ranks, batches of four: rank 1's last batch is empty, and keeps the
+    function's structure, so the ranks stay on the same step."""
     sizes = {}
     for rank in (0, 1):
         plan = forebay.Plan(

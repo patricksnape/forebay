@@ -5,20 +5,22 @@ One draw per sample, applied consistently to every target column by its role (`f
 - image: resampled (bilinear), stays uint8; mask: nearest; depth: bilinear, values kept;
 - vector_field (optical flow, normals): resampled, then each component scaled by the resize and
   negated by a flip;
-- points `[B, N, 2]` / boxes `[B, N, 4]` (x, y in source pixels; pixel `i` spans `[i, i + 1)`): mapped.
+- points `[B, N, 2]` / boxes `[B, N, 4]` (x, y in source pixels; pixel `i` spans `[i, i + 1)`):
+  mapped.
 
 ```python
 pipe = (forebay.Pipeline(plan, forebay.Image("img1"), forebay.Image("img2"),
                          forebay.Tensor("flow", role=forebay.Role.VECTOR_FIELD, belongs_to="img1"))
-        .transform(forebay.RandomScaleCrop((368, 768), scale=(-0.2, 0.6)), forebay.HFlip(0.5), forebay.VFlip(0.1),
-                   columns=["img1", "img2"]))
+        .transform(forebay.RandomScaleCrop((368, 768), scale=(-0.2, 0.6)),
+                   forebay.HFlip(0.5), forebay.VFlip(0.1), columns=["img1", "img2"]))
 ```
 
-Draws are a pure function of (the sample's draw key, op), and the draw key holds the plan seed and the
-sample's use (`forebay.random`): the same for any rank layout, thread count or resume. RandomScaleCrop, HFlip and VFlip follow RAFT's FlowAugmentor
-(scale 2^U(lo, hi) with p `p`, per-axis stretch 2^U(-s, s) with p `stretch_p`, scaled size at
-least crop + margin, random crop; flips after the resize, before the crop). Layouts: image engines
-give `[B, C, H, W]`; raw tensors `[B, H, W, C]` (C = 2 for flow); masks / depth may be `[B, H, W]`.
+Draws are a pure function of (the sample's draw key, op), and the draw key holds the plan seed and
+the sample's use (`forebay.random`): the same for any rank layout, thread count or resume.
+RandomScaleCrop, HFlip and VFlip follow RAFT's FlowAugmentor (scale 2^U(lo, hi) with p `p`, per-axis
+stretch 2^U(-s, s) with p `stretch_p`, scaled size at least crop + margin, random crop; flips after
+the resize, before the crop). Layouts: image engines give `[B, C, H, W]`; raw tensors `[B, H, W, C]`
+(C = 2 for flow); masks / depth may be `[B, H, W]`.
 """
 
 from __future__ import annotations
@@ -127,24 +129,25 @@ def to_device_many(
 
 @dataclass(frozen=True)
 class RandomScaleCrop:
-    """Rescale each sample randomly, then crop it to `size` at a random position, as RAFT's FlowAugmentor does.
+    """Rescale each sample randomly, then crop `size` at a random position, as RAFT's FlowAugmentor.
 
-    With probability `p`, the sample is scaled by `2^U(lo, hi)` on both axes. With probability `stretch_p`,
-    each axis is also stretched on its own, by `2^U(-stretch, stretch)`. The scaled size is then raised, if
-    needed, to at least `size + margin` on each axis, and a crop of `size` is taken at a uniformly random
-    origin. Flips ([`forebay.HFlip`][forebay.HFlip] and [`forebay.VFlip`][forebay.VFlip]) apply after the resize
-    and before the crop.
+    With probability `p`, the sample is scaled by `2^U(lo, hi)` on both axes. With probability
+    `stretch_p`, each axis is also stretched on its own, by `2^U(-stretch, stretch)`. The scaled
+    size is then raised, if needed, to at least `size + margin` on each axis, and a crop of `size`
+    is taken at a uniformly random origin. Flips ([`forebay.HFlip`][forebay.HFlip] and
+    [`forebay.VFlip`][forebay.VFlip]) apply after the resize and before the crop.
 
-    Every target column is transformed by its role, as described in the `forebay.geometric` module. A vector
-    field's values are scaled by the drawn factors, not by the ratio of the rounded sizes.
+    Every target column is transformed by its role, as described in the `forebay.geometric` module.
+    A vector field's values are scaled by the drawn factors, not by the ratio of the rounded sizes.
 
     Args:
         size: The output `(height, width)`, in pixels.
-        scale: `(lo, hi)`: the range of the exponent of the scale applied to both axes. RAFT's default is
-            `(-0.2, 0.6)`.
+        scale: `(lo, hi)`: the range of the exponent of the scale applied to both axes. RAFT's
+            default is `(-0.2, 0.6)`.
         stretch: The largest exponent of the per-axis stretch.
         stretch_p: The probability of stretching the axes separately.
-        p: The probability of rescaling at all. Otherwise the scale is 1, and the crop still happens.
+        p: The probability of rescaling at all. Otherwise the scale is 1, and the crop still
+            happens.
         margin: The pixels by which the scaled size must exceed `size`, so that a crop always fits.
     """
 
@@ -160,14 +163,15 @@ class RandomScaleCrop:
 class HFlip:
     """Mirror every target horizontally: images, masks, flow, points, boxes and intrinsics.
 
-    A vector field's x component is negated. With [`forebay.RandomScaleCrop`][forebay.RandomScaleCrop], the flip
-    applies after its resize and before its crop.
+    A vector field's x component is negated. With
+    [`forebay.RandomScaleCrop`][forebay.RandomScaleCrop], the flip applies after its resize and
+    before its crop.
 
     Args:
         p: The probability of flipping a sample.
-        pairs: `(i, j)` index pairs of points that swap places when the sample is flipped, so that left and right
-            landmarks keep their meaning, as in 300W's 68-point mirror map or COCO's left and right joints. When
-            empty, points are mirrored but keep their indices.
+        pairs: `(i, j)` index pairs of points that swap places when the sample is flipped, so that
+            left and right landmarks keep their meaning, as in 300W's 68-point mirror map or COCO's
+            left and right joints. When empty, points are mirrored but keep their indices.
     """
 
     p: float = 0.5
@@ -189,33 +193,35 @@ class VFlip:
 
 @dataclass(frozen=True)
 class RandomAffine:
-    """Apply a random affine transform about the centre of the output, as torchvision's `RandomAffine`.
+    """Apply a random affine transform about the output's centre, as torchvision's `RandomAffine`.
 
-    The transform acts on the engine's output, after any crop, and moves every target by its role; a vector
-    field is transformed by the affine's linear part. Pixels that come from outside the image before the
-    transform take `fill`. The parameters are drawn from one of two distributions, chosen by `dist`:
+    The transform acts on the engine's output, after any crop, and moves every target by its role; a
+    vector field is transformed by the affine's linear part. Pixels that come from outside the image
+    before the transform take `fill`. The parameters are drawn from one of two distributions, chosen
+    by `dist`:
 
     | parameter | `forebay.Dist.UNIFORM` | `forebay.Dist.NORMAL` |
     |---|---|---|
-    | angle, counter-clockwise | `U(-degrees, degrees)`, or `U(lo, hi)` for a pair | `N(0, degrees)` |
-    | translation per axis | `round(U(-t, t) x size)` pixels | `N(0, t) x size` pixels, not rounded |
+    | angle, counter-clockwise | `U(-degrees, degrees)`; `U(lo, hi)` for a pair | `N(0, degrees)` |
+    | translation per axis | `round(U(-t, t) x size)` pixels | `N(0, t) x size` pixels, unrounded |
     | scale | `U(lo, hi)` | `N(1, scale)` |
     | shear | `U(-s, s)` degrees along x, or x and y ranges for a 4-tuple | none |
 
     The normal distribution suits face and pose alignment recipes, such as STAR's.
 
     Args:
-        degrees: The rotation in degrees: a number `d` for `U(-d, d)` or a pair `(lo, hi)`. With `Dist.NORMAL`,
-            a number: the standard deviation.
-        translate: `(tx, ty)`: the largest translation as a fraction of the output's width and height. With
-            `Dist.NORMAL`, the standard deviations. `None` means no translation.
-        scale: `(lo, hi)`: the scale range. With `Dist.NORMAL`, a number: the standard deviation around 1.
-            `None` keeps the scale at 1.
-        shear: The shear in degrees: a number `s` for an x-shear in `U(-s, s)`, a pair for the x range, or a
-            4-tuple for the x and y ranges. `None` means no shear. Ignored with `Dist.NORMAL`.
+        degrees: The rotation in degrees: a number `d` for `U(-d, d)` or a pair `(lo, hi)`. With
+            `Dist.NORMAL`, a number: the standard deviation.
+        translate: `(tx, ty)`: the largest translation as a fraction of the output's width and
+            height. With `Dist.NORMAL`, the standard deviations. `None` means no translation.
+        scale: `(lo, hi)`: the scale range. With `Dist.NORMAL`, a number: the standard deviation
+            around 1. `None` keeps the scale at 1.
+        shear: The shear in degrees: a number `s` for an x-shear in `U(-s, s)`, a pair for the x
+            range, or a 4-tuple for the x and y ranges. `None` means no shear. Ignored with
+            `Dist.NORMAL`.
         p: The probability of transforming a sample.
-        fill: The fill per channel, from 0 to 255, for pixels from outside the image. timm's RandAugment uses
-            the ImageNet mean, `(124, 116, 104)`.
+        fill: The fill per channel, from 0 to 255, for pixels from outside the image. timm's
+            RandAugment uses the ImageNet mean, `(124, 116, 104)`.
         dist: The [`forebay.Dist`][forebay.Dist] that the parameters are drawn from.
 
     Raises:
@@ -290,7 +296,7 @@ def _affine_inverse(angle: F64, tx: F64, ty: F64, scale: F64, shx: F64, shy: F64
 
 
 def _native_geo(ops: Sequence[GeometricOp]) -> list[_forebay.GeoOp]:
-    """The geometric ops as forebay_plan::augment's spec ([forebay._forebay.GeoOp], defined in Rust)."""
+    """The geometric ops as forebay_plan::augment's spec ([forebay._forebay.GeoOp], from Rust)."""
     from forebay._forebay import GeoOp
 
     spec: list[GeoOp] = []
@@ -386,14 +392,16 @@ def params_reference(
 ) -> Params:
     """Make the geometric draws in Python, as a reference for `params` to be tested against.
 
-    For each sample, the result holds the resize factors `sx` and `sy`, the flips `fx` and `fy` (each +1 or -1),
-    the scaled size `sh` and `sw`, the crop's origin `y0` and `x0`, and the output size `(ch, cw)`. It also holds
-    the maps between images, in continuous pixel coordinates, where pixel `i` spans `[i, i + 1)`:
+    For each sample, the result holds the resize factors `sx` and `sy`, the flips `fx` and `fy`
+    (each +1 or -1), the scaled size `sh` and `sw`, the crop's origin `y0` and `x0`, and the output
+    size `(ch, cw)`. It also holds the maps between images, in continuous pixel coordinates, where
+    pixel `i` spans `[i, i + 1)`:
 
     - `crop`, `[n, 3, 3]`, from the output before the affine to the source;
-    - `affine_inv`, `[n, 3, 3]`, from the output to the output before the affine, or the identity without
-      `RandomAffine`;
-    - `inv = crop @ affine_inv`, from the output to the source, and `fwd`, from the source to the output;
+    - `affine_inv`, `[n, 3, 3]`, from the output to the output before the affine, or the identity
+      without `RandomAffine`;
+    - `inv = crop @ affine_inv`, from the output to the source, and `fwd`, from the source to the
+      output;
     - `fill`, the `(r, g, b)` fill, and `affine`, the `RandomAffine` if there is one.
 
     Args:
@@ -544,7 +552,7 @@ def _grid(
 
 
 def _source(pr: Params, dev: torch.device) -> tuple[torch.Tensor, torch.Tensor]:
-    """Return each output pixel centre's source point (x, y), float64 [B, ch, cw], in pixel units."""
+    """Return each output pixel centre's source point (x, y), float64 [B, ch, cw], in pixels."""
     import torch
 
     ch, cw = pr["ch"], pr["cw"]
@@ -560,7 +568,7 @@ def _source(pr: Params, dev: torch.device) -> tuple[torch.Tensor, torch.Tensor]:
 
 
 def _nearest(t: torch.Tensor, pr: Params) -> torch.Tensor:
-    """Resample [B, C, H, W] by nearest neighbour: the pixel under each source point (zero past the image)."""
+    """Resample [B, C, H, W] by nearest neighbour: the pixel under each source point (0 outside)."""
     import torch
 
     B, C, H, W = t.shape
@@ -655,7 +663,7 @@ _CPU_EXECS: dict[tuple[GeometricOp, ...], _forebay.CpuGeometricExec] = {}
 
 
 def _cpu_exec(ops: Sequence[GeometricOp]) -> _forebay.CpuGeometricExec | None:
-    """The CPU executor of `ops` (forebay_augment; cached per ops), or None when the extension has none."""
+    """The CPU executor of `ops` (forebay_augment; cached per ops), or None if there is none."""
     from forebay import _forebay
 
     if not hasattr(_forebay, "CpuGeometricExec"):
@@ -680,26 +688,31 @@ def apply(
     draw_keys: Sequence[int] | NDArray | None = None,
     size: tuple[int, int] | None = None,
 ) -> Batch:
-    """Apply geometric ops to a batch, transforming every target column by its role with one draw per sample.
+    """Apply geometric ops to a batch, moving every target column by its role, one draw per sample.
 
-    The draws are the same ones the augment stage makes for the same ops and draw_keys. On CUDA, the work runs
-    in Rust through `forebay._forebay.GeometricExec`, which makes the draws, uploads them once and launches one kernel
-    per target. For host arrays, such as NumPy or CPU PyTorch, `forebay._forebay.CpuGeometricExec` makes the same
-    draws and does the kernels' arithmetic on the CPU. [`apply_reference`][forebay.geometric.apply_reference] is a
-    PyTorch implementation that the tests compare against.
+    The draws are the same ones the augment stage makes for the same ops and draw_keys. On CUDA, the
+    work runs in Rust through `forebay._forebay.GeometricExec`, which makes the draws, uploads them
+    once and launches one kernel per target. For host arrays, such as NumPy or CPU PyTorch,
+    `forebay._forebay.CpuGeometricExec` makes the same draws and does the kernels' arithmetic on the
+    CPU. [`apply_reference`][forebay.geometric.apply_reference] is a PyTorch implementation that the
+    tests compare against.
 
     Args:
-        batch: Column names mapped to arrays or tensors. It needs `batch["draw"]` (or `batch["position"]`) unless `draw_keys` is given.
+        batch: Column names mapped to arrays or tensors. It needs `batch["draw"]` (or
+            `batch["position"]`) unless `draw_keys` is given.
         ops: The geometric ops, in the order they apply.
-        targets: Each column's [`forebay.Role`][forebay.Role]. Columns not listed are copied unchanged.
+        targets: Each column's [`forebay.Role`][forebay.Role]. Columns not listed are copied
+            unchanged.
         draw_keys: Each sample's draw key. `None` reads `batch["draw"]`.
-        size: The input `(H, W)`, needed when no image-like target gives it, as with only points or boxes.
+        size: The input `(H, W)`, needed when no image-like target gives it, as with only points or
+            boxes.
 
     Returns:
         A new batch with the transformed columns.
 
     Raises:
-        ValueError: There is no dense target and no `size`, or the dense targets have different sizes.
+        ValueError: There is no dense target and no `size`, or the dense targets have different
+            sizes.
     """
     from forebay.arrays import cuda_device, host_input, is_host, wrap_like
     from forebay.host import stage_pool
@@ -741,24 +754,27 @@ def apply_reference(
     draw_keys: Sequence[int] | NDArray | None = None,
     size: tuple[int, int] | None = None,
 ) -> Batch:
-    """Apply geometric ops with PyTorch, on the CPU, as a reference for the native path to be tested against.
+    """Apply geometric ops with PyTorch on the CPU: the reference the native path is tested against.
 
-    Dense targets are resampled with `grid_sample`, and points, boxes and intrinsics are mapped with the forward
-    matrices. A video target, `[B, T, ...]`, gets one draw per clip, and every frame goes through the same grid.
+    Dense targets are resampled with `grid_sample`, and points, boxes and intrinsics are mapped with
+    the forward matrices. A video target, `[B, T, ...]`, gets one draw per clip, and every frame
+    goes through the same grid.
 
     Args:
-        batch: Column names mapped to arrays or tensors. It needs `batch["draw"]` (or `batch["position"]`) unless `draw_keys` is given.
+        batch: Column names mapped to arrays or tensors. It needs `batch["draw"]` (or
+            `batch["position"]`) unless `draw_keys` is given.
         ops: The geometric ops, in the order they apply.
         targets: Each column's [`forebay.Role`][forebay.Role].
         draw_keys: Each sample's draw key. `None` reads `batch["draw"]`.
-        size: The input `(H, W)`, needed when no image-like target gives it, as with only points or boxes.
+        size: The input `(H, W)`, needed when no image-like target gives it, as with only points or
+            boxes.
 
     Returns:
         A new batch with the transformed columns.
 
     Raises:
-        ValueError: There is no dense target and no `size`, the dense targets have different sizes, or a role is
-            not supported.
+        ValueError: There is no dense target and no `size`, the dense targets have different sizes,
+            or a role is not supported.
     """
     targets = _targets_of(
         targets
@@ -798,7 +814,7 @@ def apply_reference(
                 y = F.grid_sample(t.float(), grid, mode="bilinear", align_corners=False)
             if role is Role.VECTOR_FIELD:
                 # Vectors through the forward linear map: the drawn scale and flips (RAFT scales
-                # flow by the draw, not the rounded size), then the affine's rotation / shear / scale.
+                # flow by the draw, not the rounded size), then the affine's rotation/shear/scale.
                 sf = np.zeros((len(pos), 2, 2))
                 sf[:, 0, 0], sf[:, 1, 1] = pr["sx"] * pr["fx"], pr["sy"] * pr["fy"]
                 L = to_device(np.linalg.inv(pr["affine_inv"])[:, :2, :2] @ sf, dev, torch.float32)
@@ -877,19 +893,21 @@ def crop_points(
 ) -> F64:
     """Map points from a source image into the coordinates of an engine's output.
 
-    Use it to move landmarks or keypoints given in source pixels into the cropped and resized image that a
-    engine delivered, using the crop rectangle and flips the engine reports.
+    Use it to move landmarks or keypoints given in source pixels into the cropped and resized image
+    that a engine delivered, using the crop rectangle and flips the engine reports.
 
     Args:
         points: Points `(..., n, 2)` as `(x, y)` in source pixels.
         crop: `(..., 4)`: the source rectangle `(x, y, w, h)` that the output covers, in continuous
-            coordinates, as engines report it in `batch["crop"]`. A square `(x, y, side)` with three values also
-            works.
+            coordinates, as engines report it in `batch["crop"]`. A square `(x, y, side)` with three
+            values also works.
         size: The output's side, or its `(h, w)`.
         coords: The coordinate convention, used for both input and output. With
-            [`forebay.Coords.INDEX`][forebay.Coords], an integer is a pixel centre, as in 300W, WFLW, STAR and
-            COCO keypoints. With `CONTINUOUS`, pixel centres are at +0.5, as for boxes and polygons.
-        flip: `(...)` booleans: whether each item was mirrored, as in `batch["flip"]`. `None` means no flips.
+            [`forebay.Coords.INDEX`][forebay.Coords], an integer is a pixel centre, as in 300W,
+            WFLW, STAR and COCO keypoints. With `CONTINUOUS`, pixel centres are at +0.5, as for
+            boxes and polygons.
+        flip: `(...)` booleans: whether each item was mirrored, as in `batch["flip"]`. `None` means
+            no flips.
 
     Returns:
         float64 points `(..., n, 2)` in the output, in the same `coords` convention.
@@ -922,14 +940,17 @@ def crop_boxes(
 ) -> F64:
     """Map `(x0, y0, x1, y1)` boxes from a source image into the coordinates of an engine's output.
 
-    The boxes use continuous coordinates, as described in [`crop_points`][forebay.geometric.crop_points]. For a
-    mirrored item, each box's `x0` and `x1` are swapped back into order.
+    The boxes use continuous coordinates, as described in
+    [`crop_points`][forebay.geometric.crop_points]. For a mirrored item, each box's `x0` and `x1`
+    are swapped back into order.
 
     Args:
         boxes: Boxes `(..., n, 4)` as `(x0, y0, x1, y1)` in source pixels.
-        crop: `(..., 4)`: the source rectangle `(x, y, w, h)` that the output covers, as in `batch["crop"]`.
+        crop: `(..., 4)`: the source rectangle `(x, y, w, h)` that the output covers, as in
+            `batch["crop"]`.
         size: The output's side, or its `(h, w)`.
-        flip: `(...)` booleans: whether each item was mirrored, as in `batch["flip"]`. `None` means no flips.
+        flip: `(...)` booleans: whether each item was mirrored, as in `batch["flip"]`. `None` means
+            no flips.
 
     Returns:
         float64 xyxy boxes `(..., n, 4)` in the output.
@@ -979,12 +1000,13 @@ def crop_intrinsics(
 
 
 class Geometric:
-    """The map stage of a [`Pipeline.transform`][forebay.Pipeline.transform] chain of geometric ops only.
+    """The map stage of a [`Pipeline.transform`][forebay.Pipeline.transform] chain of geometric ops.
 
     Args:
         ops: Geometric ops, in order.
         targets: `{column: role}`, as the sources and stages declare them; `None`: the images alone.
-        images: The transformed image columns (`image` too when the batch has it and nothing else is named).
+        images: The transformed image columns (`image` too when the batch has it and nothing else is
+            named).
     """
 
     def __init__(
@@ -1025,19 +1047,21 @@ class Geometric:
 class FollowCrops:
     """The map stage that moves spatial targets with the image decoder's crops and flips.
 
-    A transform chain that opens with sizing transforms crops, resizes and mirrors the images inside the decoder,
-    before the batch exists. This stage applies each sample's crop box and flip, as the engine reports them in
-    `batch["crop"]` and `batch["flip"]`, to the batch's other spatial targets right after decoding: masks, depth and
-    flow are resampled to the images' size (masks by nearest neighbour), and points, boxes and camera matrices are
-    mapped. Image columns that are masks are sized by the decoder itself, by nearest neighbour; this stage checks
-    that they drew the images' crops.
+    A transform chain that opens with sizing transforms crops, resizes and mirrors the images inside
+    the decoder, before the batch exists. This stage applies each sample's crop box and flip, as the
+    engine reports them in `batch["crop"]` and `batch["flip"]`, to the batch's other spatial targets
+    right after decoding: masks, depth and flow are resampled to the images' size (masks by nearest
+    neighbour), and points, boxes and camera matrices are mapped. Image columns that are masks are
+    sized by the decoder itself, by nearest neighbour; this stage checks that they drew the images'
+    crops.
 
     Args:
-        targets: `{column: role}` of the targets to move. Columns missing from a batch are skipped: a key that a
-            later `.map` makes is already in the sized images' coordinates.
+        targets: `{column: role}` of the targets to move. Columns missing from a batch are skipped:
+            a key that a later `.map` makes is already in the sized images' coordinates.
         image: The sized image column whose crops the targets follow.
-        crop_key: The batch key of that column's crops (`"crop"`, or `forebay.keys.meta_of(column, ImageKey.CROP)`
-            in a batch of several images); its flips are under the same prefix.
+        crop_key: The batch key of that column's crops (`"crop"`, or
+            `forebay.keys.meta_of(column, ImageKey.CROP)` in a batch of several images); its flips
+            are under the same prefix.
         masks: Image columns that are masks, sized by the decoder with the same crops.
     """
 
@@ -1065,8 +1089,9 @@ class FollowCrops:
             A new batch with the targets in the sized images' coordinates.
 
         Raises:
-            ValueError: The engine reported no crops (the dataset records no image sizes), or a mask image column
-                drew other crops than the images (the two are stored at different sizes).
+            ValueError: The engine reported no crops (the dataset records no image sizes), or a mask
+                image column drew other crops than the images (the two are stored at different
+                sizes).
         """
         from forebay.arrays import cuda_device, host_input, is_host, wrap_like
         from forebay.host import stage_pool
@@ -1077,9 +1102,9 @@ class FollowCrops:
         )  # (the lane's own array: read in place)
         if np.isnan(crop).any():
             raise ValueError(
-                f"transform: moving {', '.join(sorted(self.targets))} with the decoder's crops needs each "
-                f"image's width and height in the dataset: index the files with forebay.index.files, "
-                f"which records them"
+                f"transform: moving {', '.join(sorted(self.targets))} with the decoder's crops "
+                "needs each image's width and height in the dataset: index the files with "
+                "forebay.index.files, which records them"
             )
         flip_v = batch.get(prefix + "flip")
         flip = (
@@ -1093,8 +1118,8 @@ class FollowCrops:
                 np.asarray(batch[k], np.float32).reshape(-1, 4), crop
             ):
                 raise ValueError(
-                    f"transform: mask column {m!r} drew other crops than {self.image!r}: a mask is sized "
-                    f"with its image only when both are stored at the same size"
+                    f"transform: mask column {m!r} drew other crops than {self.image!r}: a mask is "
+                    "sized with its image only when both are stored at the same size"
                 )
         h, w = (int(s) for s in batch[self.image].shape[-2:])
         live = [
@@ -1105,7 +1130,8 @@ class FollowCrops:
         pos = np.asarray(batch_draws(batch), np.int64)
         kw: dict[str, Any] = {"crops": crop, "flips": flip, "out": (h, w)}
         groups: dict[int | None, list[str]] = {}
-        for c in live:  # (one executor call per device: fields may stay on the host while tensors are on the GPU)
+        # One executor call per device: fields may stay on the host while tensors are on the GPU.
+        for c in live:
             groups.setdefault(None if is_host(batch[c]) else cuda_device(batch[c]), []).append(c)
         moved: dict[str, DLPack] = {}
         for dev, cols in groups.items():

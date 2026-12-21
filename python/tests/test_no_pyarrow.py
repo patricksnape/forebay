@@ -1,6 +1,6 @@
-"""The core workflow needs no pyarrow: indexing, annotations, attributes / where=, row keys, union, the plan view and
-the text cache all read and write forebay's Arrow files through the native extension. (pyarrow is optional: Parquet
-inputs and pandas / Arrow interop.)"""
+"""The core workflow needs no pyarrow: indexing, annotations, attributes / where=, row keys, union,
+the plan view and the text cache all read and write forebay's Arrow files through the native
+extension. (pyarrow is optional: Parquet inputs and pandas / Arrow interop.)"""
 
 import subprocess
 import sys
@@ -48,7 +48,7 @@ def test_core_workflow_without_pyarrow(tmp_path):
         forebay.text.CACHE_DIR = f"{{root}}/cache"
         assert column_strings(fb.Dataset(f"{{root}}/t"), "caption") == [f"a photo {{i}}" for i in range(6)]
         print("ok")
-    """)
+    """)  # noqa: E501 (the subprocess's code: wrapping it changes the string)
     r = subprocess.run(
         [sys.executable, "-c", code],
         capture_output=True,

@@ -1,24 +1,23 @@
 """Build a forebay video dataset from media files or folders.
 
-    python -m forebay.tools.ingest_video DATASET_DIR FILE_OR_DIR [...] [--gop S] [--short-side N] [--encoder x264|nvenc]
-        [--ffmpeg PROGRAM] [--seed 0] [--workers 8] [--endpoint URL]
+    python -m forebay.tools.ingest_video DATASET_DIR FILE_OR_DIR [...] [--gop S] [--short-side N]
+        [--encoder x264|nvenc] [--ffmpeg PROGRAM] [--seed 0] [--workers 8] [--endpoint URL]
 
-Each row keeps the container bytes verbatim (in the media files, never one object per file) plus forebay's
-compact binary media index and planner metadata columns (duration, size, fps, keyframes, ...), written with
-`forebay.writer`.
-Directories are walked recursively; a file's first sub-directory is its class (`label`: index in the
-sorted class names, `class`: the name), as for a folder source. Rows are written in a seeded random
-order (--seed -1 keeps input order) so runs of adjacent rows mix classes. The manifest (`DATASET_DIR/_forebay`)
-is written with them.
+Each row keeps the container bytes verbatim (in the media files, never one object per file) plus
+forebay's compact binary media index and planner metadata columns (duration, size, fps, keyframes,
+...), written with `forebay.writer`. Directories are walked recursively; a file's first
+sub-directory is its class (`label`: index in the sorted class names, `class`: the name), as for a
+folder source. Rows are written in a seeded random order (--seed -1 keeps input order) so runs of
+adjacent rows mix classes. The manifest (`DATASET_DIR/_forebay`) is written with them.
 
 --gop S / --short-side N re-encode the video on the way in (H.264, a keyframe every S seconds, short
-side scaled to N; audio copied): what `Pipeline.explain()` suggests for long-GOP or oversized sources.
---encoder x264 (default) runs libx264 in the ffmpeg program (--ffmpeg, default `ffmpeg`); nvenc encodes on
-the GPU in-process.
+side scaled to N; audio copied): what `Pipeline.explain()` suggests for long-GOP or oversized
+sources. --encoder x264 (default) runs libx264 in the ffmpeg program (--ffmpeg, default `ffmpeg`);
+nvenc encodes on the GPU in-process.
 
-Audio codecs forebay cannot decode (e.g. AC-3) are kept as-is and flagged (`audio_decodable`), or with
-`--transcode-audio flac|aac` the file is remuxed with the video stream copied untouched and only the
-audio re-encoded (in the ffmpeg program).
+Audio codecs forebay cannot decode (e.g. AC-3) are kept as-is and flagged (`audio_decodable`), or
+with `--transcode-audio flac|aac` the file is remuxed with the video stream copied untouched and
+only the audio re-encoded (in the ffmpeg program).
 """
 
 from __future__ import annotations
@@ -40,7 +39,7 @@ from forebay.host import cores
 if TYPE_CHECKING:
     from forebay.options import Encoder, X264Preset
 
-#: One ingested row: (id, source path, media bytes, media index bytes, ingest stats, label, class name).
+#: An ingested row: (id, source path, media bytes, media index bytes, ingest stats, label, class).
 _Row: TypeAlias = tuple[int, str, bytes, bytes, JSON, int, str | None]
 
 
@@ -90,14 +89,14 @@ def encode_video(
 ) -> str:
     """Re-encode the video at `video_path` as H.264 in the MP4 file `mp4_path`, copying its audio.
 
-    Keyframes are placed every `gop` seconds on a fixed time grid, with no keyframes added at scene cuts, and the
-    short side is scaled down to at most `short_side`. The encoder is one of two:
+    Keyframes are placed every `gop` seconds on a fixed time grid, with no keyframes added at scene
+    cuts, and the short side is scaled down to at most `short_side`. The encoder is one of two:
 
-    - `forebay.options.Encoder.X264`, the default, runs libx264 in the `ffmpeg` program, because libx264 is GPL-licensed
-      and Forebay does not link it. It uses `preset`, a `forebay.options.X264Preset` that defaults to `VERYFAST`, and the
-      constant rate factor `crf`.
-    - `forebay.options.Encoder.NVENC` encodes in-process on an NVIDIA GPU, with preset p4, constant quality `crf`, and the
-      keyframes forced as IDR frames.
+    - `forebay.options.Encoder.X264`, the default, runs libx264 in the `ffmpeg` program, because
+      libx264 is GPL-licensed and Forebay does not link it. It uses `preset`, a
+      `forebay.options.X264Preset` that defaults to `VERYFAST`, and the constant rate factor `crf`.
+    - `forebay.options.Encoder.NVENC` encodes in-process on an NVIDIA GPU, with preset p4, constant
+      quality `crf`, and the keyframes forced as IDR frames.
 
     Args:
         video_path: The source video.
@@ -182,7 +181,7 @@ def batches(
     workers: int | None = None,
     labels: Mapping[str, tuple[int, str | None]] | None = None,
 ) -> Iterator[dict[str, Any]]:
-    """The ingested rows of `paths` (indexed, optionally re-encoded) in batches of `rows_per_batch`."""
+    """`paths`' ingested rows (indexed, optionally re-encoded) in batches of `rows_per_batch`."""
     labels = labels or {}
     with cf.ThreadPoolExecutor(workers or min(8, cores())) as ex:
         buf: list[_Row] = []

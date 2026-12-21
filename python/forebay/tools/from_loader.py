@@ -1,10 +1,11 @@
 """Build a forebay dataset from an existing data loader: `forebay.index.from_loader`.
 
-A custom `Dataset` (or any indexable or iterable of samples) runs once, and each sample's values are written to a
-forebay dataset under a schema you give: tensors, images, video, audio, bytes, numbers and strings. Training then
-reads the written dataset with forebay's engines and stages, at their speed. Only the deterministic part of the loader
-belongs here (reading and decoding): random augmentation would be frozen into the data, so it moves to forebay's
-transforms, a `.map` or a `.python` stage drawing from `forebay.random.Random`.
+A custom `Dataset` (or any indexable or iterable of samples) runs once, and each sample's values are
+written to a forebay dataset under a schema you give: tensors, images, video, audio, bytes, numbers
+and strings. Training then reads the written dataset with forebay's engines and stages, at their
+speed. Only the deterministic part of the loader belongs here (reading and decoding): random
+augmentation would be frozen into the data, so it moves to forebay's transforms, a `.map` or a
+`.python` stage drawing from `forebay.random.Random`.
 
 ```python
 import forebay
@@ -70,8 +71,8 @@ def _record(
     missing, extra = set(schema) - set(rec), set(rec) - set(schema)
     if missing or extra:
         raise ValueError(
-            f"from_loader: {where} has no {sorted(missing)} and unknown {sorted(extra)}: the schema "
-            "names every value a sample has"
+            f"from_loader: {where} has no {sorted(missing)} and unknown {sorted(extra)}: "
+            "the schema names every value a sample has"
         )
     return rec
 
@@ -137,9 +138,9 @@ def _check_map(
             hint = f"; the global generators of {moved} moved while it ran" if moved else ""
             raise ValueError(
                 f"from_loader: sample {i} gives other values for {diff} when asked again{hint}. "
-                "Random augmentation would be frozen into the dataset: write the deterministic part "
-                "(reading, decoding) and apply the random part when training (forebay's transforms, a "
-                ".map, or .python with forebay.random.Random)"
+                "Random augmentation would be frozen into the dataset: "
+                "write the deterministic part (reading, decoding) and apply the random part when "
+                "training (forebay's transforms, a .map, or .python with forebay.random.Random)"
             )
 
 
@@ -150,10 +151,11 @@ def _check_iter(
     names: Sequence[str] | None,
     schema: Mapping[str, Any],
 ) -> None:
-    """Read the first `count` samples of two passes and compare them, matched by `key` (else by order).
+    """Read the first `count` samples of two passes and compare them, by `key` (else by order).
 
     Raises:
-        ValueError: The second pass yields nothing, or a sample's values differ between the passes."""
+        ValueError: The second pass yields nothing, or a sample's values differ between the
+            passes."""
 
     def first(where: str) -> list[dict[str, Any]]:
         out = []
@@ -180,15 +182,15 @@ def _check_iter(
         if y is None:
             assert key is not None  # (only a key's match can be missing)
             raise ValueError(
-                f"from_loader: key {x[key]!r} of the first pass is not among the second pass's first "
-                f"{count} samples: pass deterministic=True if the order alone differs"
+                f"from_loader: key {x[key]!r} of the first pass is not among the second pass's "
+                f"first {count} samples: pass deterministic=True if the order alone differs"
             )
         diff = _differs(x, y)
         if diff:
             raise ValueError(
-                f"from_loader: sample {j} gives other values for {diff} on a second pass. Random "
-                "augmentation would be frozen into the dataset: write the deterministic part and apply "
-                "the random part when training"
+                f"from_loader: sample {j} gives other values for {diff} on a second pass. "
+                "Random augmentation would be frozen into the dataset: "
+                "write the deterministic part and apply the random part when training"
             )
 
 
@@ -220,28 +222,30 @@ def from_loader(
 ) -> Indexed:
     """Write every sample of an existing loader to a forebay dataset, and index it.
 
-    `loader` is a map-style dataset (`len` and integer indexing, such as a torch `Dataset`) or any iterable of
-    samples. A sample is a dict of the schema's columns, or a tuple / list of them in the order of `names`.
-    Before writing, the first samples are checked for randomness: a map-style sample is read twice, an iterable is
-    read from the start twice, and values that differ refuse the build (random augmentation belongs in training,
-    not in the data). Rows are written in the loader's order; a row's key (`id`) is its index, or its `key` value.
+    `loader` is a map-style dataset (`len` and integer indexing, such as a torch `Dataset`) or any
+    iterable of samples. A sample is a dict of the schema's columns, or a tuple / list of them in
+    the order of `names`. Before writing, the first samples are checked for randomness: a map-style
+    sample is read twice, an iterable is read from the start twice, and values that differ refuse
+    the build (random augmentation belongs in training, not in the data). Rows are written in the
+    loader's order; a row's key (`id`) is its index, or its `key` value.
 
     Args:
         dataset_dir: Where to write the dataset (a directory or `s3://` prefix).
         loader: The samples.
-        schema: Each column's type ([`forebay.writer`](data.md#forebay.writer)): `writer.Tensor(dtype, shape)`,
-            `writer.Image()`, `writer.Video(fps=)`, `writer.Audio(rate)`, `writer.Blob()` (bytes), `writer.List(dtype)`,
-            a NumPy dtype, or a string column: `writer.Category()`, `writer.Text()` or `str` (see
-            [`forebay.writer.Writer`][forebay.writer.Writer]). Values that do not fit their column raise, naming the
-            sample. Two schemas write other layouts: an `image`
-            `writer.Volume()` and a `label` `writer.Volume(label=True)` write a volume dataset for
-            `Boxes`, and a `writer.Tokens()` column (with a `writer.LossMask()`) writes each sample as a
-            document of Megatron shards for `Tokens`.
+        schema: Each column's type ([`forebay.writer`](data.md#forebay.writer)):
+            `writer.Tensor(dtype, shape)`, `writer.Image()`, `writer.Video(fps=)`,
+            `writer.Audio(rate)`, `writer.Blob()` (bytes), `writer.List(dtype)`, a NumPy dtype, or a
+            string column: `writer.Category()`, `writer.Text()` or `str` (see
+            [`forebay.writer.Writer`][forebay.writer.Writer]). Values that do not fit their column
+            raise, naming the sample. Two schemas write other layouts: an `image` `writer.Volume()`
+            and a `label` `writer.Volume(label=True)` write a volume dataset for `Boxes`, and a
+            `writer.Tokens()` column (with a `writer.LossMask()`) writes each sample as a document
+            of Megatron shards for `Tokens`.
         names: The columns of a tuple or list sample, in order.
-        key: A column whose values name the samples: the rows' keys, and how two passes over an iterable are
-            matched in the check.
-        workers: Read the samples in this many processes (through torch's DataLoader, in order). For an iterable,
-            the iterable must split its samples between workers itself.
+        key: A column whose values name the samples: the rows' keys, and how two passes over an
+            iterable are matched in the check.
+        workers: Read the samples in this many processes (through torch's DataLoader, in order). For
+            an iterable, the iterable must split its samples between workers itself.
         check: How many samples the randomness check reads twice. 0: none.
         deterministic: Skip the check (for an iterable that cannot be read twice).
         overwrite: Replace a dataset already at `dataset_dir`.
@@ -250,12 +254,13 @@ def from_loader(
         An `Indexed`: the written dataset as `.dataset`, ready for `forebay.Plan`.
 
     Raises:
-        ValueError: A sample's values differ between two reads, do not match the schema, or the schema has an `id`
-            column without `key="id"`."""
+        ValueError: A sample's values differ between two reads, do not match the schema, or the
+            schema has an `id` column without `key="id"`."""
     dataset_uri = location(dataset_dir)
     if "id" in schema and key != "id":
         raise ValueError(
-            "from_loader: the schema's 'id' column would be the rows' keys: pass key='id', or rename it"
+            "from_loader: the schema's 'id' column would be the rows' keys: "
+            "pass key='id', or rename it"
         )
     mapped = hasattr(loader, "__len__") and hasattr(loader, "__getitem__")
     if check and not deterministic:
@@ -269,7 +274,7 @@ def from_loader(
         return _write_volumes(out, loader, mapped, workers, names, schema, key)
     if layouts:
         return _write_tokens(out, loader, mapped, workers, names, schema)
-    # (the samples are encoded here, one by one, so an error names its sample: the writer stores bytes)
+    # (encoded here, one by one, so an error names its sample: the writer stores bytes)
     cols: dict[str, Any] = {
         c: writer.Blob() if isinstance(t, writer._BLOB_TYPES) else t for c, t in schema.items()
     }
@@ -364,10 +369,13 @@ def _write_tokens(
     names: Sequence[str] | None,
     schema: Mapping[str, Any],
 ) -> Indexed:
-    """Write a loader of documents (a `writer.Tokens` column, and a `writer.LossMask`) as Megatron shards, indexed.
+    """Write a loader of documents as Megatron shards, indexed.
+
+    The schema is a `writer.Tokens` column, and a `writer.LossMask`.
 
     Raises:
-        ValueError: The schema is not one tokens column and at most one loss mask, or the output is not local."""
+        ValueError: The schema is not one tokens column and at most one loss mask, or the output is
+            not local."""
     from forebay.tools._megatron import ShardWriter
     from forebay.tools.index_tokens import index_tokens
 
@@ -380,7 +388,8 @@ def _write_tokens(
         )
     if "://" in out:
         raise ValueError(
-            "from_loader: token shards are written to a local directory: copy them to the store after"
+            "from_loader: token shards are written to a local directory: "
+            "copy them to the store after"
         )
     t = schema[toks[0]]
     assert isinstance(t, writer.Tokens)

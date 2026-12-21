@@ -1,16 +1,19 @@
-"""Resume points: what `Pipeline.state_dict()` returns, and the plan fingerprint that checks a resume.
+"""Resume points: what `Pipeline.state_dict()` returns, and the plan fingerprint checking a resume.
 
-A plan is a function of its fields and its dataset's rows; resuming is only sound on the same function. The
-fingerprint is a versioned digest (`FORMAT`) of every field that determines the item stream (not `world_size` or
-`rank`: a run may resume on another number of GPUs), the dataset's identity (its rows, by key, not its location: a
-moved dataset resumes, a re-indexed or re-primed one with other rows does not) and the values of the attributes the
-plan samples by (those `where` names, and those its weights, batch rule and units read: the same rows with other
-labels do not resume). A pipeline adds the settings of its own that choose what a step's samples hold: a token
-pipeline's window length, document boundaries, packing, FIM and loss mask; the image, audio and video engines' bucket
-mappings; an audio engine's budget and clip length; a `.python` stage's failure policy. Runtime tuning
-(`forebay.Tuning`) is in none of them: it never changes the data, so a state resumes under any tuning.
+A plan is a function of its fields and its dataset's rows; resuming is only sound on the same
+function. The fingerprint is a versioned digest (`FORMAT`) of every field that determines the item
+stream (not `world_size` or `rank`: a run may resume on another number of GPUs), the dataset's
+identity (its rows, by key, not its location: a moved dataset resumes, a re-indexed or re-primed one
+with other rows does not) and the values of the attributes the plan samples by (those `where` names,
+and those its weights, batch rule and units read: the same rows with other labels do not resume). A
+pipeline adds the settings of its own that choose what a step's samples hold: a token pipeline's
+window length, document boundaries, packing, FIM and loss mask; the image, audio and video engines'
+bucket mappings; an audio engine's budget and clip length; a `.python` stage's failure policy.
+Runtime tuning (`forebay.Tuning`) is in none of them: it never changes the data, so a state resumes
+under any tuning.
 
-Each field belongs to one of the parts of a plan named in `PARTS`, which a refused resume reports."""
+Each field belongs to one of the parts of a plan named in `PARTS`, which a refused resume
+reports."""
 
 from __future__ import annotations
 
@@ -67,12 +70,13 @@ def part_of(field: str) -> Part:
 class ResumeState(TypedDict):
     """The exact resume point of a pipeline (`Pipeline.state_dict()`), as a plain dict.
 
-    Plain values, so `torch.save` / `torch.load(weights_only=True)` and the frameworks that checkpoint data
-    loaders keep it as is. Keys: `step` (the next step), `position` (where this rank's item stream stands;
-    absent before the first batch), `ranks` and `rank` (the data-parallel layout it was saved under), `format`
-    (the version of the plan fingerprint), `plan` (the plan's fingerprint), `plan_fields` (a short form of each
-    field, to name what changed when the fingerprint differs) and `data` (for a forebay manifest: the manifest
-    version's rows and locations, as the iterator that saved the state read them)."""
+    Plain values, so `torch.save` / `torch.load(weights_only=True)` and the frameworks that
+    checkpoint data loaders keep it as is. Keys: `step` (the next step), `position` (where this
+    rank's item stream stands; absent before the first batch), `ranks` and `rank` (the data-parallel
+    layout it was saved under), `format` (the version of the plan fingerprint), `plan` (the plan's
+    fingerprint), `plan_fields` (a short form of each field, to name what changed when the
+    fingerprint differs) and `data` (for a forebay manifest: the manifest version's rows and
+    locations, as the iterator that saved the state read them)."""
 
     step: int
     format: NotRequired[int]
@@ -114,10 +118,10 @@ def _canon(v: Any) -> Any:
 
 
 def _dataset_identity(plan: Plan) -> str:
-    """The dataset's rows, by key: equal for a moved copy, different for other rows or another order.
+    """The dataset's rows, by key: equal for a moved copy, different for other rows or order.
 
-    A manifest records the digest when it is written (`row_key_digest`); a manifest without row keys stands in its
-    data's identity (`data_identity`); other sources hash their keys here."""
+    A manifest records the digest when it is written (`row_key_digest`); a manifest without row keys
+    stands in its data's identity (`data_identity`); other sources hash their keys here."""
     from forebay import row_keys
     from forebay.annotations import _fingerprint
     from forebay.tools import _manifest as M
@@ -135,8 +139,8 @@ def _dataset_identity(plan: Plan) -> str:
             recorded = None
         if recorded:
             return str(recorded)
-        # (a manifest whose rows have no keys: its data's identity, from the version's member index, rather than
-        # every row read to hash what would stand in for keys)
+        # No row keys: use the data's identity from the version's member index rather than reading
+        # every row to hash a stand-in.
         data = data_identity(plan)
         if data is not None:
             return f"data:{data}"
@@ -150,8 +154,8 @@ def _dataset_identity(plan: Plan) -> str:
 def _sampled_by(plan: Plan) -> tuple[set[str], set[str]]:
     """`(attributes, interval annotation sets)` the plan's sampling reads.
 
-    The names in `where`, the `attr` of its weight terms and batch rule (a rule without one groups by `label`),
-    and the interval sets its units cut."""
+    The names in `where`, the `attr` of its weight terms and batch rule (a rule without one groups
+    by `label`), and the interval sets its units cut."""
     names: set[str] = set()
     sets: set[str] = set()
     if plan.where:
@@ -180,7 +184,7 @@ def _sampled_by(plan: Plan) -> tuple[set[str], set[str]]:
 
 
 def _values_digest(h: Any, v: object) -> None:
-    """Feed a column's values into the hash `h` (arrays by their bytes, Python objects by their JSON)."""
+    """Feed a column's values into the hash `h` (arrays by their bytes, objects by their JSON)."""
     a = np.asarray(v) if not isinstance(v, np.ndarray) else v
     if isinstance(a, np.ma.MaskedArray):  # (nulls: the mask too)
         h.update(b"null" + np.ascontiguousarray(np.ma.getmaskarray(a)).tobytes())
@@ -194,7 +198,9 @@ def _values_digest(h: Any, v: object) -> None:
 
 
 def _sampling_identity(plan: Plan) -> str | None:
-    """A digest of the values of the attributes the plan samples by (see `_sampled_by`); None when it reads none."""
+    """A digest of the values of the attributes the plan samples by (see `_sampled_by`).
+
+    None when it reads none."""
     names, sets = _sampled_by(plan)
     if not names and not sets:
         return None
@@ -224,7 +230,8 @@ def _sampling_identity(plan: Plan) -> str | None:
     return h.hexdigest()[:32]
 
 
-#: The members of a manifest version that say which bytes each row is (annotation sets and kind corrections are not).
+#: The manifest version members that say which bytes each row is (not annotation sets or kind
+#: corrections).
 _DATA_MEMBERS = (
     "rows.arrow",
     "objects.arrow",
@@ -236,12 +243,13 @@ _DATA_MEMBERS = (
 
 
 def data_identity(plan: Plan) -> str | None:
-    """The identity of the rows' data in the plan's current manifest version, or None for other sources.
+    """The rows' data identity in the plan's current manifest version; None for other sources.
 
-    A digest of the CRC-32 and length of each member that places the rows' bytes, as the version stores them,
-    and of the files' sizes and modification times the version recorded (a local dataset): equal for a copy, the
-    same version, or a later version that only added annotations; different after an index again over changed
-    files. Only the version's member index and metadata are read."""
+    A digest of the CRC-32 and length of each member that places the rows' bytes, as the version
+    stores them, and of the files' sizes and modification times the version recorded (a local
+    dataset): equal for a copy, the same version, or a later version that only added annotations;
+    different after an index again over changed files. Only the version's member index and metadata
+    are read."""
     from forebay import Dataset
     from forebay import _forebay
     from forebay.options import SourceKind
@@ -260,7 +268,7 @@ def data_identity(plan: Plan) -> str | None:
         for n, _, size, crc in _forebay.penstock_index(version, ep)
         if n in _DATA_MEMBERS or n.startswith("index/")
     )
-    # (and the files the rows point at, when the version recorded them: rewritten in place, same names and sizes)
+    # And the recorded files the rows point at, for files rewritten in place (same names and sizes).
     members.append(f"files:{M.read_meta(version, ep).get('files') or ''}")
     return hashlib.sha256("\n".join(members).encode()).hexdigest()[:16]
 

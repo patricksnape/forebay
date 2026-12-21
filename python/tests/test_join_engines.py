@@ -1,10 +1,11 @@
-"""Sources on the same rows join through one coordinator, whatever their engine: images, tensors, decoders and raw
-byte columns. Each joined output is checked against its source decoded alone, slot by slot, and a join on the GPU
-(the decoder's outputs uploaded by its decode thread, failures replaced on the device) delivers what the host join
-delivers.
+"""Sources on the same rows join through one coordinator, whatever their engine: images, tensors,
+decoders and raw byte columns. Each joined output is checked against its source decoded alone, slot
+by slot, and a join on the GPU (the decoder's outputs uploaded by its decode thread, failures
+replaced on the device) delivers what the host join delivers.
 
-Row r holds an image of grey level r, a point cloud of r % 4 points (point k at (r, k, -r)), a tensor of value r and
-a label r. The clouds of BAD_CLOUD rows are corrupt; the images of BAD_IMAGE rows fail to read (injected)."""
+Row r holds an image of grey level r, a point cloud of r % 4 points (point k at (r, k, -r)), a
+tensor of value r and a label r. The clouds of BAD_CLOUD rows are corrupt; the images of BAD_IMAGE
+rows fail to read (injected)."""
 
 from __future__ import annotations
 
@@ -147,7 +148,8 @@ RAW = forebay.Tensor("raw")
 def test_images_and_a_decoder_join_with_every_failure_replaced_whole(
     rows: str, device: str
 ) -> None:
-    """An image read failure and a corrupt cloud are each replaced, whole, in both engines, and counted once."""
+    """An image read failure and a corrupt cloud are each replaced, whole, in both engines, and
+    counted once."""
     pipe = _out(
         forebay.Pipeline(_plan(rows), forebay.Image(), CLOUD).transform(forebay.Resize((12, 12))),
         device,
@@ -160,8 +162,8 @@ def test_images_and_a_decoder_join_with_every_failure_replaced_whole(
 
 
 def test_a_join_without_failures_delivers_each_source_alone(rows: str) -> None:
-    """With nothing failing, the joined rows are the rows each source plans alone, and every output is that
-    source's own."""
+    """With nothing failing, the joined rows are the rows each source plans alone, and every output
+    is that source's own."""
     clean = forebay.Order([r for r in range(ROWS) if r not in BAD_CLOUD])
     joined = forebay.Pipeline(_plan(rows, order=clean), forebay.Image(), CLOUD, RAW).transform(
         forebay.Resize((12, 12))
@@ -183,7 +185,8 @@ def test_a_join_without_failures_delivers_each_source_alone(rows: str) -> None:
 
 
 def test_raw_byte_columns_join_each_other_and_a_tensor(rows: str) -> None:
-    """Several raw byte columns are decode lanes of their own, joined with each other and with a tensor."""
+    """Several raw byte columns are decode lanes of their own, joined with each other and with a
+    tensor."""
     pipe = forebay.Pipeline(_plan(rows), RAW, forebay.Bytes("note", "cloud")).to_numpy()
     for _, b in pipe.epoch(0):
         _check(b)
@@ -194,8 +197,9 @@ def test_raw_byte_columns_join_each_other_and_a_tensor(rows: str) -> None:
 
 @pytest.mark.parametrize("device", DEVICES)
 def test_a_lost_step_is_delivered_zeroed_in_every_engine(rows: str, device: str) -> None:
-    """A step every example of which failed in some engine is delivered zeroed under FailedStep.DELIVER: the image
-    zeroed, every cloud empty, each slot with its planned row and `valid` False."""
+    """A step every example of which failed in some engine is delivered zeroed under
+    FailedStep.DELIVER: the image zeroed, every cloud empty, each slot with its planned row and
+    `valid` False."""
     order = forebay.Order([5, 13, 0, 1])  # (step 0: both clouds corrupt)
     pipe = _out(
         forebay.Pipeline(_plan(rows, batch=2, order=order), forebay.Image(), CLOUD).transform(
@@ -213,7 +217,8 @@ def test_a_lost_step_is_delivered_zeroed_in_every_engine(rows: str, device: str)
 
 @gpu
 def test_a_join_on_the_gpu_delivers_the_host_joins_batches(rows: str) -> None:
-    """The decoder's outputs, uploaded by its decode thread and resolved on the device, equal the host join's."""
+    """The decoder's outputs, uploaded by its decode thread and resolved on the device, equal the
+    host join's."""
 
     def pipe(device: str) -> forebay.Pipeline:
         return _out(
@@ -270,8 +275,9 @@ def test_fields_come_with_patches_by_row(tmp_path: Any) -> None:
 
 @pytest.mark.parametrize("device", DEVICES)
 def test_a_partial_epoch_end_joins_on_its_real_examples(rows: str, device: str) -> None:
-    """At a Last.PARTIAL epoch's end every engine keeps the step's padding slots for the join, and the delivered
-    batch holds only the real examples: rows, images, and the decoder's offsets alike."""
+    """At a Last.PARTIAL epoch's end every engine keeps the step's padding slots for the join, and
+    the delivered batch holds only the real examples: rows, images, and the decoder's offsets
+    alike."""
     clean = forebay.Order([r for r in range(ROWS) if r not in BAD_CLOUD])
     plan = _plan(rows, batch=5, order=clean, last=forebay.Last.PARTIAL)
     pipe = _out(

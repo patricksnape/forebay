@@ -28,18 +28,20 @@ ann.commit()  # a new manifest version holding annotations/labels/v1
 attrs = forebay.attributes(ds)
 ```
 
-Each set is keyed on a stable row key (default: the `source` column, a path; else `id`), and records a fingerprint
-of the keys in row order. A set lives in the dataset's manifest: committing one publishes a new manifest version
-(a penstock) that holds it as tables under `annotations/<name>/v<N>/`, beside the rows it annotates and in their
-order, so it does not repeat the keys. A new version of the dataset (an index again, a prime) carries the sets
-over; where its rows differ, a carried set keeps its keys, re-joins by them when loaded, and fails loudly when keys
-are missing or ambiguous. Each manifest version holds the newest version of each set; older set versions stay in
-the manifest versions that held them.
+Each set is keyed on a stable row key (default: the `source` column, a path; else `id`), and records
+a fingerprint of the keys in row order. A set lives in the dataset's manifest: committing one
+publishes a new manifest version (a penstock) that holds it as tables under
+`annotations/<name>/v<N>/`, beside the rows it annotates and in their order, so it does not repeat
+the keys. A new version of the dataset (an index again, a prime) carries the sets over; where its
+rows differ, a carried set keeps its keys, re-joins by them when loaded, and fails loudly when keys
+are missing or ambiguous. Each manifest version holds the newest version of each set; older set
+versions stay in the manifest versions that held them.
 
-Kinds: `Category` (values -> int codes, names kept), `Numeric` (float64), `Tags` (several categories per
-row, e.g. the classes in an image), `Intervals` (time ranges in seconds with their own attributes;
-stored separately, used by `Clips(within=)`; regions of images, used by `Rows(within=)`). Sets are Arrow tables, read and written without extra
-dependencies; `from_table` reads `.csv` and `.arrow` files too, and `.parquet` with pyarrow.
+Kinds: `Category` (values -> int codes, names kept), `Numeric` (float64), `Tags` (several categories
+per row, e.g. the classes in an image), `Intervals` (time ranges in seconds with their own
+attributes; stored separately, used by `Clips(within=)`; regions of images, used by
+`Rows(within=)`). Sets are Arrow tables, read and written without extra dependencies; `from_table`
+reads `.csv` and `.arrow` files too, and `.parquet` with pyarrow.
 """
 
 from __future__ import annotations
@@ -93,15 +95,18 @@ class Tags:
 ColumnKind: TypeAlias = Category | Numeric | Tags
 """A column's declared kind."""
 TableLike: TypeAlias = "str | pa.Table | pd.DataFrame | Mapping[str, Sequence[Any]]"
-"""What `from_table` reads: a path (.csv / .parquet / .arrow), a pyarrow Table, a pandas DataFrame or a dict of lists."""
+"""What `from_table` reads: a path (.csv / .parquet / .arrow), a pyarrow Table, a pandas DataFrame
+or a dict of lists."""
 
 
 def _kind_of(k: ColumnKind) -> AttrKind:
-    """The AttrKind of a column declaration (forebay.annotations.Category() / Numeric() / Tags())."""
+    """The AttrKind of a column declaration (annotations.Category() / Numeric() / Tags())."""
     m = {Category: AttrKind.CATEGORY, Numeric: AttrKind.NUMERIC, Tags: AttrKind.TAGS}.get(type(k))
     if m is None:
         raise TypeError(
-            f"annotation column kind: expected forebay.annotations.Category(), forebay.annotations.Numeric() or forebay.annotations.Tags() (got {k!r})"
+            "annotation column kind: expected forebay.annotations.Category(), "
+            "forebay.annotations.Numeric() or forebay.annotations.Tags() "
+            f"(got {k!r})"
         )
     return m
 
@@ -111,7 +116,7 @@ def _endpoint(ds: _Ds) -> str | None:
 
 
 def _manifest_scalars(ds: _Ds, text: bool = True) -> _table.Table:
-    """The scalar columns of a dataset's forebay manifest (its current version), as a table in row order.
+    """The scalar columns of a dataset's current forebay manifest, as a table in row order.
 
     For datasets that are not Lance, e.g. tar shards indexed by forebay.index.shards. text=False
     leaves out the high-cardinality strings kept in text.arrow (captions, paths).
@@ -193,9 +198,9 @@ def _sort_key(v: Hashable) -> tuple[int, Any]:
 def _codes(values: Sequence[Hashable | None]) -> tuple[I32, list[Hashable]]:
     """(int32 codes, names) of categorical values; None/NaN -> -1.
 
-    Codes follow the sorted names, not the order the rows happen to be in, so a dataset and its primed dataset (or a
-    re-ingest in another order) code the same values the same way, and string class names get the indices
-    torchvision's ImageFolder gives them."""
+    Codes follow the sorted names, not the order the rows happen to be in, so a dataset and its
+    primed dataset (or a re-ingest in another order) code the same values the same way, and string
+    class names get the indices torchvision's ImageFolder gives them."""
     present = {v for v in values if not (v is None or (isinstance(v, float) and np.isnan(v)))}
     names = sorted(present, key=_sort_key)
     index = {n: i for i, n in enumerate(names)}
@@ -205,8 +210,9 @@ def _codes(values: Sequence[Hashable | None]) -> tuple[I32, list[Hashable]]:
 
 @dataclass
 class Annotator:
-    """Collects the columns of an annotation set. [`annotate`][forebay.annotations.annotate] returns one.
+    """Collects the columns of an annotation set.
 
+    [`annotate`][forebay.annotations.annotate] returns one.
     Add columns with the methods below. Nothing is stored until you call `commit()`.
 
     Args:
@@ -238,8 +244,7 @@ class Annotator:
             raise ValueError(
                 f"row key column {self.key!r} has duplicate values: pass a unique key="
             )
-        # The manifest's dataset version (a Lance dataset's version when indexed from one). Sets are matched by
-        # row-key fingerprint either way.
+        # A Lance dataset's version if indexed from one; sets match by row-key fingerprint anyway.
         self.version = _manifest_version(self.ds)
 
     def _rows_of(self, on_values: Sequence[Any], how: Match = Match.EXACT) -> tuple[NDArray, int]:
@@ -322,16 +327,18 @@ class Annotator:
         ann.from_table("actions.csv", on="video", start="t0", end="t1")
         ```
 
-        With `start` and `end`, each row of the table annotates a span of a video or recording: sample the spans with
-        `Plan(units=forebay.Clips(within=name))`. With `box`, each row of the table annotates a region of an image,
-        the box in its columns `<box>_x0`, `<box>_y0`, `<box>_x1`, `<box>_y1` (source pixels): sample the regions
-        with `Plan(units=forebay.Rows(within=name, crop=box))`.
+        With `start` and `end`, each row of the table annotates a span of a video or recording:
+        sample the spans with `Plan(units=forebay.Clips(within=name))`. With `box`, each row of the
+        table annotates a region of an image, the box in its columns `<box>_x0`, `<box>_y0`,
+        `<box>_x1`, `<box>_y1` (source pixels): sample the regions with
+        `Plan(units=forebay.Rows(within=name, crop=box))`.
 
         Args:
-            table: A `.csv`, `.parquet` or `.arrow` file, a pyarrow table, a pandas DataFrame or a dict of lists.
+            table: A `.csv`, `.parquet` or `.arrow` file, a pyarrow table, a pandas DataFrame or a
+                dict of lists.
             on: The table's column that holds the key.
-            columns: The columns to add and their kinds. `None` adds all of them, as `Numeric` for numbers and
-                `Category` for strings.
+            columns: The columns to add and their kinds. `None` adds all of them, as `Numeric` for
+                numbers and `Category` for strings.
             start: The column with the start of each span, in seconds.
             end: The column with the end of each span, in seconds.
             match: How to compare keys. `Match.BASENAME` compares only file names.
@@ -341,16 +348,18 @@ class Annotator:
             This annotator.
 
         Raises:
-            ValueError: `on` is not a column, a column is added twice, only one of `start` and `end` is given, `box`
-                is combined with them, or a box column is missing.
-            TypeError: `match` is not a `forebay.options.Match`, or the table has an unsupported type."""
+            ValueError: `on` is not a column, a column is added twice, only one of `start` and `end`
+                is given, `box` is combined with them, or a box column is missing.
+            TypeError: `match` is not a `forebay.options.Match`, or the table has an unsupported
+                type."""
         t = _read_table(table)
         if on not in t:
             raise ValueError(f"table has no column {on!r}")
         rows, miss = self._rows_of(t[on], Match.of(match, "from_table(match=)"))
         if miss:
             print(
-                f"forebay.annotations.annotate: {miss} of {len(rows)} table rows match no dataset row (ignored)"
+                f"forebay.annotations.annotate: {miss} of {len(rows)} table rows "
+                "match no dataset row (ignored)"
             )
         skip = {on, start, end}
         cols: Mapping[str, ColumnKind] = columns or {
@@ -405,8 +414,8 @@ class Annotator:
     def from_coco(self, json_path: str, prefix: str = "") -> Self:
         """Add columns from a COCO instances JSON.
 
-        Per image: `objects` (`Tags`: the category names present) and `n_objects` (`Numeric`). Images are
-        matched to rows by file name (`prefix` + file_name, else basename).
+        Per image: `objects` (`Tags`: the category names present) and `n_objects` (`Numeric`).
+        Images are matched to rows by file name (`prefix` + file_name, else basename).
 
         Args:
             json_path: The COCO instances JSON file.
@@ -441,12 +450,13 @@ class Annotator:
     def from_label_studio(self, json_path: str, data_key: str | None = None) -> Self:
         """Add columns from a Label Studio JSON export.
 
-        Choices become a `Category`, or `Tags` if several can be chosen. Labels of rectangles and polygons become
-        `Tags`. Labels on a timeline become spans.
+        Choices become a `Category`, or `Tags` if several can be chosen. Labels of rectangles and
+        polygons become `Tags`. Labels on a timeline become spans.
 
         Args:
             json_path: The export file.
-            data_key: The entry of each task's `data` that holds the file name. `None` uses the first.
+            data_key: The entry of each task's `data` that holds the file name. `None` uses the
+                first.
 
         Returns:
             This annotator."""
@@ -507,8 +517,8 @@ class Annotator:
     def from_cvat_video(self, xml_path: str, file: str, fps: float) -> Self:
         """Add intervals from a "CVAT for video 1.1" XML for one video.
 
-        Each track becomes intervals of its label while visible (`outside=0`), and frame `<tag>`s become
-        intervals over runs of consecutive frames.
+        Each track becomes intervals of its label while visible (`outside=0`), and frame `<tag>`s
+        become intervals over runs of consecutive frames.
 
         Args:
             xml_path: The XML file.
@@ -577,9 +587,10 @@ class Annotator:
 
         Args:
             name: The name of the new column.
-            fn: A function that takes a dict of NumPy arrays and returns one value per row. The dict holds this
-                set's columns and those of the dataset's other sets.
-            kind: The kind of the column. `None` uses `Numeric` for floats, and `Category` otherwise.
+            fn: A function that takes a dict of NumPy arrays and returns one value per row. The dict
+                holds this set's columns and those of the dataset's other sets.
+            kind: The kind of the column. `None` uses `Numeric` for floats, and `Category`
+                otherwise.
 
         Returns:
             This annotator.
@@ -662,8 +673,8 @@ class Annotator:
         return f"{out}/{prefix.rstrip('/')}"
 
 
-#: Where a manifest version keeps its annotation sets: `annotations/<name>/v<N>/` (rows.arrow, columns.arrow,
-#: meta.arrow, and intervals.arrow when the set has intervals).
+#: Where a manifest version keeps its annotation sets: `annotations/<name>/v<N>/` (rows.arrow,
+#: columns.arrow, meta.arrow, and intervals.arrow when the set has intervals).
 SETS = "annotations/"
 _SET_SCALARS = (
     "format",
@@ -682,8 +693,9 @@ _SET_SCALARS = (
 def _set_meta_tables(meta: Mapping[str, Any]) -> dict[str, bytes]:
     """A set version's metadata as Arrow tables: `{"columns.arrow": ..., "meta.arrow": ...}`.
 
-    `columns.arrow` has one row per attribute (its kind, whether it is an interval column, its category names);
-    `meta.arrow` has one row (name, version, key column, rows, key fingerprint, ...)."""
+    `columns.arrow` has one row per attribute (its kind, whether it is an interval column, its
+    category names); `meta.arrow` has one row (name, version, key column, rows, key fingerprint,
+    ...)."""
     cols: list[tuple[str, str, bool, list[Any]]] = []
     for c, k in meta["columns"].items():
         cols.append((c, k, False, list(meta["names"].get(c, []))))
@@ -766,8 +778,8 @@ def _as_array(kind: AttrKind, values: Sequence[Any]) -> tuple[NDArray, list[Any]
 def _read_table(t: TableLike) -> dict[str, list[Any]]:
     """A dict of column lists.
 
-    From a path (.csv, .arrow / .feather; .parquet with pyarrow), a pyarrow Table, a pandas DataFrame or a
-    dict."""
+    From a path (.csv, .arrow / .feather; .parquet with pyarrow), a pyarrow Table, a pandas
+    DataFrame or a dict."""
     if isinstance(t, dict):  # (a masked array's masked values: None)
         return {
             k: v.tolist() if isinstance(v, np.ma.MaskedArray) else list(v) for k, v in t.items()
@@ -801,8 +813,8 @@ def _read_table(t: TableLike) -> dict[str, list[Any]]:
 def _read_csv(path: str) -> dict[str, list[Any]]:
     """A CSV file's columns.
 
-    A column whose every non-empty value parses as a number is numbers (int where all are integers), empty
-    cells are None, anything else stays text."""
+    A column whose every non-empty value parses as a number is numbers (int where all are integers),
+    empty cells are None, anything else stays text."""
     import csv
 
     with open(path, newline="") as f:
@@ -828,7 +840,9 @@ def _read_csv(path: str) -> dict[str, list[Any]]:
 
 
 def _set_versions(ds: _Ds) -> dict[str, dict[int, str]]:
-    """`{set name: {set version: the newest manifest version (penstock) holding it}}`, over every manifest version."""
+    """`{set name: {set version: the newest manifest version (penstock) holding it}}`.
+
+    Covers every manifest version."""
     from forebay import _forebay
     from forebay.tools import _manifest as M
 
@@ -852,11 +866,13 @@ def _set_versions(ds: _Ds) -> dict[str, dict[int, str]]:
 
 
 def set_sizes(ds: _Ds, column: str) -> tuple[NDArray, NDArray] | None:
-    """Each row's `(width, height)` of image column `column` as int64 arrays when an annotation set defines them.
+    """Each row's `(width, height)` of image column `column`, when an annotation set defines them.
 
-    The set's columns are found as the engines find a column's sizes (`<column>_width` and `<column>_height`, else
-    `width` and `height`). `None` when no set defines them. The manifest's own size columns are read by the image
-    engine itself, per row."""
+    The sizes are int64 arrays.
+
+    The set's columns are found as the engines find a column's sizes (`<column>_width` and
+    `<column>_height`, else `width` and `height`). `None` when no set defines them. The manifest's
+    own size columns are read by the image engine itself, per row."""
     from forebay import _forebay
 
     ep = _endpoint(ds)
@@ -877,11 +893,12 @@ def set_sizes(ds: _Ds, column: str) -> tuple[NDArray, NDArray] | None:
 
 
 def carried(version: str, endpoint: str | None, columns: Mapping[str, Any]) -> dict[str, bytes]:
-    """The kind corrections and annotation sets of manifest version `version`, as tables for a new version.
+    """The kind corrections and annotation sets of manifest `version`, as tables for a new version.
 
-    `columns` are the new version's scalar columns. A set stored in row order whose keys are the new rows' keys,
-    in the same order, is copied as it is. Any other set gets its keys added (the old version's key column), so it
-    re-joins by key when it is loaded: a re-index that adds or reorders rows, or a primed copy of the dataset.
+    `columns` are the new version's scalar columns. A set stored in row order whose keys are the new
+    rows' keys, in the same order, is copied as it is. Any other set gets its keys added (the old
+    version's key column), so it re-joins by key when it is loaded: a re-index that adds or reorders
+    rows, or a primed copy of the dataset.
 
     Returns:
         `{table name: bytes}`, to add to the new version's penstock."""
@@ -932,13 +949,14 @@ def annotate(ds: _Ds, name: str, key: str | None = None) -> Annotator:
     plan = forebay.Plan(ds, global_batch_size=256, where="quality > 0.5")
     ```
 
-    Annotations are columns stored next to the dataset, whose data does not change. Plans can filter and weight by
-    them, and `Fields` delivers them. See [Annotations](../guides/annotations.md).
+    Annotations are columns stored next to the dataset, whose data does not change. Plans can filter
+    and weight by them, and `Fields` delivers them. See [Annotations](../guides/annotations.md).
 
     Args:
         ds: The dataset or pack.
         name: The name of the set. It may contain letters, digits, `_`, `.` and `-`.
-        key: The dataset column that identifies rows. `None` uses `source` (the file path), or else `id`.
+        key: The dataset column that identifies rows. `None` uses `source` (the file path), or else
+            `id`.
 
     Returns:
         An [`Annotator`][forebay.annotations.Annotator]. Add columns to it, then call `commit()`.
@@ -957,7 +975,8 @@ def list_annotations(ds: _Ds) -> dict[str, list[int]]:
         ds: The dataset or pack.
 
     Returns:
-        The versions of each set, as `{name: [versions]}`. Always empty for a dataset read over HTTP."""
+        The versions of each set, as `{name: [versions]}`. Always empty for a dataset read over
+        HTTP."""
     if ds._root.startswith(("http://", "https://")):
         return {}  # read-only HTTP datasets: no annotation listing
     return {k: sorted(v) for k, v in sorted(_set_versions(ds).items())}
@@ -982,8 +1001,9 @@ class Attributes:
         names: The values that the codes of each category or tags column stand for.
         intervals: The annotated spans of each interval set.
         rows: The number of rows.
-        stored: The dataset's own number and bool columns, in the types they were written with. Missing values are
-            masked. In `values`, the same columns are float64, or codes for integer `label` and `*_id` columns."""
+        stored: The dataset's own number and bool columns, in the types they were written with.
+            Missing values are masked. In `values`, the same columns are float64, or codes for
+            integer `label` and `*_id` columns."""
 
     values: dict[str, NDArray]
     kinds: dict[str, AttrKind]
@@ -1007,7 +1027,7 @@ class Attributes:
         return self.values.keys()
 
     def label(self, attr: str, code: int) -> Any:
-        """The name of category code `code` of `attr`: a string, or the integer value for integer columns."""
+        """The name of category code `code` of `attr`: a string, or an integer column's integer."""
         return self.names[attr][code]
 
 
@@ -1019,9 +1039,9 @@ _CACHE: dict[
 def _manifest_stamp(ds: _Ds) -> tuple[object, ...] | None:
     """Return the identity of the manifest's current version; `None` without a manifest.
 
-    A local penstock's identity is its size and modification time, a remote one's its name, size and identity tag.
-    Every manifest write commits a new version, and a dataset written again at the same place has another penstock,
-    so neither is served from the in-process cache."""
+    A local penstock's identity is its size and modification time, a remote one's its name, size and
+    identity tag. Every manifest write commits a new version, and a dataset written again at the
+    same place has another penstock, so neither is served from the in-process cache."""
     from forebay.tools import _manifest as M
 
     if "://" in ds._root and not ds._root.startswith("file://"):
@@ -1049,16 +1069,16 @@ _Builtin: TypeAlias = tuple[
 def builtin_attributes(ds: _Ds) -> _Builtin:
     """The dataset's own scalar columns as attributes.
 
-    Integer `label` / `class` columns are categories, and so are string columns declared categories (a path
-    template's fields) or with at most half their values distinct; other numbers and bools are numeric. Blob
-    columns, text columns and the row keys are skipped.
+    Integer `label` / `class` columns are categories, and so are string columns declared categories
+    (a path template's fields) or with at most half their values distinct; other numbers and bools
+    are numeric. Blob columns, text columns and the row keys are skipped.
 
     Args:
         ds: The dataset or pack.
 
     Returns:
-        `(values, kinds, names, stored)`: `stored` holds the number and bool attributes in the dtypes they were
-        written with (see `Attributes.stored`).
+        `(values, kinds, names, stored)`: `stored` holds the number and bool attributes in the
+        dtypes they were written with (see `Attributes.stored`).
     """
     ck = (ds._root, "__builtin__", _manifest_stamp(ds))
     if ck in _CACHE:
@@ -1135,20 +1155,21 @@ def attributes(
 ) -> Attributes | dict[str, NDArray]:
     """Every committed annotation set of a dataset, as numpy arrays aligned to its rows.
 
-    Checks each set against the dataset (version, row-key fingerprint); re-joins by key if the dataset
-    changed.
+    Checks each set against the dataset (version, row-key fingerprint); re-joins by key if the
+    dataset changed.
 
     Args:
         ds: The dataset or pack.
         sets: `{name: version}` to load. Sets not named load their latest version.
-        include: `False` returns a plain dict of arrays instead of an `Attributes` (used while building).
+        include: `False` returns a plain dict of arrays instead of an `Attributes` (used while
+            building).
 
     Returns:
         An `Attributes`, or a `dict` with `include=False`.
 
     Raises:
-        ValueError: A set was built for another version of the dataset and keys are missing, or two sets
-            define the same attribute.
+        ValueError: A set was built for another version of the dataset and keys are missing, or two
+            sets define the same attribute.
     """
     from forebay.tools import _manifest as M
 
@@ -1193,7 +1214,8 @@ def attributes(
                 missing = [k for k in keys_cache if k not in pos]
                 if missing:
                     raise ValueError(
-                        f"annotation set {name!r} v{v} was built for another version of {ds._root}: "
+                        f"annotation set {name!r} v{v} was built for another version of "
+                        f"{ds._root}: "
                         f"{len(missing)} rows (e.g. {missing[0]!r}) have no annotation; re-annotate"
                     )
                 order = np.array([pos[k] for k in keys_cache])
@@ -1243,8 +1265,8 @@ def attributes(
 def dataset_rows(ds: _Ds) -> int:
     """The dataset's row count.
 
-    Lance: its rows; manifest datasets: meta.arrow, else rows.arrow. Attributes take it from their columns; a
-    dataset with none (only blobs and a source column: Sintel pairs) still has rows.
+    Lance: its rows; manifest datasets: meta.arrow, else rows.arrow. Attributes take it from their
+    columns; a dataset with none (only blobs and a source column: Sintel pairs) still has rows.
 
     Args:
         ds: The dataset or pack.

@@ -1,6 +1,7 @@
-"""A loop that keeps batches never stalls the pipeline: when it holds every output buffer of a lane and asks for the
-next batch, the lane makes another (a trainer with gradient accumulation holds an optimizer step's micro-batches
-while it fetches the next step's). The batches it keeps stay intact."""
+"""A loop that keeps batches never stalls the pipeline: when it holds every output buffer of a lane
+and asks for the next batch, the lane makes another (a trainer with gradient accumulation holds an
+optimizer step's micro-batches while it fetches the next step's). The batches it keeps stay
+intact."""
 
 import os
 import shutil
@@ -32,8 +33,8 @@ def _host(v: Any) -> Any:
 
 
 def _keep(pipe: fb.Pipeline, device: str, n: int = KEPT, timeout: float = 120) -> None:
-    """Keep `n` batches, each one alive while the next is fetched; fail if the pipeline stalls, or if a kept
-    batch changed since it was delivered."""
+    """Keep `n` batches, each one alive while the next is fetched; fail if the pipeline stalls, or
+    if a kept batch changed since it was delivered."""
     out = pipe.to_numpy() if device == "cpu" else pipe.to_torch("cuda:0")
     kept: list[dict[str, Any]] = []
     copies: list[dict[str, Any]] = []
@@ -125,7 +126,7 @@ def test_tensor_lane(tmp_path: Any, device: str) -> None:
 @pytest.mark.parametrize("device", DEVICES)
 @pytest.mark.parametrize("mapped", [False, True], ids=["plain", "map"])
 def test_token_lane(tmp_path: Any, device: str, mapped: bool) -> None:
-    # (with a Python .map there is no prefetch: the lane has max_batches_out buffers, as under the Trainer)
+    # A Python .map means no prefetch: the lane has max_batches_out buffers, as under the Trainer.
     np.save(tmp_path / "ids.npy", (np.arange(20000) % 60000).astype(np.uint16))
     ix = fb.index.tokens(str(tmp_path / "ds"), str(tmp_path / "*.npy"))
     pipe = fb.Pipeline(_plan(ix.dataset, 4, units=fb.TokenWindows(32)), fb.Tokens())
@@ -143,7 +144,7 @@ def test_python_rows(images: str, device: str) -> None:
 @pytest.mark.parametrize("device", DEVICES)
 @pytest.mark.parametrize("pinned_mb", [None, 0])
 def test_decode_lane(tmp_path: Any, device: str, pinned_mb: float | None) -> None:
-    # (on a GPU the outputs are decoded into pinned staging, reused once their upload completes; 0: none)
+    # On a GPU outputs decode into pinned staging, reused once their upload completes; 0: none.
     rows = [np.full((1 + r % 5, 8), r, np.float32).tobytes() for r in range(40)]
     kind = fb.kinds.Kind(fb.Codec.RAW, dtype=fb.DType.FLOAT32, shape=(None, 8))
     fb.writer.write(

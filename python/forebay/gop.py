@@ -1,16 +1,17 @@
 """GOP selection for video primes: pick the keyframe interval from how a pipeline reads its clips.
 
-    spec = forebay.writer.Video(gop=forebay.options.Gop.AUTO, pipeline=pipe)          # or gop=0.5 (seconds), short_side=320
-    report = forebay.gop.choose_gop(pipe, spec)                    # the table, without priming
-    forebay.prime(source, dataset_dir, transcode={"media": spec})          # re-encodes media, rebuilds media_index
+    spec = forebay.writer.Video(gop=forebay.options.Gop.AUTO, pipeline=pipe)          # or gop=0.5
+    (seconds), short_side=320 report = forebay.gop.choose_gop(pipe, spec)                    # the
+    table, without priming forebay.prime(source, dataset_dir, transcode={"media": spec})          #
+    re-encodes media, rebuilds media_index
 
 Short GOPs cut decode (a random clip start decodes from the keyframe before it; clips spanning
 several groups decode each from its keyframe) but cost bytes (more intra frames). The trade-off
 depends on the clips (frames, stride / fps / spread, align) and on the encoder, so it is measured,
-not modelled: `sample` videos of the dataset are re-encoded at every candidate GOP with the primed dataset's
-settings, and the pipeline's own planner (plan_view(resolve=True), exact decoded counts from the
-media: B-frames it skips included) plans `steps` of the same clips over each. The choice: the
-cheapest decode (frames x (fixed + pixels): NVDEC cost) whose bytes stay within `budget` x the
+not modelled: `sample` videos of the dataset are re-encoded at every candidate GOP with the primed
+dataset's settings, and the pipeline's own planner (plan_view(resolve=True), exact decoded counts
+from the media: B-frames it skips included) plans `steps` of the same clips over each. The choice:
+the cheapest decode (frames x (fixed + pixels): NVDEC cost) whose bytes stay within `budget` x the
 smallest re-encode's; ties go to the longer GOP.
 """
 
@@ -38,7 +39,8 @@ if TYPE_CHECKING:
 def _need_ffmpeg(spec: Video, what: str) -> None:
     if spec.encoder is Encoder.X264 and shutil.which(spec.ffmpeg) is None:
         raise RuntimeError(
-            f"{what} with forebay.options.Encoder.X264 need the ffmpeg program ({spec.ffmpeg!r} not found); "
+            f"{what} with forebay.options.Encoder.X264 need the ffmpeg program "
+            f"({spec.ffmpeg!r} not found); "
             "forebay.options.Encoder.NVENC needs none"
         )
 
@@ -87,9 +89,10 @@ class GopReport:
     notes: list[str] = field(default_factory=list)
 
     def text(self) -> str:
-        """Return the table of candidates (bytes, decode work, NVDEC cost, keyframes) with the chosen one marked."""
+        """Return the candidates (bytes, decode work, NVDEC cost, keyframes), chosen one marked."""
         lines = [
-            f"GOP selection: {self.sampled_videos} videos re-encoded per candidate, {self.clips} planned clips each"
+            f"GOP selection: {self.sampled_videos} videos re-encoded per candidate, "
+            f"{self.clips} planned clips each"
         ]
         best = min(r["bytes_per_s"] for r in self.rows if r["gop"] is not None)
         lines.append(
@@ -99,8 +102,9 @@ class GopReport:
             g = "source" if r["gop"] is None else f"{r['gop']:g} s"
             mark = "  <- chosen" if r["gop"] == self.chosen else ""
             lines.append(
-                f"  {g:<7} {r['bytes_per_s'] / 1e3:8.0f} kB {r['bytes_per_s'] / best:8.2f}x {r['decoded']:12.1f} "
-                f"{r['decoded'] / max(r['frames'], 1):13.2f} {r['cost_ms']:13.2f} {r.get('starts_per_s', 0):9.2f}{mark}"
+                f"  {g:<7} {r['bytes_per_s'] / 1e3:8.0f} kB {r['bytes_per_s'] / best:8.2f}x "
+                f"{r['decoded']:12.1f} {r['decoded'] / max(r['frames'], 1):13.2f} "
+                f"{r['cost_ms']:13.2f} {r.get('starts_per_s', 0):9.2f}{mark}"
             )
         lines.append(
             f"  chosen: the cheapest decode within {self.budget:g}x the smallest re-encode's bytes"
@@ -111,7 +115,7 @@ class GopReport:
 def _sample_pipe(
     pipe: "Pipeline", uri: str, rows: Sequence[int] | None = None, column: str | None = None
 ) -> "Pipeline":
-    """Return `pipe`'s clip sampling over another dataset (the sample; its row i is source row rows[i]).
+    """Return `pipe`'s clip sampling over another dataset (the sample; row i is source row rows[i]).
 
     Segments are kept, a UnitTable's units of the sampled videos remapped, other per-dataset parts
     dropped."""
@@ -140,8 +144,8 @@ def _sample_pipe(
         seed=plan.seed,
         units=forebay.Clips(frames=src.frames, column="media"),
     )
-    # (the sample's column: ingest_video layout; the decode is what is measured: per-video boxes and buckets, which
-    # are keyed by the source's rows, and the tensor columns, which the sample does not have, are dropped)
+    # Only the sample's decode is measured, so per-video boxes and buckets (keyed by source rows)
+    # and tensor columns (absent from the sample) are dropped.
     per_video = (
         src.crop is not None
         and not isinstance(src.crop, VideoCrop)
@@ -174,7 +178,7 @@ def _video_spec(pipe: "Pipeline", column: str | None) -> "_Video":
 
 
 def _pick_rows(n: int, sample: int, among: Iterable[int] | None = None) -> list[int]:
-    """Rows spread over the dataset, or over `among` (the rows a primed dataset writes; deterministic)."""
+    """Deterministic rows spread over the dataset or `among` (the rows a primed dataset writes)."""
     pool = np.arange(n) if among is None else np.sort(np.asarray(list(among), np.int64))
     k = min(sample, len(pool))
     return sorted(set(pool[np.linspace(0, len(pool) - 1, k).round().astype(int)].tolist()))
@@ -231,9 +235,9 @@ def _write_sample(
 def _write_sample(
     out: str, paths: Sequence[str], workers: int, per_row: bool = False
 ) -> tuple[int, float] | tuple[list[int], list[float]]:
-    """Write a video dataset (the ingest_video layout, `forebay.writer`) of `paths` (row i = paths[i]) in chunks.
+    """Write a video dataset (`forebay.writer`, ingest_video layout) of `paths` (row i = paths[i]).
 
-    Returns (total bytes, total seconds), or per_row: ([bytes], [seconds])."""
+    Writes in chunks. Returns (total bytes, total seconds), or per_row: ([bytes], [seconds])."""
     import concurrent.futures as cf
 
     import forebay._forebay as fbn
@@ -286,10 +290,11 @@ def choose_gop(
     rows: Iterable[int] | None = None,
     column: str | None = None,
 ) -> GopReport:
-    """Find the best interval between keyframes for re-encoding a pipeline's videos, by measuring it.
+    """Find the best keyframe interval for re-encoding a pipeline's videos, by measuring it.
 
-    Decoding a clip has to start at the keyframe before it. Keyframes that are close together save decoding, and
-    make files larger. The best balance depends on the length and position of the clips.
+    Decoding a clip has to start at the keyframe before it. Keyframes that are close together save
+    decoding, and make files larger. The best balance depends on the length and position of the
+    clips.
 
     ```python
     spec = forebay.writer.Video(gop=forebay.options.Gop.AUTO)
@@ -297,15 +302,16 @@ def choose_gop(
     print(report.text())
     ```
 
-    forebay encodes a few videos at each candidate interval, and counts the frames that the pipeline's clips would
-    decode. It chooses the interval that is cheapest to decode, among those whose files stay within `spec.budget`
-    times the smallest.
+    forebay encodes a few videos at each candidate interval, and counts the frames that the
+    pipeline's clips would decode. It chooses the interval that is cheapest to decode, among those
+    whose files stay within `spec.budget` times the smallest.
 
     [`prime_for`][forebay.priming.prime_for] does this for you.
 
     Args:
         pipe: A pipeline that reads videos.
-        spec: The encoding settings, including the candidate intervals. `None` uses `forebay.writer.Video()`.
+        spec: The encoding settings, including the candidate intervals. `None` uses
+            `forebay.writer.Video()`.
         source: The dataset to take videos from. `None` uses the pipeline's.
         temp_dir: A directory for temporary files. `None` uses the system's.
         endpoint: The URL of an S3-compatible service. `None` uses the dataset's.
@@ -397,7 +403,7 @@ def choose_gop(
         if min_starts is None and pipe._video.align is Align.KEYFRAME:
             min_starts = 1.0
         if min_starts is not None:
-            # (10% slack: keyframe counts over clip durations land just under 1 / GOP, e.g. 10 in 10.03 s.)
+            # 10% slack: keyframes per clip duration land just under 1 / GOP (e.g. 10 in 10.03 s).
             varied = [r for r in enc if r["starts_per_s"] >= 0.9 * min_starts]
             enc = varied or [max(enc, key=lambda r: r["starts_per_s"])]
         best = min(r["bytes_per_s"] for r in enc)
@@ -409,8 +415,8 @@ def choose_gop(
         if min_starts is not None:
             got = next(r["starts_per_s"] for r in out if r["gop"] == chosen)
             notes.append(
-                f"start-point variety: candidates with >= {min_starts:g} keyframes per second (clips start "
-                f"on keyframes); chosen {got:.2f} /s"
+                f"start-point variety: candidates with >= {min_starts:g} keyframes per second "
+                f"(clips start on keyframes); chosen {got:.2f} /s"
             )
         return GopReport(out, chosen, spec.budget, len(picked), clips, notes)
     finally:
@@ -424,12 +430,12 @@ class PerVideoReport:
     Args:
         gops: Source row to its chosen GOP in seconds.
         budget: The byte budget used, as a multiple of the bytes at the longest GOP.
-        predicted: Totals, with cost in NVDEC ms per epoch: `"per_video"` `(bytes, cost)`, `"uniform"`
-            (the best single GOP) `(gop, bytes, cost)`, and `"per_video_same_bytes"` `(bytes, cost)`
-            (per-video at the uniform GOP's bytes).
+        predicted: Totals, with cost in NVDEC ms per epoch: `"per_video"` `(bytes, cost)`,
+            `"uniform"` (the best single GOP) `(gop, bytes, cost)`, and `"per_video_same_bytes"`
+            `(bytes, cost)` (per-video at the uniform GOP's bytes).
         counts: GOP in seconds to the number of videos using it.
-        curves: Source row to `(a, k, d_lo, d_hi, uses)`: bytes `a + k / g` at GOP `g`, decode cost per
-            clip at the shortest and longest probe, and the expected clips per epoch.
+        curves: Source row to `(a, k, d_lo, d_hi, uses)`: bytes `a + k / g` at GOP `g`, decode cost
+            per clip at the shortest and longest probe, and the expected clips per epoch.
         notes: Remarks.
     """
 
@@ -446,16 +452,17 @@ class PerVideoReport:
         return self.gops
 
     def text(self) -> str:
-        """Return the allocation, its predicted bytes and decode cost against the best single GOP."""
+        """Return the allocation, its predicted bytes and decode cost vs the best single GOP."""
         pv, un = self.predicted["per_video"], self.predicted["uniform"]
         hist = ", ".join(f"{g:g} s: {n}" for g, n in sorted(self.counts.items()))
         return (
             f"per-video GOPs ({hist}) within {self.budget:g}x the longest-GOP bytes: predicted "
-            f"{pv[0] / 1e6:.1f} MB, {pv[1] / 1e3:.2f} s NVDEC per epoch; best single GOP {un[0]:g} s: "
+            f"{pv[0] / 1e6:.1f} MB, {pv[1] / 1e3:.2f} s NVDEC per epoch; "
+            f"best single GOP {un[0]:g} s: "
             f"{un[1] / 1e6:.1f} MB, {un[2] / 1e3:.2f} s; per-video at those bytes: "
             f"{self.predicted['per_video_same_bytes'][1] / 1e3:.2f} s "
-            f"({100 * (1 - self.predicted['per_video_same_bytes'][1] / max(un[2], 1e-9)):.0f}% less decode)"
-            + "".join(f"\n  note: {n}" for n in self.notes)
+            f"({100 * (1 - self.predicted['per_video_same_bytes'][1] / max(un[2], 1e-9)):.0f}"
+            "% less decode)" + "".join(f"\n  note: {n}" for n in self.notes)
         )
 
 
@@ -505,15 +512,16 @@ def choose_per_video(
 ) -> tuple[PerVideoReport, dict[tuple[float, int], str]]:
     """Choose a keyframe interval for each video, minimising decode work within a byte budget.
 
-    Every video is encoded twice, at the shortest and at the longest candidate interval. These probe encodes
-    stay in `work_dir`, so the prime can reuse them. The pipeline's planner measures each probe's decode work per
-    clip exactly. Each video is then modelled from its two probes: its bytes as `a + k / g` for interval `g`,
-    and its decode work as linear in `g`. On Kinetics-400 both models hold to about 1%.
+    Every video is encoded twice, at the shortest and at the longest candidate interval. These probe
+    encodes stay in `work_dir`, so the prime can reuse them. The pipeline's planner measures each
+    probe's decode work per clip exactly. Each video is then modelled from its two probes: its bytes
+    as `a + k / g` for interval `g`, and its decode work as linear in `g`. On Kinetics-400 both
+    models hold to about 1%.
 
-    The intervals are allocated to minimise the total decode work, each video's weighted by its uses: the
-    clips per epoch the plan expects from it, after weights and units. The constraint is that the total bytes
-    stay within `spec.budget` times the total at the longest interval. A Lagrangian sweep over the candidates
-    solves it.
+    The intervals are allocated to minimise the total decode work, each video's weighted by its
+    uses: the clips per epoch the plan expects from it, after weights and units. The constraint is
+    that the total bytes stay within `spec.budget` times the total at the longest interval. A
+    Lagrangian sweep over the candidates solves it.
 
     Args:
         pipe: A pipeline with a video engine.
@@ -523,11 +531,12 @@ def choose_per_video(
         work_dir: The scratch directory, where the probe encodes stay.
         endpoint: The object-store endpoint.
         clips_per_video: The clips planned per video to measure its decode work.
-        column: The video column to measure, one of the pipeline's `forebay.Video` columns. `None` means the first.
+        column: The video column to measure, one of the pipeline's `forebay.Video` columns. `None`
+            means the first.
 
     Returns:
-        `(report, probes)`, where `report` is a `PerVideoReport` and `probes` maps `(interval, row)` to the path
-        of the probe encode, for the prime to reuse.
+        `(report, probes)`, where `report` is a `PerVideoReport` and `probes` maps `(interval, row)`
+        to the path of the probe encode, for the prime to reuse.
 
     Raises:
         RuntimeError: The encoder is x264 and `spec.ffmpeg` is not available.

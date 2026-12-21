@@ -1,6 +1,6 @@
-"""Plan(draws=): exact repeats, and the video GPU pool that keeps them. Under PER_EPOCH a repeated video's clips
-within an epoch are the same clip, keyed by its draw key, so the pool (modelled by Pipeline.view on the CPU, as the lane
-places it) serves them, evicting by the plan's next use."""
+"""Plan(draws=): exact repeats, and the video GPU pool that keeps them. Under PER_EPOCH a repeated
+video's clips within an epoch are the same clip, keyed by its draw key, so the pool (modelled by
+Pipeline.view on the CPU, as the lane places it) serves them, evicting by the plan's next use."""
 
 import shutil
 import subprocess
@@ -76,6 +76,6 @@ def test_exact_repeats_are_served_by_the_video_pool(vds):
             assert len(starts) >= 2 and np.all(starts == starts[0])
     hits = lambda sm: int(np.asarray(sm["pool_hit"]).sum())  # noqa: E731
     assert hits(per_epoch) > hits(per_use)
-    # Every repeat hits: all of video 0's uses but each epoch's first (the other videos have one use an epoch).
+    # Every repeat hits: video 0's uses but each epoch's first (other videos have one use an epoch).
     rows, epochs = np.asarray(per_epoch["row"]), np.asarray(per_epoch["epoch"])
     assert hits(per_epoch) == (rows == 0).sum() - len(np.unique(epochs[rows == 0]))
