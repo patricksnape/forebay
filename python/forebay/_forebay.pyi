@@ -1105,9 +1105,9 @@ _NextClips: TypeAlias = tuple[
 _NextTensors: TypeAlias = tuple[int, list[tuple[str, GpuTensor | HostTensor]], bytearray, bytearray, int, bytearray,
                                 int, list[tuple[str, GpuTensor | HostTensor]], list[bytearray], _Settled]
 #: AudioLane.next: (step, audio [B, C, T], lengths, rows, positions, bucket, failures, epochs, real items,
-#: [(field, tensor)], replaced (slot, source slot) pairs); lengths, rows, positions and epochs as int64 buffers.
+#: [(field, tensor)], failed examples (`_Settled`)); lengths, rows, positions and epochs as int64 buffers.
 _NextAudio: TypeAlias = tuple[int, GpuTensor | HostTensor, bytearray, bytearray, bytearray, int, int, bytearray, int,
-                              list[tuple[str, GpuTensor | HostTensor]], list[tuple[int, int]]]
+                              list[tuple[str, GpuTensor | HostTensor]], _Settled]
 #: BoxLane.next: (step, [each array's tensor], (rows, positions, epochs, draws), (origins (B x axes), classes,
 #: centres (B x 3)), failures, real items, (replaced (slot, source slot) pairs, slots delivered padded),
 #: [(field, tensor)]); the per-item values as int64 buffers.
@@ -1686,7 +1686,8 @@ class Join:
     def __new__(cls, lanes: Sequence[ImageLane | TensorLane | DecodeLane | BoxLane | VideoLane | AudioLane],
                 names: Sequence[str],
                 failed_step: str = ...) -> Self: ...
-    def next(self) -> tuple[int, list[Any], int, int]: ...
+    #: (step, each member's part, failures, real examples, slots delivered zeroed).
+    def next(self) -> tuple[int, list[Any], int, int, list[int]]: ...
 
 @final
 class TensorLane:
@@ -2310,12 +2311,13 @@ class DecodeLane:
         options: dict[str, bool | int | float | str | Sequence[int]] | None = ...,
         **kw: Any,
     ) -> Self: ...
-    #: (step, rows, positions, epochs, draws, failures, outputs, valid); an output is (key, values, shape, (offsets,
-    #: lengths) for a ragged one, null mask for a nullable one): Columns on the CPU, device tensors on a GPU.
+    #: (step, rows, positions, epochs, draws, failures, outputs, valid, slots delivered zeroed); an output is (key,
+    #: values, shape, (offsets, lengths) for a ragged one, null mask for a nullable one): Columns on the CPU, device
+    #: tensors on a GPU.
     def next(self) -> tuple[int, list[int], list[int], list[int], list[int], int,
                             list[tuple[str, Column, list[int], tuple[Column, Column] | None, Column | None]]
                             | list[tuple[str, GpuTensor, list[int], tuple[GpuTensor, GpuTensor] | None,
-                                         GpuTensor | None]], int]: ...
+                                         GpuTensor | None]], int, list[int]]: ...
     def io_stats(self) -> str: ...
     def stop(self) -> None: ...
     def close(self) -> None: ...

@@ -27,7 +27,7 @@ __all__ = ["Meta", "ImageKey", "VideoKey", "AudioKey", "PatchKey", "TokenKey", "
 
 
 class Meta(StrEnum):
-    """forebay's bookkeeping, in every batch."""
+    """forebay's bookkeeping, in every batch (`step` and `valid` where noted)."""
 
     ROW = "row"
     """Each sample's dataset row (int64)."""
@@ -43,6 +43,16 @@ class Meta(StrEnum):
     """Samples the engine skipped (a count)."""
     STEP = "step"
     """The step a sample belongs to (`Pipeline.item_at`)."""
+    VALID = "valid"
+    """Whether each sample holds its data (bool, on the output device, like the label). False for a sample of a step
+    delivered zeroed because every sample of it failed to read. Present only with
+    `to_torch(failed_step=forebay.FailedStep.DELIVER)` (or the same argument of the other `to_*` methods): mask the
+    loss with it."""
+
+
+#: The internal batch key under which an engine reports the slots it delivered zeroed (a step whose every sample
+#: failed, under `FailedStep.DELIVER`). The pipeline turns it into `Meta.VALID` and no stage sees it.
+_ZEROED = "_zeroed"
 
 
 class ImageKey(StrEnum):

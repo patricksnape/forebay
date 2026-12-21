@@ -14,7 +14,7 @@ from typing import TYPE_CHECKING, Any, NamedTuple, TypeAlias
 import numpy as np
 
 from forebay import _trace
-from forebay.keys import Meta, is_null_of, length_of, offsets_of
+from forebay.keys import _ZEROED, Meta, is_null_of, length_of, offsets_of
 from forebay.options import DType
 
 if TYPE_CHECKING:
@@ -195,7 +195,7 @@ def decode_lane(pipe: Pipeline, engines: list[_Lane], feed: Any = None) -> tuple
         return lib.wrap(col)  # (a GPU lane's output, uploaded on its stream)
 
     def batch_of(got: Any) -> tuple[int, Any]:
-        step, rows, positions, epochs, draws, failures, outs, valid = got
+        step, rows, positions, epochs, draws, failures, outs, valid, zeroed = got
         b: dict[str, Any] = {}
         for key, col, shape, offsets, nulls in outs:
             if raw:  # (each sample's bytes, from the values and their offsets)
@@ -215,6 +215,8 @@ def decode_lane(pipe: Pipeline, engines: list[_Lane], feed: Any = None) -> tuple
         b.update({Meta.ROW.value: r, Meta.POSITION.value: np.asarray(positions, np.int64),
                   Meta.EPOCH.value: np.asarray(epochs, np.int64), Meta.DRAW.value: np.asarray(draws, np.int64),
                   Meta.FAILURES.value: int(failures), "_valid": int(valid)})
+        if zeroed:
+            b[_ZEROED] = zeroed
         return step, b
 
     return lane, batch_of

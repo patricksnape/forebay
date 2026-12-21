@@ -3,8 +3,10 @@
 `forebay.FailedStep.RAISE` (the default) raises at that step, naming `failed_step=`. `DELIVER` delivers it: every
 output keeps its declared shape, each failed example's payload is zeros (ragged outputs empty, audio length 0,
 patches the pad value), its slot keeps the identity of its planned example (row, position, epoch, label, fields),
-and `failures` counts each failed example once. Every rank keeps the same step count, a partial tail is delivered
-the same way, and a checkpoint resumes across the failed step. Beside other lanes (image + tensor, several
+and `failures` counts each failed example once. `batch["valid"]` (`forebay.keys.Meta.VALID`) is False at each
+slot delivered zeroed and True at every other, in every batch of a `DELIVER` run and in none of a `RAISE` run. Every
+rank keeps the same step count, a partial tail is delivered the same way, and a checkpoint resumes across the failed
+step. Beside other lanes (image + tensor, several
 cameras), a slot any lane failed is replaced in every lane, and a step no slot of which survived in every lane is
 lost as a whole.
 
@@ -290,11 +292,14 @@ PARAMS = [pytest.param(name, dev, marks=([media] if name in MEDIA else []) + ([g
 
 
 def _pipe(data: Data, name: str, device: str, failed_step: forebay.FailedStep, batch: int = 2, world: int = 1,
-          rank: int = 0, last: forebay.Last = forebay.Last.PARTIAL) -> forebay.Pipeline:
+          rank: int = 0, last: forebay.Last = forebay.Last.PARTIAL,
+          stage: Callable[[dict[str, Any]], dict[str, Any]] | None = None) -> forebay.Pipeline:
     c = CASES[name]
     plan = forebay.Plan(forebay.Dataset(data.get(c.ds)), global_batch_size=batch * world, seed=3, last=last,
                         world_size=world, rank=rank, shuffle=forebay.Shuffle.NONE, units=c.units)
     pipe = c.make(plan)
+    if stage is not None:
+        pipe = pipe.map(stage)
     return (pipe.to_numpy(failed_step=failed_step) if device == "cpu"
             else pipe.to_torch("cuda:0", failed_step=failed_step))
 
@@ -322,15 +327,32 @@ def _batches(gen: Any, name: str, n: int | None = None) -> list[tuple[int, dict[
     return out
 
 
+def _on_output(valid: Any, b: dict[str, Any]) -> np.ndarray:
+    """`valid` as NumPy, after checking it is a bool per sample on the output device: the GPU of the batch's
+    payload for to_torch("cuda:0"), NumPy for to_numpy()."""
+    gpu = [v for v in b.values() if getattr(getattr(v, "device", None), "type", None) == "cuda"]
+    if not gpu:
+        assert isinstance(valid, np.ndarray) and valid.dtype == np.bool_, valid
+        return valid
+    import torch
+
+    assert isinstance(valid, torch.Tensor) and valid.dtype == torch.bool and valid.device == gpu[0].device, valid
+    return valid.cpu().numpy()
+
+
 def _check(name: str, b: dict[str, Any]) -> int:
-    """Check a delivered batch: each slot of a failed row lost (zeroed, its planned identity), the others intact;
-    returns its failures."""
+    """Check a delivered batch: each slot of a failed row lost (zeroed, its planned identity, not `valid`), the
+    others intact and `valid`; returns its failures."""
     c = CASES[name]
     rows = np.asarray(b["row"])
     rows = rows[:, 0] if rows.ndim > 1 else rows
     for check in c.ids:
         check(b)
     bad = BAD_IMAGE + BAD_TENSOR if c.ds == "split" else BAD
+    valid = _on_output(b[forebay.keys.Meta.VALID], b)
+    # (a replaced slot holds its substitute's row, never a failed one: only the slots delivered zeroed hold a failed
+    # row)
+    np.testing.assert_array_equal(valid, [r not in bad for r in rows.tolist()])
     for i, r in enumerate(rows.tolist()):
         for check in (c.lost if r in bad else c.good):
             check(b, i)
@@ -342,7 +364,8 @@ def test_raise_names_failed_step_at_the_lost_step(data: Data, name: str, device:
     pipe = _pipe(data, name, device, forebay.FailedStep.RAISE)
     seen: list[int] = []
     with _inject(name), pytest.raises(RuntimeError, match="failed_step=") as e:
-        for step, _ in pipe.epoch(0):
+        for step, b in pipe.epoch(0):
+            assert forebay.keys.Meta.VALID not in b
             seen.append(step)
     assert seen == [0, 1], (seen, e.value)
     assert "step 2" in str(e.value)
@@ -363,6 +386,32 @@ def test_deliver_zeroes_the_lost_step_and_keeps_its_identity(data: Data, name: s
         np.testing.assert_array_equal(rows, [2 * step, 2 * step + 1])  # (the planned examples, failed or not)
         np.testing.assert_array_equal(np.asarray(b["position"]), [2 * step, 2 * step + 1])
         assert _check(name, b) == (2 if step in LOST else 0), step
+        assert b["valid"].tolist() == [step not in LOST] * 2, step
+
+
+@pytest.mark.parametrize(("name", "device"), PARAMS)
+def test_valid_is_on_the_output_device_and_a_map_keeps_it(data: Data, name: str, device: str) -> None:
+    """`valid` is a bool per sample on the output device (the loss is masked there), declared for item_at, and
+    reserved: a map stage that drops it raises."""
+    pipe = _pipe(data, name, device, forebay.FailedStep.DELIVER)
+    gen = pipe.epoch(0)
+    with _inject(name):
+        try:
+            for step, b in gen:
+                assert _on_output(b["valid"], b).shape == (len(b["position"]),)
+                if step == LOST[0]:
+                    break
+        finally:
+            gen.close()
+    assert pipe._outputs()["valid"].dtype is DType.BOOL
+
+    def drop(b: dict[str, Any]) -> dict[str, Any]:
+        return {k: v for k, v in b.items() if k != "valid"}
+
+    with _inject(name), pytest.raises(RuntimeError, match="removed batch\\['valid'\\]"):
+        next(iter(_pipe(data, name, device, forebay.FailedStep.DELIVER, stage=drop)))
+    kept = _batches(_pipe(data, name, device, forebay.FailedStep.DELIVER, stage=lambda b: b).epoch(0), name)
+    assert [b["valid"].tolist() for _, b in kept] == [[s not in LOST] * 2 for s, _ in kept]
 
 
 def test_the_python_stage_raises_under_either_setting(data: Data) -> None:
@@ -461,3 +510,31 @@ def test_a_lost_step_of_image_clips_zeroes_every_frame(data: Data, device: str) 
         np.testing.assert_array_equal(np.asarray(b["unit"]), [2, 3])
         _uid(b)
         assert int(b["failures"]) == 2 and not np.asarray(b["image"]).any()
+        assert a["valid"].tolist() == [True, True] and b["valid"].tolist() == [False, False]  # (one per clip)
+
+
+def test_engines_that_never_zero_deliver_valid_all_true(data: Data, tmp_path: Path) -> None:
+    """Under `DELIVER` every batch has `valid`, from engines that replace or raise but never zero (the Python stage,
+    tokens) too: all True. Under `RAISE` it is absent, and a field may then take the name."""
+    plan = forebay.Plan(forebay.Dataset(data.get("images")), global_batch_size=4, seed=0,
+                        shuffle=forebay.Shuffle.NONE, last=forebay.Last.PARTIAL)
+    python = forebay.Pipeline(plan, forebay.Python(lambda s: {"r": np.int64(s["row"])}, columns=()))
+    np.save(tmp_path / "x.npy", np.arange(3000, dtype=np.uint32))
+    (tmp_path / "tok").mkdir()
+    ix = forebay.index.tokens(str(tmp_path / "tok"), str(tmp_path / "x.npy"))
+    tokens = forebay.Pipeline(forebay.Plan(ix.dataset, global_batch_size=4, seed=0, units=forebay.TokenWindows(10)),
+                              forebay.Tokens())
+    for p, steps in ((python, None), (tokens, 3)):
+        got = list(p.to_numpy(failed_step=forebay.FailedStep.DELIVER).epoch(0))[:steps]
+        assert got and all(b["valid"].tolist() == [True] * len(b["row"]) for _, b in got)
+        assert all("valid" not in b for _, b in list(p.to_numpy().epoch(0))[:steps])
+
+    (tmp_path / "named").mkdir()
+    writer.write(str(tmp_path / "named"), {"image": writer.Blob(), "label": np.int64, "valid": np.int64},
+                 [{"image": [_png(i) for i in range(4)], "label": list(range(4)), "valid": [1, 0, 1, 1]}])
+    named = forebay.Pipeline(forebay.Plan(forebay.Dataset(str(tmp_path / "named")), global_batch_size=4, seed=0,
+                                          shuffle=forebay.Shuffle.NONE),
+                             forebay.Image(), forebay.Fields("valid")).transform(forebay.Resize((8, 8)))
+    assert np.asarray(next(iter(named.to_numpy()))[1]["valid"]).tolist() == [1, 0, 1, 1]
+    with pytest.raises(ValueError, match="'valid' is a key forebay writes"):
+        next(iter(named.to_numpy(failed_step=forebay.FailedStep.DELIVER)))

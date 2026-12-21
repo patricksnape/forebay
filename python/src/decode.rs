@@ -285,6 +285,7 @@ impl DecodeLane {
             s.failures,
             list,
             s.valid,
+            s.zeroed,
         )
             .into_pyobject(py)
     }
@@ -354,9 +355,9 @@ impl DecodeLane {
     }
 
     /// The next step: (step, rows, positions, epochs, draws, failures, outputs, valid: the real examples, a prefix of
-    /// the slots; a lane in a join keeps a partial epoch's padding slots after them). Each output is (key, values, shape);
-    /// a ragged output adds its offsets (B + 1) and lengths (B) as int64, and a nullable one its null mask (bool),
-    /// under the keys the caller gives them. Values are Columns on the CPU and device tensors on a GPU.
+    /// the slots; a lane in a join keeps a partial epoch's padding slots after them; the slots delivered zeroed).
+    /// Each output is (key, values, shape); a ragged output adds its offsets (B + 1) and lengths (B) as int64, and a
+    /// nullable one its null mask (bool), under the keys the caller gives them. Values are Columns on the CPU and device tensors on a GPU.
     fn next<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyTuple>> {
         // (a GPU lane's decode thread uploaded the step ahead: it arrives as device tensors with their ready event)
         let (s, pool) = open_lane(py, &self.lane, "decode", |l| {

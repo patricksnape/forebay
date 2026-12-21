@@ -63,7 +63,8 @@ pub struct BoxBatch {
     pub failures: usize,
     /// Failed boxes replaced, as (slot, source slot) pairs.
     pub replaced: Vec<(usize, usize)>,
-    /// Failed boxes delivered padded with their planned identity (a lane that reports to a join).
+    /// Failed boxes delivered padded with their planned identity (a lane that reports to a join, or a step that
+    /// lost every real box under `FailedStep::Deliver`).
     pub zeroed: Vec<usize>,
     /// This rank's real items in the batch: all of it but at a `Last::Partial` epoch's end.
     pub valid: u64,
@@ -1234,7 +1235,8 @@ impl BoxLane {
             ),
             failures,
             replaced,
-            zeroed: if policy.is_none() {
+            // (reported to a join, or a lost step delivered under `FailedStep::Deliver`: every real box failed)
+            zeroed: if policy.is_none() || (failures > 0 && failures == valid) {
                 (0..failed.len()).filter(|&i| failed[i]).collect()
             } else {
                 Vec::new()

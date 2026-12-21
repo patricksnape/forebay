@@ -619,7 +619,11 @@ class FailedStep(Option):
     DELIVER = "deliver"
     """Deliver the step with its data set to zero. Patches hold the pad value, and lists are empty. `row`, `label`
     and the other columns keep the values of the planned samples. The failures count towards `max_failures` and
-    `max_failure_rate`."""
+    `max_failure_rate`.
+
+    Every batch then has `batch["valid"]` ([`Meta.VALID`][forebay.keys.Meta.VALID]): one bool per sample, on the output
+    device like the label, False for each sample delivered zeroed. Mask the loss with it, so the zeroed samples do not train
+    the model."""
 
 
 class Blobs(Option):

@@ -18,7 +18,7 @@ from typing import TYPE_CHECKING, Any
 import numpy as np
 
 from forebay import _trace
-from forebay.keys import Meta
+from forebay.keys import _ZEROED, Meta
 from forebay.options import DType
 from forebay.tools._indexed import Indexed
 
@@ -349,13 +349,15 @@ def window_lane(pipe: Pipeline, engines: list[_Lane],
     lib = pipe._lib
 
     def batch_of(got: Any) -> tuple[int, dict[str, Any]]:
-        step, (data,), (row_b, pos_b, epoch_b, draw_b), _, failures, valid, _, field_ts = got
+        step, (data,), (row_b, pos_b, epoch_b, draw_b), _, failures, valid, (_, zeroed), field_ts = got
         # (the windows' bytes, viewed as the array's type: one window per row)
         b: dict[str, Any] = {w.name: lib.bytes_as(lib.wrap(data), w.dtype.value, w.shape)}
         b.update({n: lib.wrap(t) for n, t in field_ts})
         b.update({Meta.ROW.value: np.frombuffer(row_b, np.int64), Meta.POSITION.value: np.frombuffer(pos_b, np.int64),
                   Meta.EPOCH.value: np.frombuffer(epoch_b, np.int64), Meta.DRAW.value: np.frombuffer(draw_b, np.int64),
                   Meta.FAILURES.value: int(failures), "_valid": int(valid)})
+        if zeroed:
+            b[_ZEROED] = zeroed
         return step, b
 
     return lane, batch_of

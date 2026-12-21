@@ -63,7 +63,8 @@ example of the same batch: every output of the slot (pixels, tensors, label, fie
 key) comes from the substitute. The substitute is the next slot of the batch's real examples, in planned order and
 wrapping around, whose example succeeded; it keeps its own draw key. A step whose real examples all failed raises an
 error, or with `to_torch(failed_step=forebay.FailedStep.DELIVER)` is delivered with each failed example zeroed: its
-payload is zeros (ragged outputs empty, patches the pad value) and its slot keeps its planned identity. The step keeps its number, so every
+payload is zeros (ragged outputs empty, patches the pad value), its slot keeps its planned identity, and
+`batch["valid"]` is False at its slot (every batch of such a run has `valid`). The step keeps its number, so every
 rank delivers the same steps, and `batch["failures"]` counts each failed example once. Replacement copies and zeroing
 run on the engine's stream after the slots' own writes; they never add a host synchronisation. An engine reports a lost
 step when the consumer reaches it, after the steps before it.

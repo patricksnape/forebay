@@ -49,8 +49,9 @@ needs furthest ahead, and keeps no chunk needed later than every chunk it holds.
 a chunk from the pool is the chunk a read decodes.
 
 A chunk that cannot be read or decoded fails every window that overlaps it. Each such window is replaced, whole, by
-another window of its batch, and `batch["failures"]` counts it (see `to_torch(failed_step=)` for a step whose every
-window failed).
+another window of its batch, and `batch["failures"]` counts it. With
+`to_torch(failed_step=forebay.FailedStep.DELIVER)`, a step whose every window failed is delivered with its windows
+zeroed, and `batch["valid"]` is False for each of them.
 
 `pipe.explain()` reports, per window, the chunks the windows overlap, the chunks read, the pool's hits, and the
 stored bytes read per byte of window delivered.

@@ -3927,7 +3927,7 @@ pub(crate) fn tensor_next(
 }
 
 /// (step, audio tensor [B, C, T], lengths, rows, positions, bucket, failures, epochs, real items, [(field, tensor)],
-/// replaced (slot, source slot) pairs):
+/// (replaced (slot, source slot) pairs, slots delivered zeroed)):
 /// lengths, rows, positions and epochs as int64 buffers.
 pub(crate) type NextAudio<'py> = (
     u64,
@@ -3940,7 +3940,7 @@ pub(crate) type NextAudio<'py> = (
     Bound<'py, PyByteArray>,
     u64,
     Vec<(String, LaneTensor)>,
-    Vec<(usize, usize)>,
+    (Vec<(usize, usize)>, Vec<usize>),
 );
 
 /// Audio lane: Lance rows of audio files -> GPU waveform batches [B, C, T] (zero-padded) + lengths.
@@ -4390,7 +4390,7 @@ pub(crate) fn audio_next(py: Python<'_>, b: forebay_audio::audio::AudioBatch) ->
             .into_iter()
             .map(|(n, t)| (n, LaneTensor::from(t)))
             .collect::<Vec<_>>(),
-        b.replaced,
+        (b.replaced, b.zeroed),
     )
 }
 

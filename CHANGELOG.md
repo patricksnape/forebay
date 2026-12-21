@@ -9,6 +9,10 @@ All notable changes to forebay are recorded here. The format follows
 
 ### Added
 
+- `to_torch(failed_step=forebay.FailedStep.DELIVER)` (and the same argument of the other `to_*` methods) adds
+  `batch["valid"]` (`forebay.keys.Meta.VALID`) to every batch: one bool per sample, on the output device like the
+  label, False for each sample of a step delivered zeroed because every sample of it failed. Mask the loss with it. Pipelines without
+  `DELIVER` have no `valid` key, and a column or field named `valid` is reserved only with `DELIVER`.
 - `forebay.trace` records the planner (`plan.group`, `plan.window.*`, `plan.media.*`), the plan shared by several
   sources (`feed.tap.wait`, `feed.tap.plan`), the join of several sources (`join.wait` per source, `join.settle`,
   `join.resolve`, `join.lock`, `join.export`) and Python's work on each batch (`python.batch`, `python.per_step`,

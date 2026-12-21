@@ -453,8 +453,9 @@ impl Join {
         })
     }
 
-    /// The next joined step. The GIL is released while the lanes deliver.
-    fn next(&self, py: Python<'_>) -> PyResult<(u64, Vec<Py<PyAny>>, usize, u64)> {
+    /// The next joined step: (step, each member's part, failures, real examples, slots delivered zeroed). The GIL
+    /// is released while the lanes deliver.
+    fn next(&self, py: Python<'_>) -> PyResult<NextJoined> {
         enum Ref<'py> {
             Image(PyRef<'py, ImageLane>),
             Tensor(PyRef<'py, TensorLane>),
@@ -588,9 +589,19 @@ impl Join {
                 })
             })
             .collect::<PyResult<Vec<_>>>()?;
-        Ok((joined.key.step, parts, joined.failures, joined.valid as u64))
+        Ok((
+            joined.key.step,
+            parts,
+            joined.failures,
+            joined.valid as u64,
+            joined.zeroed,
+        ))
     }
 }
+
+/// A joined step as `Join.next` returns it: (step, each member's part, failures, real examples, slots delivered
+/// zeroed).
+type NextJoined = (u64, Vec<Py<PyAny>>, usize, u64, Vec<usize>);
 
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<JoinFeed>()?;

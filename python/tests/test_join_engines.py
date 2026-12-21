@@ -7,6 +7,7 @@ Row r holds an image of grey level r, a point cloud of r % 4 points (point k at 
 a label r. The clouds of BAD_CLOUD rows are corrupt; the images of BAD_IMAGE rows fail to read (injected)."""
 from __future__ import annotations
 
+import itertools
 import os
 from typing import Any
 
@@ -137,14 +138,15 @@ def test_raw_byte_columns_join_each_other_and_a_tensor(rows: str) -> None:
 @pytest.mark.parametrize("device", DEVICES)
 def test_a_lost_step_is_delivered_zeroed_in_every_engine(rows: str, device: str) -> None:
     """A step every example of which failed in some engine is delivered zeroed under FailedStep.DELIVER: the image
-    zeroed, every cloud empty, each slot with its planned row."""
+    zeroed, every cloud empty, each slot with its planned row and `valid` False."""
     order = forebay.Order([5, 13, 0, 1])  # (step 0: both clouds corrupt)
     pipe = _out(forebay.Pipeline(_plan(rows, batch=2, order=order), forebay.Image(), CLOUD)
                 .transform(forebay.Resize((12, 12))), device, failed_step=forebay.FailedStep.DELIVER)
-    _, b = next(iter(pipe.epoch(0)))
+    (_, b), (_, after) = itertools.islice(pipe.epoch(0), 2)
     assert _host(b["row"]).tolist() == [5, 13] and int(b["failures"]) == 2
     assert not _host(b["image"]).any()
     assert _host(b[length_of("cloud")]).tolist() == [0, 0] and _host(b["cloud"]).size == 0
+    assert b["valid"].tolist() == [False, False] and after["valid"].tolist() == [True, True]
 
 
 @gpu

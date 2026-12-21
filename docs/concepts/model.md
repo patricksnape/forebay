@@ -326,6 +326,11 @@ happens:
 - [`FailedStep.RAISE`][forebay.FailedStep], the default, raises a `RuntimeError` that names the step.
 - `FailedStep.DELIVER` delivers the step with its data set to zero. `row`, `label` and the other columns keep the values
   of the planned samples. The failures count towards `max_failures`. Use it when all ranks must run every step.
+  Every batch then has `batch["valid"]` ([`forebay.keys.Meta.VALID`][forebay.keys.Meta.VALID]), a bool array on the
+  output device with one value per sample, like the label: False for each sample of such a step, True for every
+  other. Mask the
+  loss with it, so the zeroed samples do not train the model: compute the loss per sample and average it over the
+  samples whose `valid` is True.
 
 The step keeps its number either way, and a checkpoint can be loaded under either setting. A step in which a `forebay.Python`
 function failed on every sample always raises.
