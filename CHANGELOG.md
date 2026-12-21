@@ -761,6 +761,9 @@ All notable changes to forebay are recorded here. The format follows
 
 ### Fixed
 
+- A remote dataset written again at the same URL is read afresh. Its manifest's index parts, cached on local disk, and its
+  columns, cached in the process, are kept per manifest file rather than per version number: they returned the
+  earlier dataset's rows.
 - `forebay.index.from_loader` records the width and height of its image columns, as `forebay.writer.Writer` does:
   `forebay.Image()` without a sizing transform refused its datasets.
 - A manifest an indexer publishes elsewhere (`forebay.lance.index(manifest_dir=)`, `forebay.index.files(files_dir=)`, ...) reads the

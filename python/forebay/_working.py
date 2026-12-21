@@ -62,7 +62,7 @@ def _dataset_stamp(ds: Any) -> str | None:
         meta = M.read_meta(root, ep)
     except (FileNotFoundError, ValueError, OSError):
         return None
-    files: list[tuple[str, int, int]] = []
+    files: list[tuple[str, int, int | str]] = []
     current = M.manifest_path(root, ep)  # (the version's penstock: a new commit is a new name)
     if "://" not in ds._root or ds._root.startswith("file://"):
         for d, names in ((root, (os.path.basename(current),)),):
@@ -74,7 +74,7 @@ def _dataset_stamp(ds: Any) -> str | None:
                 files.append((f, st.st_size, st.st_mtime_ns))
     else:
         try:
-            files = [(p, int(s), 0) for p, s in _table.listing(root, ep)
+            files = [(p, int(s), tag) for p, s, tag in _table.listing_stat(root, ep)
                      if p == os.path.basename(current)]
         except (FileNotFoundError, OSError):
             return None

@@ -164,3 +164,30 @@ def test_the_plan_view_predicts_the_requests_and_bytes_read(served, lane, shuffl
         g, f = np.arange(1, len(view.samples["bytes"]) + 1), np.cumsum(view.samples["bytes"])
     prefix = [k + 1 for k in range(len(g)) if round(g[k]) == gets and round(f[k]) == fetched]
     assert prefix and fetched >= f[8 * 32 - 1 if lane == "tensor" else 7], (gets, fetched, g[:40], f[:40])
+
+
+def test_a_dataset_written_again_at_the_same_url_is_read_afresh(tmp_path):
+    """The local mirror of a remote manifest is the penstock's own: index parts of an earlier dataset written to
+    the same URL (the same version number) are never read for the new one."""
+    from forebay import writer
+
+    root = str(tmp_path)
+    srv = _Server(root)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    url = f"http://127.0.0.1:{srv.server_address[1]}/ds"
+    try:
+        for first, rows in ((0, 96), (1000, 160)):
+            with writer.Writer(root + "/ds", {"t": writer.Blob(), "label": np.int64}, group_rows=32,
+                               overwrite=True) as w:
+                w.write({"t": [np.int64(first + i).tobytes() for i in range(rows)],
+                         "label": list(range(first, first + rows))})
+            plan = forebay.Plan(forebay.Dataset(url), global_batch_size=rows, seed=0, shuffle=forebay.Shuffle.NONE)
+            pipe = forebay.Pipeline(plan, forebay.Tensor("t", dtype=forebay.DType.INT64, shape=(1,)),
+                                    forebay.Fields("label")).to_numpy()
+            it = iter(pipe)
+            _, b = next(it)
+            it.close()
+            np.testing.assert_array_equal(np.asarray(b["t"]).reshape(-1), np.asarray(b["label"]))
+            assert sorted(np.asarray(b["label"]).tolist()) == list(range(first, first + rows))
+    finally:
+        srv.shutdown()

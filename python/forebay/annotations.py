@@ -885,15 +885,21 @@ class Attributes:
 _CACHE: dict[tuple[object, ...], Any] = {}  # (uri, "__builtin__") -> builtin attributes; (uri, set, version) -> a loaded set
 
 
-def _manifest_stamp(ds: _Ds) -> tuple[int, int] | None:
-    """Return the size and modification time of a local manifest's current version; `None` for remote datasets.
+def _manifest_stamp(ds: _Ds) -> tuple[object, ...] | None:
+    """Return the identity of the manifest's current version; `None` without a manifest.
 
-    Every manifest write commits a new version, so a re-indexed dataset is not served from the in-process
-    cache."""
+    A local penstock's identity is its size and modification time, a remote one's its name, size and identity tag.
+    Every manifest write commits a new version, and a dataset written again at the same place has another penstock,
+    so neither is served from the in-process cache."""
     from forebay.tools import _manifest as M
 
     if "://" in ds._root and not ds._root.startswith("file://"):
-        return None
+        root, ep = ds._root.rstrip("/") + "/_forebay", _endpoint(ds)
+        try:
+            current = os.path.basename(M.manifest_path(root, ep))
+            return next((p, size, tag) for p, size, tag in _table.listing_stat(root, ep) if p == current)
+        except (FileNotFoundError, OSError, StopIteration):
+            return None
     try:
         # (the current version's penstock: a new commit is a new file)
         st = os.stat(M.manifest_path(os.path.join(ds._root.removeprefix("file://"), "_forebay")))

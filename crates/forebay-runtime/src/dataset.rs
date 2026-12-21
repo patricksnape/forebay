@@ -178,7 +178,13 @@ pub fn fetch_manifest(
         return Err(Error::Read(format!("{path}: not a penstock")));
     }
     let entries = penstock::entries(&parts[0]).map_err(bad)?;
-    let local = dir.join(format!("v{v:08}-penstock"));
+    // (the mirror is named by the penstock's size and central directory, which hold every member's place: another
+    // penstock at this key and version, such as a dataset written again, never reads this one's index parts)
+    let mut id: u64 = 0xcbf2_9ce4_8422_2325; // (FNV-1a)
+    for b in size.to_le_bytes().iter().chain(parts[0].iter()) {
+        id = (id ^ *b as u64).wrapping_mul(0x0100_0000_01b3);
+    }
+    let local = dir.join(format!("v{v:08}-{id:016x}-penstock"));
     std::fs::create_dir_all(&local)?;
     for e in entries
         .iter()
