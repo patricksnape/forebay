@@ -15,6 +15,7 @@ round(seconds x fps)).
 
 from __future__ import annotations
 
+import copy
 from collections.abc import Iterable, Sequence
 from typing import TYPE_CHECKING, Any
 
@@ -157,6 +158,13 @@ class Offsets:
         d = dict(self.__dict__)
         d["_exec"] = None
         return d
+
+    def on_rows(self, rows: npt.ArrayLike) -> "Offsets":
+        """This stage for a dataset whose row `i` is this one's row `rows[i]`."""
+        at = np.asarray(rows, np.int64)
+        out = copy.copy(self)
+        out.positions = at if self.positions is None else self.positions[at]
+        return out
 
     def writes(self) -> tuple[str, ...]:
         """The keys the stage adds to the batch: the values and their padding mask."""

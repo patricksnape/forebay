@@ -80,6 +80,8 @@ from forebay.options import (
     check_option,
 )
 from forebay import _shards, _table, writer
+from forebay.keys import Meta
+from forebay.offsets import Offsets
 from forebay.tools import _manifest as M
 from forebay._paths import location
 
@@ -1292,7 +1294,12 @@ def on_rows_of(pipe: "Pipeline", src: "Dataset") -> "Pipeline":
         else m
         for m in p2._more_images
     )
-    p2 = replace(p2, **ims, _more_images=more)
+    # `Fields(rows=)` stages hold the source's rows: each primed row's anchor is its source row.
+    maps = tuple(
+        m.on_rows(rows) if isinstance(m, Offsets) and m.key == Meta.ROW.value else m
+        for m in p2._maps
+    )
+    p2 = replace(p2, **ims, _more_images=more, _maps=maps)
     if p2._video is None and not p2._more_videos and not isinstance(p2._units, forebay._UnitTable):
         return p2
     vcol = (p2._video or next(iter(p2._more_videos), None) or forebay._Video()).column
@@ -1991,8 +1998,8 @@ def _check_loader(
 
     primed = rep.pipeline
     assert primed is not None
-    lanes = [(x, x is pipe._image) for x in (pipe._image, *pipe._more_images) if x is not None]
-    lanes = [(im, main) for im, main in lanes if _lane_geometry(im) is not None]
+    lanes = [x for x in (pipe._image, *pipe._more_images) if x is not None]
+    lanes = [im for im in lanes if _lane_geometry(im) is not None]
     if not lanes:
         return []
     src_of = forebay.source_rows(primed)
@@ -2051,7 +2058,7 @@ def _check_loader(
             for _step, b in it:
                 rows = np.asarray(b["row"]).tolist()
                 for c in keys:
-                    v = b[c]
+                    v = b[p._key_of(c)]
                     a = np.asarray(v.cpu() if hasattr(v, "cpu") else v)
                     for j, r in enumerate(rows):
                         out[c][int(rows_of[r])] = a[j]
@@ -2062,20 +2069,17 @@ def _check_loader(
             it.close()
         return out
 
-    keys = ["image" if main else im.column for im, main in lanes]
-    primed_keys = [
-        ("image" if main and primed._image is not None else im.column) for im, main in lanes
-    ]
+    keys = [im.column for im in lanes]
     a = collect(strip(pipe, want_rows), len(pick), keys, np.arange(len(forebay.source_rows(pipe))))
-    b = collect(strip(primed, pick), len(pick), primed_keys, src_of)
+    b = collect(strip(primed, pick), len(pick), keys, src_of)
     failed: list[str] = []
     rep.verify = rep.verify or {}
-    for (im, _main), ka, kb in zip(lanes, keys, primed_keys):
-        rows = sorted(set(a[ka]) & set(b[kb]))
+    for im, key in zip(lanes, keys):
+        rows = sorted(set(a[key]) & set(b[key]))
         d = (
             np.concatenate(
                 [
-                    np.abs(a[ka][r].astype(np.int64) - b[kb][r].astype(np.int64)).ravel()
+                    np.abs(a[key][r].astype(np.int64) - b[key][r].astype(np.int64)).ravel()
                     for r in rows
                 ]
             )

@@ -91,7 +91,12 @@ All notable changes to forebay are recorded here. The format follows
   `engine stopped`. A loop warns when an audio file is longer than its row's `duration`, to which it is cut.
 - A pipeline of `forebay.Python`, `forebay.Bytes` or `Tensor(decoder=)` planned its epochs with a second reader, whose
   512 MB of read buffers (and, for a remote dataset, second disk cache) nothing used. An error raised by a
-  `forebay.Python` function kept the loop's read buffers until Python's garbage collector ran.
+  `forebay.Python` function, replaced or not, kept the loop's read buffers until Python's garbage collector ran.
+- `forebay.Fields(rows=RowOffsets(...))` on the pipeline `prime_for` returns read another row's neighbours, in silence: the
+  copy's rows are in another order than the source's. Data primed before this is correct; only the values delivered beside it
+  were wrong.
+- `prime_for` accepts a pipeline whose image column is not named `image`. It wrote the whole copy, then failed with a
+  `KeyError` and withdrew it.
 - A token loop on a busy GPU no longer stops for ever. When every upload buffer was still being copied to the GPU, the
   loop waited for a batch that needed one of those buffers.
 - A TIFF whose channels are stored in planes is read; one such file made a loop wait for ever. A crash in a decoder fails
