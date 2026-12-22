@@ -553,8 +553,9 @@ mod crash {
         // SAFETY: sigaction and raise are async-signal-safe; `install` wrote the action before it set this handler.
         unsafe {
             libc::sigaction(sig, (*BEFORE.0.get())[i].as_ptr(), std::ptr::null_mut());
-            // (a fault happens again on return; a signal that was sent must be sent again)
-            if info.is_null() || (*info).si_code <= 0 {
+            // A fault happens again on return; a signal that was sent must be sent again. macOS does not tell the
+            // two apart, so there every signal is sent again.
+            if cfg!(target_vendor = "apple") || info.is_null() || (*info).si_code <= 0 {
                 libc::raise(sig);
             }
         }

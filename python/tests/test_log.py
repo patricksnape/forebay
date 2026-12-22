@@ -302,17 +302,21 @@ def test_a_running_loop_logs_its_speed_and_an_epoch_its_summary(tmp_path, monkey
     monkeypatch.setattr(forebay.log, "_SUMMARY_S", 0.1)
     got = kept()
     forebay.log.set_progress(interval_ms=50)
+    t = time.perf_counter()
     try:
         for _ in pipe.epoch(0):
             time.sleep(0.02)
     finally:
         forebay.log.set_progress()
+    ms = 1e3 * (time.perf_counter() - t)
     forebay.log.flush()
     text = [r.message for r in got if r.level is Level.INFO]
     speed = [m for m in text if m.startswith("step ")]
-    assert 3 <= len(speed) <= 7 and "samples/s" in speed[0] and "waiting for data" in speed[0]
+    assert 3 <= len(speed) <= ms / 50
+    assert "samples/s" in speed[0] and "waiting for data" in speed[0]
     assert text[-1].startswith("epoch 0: 16 batches, 64 samples in ")
     s = pipe.stats()
-    assert 19 < s["step_ms_p50"] < 30 and s["step_ms_p50"] <= s["step_ms_p95"]
+    # (at least half of the 16 steps took the median: a slow machine sleeps longer)
+    assert 19 < s["step_ms_p50"] < 1.1 * ms / 8 and s["step_ms_p50"] <= s["step_ms_p95"]
     with pytest.raises(ValueError, match="above 0"):
         forebay.log.set_progress(interval_ms=0)
