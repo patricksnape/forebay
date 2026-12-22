@@ -43,7 +43,7 @@ from __future__ import annotations
 
 
 import math
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence, Set
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, TypeAlias, TypeVar, cast
 
@@ -1072,22 +1072,42 @@ class Augment:
         # (one for the stage's life: it resolves the batch's spatial targets once)
         self._geometric = Geometric(self._geo, targets)
 
-    def _only_moves(self, column: str) -> bool:
-        """Whether the stage's whole work is on `column`: no other column or target moves."""
-        moved = self._geo and any(
-            c != column and r is not Role.NONE for c, r in _targets_of(self.targets or {}).items()
-        )
-        return self.columns == (column,) and not moved
+    def _runs_on(self, images: Mapping[str, str], lists: Set[str]) -> bool:
+        """Whether a delivery thread can run the stage on `images`.
 
-    def _native(self, column: str, device: int) -> _forebay.DeliveryStage:
-        """The stage on image `column` for the image engine's delivery thread."""
+        `lists` are the batch's list columns, which the thread cannot move."""
+        moved = _targets_of(self.targets or {}) if self._geo else {}
+        return (
+            bool(self.columns)
+            and all(c in images for c in self.columns)
+            and all(r is Role.NONE or c not in lists for c, r in moved.items())
+        )
+
+    def _native(
+        self, columns: Mapping[str, tuple[int | None, str | None]], device: int
+    ) -> _forebay.DeliveryStage:
+        """The stage for a delivery thread; `columns` says where each batch column is."""
         from forebay import _forebay
+        from forebay.geometric import _exec as geometric_exec, _role
 
         ex = _exec(self.ops, self.dtype, device)
         assert ex is not None
         oc = _one(self.ops, Occlude)
-        occlude = oc is not None and (oc.columns is None or column in oc.columns)
-        return _forebay.DeliveryStage.augment(ex, occlude)
+        images = [
+            (columns[c], oc is not None and (oc.columns is None or c in oc.columns))
+            for c in self.columns
+        ]
+        targets = _targets_of(self.targets or {}) if self._geo else {}
+        moved = [
+            (_role(r), columns[c])
+            for c, r in targets.items()
+            if c not in self.columns and r is not Role.NONE and c in columns
+        ]
+        if not moved:
+            return _forebay.DeliveryStage.augment(ex, images)
+        geo = geometric_exec(self._geo, device)
+        assert geo is not None
+        return _forebay.DeliveryStage.augment(ex, images, (geo, moved))
 
     def _others(self, batch: Batch) -> dict[str, Role]:
         if self.targets is None:

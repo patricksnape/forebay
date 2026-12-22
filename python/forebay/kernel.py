@@ -939,17 +939,20 @@ class KernelStage:
         return out
 
     def _native(
-        self, dtypes: dict[str, str], columns: Mapping[str, str | None], device: int
+        self,
+        dtypes: dict[str, str],
+        columns: Mapping[str, tuple[int | None, str | None]],
+        device: int,
     ) -> F.DeliveryStage:
         """The stage for the image engine's delivery thread.
 
         `dtypes` are the batch's columns there, to which the delivered outputs are added. `columns`
-        names each as the engine does (None: the images)."""
+        says where each is (`_forebay.DeliveryStage`)."""
         from forebay import _forebay
 
         names = tuple(dtypes[v] for _, v in self.inputs if isinstance(v, str))
         ex = self._prepare(names, device)
-        inputs: list[str | tuple[bytes, str, list[int]] | None] = [
+        inputs: list[tuple[int | None, str | None] | tuple[bytes, str, list[int]]] = [
             columns[v] if isinstance(v, str) else (v.tobytes(), v.dtype.name, list(v.shape))
             for _, v in self.inputs
         ]

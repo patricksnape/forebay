@@ -1,6 +1,6 @@
 //! The box engine (`Pipeline.patches`, `Pipeline.windows`): boxes and grid windows cut from chunked arrays, and
 //! its planner.
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use forebay_boxes::engine::{BoxBatch, BoxLane as Engine, PreparedBoxes};
 use forebay_boxes::model::{BoxConfig, BoxPlanner, StoreSpec, UnitSpec};
@@ -274,7 +274,7 @@ pub(crate) fn box_next(py: Python<'_>, b: BoxBatch) -> NextBoxes<'_> {
 #[pyclass(module = "forebay._forebay")]
 pub struct BoxLane {
     /// None once closed: `close` frees the engine at once, not when the object is collected.
-    pub(crate) lane: Unattached<Mutex<Option<Engine>>>,
+    pub(crate) lane: Unattached<Arc<Mutex<Option<Engine>>>>,
     /// The engine's stop handle, outside its lock: `close` signals it before it waits for the lock.
     stop: Stop,
     #[pyo3(get)]
@@ -319,7 +319,7 @@ impl BoxLane {
         Ok(BoxLane {
             stop: lane.stop_handle(),
             len: lane.len(),
-            lane: Unattached::new(Mutex::new(Some(lane))),
+            lane: Unattached::new(Arc::new(Mutex::new(Some(lane)))),
         })
     }
 }

@@ -2,12 +2,12 @@
 //! report their failed examples, and a [`Join`] settles every step's failures once and resolves every lane with the
 //! same decision (`forebay_pipeline::join`).
 use std::collections::VecDeque;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard};
 
 use forebay_audio::audio::{AudioBatch, AudioLane as ALane};
 use forebay_boxes::engine::{BoxBatch, BoxLane as BLane};
 use forebay_image::image::{ImageBatch, ImageLane as Lane};
-use forebay_pipeline::join::{Join as Coordinator, RECOVERY_BYTES};
+use forebay_pipeline::join::{Join as Coordinator, Joined, RECOVERY_BYTES};
 use forebay_plan::WindowPlan;
 use forebay_runtime::group::{PlanFeed, RowGroups, RowSelection};
 use forebay_source::{
@@ -19,14 +19,16 @@ use forebay_video::video::{
 };
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
+use pyo3::types::PyByteArray;
 
-use forebay_runtime::decode::{DecodedStep, ItemRunner};
+use forebay_runtime::decode::{DecodedStep, ValuePool};
 
 use crate::boxes::{BoxLane, box_next};
 use crate::decode::{DecodeLane, Lane as DLane};
+use crate::delivery::{DeliveryStage, Error, Finish, Keys, Thread};
 use crate::engine::{
-    AudioLane, ImageLane, TensorLane, VideoLane, audio_next, err, image_next, tensor_next,
-    video_next,
+    AudioLane, ImageLane, LaneTensor, TensorLane, Unattached, VideoLane, audio_next, closed, err,
+    i64_buffer, image_next, parse_draws, tensor_next, video_next,
 };
 
 type RowFeed = PlanFeed<RowGroups>;
@@ -201,7 +203,7 @@ pub(crate) struct Parts(Vec<Part>);
 
 // (held on the stack for one step: boxing the image batch would allocate per step)
 #[allow(clippy::large_enum_variant)]
-enum Part {
+pub(crate) enum Part {
     Image(ImageBatch),
     Tensor(TensorBatch),
     Decode(DecodedStep),
@@ -266,7 +268,7 @@ impl Export<Parts> for TensorBatch {
 
 /// A joined lane's error: an image, tensor, decode or box lane's, displayed as the lane's own.
 #[derive(Debug)]
-enum LaneError {
+pub(crate) enum LaneError {
     Image(forebay_image::Error),
     Tensor(forebay_tensor::Error),
     Decode(forebay_runtime::Error),
@@ -379,41 +381,129 @@ where
     }
 }
 
-enum Member {
-    Image(Py<ImageLane>),
-    Tensor(Py<TensorLane>),
-    Decode(Py<DecodeLane>),
-    Boxes(Py<BoxLane>),
-    Video(Py<VideoLane>),
-    Audio(Py<AudioLane>),
-}
+/// An engine's lane, which its Python object shares: None once closed.
+type LaneRef<L> = Arc<Mutex<Option<L>>>;
 
-enum LaneLock<'a> {
-    Image(&'a Mutex<Option<Lane>>),
-    Tensor(&'a Mutex<Option<TLane>>),
-    Decode(&'a Mutex<Option<DLane>>),
-    Boxes(&'a Mutex<Option<BLane>>),
-    Video(&'a Mutex<Option<VLane>>),
-    Audio(&'a Mutex<Option<ALane>>),
+/// A lane of the join. It holds no Python object, so any thread can take the join's steps.
+enum Member {
+    Image(LaneRef<Lane>),
+    Tensor(LaneRef<TLane>),
+    Decode(LaneRef<DLane>),
+    Boxes(LaneRef<BLane>),
+    Video(LaneRef<VLane>),
+    Audio(LaneRef<ALane>),
 }
 
 enum Guard<'a> {
-    Image(std::sync::MutexGuard<'a, Option<Lane>>),
-    Tensor(std::sync::MutexGuard<'a, Option<TLane>>),
-    Decode(std::sync::MutexGuard<'a, Option<DLane>>),
-    Boxes(std::sync::MutexGuard<'a, Option<BLane>>),
-    Video(std::sync::MutexGuard<'a, Option<VLane>>),
-    Audio(std::sync::MutexGuard<'a, Option<ALane>>),
+    Image(MutexGuard<'a, Option<Lane>>),
+    Tensor(MutexGuard<'a, Option<TLane>>),
+    Decode(MutexGuard<'a, Option<DLane>>),
+    Boxes(MutexGuard<'a, Option<BLane>>),
+    Video(MutexGuard<'a, Option<VLane>>),
+    Audio(MutexGuard<'a, Option<ALane>>),
 }
 
-#[allow(clippy::large_enum_variant)]
-enum Adapter<'a> {
-    Image(Lift<BranchOf<'a, Lane>>),
-    Tensor(Lift<BranchOf<'a, TLane>>),
-    Decode(Lift<BranchOf<'a, Box<dyn ItemRunner>>>),
-    Boxes(Lift<BranchOf<'a, BLane>>),
-    Video(Lift<BranchOf<'a, VLane>>),
-    Audio(Lift<BranchOf<'a, ALane>>),
+impl Member {
+    fn lock(&self) -> Guard<'_> {
+        match self {
+            Member::Image(l) => Guard::Image(l.lock().unwrap()),
+            Member::Tensor(l) => Guard::Tensor(l.lock().unwrap()),
+            Member::Decode(l) => Guard::Decode(l.lock().unwrap()),
+            Member::Boxes(l) => Guard::Boxes(l.lock().unwrap()),
+            Member::Video(l) => Guard::Video(l.lock().unwrap()),
+            Member::Audio(l) => Guard::Audio(l.lock().unwrap()),
+        }
+    }
+}
+
+/// A locked lane as the join's branch.
+fn branch<'a>(
+    guard: &'a mut Guard<'_>,
+) -> Result<Box<dyn Branch<Parts, Error = LaneError> + 'a>, LaneError> {
+    fn open<'a, L>(lane: &'a mut Option<L>, kind: &str) -> Result<&'a mut L, String> {
+        lane.as_mut()
+            .ok_or_else(|| format!("forebay: the {kind} engine is closed"))
+    }
+    Ok(match guard {
+        Guard::Image(l) => {
+            let l = open(l, "image").map_err(forebay_image::Error::Other)?;
+            Box::new(Lift(BranchOf::new(l)))
+        }
+        Guard::Tensor(l) => {
+            let l = open(l, "tensor").map_err(forebay_tensor::Error::Other)?;
+            Box::new(Lift(BranchOf::new(l)))
+        }
+        Guard::Decode(l) => {
+            let l = open(l, "decode").map_err(forebay_runtime::Error::Other)?;
+            Box::new(Lift(BranchOf::new(&mut l.run)))
+        }
+        Guard::Boxes(l) => {
+            let l = open(l, "box").map_err(forebay_boxes::Error::Other)?;
+            Box::new(Lift(BranchOf::new(l)))
+        }
+        Guard::Video(l) => {
+            let l = open(l, "video").map_err(forebay_video::Error::Other)?;
+            Box::new(Lift(BranchOf::new(l)))
+        }
+        Guard::Audio(l) => {
+            let l = open(l, "audio").map_err(forebay_audio::Error::Other)?;
+            Box::new(Lift(BranchOf::new(l)))
+        }
+    })
+}
+
+/// A joined step: the join's decisions, each member's part, and each decode member's buffers.
+type Step = (Joined, Parts, Vec<Arc<ValuePool>>);
+
+/// The join's lanes and their coordinator.
+struct Engines {
+    members: Vec<Member>,
+    join: Mutex<Coordinator>,
+}
+
+impl Engines {
+    /// The next joined step. Called without the GIL.
+    fn step(&self) -> Result<Step, forebay_pipeline::join::Error<LaneError>> {
+        let locked = forebay_core::trace::span(c"join.lock");
+        let mut join = self.join.lock().unwrap();
+        let mut guards: Vec<Guard<'_>> = self.members.iter().map(Member::lock).collect();
+        drop(locked);
+        let pools = guards
+            .iter()
+            .filter_map(|g| match g {
+                Guard::Decode(l) => l.as_ref().map(|l| l.run.buffers()),
+                _ => None,
+            })
+            .collect();
+        let mut branches = guards
+            .iter_mut()
+            .map(branch)
+            .collect::<Result<Vec<_>, LaneError>>()?;
+        let mut list: Vec<&mut dyn Branch<Parts, Error = LaneError>> =
+            branches.iter_mut().map(|b| &mut **b as _).collect();
+        let mut out = Parts(Vec::with_capacity(list.len()));
+        let joined = join.step(list.as_mut_slice(), &mut out)?;
+        Ok((joined, out, pools))
+    }
+}
+
+/// A join's delivery thread, and the stops of the lanes it can wait for.
+struct Delivering {
+    thread: Thread,
+    stops: Vec<Stop>,
+}
+
+impl Delivering {
+    fn close(&self) {
+        self.stops.iter().for_each(Stop::stop);
+        self.thread.close();
+    }
+}
+
+impl Drop for Delivering {
+    fn drop(&mut self) {
+        self.close();
+    }
 }
 
 /// Lanes opened over one [`JoinFeed`], delivered as one step each: `next()` takes one batch of every lane, checks
@@ -423,8 +513,12 @@ enum Adapter<'a> {
 /// coordinator's (`forebay_pipeline::join`), and `join.export` (the parts as Python objects, the GIL held).
 #[pyclass(module = "forebay._forebay")]
 pub struct Join {
-    members: Vec<Member>,
-    join: Mutex<Coordinator>,
+    /// Its delivery thread (`deliver`), which ends before the lanes.
+    delivery: Unattached<Delivering>,
+    /// (the last reference to a lane stops and joins its threads)
+    engines: Unattached<Arc<Engines>>,
+    /// The decode members, whose objects make their parts' Python values.
+    decoders: Vec<Py<DecodeLane>>,
 }
 
 #[pymethods]
@@ -437,21 +531,25 @@ impl Join {
                 "Join: two or more engines, each with a name",
             ));
         }
+        let (mut decoders, mut stops) = (Vec::new(), Vec::new());
         let members = lanes
             .iter()
             .map(|l| {
                 if let Ok(i) = l.cast::<ImageLane>() {
-                    Ok(Member::Image(i.clone().unbind()))
+                    stops.push(i.borrow().stop.clone());
+                    Ok(Member::Image(Arc::clone(&i.borrow().lane)))
                 } else if let Ok(t) = l.cast::<TensorLane>() {
-                    Ok(Member::Tensor(t.clone().unbind()))
+                    stops.push(t.borrow().stop.clone());
+                    Ok(Member::Tensor(Arc::clone(&t.borrow().lane)))
                 } else if let Ok(d) = l.cast::<DecodeLane>() {
-                    Ok(Member::Decode(d.clone().unbind()))
+                    decoders.push(d.clone().unbind());
+                    Ok(Member::Decode(Arc::clone(&d.borrow().lane)))
                 } else if let Ok(b) = l.cast::<BoxLane>() {
-                    Ok(Member::Boxes(b.clone().unbind()))
+                    Ok(Member::Boxes(Arc::clone(&b.borrow().lane)))
                 } else if let Ok(v) = l.cast::<VideoLane>() {
-                    Ok(Member::Video(v.clone().unbind()))
+                    Ok(Member::Video(Arc::clone(&v.borrow().lane)))
                 } else if let Ok(a) = l.cast::<AudioLane>() {
-                    Ok(Member::Audio(a.clone().unbind()))
+                    Ok(Member::Audio(Arc::clone(&a.borrow().lane)))
                 } else {
                     Err(PyValueError::new_err(
                         "Join: an image, tensor, decode, box, video or audio engine opened with feed=",
@@ -461,131 +559,37 @@ impl Join {
             .collect::<PyResult<Vec<_>>>()?;
         let fs = forebay_source::example::OnFailure::parse(on_failure).map_err(err)?;
         Ok(Join {
-            members,
-            join: Mutex::new(Coordinator::new(names, fs, Recovery::new(RECOVERY_BYTES))),
+            delivery: Unattached::new(Delivering {
+                thread: Thread::default(),
+                stops,
+            }),
+            engines: Unattached::new(Arc::new(Engines {
+                members,
+                join: Mutex::new(Coordinator::new(names, fs, Recovery::new(RECOVERY_BYTES))),
+            })),
+            decoders,
         })
     }
 
     /// The next joined step: (step, each member's part, failures, real examples, slots delivered zeroed). The GIL
     /// is released while the lanes deliver.
     fn next(&self, py: Python<'_>) -> PyResult<NextJoined> {
-        enum Ref<'py> {
-            Image(PyRef<'py, ImageLane>),
-            Tensor(PyRef<'py, TensorLane>),
-            Decode(PyRef<'py, DecodeLane>),
-            Boxes(PyRef<'py, BoxLane>),
-            Video(PyRef<'py, VideoLane>),
-            Audio(PyRef<'py, AudioLane>),
-        }
-        let refs: Vec<Ref<'_>> = self
-            .members
-            .iter()
-            .map(|m| match m {
-                Member::Image(p) => Ref::Image(p.bind(py).borrow()),
-                Member::Tensor(p) => Ref::Tensor(p.bind(py).borrow()),
-                Member::Decode(p) => Ref::Decode(p.bind(py).borrow()),
-                Member::Boxes(p) => Ref::Boxes(p.bind(py).borrow()),
-                Member::Video(p) => Ref::Video(p.bind(py).borrow()),
-                Member::Audio(p) => Ref::Audio(p.bind(py).borrow()),
-            })
-            .collect();
-        // (each member's lane, in member order)
-        let locks: Vec<LaneLock<'_>> = refs
-            .iter()
-            .map(|r| match r {
-                Ref::Image(l) => LaneLock::Image(&l.lane),
-                Ref::Tensor(l) => LaneLock::Tensor(&l.lane),
-                Ref::Decode(l) => LaneLock::Decode(&l.lane),
-                Ref::Boxes(l) => LaneLock::Boxes(&l.lane),
-                Ref::Video(l) => LaneLock::Video(&l.lane),
-                Ref::Audio(l) => LaneLock::Audio(&l.lane),
-            })
-            .collect();
-        let join = &self.join;
-        let (joined, parts, pools) = py
-            .detach(|| {
-                let locked = forebay_core::trace::span(c"join.lock");
-                let mut join = join.lock().unwrap();
-                let mut guards: Vec<Guard<'_>> = locks
-                    .iter()
-                    .map(|l| match l {
-                        LaneLock::Image(m) => Guard::Image(m.lock().unwrap()),
-                        LaneLock::Tensor(m) => Guard::Tensor(m.lock().unwrap()),
-                        LaneLock::Decode(m) => Guard::Decode(m.lock().unwrap()),
-                        LaneLock::Boxes(m) => Guard::Boxes(m.lock().unwrap()),
-                        LaneLock::Video(m) => Guard::Video(m.lock().unwrap()),
-                        LaneLock::Audio(m) => Guard::Audio(m.lock().unwrap()),
-                    })
-                    .collect();
-                drop(locked);
-                let closed = |kind: &str| format!("forebay: the {kind} engine is closed");
-                // (each decode lane's buffers, for the values its part hands to Python)
-                let pools: Vec<_> = guards
-                    .iter()
-                    .filter_map(|g| match g {
-                        Guard::Decode(l) => l.as_ref().map(|l| l.run.buffers()),
-                        _ => None,
-                    })
-                    .collect();
-                let mut adapters: Vec<Adapter<'_>> = guards
-                    .iter_mut()
-                    .map(|g| {
-                        Ok(match g {
-                            Guard::Image(l) => Adapter::Image(Lift(BranchOf::new(
-                                l.as_mut()
-                                    .ok_or_else(|| forebay_image::Error::Other(closed("image")))?,
-                            ))),
-                            Guard::Tensor(l) => {
-                                Adapter::Tensor(Lift(BranchOf::new(l.as_mut().ok_or_else(
-                                    || forebay_tensor::Error::Other(closed("tensor")),
-                                )?)))
-                            }
-                            Guard::Decode(l) => Adapter::Decode(Lift(BranchOf::new(
-                                &mut l
-                                    .as_mut()
-                                    .ok_or_else(|| forebay_runtime::Error::Other(closed("decode")))?
-                                    .run,
-                            ))),
-                            Guard::Boxes(l) => Adapter::Boxes(Lift(BranchOf::new(
-                                l.as_mut()
-                                    .ok_or_else(|| forebay_boxes::Error::Other(closed("box")))?,
-                            ))),
-                            Guard::Video(l) => Adapter::Video(Lift(BranchOf::new(
-                                l.as_mut()
-                                    .ok_or_else(|| forebay_video::Error::Other(closed("video")))?,
-                            ))),
-                            Guard::Audio(l) => Adapter::Audio(Lift(BranchOf::new(
-                                l.as_mut()
-                                    .ok_or_else(|| forebay_audio::Error::Other(closed("audio")))?,
-                            ))),
-                        })
-                    })
-                    .collect::<Result<_, LaneError>>()?;
-                let mut list: Vec<&mut dyn Branch<Parts, Error = LaneError>> = adapters
-                    .iter_mut()
-                    .map(|a| match a {
-                        Adapter::Image(b) => b as &mut dyn Branch<Parts, Error = LaneError>,
-                        Adapter::Tensor(b) => b as &mut dyn Branch<Parts, Error = LaneError>,
-                        Adapter::Decode(b) => b as &mut dyn Branch<Parts, Error = LaneError>,
-                        Adapter::Boxes(b) => b as &mut dyn Branch<Parts, Error = LaneError>,
-                        Adapter::Video(b) => b as &mut dyn Branch<Parts, Error = LaneError>,
-                        Adapter::Audio(b) => b as &mut dyn Branch<Parts, Error = LaneError>,
-                    })
-                    .collect();
-                let mut out = Parts(Vec::with_capacity(list.len()));
-                let joined = join.step(list.as_mut_slice(), &mut out)?;
-                Ok::<_, forebay_pipeline::join::Error<LaneError>>((joined, out, pools))
-            })
-            .map_err(crate::failures::engine_err)?;
+        let (joined, parts, pools, made, draws) = match self.delivery.thread.next(py) {
+            Some(b) => {
+                let b = b.ok_or_else(|| closed("joined"))?.map_err(Error::raise)?;
+                let (joined, pools) = b.joined.expect("a join's batch");
+                (joined, b.parts, pools, b.made, Some(b.draws))
+            }
+            None => {
+                let (joined, parts, pools) = py
+                    .detach(|| self.engines.step())
+                    .map_err(crate::failures::engine_err)?;
+                (joined, parts.0, pools, Vec::new(), None)
+            }
+        };
         let _export = forebay_core::trace::span(c"join.export");
-        let mut pools = pools.into_iter();
-        let decoders = refs.iter().filter_map(|r| match r {
-            Ref::Decode(l) => Some(l),
-            _ => None,
-        });
-        let mut decoders = decoders;
+        let mut decoders = self.decoders.iter().zip(pools);
         let parts = parts
-            .0
             .into_iter()
             .map(|p| {
                 Ok(match p {
@@ -598,9 +602,8 @@ impl Join {
                     Part::Video(b) => video_next(py, b).into_pyobject(py)?.into_any().unbind(),
                     Part::Audio(b) => audio_next(py, b).into_pyobject(py)?.into_any().unbind(),
                     Part::Decode(s) => {
-                        let lane = decoders.next().expect("one decode engine per decode part");
-                        let pool = pools.next().expect("one value pool per decode engine");
-                        lane.step_tuple(py, s, pool)?.into_any().unbind()
+                        let (lane, pool) = decoders.next().expect("one decode engine per part");
+                        lane.borrow(py).step_tuple(py, s, pool)?.into_any().unbind()
                     }
                 })
             })
@@ -611,13 +614,69 @@ impl Join {
             joined.failures,
             joined.valid as u64,
             joined.zeroed,
+            made.into_iter()
+                .map(|(n, t)| (n, LaneTensor::from(t)))
+                .collect(),
+            draws.map(|d| i64_buffer(py, d.into_iter().map(|k| k as i64)).unbind()),
         ))
+    }
+
+    /// Finish the steps on a thread of the join's own, as `ImageLane.deliver` does an engine's. Image and tensor
+    /// engines only.
+    #[pyo3(signature = (stages, *, draws, seed, trim, depth))]
+    fn deliver(
+        &self,
+        stages: Vec<PyRef<'_, DeliveryStage>>,
+        draws: &str,
+        seed: u64,
+        trim: bool,
+        depth: usize,
+    ) -> PyResult<()> {
+        let known = |m: &Member| matches!(m, Member::Image(_) | Member::Tensor(_));
+        if !self.engines.members.iter().all(known) {
+            return Err(PyValueError::new_err(
+                "Join.deliver: image and tensor engines only",
+            ));
+        }
+        let finish = Finish {
+            keys: Keys {
+                draws: parse_draws(draws)?,
+                seed,
+            },
+            cut: trim,
+            stages: &stages,
+            depth,
+        };
+        let engines = Arc::clone(&self.engines);
+        let next = move || {
+            let (joined, parts, pools) = engines.step().map_err(Error::Join)?;
+            Ok(Some((parts.0, Some((joined, pools)))))
+        };
+        self.delivery.thread.start(next, finish, Stop::default())
+    }
+
+    /// Each delivery stage's (name, host time in ns, batches) so far.
+    fn stage_times(&self, py: Python<'_>) -> Vec<(String, u64, u64)> {
+        self.delivery.thread.stage_times(py)
+    }
+
+    /// Stop the lanes and end the delivery thread. The lanes close after it.
+    fn close(&self, py: Python<'_>) {
+        py.detach(|| self.delivery.close());
     }
 }
 
 /// A joined step as `Join.next` returns it: (step, each member's part, failures, real examples, slots delivered
-/// zeroed).
-type NextJoined = (u64, Vec<Py<PyAny>>, usize, u64, Vec<usize>);
+/// zeroed, the columns stages added, draw keys as an int64 buffer (from a delivery thread)).
+type NextJoined = (
+    u64,
+    Vec<Py<PyAny>>,
+    usize,
+    u64,
+    Vec<usize>,
+    Vec<(String, LaneTensor)>,
+    Option<Py<PyByteArray>>,
+);
 
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<JoinFeed>()?;

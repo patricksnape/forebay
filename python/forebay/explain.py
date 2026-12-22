@@ -407,7 +407,7 @@ def _map_note(pipe: Pipeline, st: _Stats, verdict: _Verdict, r: Report) -> None:
     no finding to make."""
     native = [
         f"{name} {ns / 1e6 / batches:.2f} ms"
-        for lane in st.get("lanes", ())
+        for lane in (*st.get("lanes", ()), st.get("join"))
         for name, ns, batches in getattr(lane, "stage_times", list)()
         if batches
     ]

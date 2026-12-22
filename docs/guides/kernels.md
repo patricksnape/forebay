@@ -32,8 +32,8 @@ matches the keyed draw: True
 this GPU once with Triton and cached it on disk, under `~/.cache/forebay/kernels` by default. It registered
 the cubin with its Rust launcher. For each batch, it imports the `image` column, allocates `bright` on the
 executor's stream, evaluates the grid and the numbers from the batch's shapes, and launches the kernel.
-In a pipeline with one image source, the kernels that follow `.transform` or `.mixup` directly run on the engine's
-own thread, and nothing in that per-batch path calls Python. In the other pipelines, after a `.map`, and for a
+In a pipeline whose sources are images and tensors of a fixed shape, the kernels that follow `.transform` or `.mixup`
+directly run on the engine's own thread, and nothing in that per-batch path calls Python. In the other pipelines, after a `.map`, and for a
 kernel that reads a list column or metadata such as `row`, Python makes one call per batch to launch them. On this machine, the whole snippet takes 2.4 s with an empty
 kernel cache and 2.0 s with a warm one.
 

@@ -27,7 +27,7 @@ mixed by lambda.
 from __future__ import annotations
 
 import math
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
@@ -473,11 +473,16 @@ class MixupStage:
         """The keys the stage adds to the batch: the mixed targets."""
         return (self.mx.key,)
 
-    def _native(self, dtypes: dict[str, str], label: str, device: int) -> _forebay.DeliveryStage:
+    def _native(
+        self,
+        dtypes: dict[str, str],
+        columns: Mapping[str, tuple[int | None, str | None]],
+        device: int,
+    ) -> _forebay.DeliveryStage:
         """The stage for the image engine's delivery thread.
 
-        `dtypes` are the batch's columns there, to which the targets are added; `label` is the
-        engine's name of the label column."""
+        `dtypes` are the batch's columns there, to which the targets are added, and `columns` says
+        where each is (`_forebay.DeliveryStage`)."""
         from forebay import _forebay
         from forebay.kernel import KernelStage
 
@@ -487,7 +492,9 @@ class MixupStage:
         assert [v for _, v in st.inputs] == ["x", "_lam", "_cut", "_box", "labels"]
         names = (dtypes[mx.column], "float32", "int32", "int64", dtypes[mx.label])
         dtypes[mx.key] = "float32"
-        return _forebay.DeliveryStage.mixup(st._prepare(names, device), _native(mx), label, mx.key)
+        ex = st._prepare(names, device)
+        at = columns[mx.column], columns[mx.label]
+        return _forebay.DeliveryStage.mixup(ex, _native(mx), *at, mx.key)
 
     def __call__(self, batch: Batch) -> Batch:
         """Mix the batch's image column and write the soft targets.

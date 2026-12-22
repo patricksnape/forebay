@@ -1501,11 +1501,11 @@ fn read_plan_dict(
 #[pyclass(module = "forebay._forebay")]
 pub struct ImageLane {
     /// Its delivery thread (`deliver`), which ends before the lane.
-    delivery: Unattached<crate::delivery::ImageDelivery>,
+    delivery: Unattached<crate::delivery::Thread>,
     /// None once closed: `close` frees the engine at once, not when the object is collected.
     pub(crate) lane: Unattached<Arc<Mutex<Option<Lane>>>>,
     /// The lane's stop handle, outside its lock: `close` signals it before it waits for the lock.
-    stop: Stop,
+    pub(crate) stop: Stop,
     #[pyo3(get)]
     len: u64,
 }
@@ -1892,8 +1892,18 @@ impl ImageLane {
             Some(b) => {
                 let b = b
                     .ok_or_else(|| closed("image"))?
-                    .map_err(crate::failures::engine_err)?;
-                Ok(image_next(py, b.batch, Some(b.draws)))
+                    .map_err(crate::delivery::Error::raise)?;
+                let crate::delivery::Batch {
+                    mut parts,
+                    draws,
+                    made,
+                    ..
+                } = b;
+                let Some(crate::join::Part::Image(mut b)) = parts.pop() else {
+                    unreachable!("an image lane delivers images");
+                };
+                b.fields.extend(made);
+                Ok(image_next(py, b, Some(draws)))
             }
             None => {
                 let b = open_lane(py, &self.lane, "image", |l| l.next_batch())?;
@@ -1923,7 +1933,13 @@ impl ImageLane {
             seed,
         };
         let (lane, stop) = (Arc::clone(&self.lane), self.stop.clone());
-        self.delivery.start(lane, keys, trim, &stages, depth, stop)
+        let finish = crate::delivery::Finish {
+            keys,
+            cut: trim,
+            stages: &stages,
+            depth,
+        };
+        self.delivery.over_images(lane, finish, stop)
     }
 
     /// Each delivery stage's (name, host time in ns, batches) so far.
@@ -2736,7 +2752,7 @@ impl VideoPlanner {
 #[pyclass(module = "forebay._forebay")]
 pub struct VideoLane {
     /// None once closed: `close` frees the engine at once, not when the object is collected.
-    pub(crate) lane: Unattached<Mutex<Option<VLane>>>,
+    pub(crate) lane: Unattached<Arc<Mutex<Option<VLane>>>>,
     #[pyo3(get)]
     len: u64,
 }
@@ -2921,7 +2937,7 @@ impl VideoLane {
             let lane = py.detach(|| VLane::new_media(cfg, clips)).map_err(err)?;
             let len = lane.len();
             return Ok(VideoLane {
-                lane: Unattached::new(Mutex::new(Some(lane))),
+                lane: Unattached::new(Arc::new(Mutex::new(Some(lane)))),
                 len,
             });
         }
@@ -2935,7 +2951,7 @@ impl VideoLane {
             .map_err(err)?;
         let len = lane.len();
         Ok(VideoLane {
-            lane: Unattached::new(Mutex::new(Some(lane))),
+            lane: Unattached::new(Arc::new(Mutex::new(Some(lane)))),
             len,
         })
     }
@@ -3761,9 +3777,9 @@ impl RowSource {
 #[pyclass(module = "forebay._forebay")]
 pub struct TensorLane {
     /// None once closed: `close` frees the engine at once, not when the object is collected.
-    pub(crate) lane: Unattached<Mutex<Option<TLane>>>,
+    pub(crate) lane: Unattached<Arc<Mutex<Option<TLane>>>>,
     /// The lane's stop handle, outside its lock: `close` signals it before it waits for the lock.
-    stop: Stop,
+    pub(crate) stop: Stop,
     #[pyo3(get)]
     len: u64,
 }
@@ -3935,7 +3951,7 @@ impl TensorLane {
         let len = lane.len();
         Ok(TensorLane {
             stop: lane.stop_handle(),
-            lane: Unattached::new(Mutex::new(Some(lane))),
+            lane: Unattached::new(Arc::new(Mutex::new(Some(lane)))),
             len,
         })
     }
@@ -4294,7 +4310,7 @@ impl AudioPlanner {
 #[pyclass(module = "forebay._forebay")]
 pub struct AudioLane {
     /// None once closed: `close` frees the engine at once, not when the object is collected.
-    pub(crate) lane: Unattached<Mutex<Option<forebay_audio::audio::AudioLane>>>,
+    pub(crate) lane: Unattached<Arc<Mutex<Option<forebay_audio::audio::AudioLane>>>>,
     #[pyo3(get)]
     len: u64,
 }
@@ -4412,7 +4428,7 @@ impl AudioLane {
             .map_err(err)?;
         let len = lane.len();
         Ok(AudioLane {
-            lane: Unattached::new(Mutex::new(Some(lane))),
+            lane: Unattached::new(Arc::new(Mutex::new(Some(lane)))),
             len,
         })
     }
@@ -4955,7 +4971,7 @@ pub(crate) fn crop_maps(
 /// Triton kernel per target on the executor's stream, the GIL released.
 #[pyclass(module = "forebay._forebay")]
 pub struct GeometricExec {
-    inner: Mutex<forebay_augment::geometric_exec::GeometricExec>,
+    pub(crate) inner: Arc<Mutex<forebay_augment::geometric_exec::GeometricExec>>,
 }
 
 #[pymethods]
@@ -4976,7 +4992,7 @@ impl GeometricExec {
             })
             .map_err(err)?;
         Ok(GeometricExec {
-            inner: Mutex::new(ex),
+            inner: Arc::new(Mutex::new(ex)),
         })
     }
 

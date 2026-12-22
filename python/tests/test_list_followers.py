@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import warnings
 from pathlib import Path
 from typing import Any
@@ -66,6 +67,20 @@ def test_boxes_in_the_table_follow_crop_and_flip(ds: forebay.Dataset) -> None:
             xs = np.sort(points[i, :, 0])
             assert np.allclose(xs, boxes[i, 0, [0, 2]], atol=1e-3)
     assert flips
+
+
+@pytest.mark.skipif(os.environ.get("FOREBAY_GPU_TESTS") != "1", reason="needs FOREBAY_GPU_TESTS=1")
+@pytest.mark.parametrize("crop", [True, False], ids=["decoder-crop", "augment"])
+def test_the_gpu_moves_lists_as_the_cpu_does(ds: forebay.Dataset, crop: bool) -> None:
+    sizing = (forebay.RandomResizedCrop(96), forebay.HFlip()) if crop else ()
+    pipe = forebay.Pipeline(
+        forebay.Plan(ds, global_batch_size=4, seed=3), forebay.Image(), BOXES, POINTS
+    ).transform(*sizing, forebay.RandomAffine(20, (0.1, 0.1)), forebay.Normalize())
+    cpu, gpu = pipe.to_numpy(), pipe.to_torch("cuda:0")
+    for (_, want), (_, got) in zip(cpu.epoch(0), gpu.epoch(0), strict=True):
+        for k in ("boxes", "points"):
+            moved = got[k].cpu().numpy()
+            np.testing.assert_allclose(moved, np.asarray(want[k]), atol=0.01, err_msg=k)
 
 
 def test_fields_deliver_rows_of_boxes_with_offsets(ds: forebay.Dataset) -> None:

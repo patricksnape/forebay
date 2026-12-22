@@ -1471,17 +1471,37 @@ _VolumeInfo: TypeAlias = tuple[str, int, tuple[int, int, int], tuple[int, int, i
 
 @final
 class DeliveryStage:
-    """A stage the image engine's delivery thread runs (`ImageLane.deliver`)."""
+    """A stage a delivery thread runs (`ImageLane.deliver`, `Join.deliver`).
+
+    A column is (its engine's part, None: a stage's output; its name there, None: the images)."""
 
     @staticmethod
-    def augment(exec: AugmentExec, occlude: bool) -> DeliveryStage: ...
+    def augment(
+        exec: AugmentExec,
+        images: list[tuple[tuple[int | None, str | None], bool]],
+        followers: tuple[GeometricExec, list[tuple[Role, tuple[int | None, str | None]]]]
+        | None = None,
+    ) -> DeliveryStage: ...
     @staticmethod
-    def mixup(exec: KernelExec, spec: MixupSpec, label: str, target: str) -> DeliveryStage: ...
-    #: inputs: a column (None: the images), or a table's (bytes, dtype, shape).
+    def follow_crops(
+        exec: GeometricExec,
+        images: tuple[int | None, str | None],
+        masks: list[tuple[str, tuple[int | None, str | None]]],
+        targets: list[tuple[Role, tuple[int | None, str | None]]],
+    ) -> DeliveryStage: ...
+    @staticmethod
+    def mixup(
+        exec: KernelExec,
+        spec: MixupSpec,
+        images: tuple[int | None, str | None],
+        label: tuple[int | None, str | None],
+        target: str,
+    ) -> DeliveryStage: ...
+    #: inputs: a column, or a table's (bytes, dtype, shape).
     @staticmethod
     def kernels(
         exec: KernelExec,
-        inputs: list[str | tuple[bytes, str, list[int]] | None],
+        inputs: list[tuple[int | None, str | None] | tuple[bytes, str, list[int]]],
         outputs: list[str],
     ) -> DeliveryStage: ...
 
@@ -2125,8 +2145,24 @@ class Join:
         names: Sequence[str],
         on_failure: str = ...,
     ) -> Self: ...
-    #: (step, each member's part, failures, real examples, slots delivered zeroed).
-    def next(self) -> tuple[int, list[Any], int, int, list[int]]: ...
+    #: (step, each member's part, failures, real examples, slots delivered zeroed, the columns
+    #: stages added, draw keys as an int64 buffer from a delivery thread).
+    def next(
+        self,
+    ) -> tuple[
+        int,
+        list[Any],
+        int,
+        int,
+        list[int],
+        list[tuple[str, GpuTensor | HostTensor]],
+        bytearray | None,
+    ]: ...
+    def deliver(
+        self, stages: list[DeliveryStage], *, draws: str, seed: int, trim: bool, depth: int
+    ) -> None: ...
+    def stage_times(self) -> list[tuple[str, int, int]]: ...
+    def close(self) -> None: ...
 
 @final
 class TensorLane:

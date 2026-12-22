@@ -202,7 +202,7 @@ enum Outputs {
 #[pyclass(module = "forebay._forebay")]
 pub struct DecodeLane {
     /// None once closed: `close` frees the engine at once, not when the object is collected.
-    pub(crate) lane: Unattached<Mutex<Option<Lane>>>,
+    pub(crate) lane: Unattached<Arc<Mutex<Option<Lane>>>>,
     /// The engine's stop handle, outside its lock: `close` signals it before it waits for the lock.
     stop: Stop,
     /// Each output: (name, ragged, dims or row shape, nullable).
@@ -350,7 +350,7 @@ impl DecodeLane {
             .collect();
         Ok(DecodeLane {
             stop: run.stop_handle(),
-            lane: Unattached::new(Mutex::new(Some(Lane { run }))),
+            lane: Unattached::new(Arc::new(Mutex::new(Some(Lane { run })))),
             outputs,
         })
     }

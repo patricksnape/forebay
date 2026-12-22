@@ -213,7 +213,7 @@ def test_a_pipeline_of_built_in_stages_starts_no_python_threads(dataset_dir):
 
 def test_resources_count_the_buffers_the_engine_gets(dataset_dir):
     p = pipe(dataset_dir, NORM)
-    left, _ = p._image_run([])
+    left, _ = p._native_run([], forebay.Pipeline._iter_image)
     assert left._max_batches_out == p._lanes_max_batches_out() == 8
 
 

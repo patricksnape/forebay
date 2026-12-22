@@ -1082,6 +1082,22 @@ class FollowCrops:
         """This stage with `targets` moved as well."""
         return FollowCrops({**self.targets, **targets}, self.image, self.crop_key, self.masks)
 
+    def _native(
+        self, columns: Mapping[str, tuple[int | None, str | None]], device: int
+    ) -> _forebay.DeliveryStage:
+        """The stage for a delivery thread; `columns` says where each batch column is."""
+        from forebay import _forebay
+
+        ex = _exec((), device)
+        assert ex is not None
+        targets = [
+            (_role(r), columns[c])
+            for c, r in self.targets.items()
+            if c in columns and r not in (Role.IMAGE, Role.NONE)
+        ]
+        masks = [(m, columns[m]) for m in self.masks]
+        return _forebay.DeliveryStage.follow_crops(ex, columns[self.image], masks, targets)
+
     def __call__(self, batch: Batch) -> Batch:
         """Move the batch's targets with its images' crops.
 

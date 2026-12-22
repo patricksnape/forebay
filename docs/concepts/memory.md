@@ -87,8 +87,8 @@ takes its full size in host memory when on. What it holds and when it pays is in
   batch, up to `loader.max_batches_out` of them (4 by default). Image, video, audio, tensor, box and window sources
   each have their own pools, and a tensor source has one per tensor column. With `loader.prefetch` (2 by
   default, gathered ahead on helper threads) the cap becomes `max_batches_out + 2 x prefetch + 2`, which is
-  10. A pipeline with one image source and no stages but `.transform`, `.mixup` and `.kernel` finishes its batches on
-  the engine's own thread instead, and its cap is `max_batches_out + prefetch + 2`, which is 8. Batches waiting ahead count, not only the ones your loop holds. A loop that keeps more
+  10. A pipeline of image and fixed-shape tensor sources with no stages but `.transform`, `.mixup` and `.kernel` finishes its
+  batches on the engine's own thread instead, and its cap is `max_batches_out + prefetch + 2`, which is 8. Batches waiting ahead count, not only the ones your loop holds. A loop that keeps more
   batches grows the pool beyond the cap ([What holding batches costs](#what-holding-batches-costs)). Stages after the source,
   such as `.transform` and `Normalize`, write new arrays outside these pools. A float32 batch after
   `Normalize` is four times the size of the uint8 one.

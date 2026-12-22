@@ -61,6 +61,9 @@ All notable changes to forebay are recorded here. The format follows
   SUPER). The batches are the same.
 - `.mixup` and `.kernel` stages that directly follow `.transform` on a single image column run on that thread too. With 32
   images of 64x64 a batch and one kernel, a loop runs at 4,100 steps/s instead of 1,770 (same machine).
+- These stages run there for several image columns, and for images beside `forebay.Tensor` columns of a fixed shape, such
+  as masks, depth maps and points that follow the image. With 32 images of 64x64, a mask and a depth map a batch, a loop
+  runs at 1,550 steps/s instead of 1,070 (same machine).
 - Datasets of videos must be indexed again: the media index records each video's rotation, bit depth and chroma. A dataset
   indexed by an earlier version fails with a message that says so.
 - A video with a rotation in its display matrix, as phones write, is delivered upright, and its `width` and `height` are
