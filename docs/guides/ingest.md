@@ -70,7 +70,23 @@ libraries the wheel bundles (no external program), and stores forebay's media in
 video's extension. A file that cannot be read or decoded is named in a warning. Its row is kept, and its samples fail when a
 loader reads them. Indexing raises when no video of the column can be decoded.
 
-From the command line, run `python -m forebay.tools.index_files MANIFEST_DIR 'images/**/*.jpg' --fields-from-path image-folder`, or
+### Missing and damaged files
+
+One bad file does not stop the indexing. A warning gives the number of files that do not exist or have no readable
+header, and names the first three. Their rows are kept, so row numbers still match your list or table, and an
+image's `width` and `height` are 0. In training, such a sample is replaced by another one of its batch. To leave
+these rows out:
+
+```python
+plan = forebay.Plan(indexed.dataset, global_batch_size=256, where="width > 0")
+```
+
+[`pipe.check()`][forebay.Pipeline.check] reports how many such rows a plan still holds. Indexing raises when none of the
+files exists, which usually means that the paths start from another directory.
+
+### The command line
+
+Run `python -m forebay.tools.index_files MANIFEST_DIR 'images/**/*.jpg' --fields-from-path image-folder`, or
 `--path '{class}/{session}/{_}' --label class` for a template of your own.
 
 ### Fields from paths

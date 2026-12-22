@@ -363,7 +363,8 @@ def group_units(ds: Dataset | Pack, clips: Clips, column: str) -> ClipUnits:
                 f"Clips(group=): the dataset records no sizes of image column {column!r} "
                 "to box whole frames: give crop="
             )
-        w, h = (np.asarray(attrs[c], float)[starts] for c in wh)
+        # The largest frame of the run: a frame indexing could not read is 0 x 0.
+        w, h = (np.maximum.reduceat(np.asarray(attrs[c], float), first)[keep] for c in wh)
         boxes = [(0.0, 0.0, float(x), float(y)) for x, y in zip(w, h)]
     return ClipUnits(first=starts, rows=counts, box=boxes)
 

@@ -99,11 +99,11 @@ On a machine with a GPU, the cause is a missing `to_torch("cuda")`.
 [`Pipeline.kernel`][forebay.Pipeline.kernel] runs Triton kernels, which need a GPU. On the CPU, use
 `.map` with NumPy or torch CPU ops instead ([Custom kernels and .map](../guides/kernels.md)).
 
-### `RuntimeError: manifest .../_forebay: io: No such file or directory`
+### `RuntimeError: ... has no forebay manifest`
 
-The `Dataset` path has no manifest. A `Dataset` reads nothing when it is constructed, so the error
-appears at the first iteration. Index the data first ([Getting data in](../guides/ingest.md)). For remote
-data, check the URI and the credentials.
+The directory exists and holds no indexed dataset. Index the data first ([Getting data in](../guides/ingest.md)). The
+error appears when a pipeline first reads the manifest. A local path that does not exist raises `FileNotFoundError` as
+soon as the `Dataset` is made. For remote data, check the URI and the credentials.
 
 ### `ValueError: global_batch_size 10 is not divisible by world_size 4`
 

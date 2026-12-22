@@ -140,7 +140,9 @@ impl Items {
             Items::Owned(_) => None,
             Items::Manifest { sizes, .. } => sizes
                 .as_ref()
-                .map(|(w, h)| (w.get(row).max(0) as u32, h.get(row).max(0) as u32)),
+                .map(|(w, h)| (w.get(row).max(0) as u32, h.get(row).max(0) as u32))
+                // (0 x 0: a file indexing could not read)
+                .filter(|&(w, h)| w > 0 && h > 0),
         }
     }
 
@@ -217,6 +219,10 @@ impl ShortEdge {
 
     /// detectron2 ResizeShortestEdge.get_output_shape: (new width, new height).
     pub fn output(&self, w: u32, h: u32, short: u32) -> (u32, u32) {
+        if w == 0 || h == 0 {
+            // No known size: it adds nothing to the batch's canvas.
+            return (0, 0);
+        }
         let (wf, hf, size) = (w as f64, h as f64, short as f64);
         let scale = size / wf.min(hf);
         let (mut nh, mut nw) = if hf < wf {

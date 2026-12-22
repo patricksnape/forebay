@@ -86,7 +86,113 @@ def test_unreadable_header_warns_and_names_the_file(tmp_path):
     # Points at the caller, not forebay's internals.
     assert rec[0].filename == __file__
     attrs = forebay.attributes(forebay.Dataset(str(tmp_path / "ds")))
-    assert "width" not in attrs
+    assert np.asarray(attrs["width"]).tolist() == [20, 0]
+    assert np.asarray(attrs["height"]).tolist() == [10, 0]
+
+
+@pytest.fixture
+def messy(tmp_path):
+    """Twelve images, of which row 3 is missing and row 7 is damaged."""
+    paths = [str(tmp_path / "img" / f"{i}.jpg") for i in range(12)]
+    for i, p in enumerate(paths):
+        _write(p, 40 + i, 30, "JPEG")
+    os.remove(paths[3])
+    with open(paths[7], "wb") as f:
+        f.write(b"not a jpeg")
+    with pytest.warns(UserWarning) as rec:
+        ix = forebay.index.table(
+            str(tmp_path / "ds"),
+            {"image": paths, "label": ["cat", "dog", "fox"] * 4},
+            file_columns={"image": forebay.index.File()},
+        )
+    said = [str(w.message) for w in rec]
+    assert any("1 of 12 files do not exist" in m and "3.jpg" in m for m in said), said
+    assert any("1 of 12 images have no readable header" in m and "7.jpg" in m for m in said), said
+    return ix.dataset
+
+
+def _batches(plan, *ops, **kw):
+    pipe = forebay.Pipeline(plan, forebay.Image(), forebay.Fields("label")).transform(*ops)
+    return [b for _, b in pipe.to_numpy(**kw).epoch(0)]
+
+
+def test_a_missing_and_a_damaged_file_cost_their_own_rows_only(messy):
+    """Rows keep their numbers, the others keep their sizes, and `where` leaves the two out."""
+    assert len(messy) == 12
+    width = np.asarray(forebay.attributes(messy)["width"]).tolist()
+    assert width == [0 if i in (3, 7) else 40 + i for i in range(12)]
+
+    good = forebay.Plan(messy, global_batch_size=5, seed=0, where="width > 0")
+    got = _batches(good, forebay.RandomResizedCrop(16), max_failures=0)
+    rows = np.concatenate([b["row"] for b in got])
+    assert sorted(rows.tolist()) == [i for i in range(12) if i not in (3, 7)]
+    assert all(np.isfinite(b["crop"]).all() for b in got)
+    pipe = forebay.Pipeline(good, forebay.Image()).transform(forebay.RandomResizedCrop(16))
+    titles = {i.title for i in pipe.check(print_report=False)}
+    assert "files that could not be read" not in titles
+
+
+@pytest.mark.parametrize(
+    "op", [forebay.RandomResizedCrop(16), forebay.ResizeShortestEdge([16], 32)], ids=["rrc", "se"]
+)
+def test_rows_without_a_file_fail_and_name_the_reason(messy, op):
+    plan = forebay.Plan(messy, global_batch_size=12, seed=0)
+    pipe = forebay.Pipeline(plan, forebay.Image()).transform(op).to_numpy()
+    with pytest.warns(RuntimeWarning, match="2 sample"):
+        ((_, batch),) = list(pipe.epoch(0))
+    assert batch["failures"] == 2
+    assert not {3, 7} & set(batch["row"].tolist())
+    assert max(batch["image"].shape[-2:]) <= 32
+    reasons = {f.row: f.reason for f in pipe.failed_samples()}
+    assert set(reasons) == {3, 7}
+    issues = {i.title: i for i in pipe.check(print_report=False)}
+    assert "2 of 12 rows" in issues["files that could not be read"].detail
+
+
+def test_a_damaged_file_does_not_hide_that_all_images_are_one_size(tmp_path):
+    for i in range(4):
+        _write(str(tmp_path / "img" / f"{i}.jpg"), 32, 24, "JPEG")
+    (tmp_path / "img" / "2.jpg").write_bytes(b"")
+    with pytest.warns(UserWarning, match="1 of 4 images have no readable header"):
+        ds = forebay.index.files(str(tmp_path / "ds"), str(tmp_path / "img" / "*.jpg")).dataset
+    plan = forebay.Plan(ds, global_batch_size=3, seed=0, where="width > 0")
+    pipe = forebay.Pipeline(plan, forebay.Image()).to_numpy(max_failures=0)
+    assert next(iter(pipe.epoch(0)))[1]["image"].shape == (3, 3, 24, 32)
+
+
+def test_no_file_at_all_is_an_error(tmp_path):
+    with pytest.raises(FileNotFoundError, match="none of the 2 files exists"):
+        forebay.index.files(str(tmp_path / "ds"), [str(tmp_path / f"{i}.jpg") for i in range(2)])
+
+
+def test_a_missing_npy_file_keeps_its_row(tmp_path):
+    paths = [str(tmp_path / f"{i}.npy") for i in range(3)]
+    for p in paths[:2]:
+        np.save(p, np.ones((2, 4), np.float32))
+    with pytest.warns(UserWarning, match="1 of 3 files do not exist"):
+        ds = forebay.index.table(
+            str(tmp_path / "ds"), {"x": paths}, file_columns={"x": forebay.index.File()}
+        ).dataset
+    assert len(ds) == 3
+    plan = forebay.Plan(ds, global_batch_size=2, seed=0, rows=[0, 1])
+    pipe = forebay.Pipeline(plan, forebay.Tensor("x", pad=2)).to_numpy(max_failures=0)
+    assert next(iter(pipe.epoch(0)))[1]["x"].shape == (2, 2, 4)
+
+
+def test_classes_of_a_table(messy, tmp_path):
+    assert messy.classes == ["cat", "dog", "fox"]
+    fixed = forebay.index.table(
+        str(tmp_path / "val"), {"label": ["fox", "cat"]}, classes={"label": messy.classes}
+    ).dataset
+    assert fixed.classes == ["cat", "dog", "fox"]
+    assert np.asarray(forebay.attributes(fixed)["label"]).tolist() == [2, 0]
+    numbers = forebay.index.table(
+        str(tmp_path / "n"), {"label": [0, 1] * 8, "kind": ["a", "b"] * 8}
+    )
+    with pytest.raises(ValueError, match=r"numbers without names.*those of \['kind'\]"):
+        _ = numbers.dataset.classes
+    with pytest.raises(ValueError, match="no label column"):
+        _ = forebay.index.table(str(tmp_path / "s"), {"score": [0.5, 1.0]}).dataset.classes
 
 
 def test_dataset_len_rows_and_classes(tmp_path):
@@ -173,3 +279,8 @@ def test_a_user_column_named_failures_is_not_a_count(tmp_path):
     )
     _, b = next(iter(pipe))
     assert b["failures"].shape == (4, 3)
+
+
+def test_file_columns_must_be_a_dict(tmp_path):
+    with pytest.raises(TypeError, match="is not a dict of the columns that hold files"):
+        forebay.index.table(str(tmp_path / "ds"), {"image": ["a.jpg"]}, file_columns=["image"])

@@ -95,6 +95,11 @@ All notable changes to forebay are recorded here. The format follows
 
 - `pipe.view(shuffle=)`, `tradeoffs()` and the plan report ignored `shuffle=` for pipelines whose source is not
   `forebay.Image`.
+- `forebay.index.files` and `forebay.index.table` keep going at a file that does not exist: they warn with the count and the
+  first names, keep its row and raise only when no file exists. They stopped at the first one.
+- One damaged image no longer drops `width` and `height` for the whole dataset. Its row records 0 x 0, `where="width > 0"`
+  leaves it out, and `pipe.check()` reports it.
+- `Dataset.classes` works for a dataset made from a table with a `label` column of names.
 - The HTML plan report (`forebay.tools.plan_report`) called the pipeline's own plan "global shuffle" whatever its order was.
   It is now "your plan", beside a real global shuffle and the plan's quality.
 - `where="label != -1"` keeps the labelled rows, as the code of a missing value is -1. It kept every row.

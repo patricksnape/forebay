@@ -6,7 +6,7 @@ and 1 GPU or 8 see the same samples in the same order.
 
 | object | job | contract |
 |---|---|---|
-| [`forebay.Dataset`][forebay.Dataset] (or [`forebay.Pack`][forebay.Pack]) | says where the data is | a frozen description; constructing it reads nothing |
+| [`forebay.Dataset`][forebay.Dataset] (or [`forebay.Pack`][forebay.Pack]) | says where the data is | a frozen description; constructing it reads no data |
 | [`forebay.Plan`][forebay.Plan] | says what each step contains: which samples, in what order, and which piece of which row each sample is | a frozen, pure function of its arguments that does no IO |
 | [`forebay.Pipeline`][forebay.Pipeline] | says how each step is produced and where it goes: the sources that read the plan's samples, the stages and the output | immutable: every builder method returns a new pipeline |
 

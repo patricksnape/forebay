@@ -215,6 +215,35 @@ def _gone_issues(plan: Plan) -> list[Issue]:
     ]
 
 
+def _unreadable_issues(pipe: Pipeline) -> list[Issue]:
+    """Rows whose image or video could not be read when it was indexed: recorded as 0 x 0."""
+    from forebay import _forebay
+
+    source = pipe._image or pipe._video
+    if source is None or pipe._units is not None:
+        return []
+    a = pipe._attributes()
+    names = _forebay.size_columns(source.column, list(a.keys()))
+    if names is None:
+        return []
+    width = np.asarray(a[names[0]])
+    w = pipe._spec()[0]
+    kept = np.ones(len(width), bool) if w is None or len(w) != len(width) else w > 0
+    n = int(np.count_nonzero((width == 0) & kept))
+    if not n:
+        return []
+    return [
+        Issue(
+            Severity.WARNING,
+            "files that could not be read",
+            f"{n:,} of {np.count_nonzero(kept):,} rows have a missing or damaged file, found when "
+            "the dataset was indexed; each is replaced by another sample of its batch",
+            f"Plan(where={names[0] + ' > 0'!r}) leaves them out, or repair the files and index "
+            "again",
+        )
+    ]
+
+
 def _missing_label_issues(pipe: Pipeline) -> list[Issue]:
     """Delivered category columns with missing values among the rows the plan keeps."""
     from forebay.options import AttrKind
@@ -629,7 +658,8 @@ def check(
     issues = _spec_checks(pipe)
     if plan and not any(i.severity is Severity.ERROR for i in issues):
         issues += _plan_checks(pipe, steps)
-        issues += _order_issues(pipe) + _missing_label_issues(pipe) + _gone_issues(pipe.plan)
+        issues += _order_issues(pipe) + _missing_label_issues(pipe)
+        issues += _unreadable_issues(pipe) + _gone_issues(pipe.plan)
     rep = CheckReport(sorted(issues, key=lambda i: _ORDER[i.severity]))
     if print_report:
         print(rep.text())

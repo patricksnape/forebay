@@ -96,6 +96,21 @@ def sizes(uris: Sequence[str], endpoint: str | None = None, threads: int = 32) -
         return list(ex.map(lambda u: _table.size(u, endpoint), uris))
 
 
+def sizes_of_present(uris: Sequence[str], endpoint: str | None = None) -> list[int | None]:
+    """Byte sizes of objects, `None` for each that does not exist."""
+
+    def one(u: str) -> int | None:
+        try:
+            return sizes([u], endpoint)[0]
+        except FileNotFoundError:
+            return None
+
+    if not uris or split(uris[0])[0] == "file":
+        return [one(u) for u in uris]
+    with ThreadPoolExecutor(32) as ex:
+        return list(ex.map(one, uris))
+
+
 #: Ranged requests and bytes fetched by open_ranged readers in this process (tests / reports).
 RANGED_STATS: dict[str, int] = {"requests": 0, "bytes": 0}
 

@@ -1206,22 +1206,34 @@ class Dataset:
     def classes(self) -> list[str]:
         """Return the class names in label order: `classes[label]` is the name of label `label`.
 
-        A path template with a label
-        (`forebay.index.files(fields_from_path=forebay.index.IMAGE_FOLDER)`) records each row's
-        `label` (a code) and `class` (its directory name), as torchvision's `ImageFolder.classes`.
+        They come from the folder names of a path template
+        (`forebay.index.files(fields_from_path=forebay.index.IMAGE_FOLDER)`), as torchvision's
+        `ImageFolder.classes`, or from a `label` column of names
+        ([`forebay.index.table`][forebay.index.table]). `forebay.attributes(ds).names` has those of
+        every column of names.
 
         Raises:
-            ValueError: The manifest has no `label` and `class` columns.
+            ValueError: The dataset has no `label` column, or one of numbers without names.
             TypeError: The dataset is a folder of videos (`SourceKind.FOLDER`), which has no
                 manifest."""
-        from forebay.annotations import _manifest_scalars
+        from forebay.annotations import _manifest_scalars, attributes
 
         self._manifest("classes")
         t = _manifest_scalars(self)
         if "label" not in t or "class" not in t:
+            all_names = attributes(self).names
+            of = {c: n for c, n in all_names.items() if all(isinstance(x, str) for x in n)}
+            if "label" in of:
+                return list(of["label"])
+            named = f"; forebay.attributes(ds).names has those of {sorted(of)}" if of else ""
+            why = (
+                "its labels are numbers without names"
+                if "label" in t
+                else "the dataset has no label column"
+            )
             raise ValueError(
-                f"{self.dataset_dir}: the manifest has no label and class columns (a path template "
-                "with a label records them: forebay.index.files(..., "
+                f"{self.dataset_dir}: no class names: {why}{named}. A label column of names has "
+                "them (forebay.index.table), and so do folder names (forebay.index.files(..., "
                 "fields_from_path=forebay.index.IMAGE_FOLDER))"
             )
         names: dict[int, str] = {}
@@ -2803,10 +2815,12 @@ class Pipeline:
                 f"dataset records no sizes of column {column!r} (width, height) to check that they "
                 "are all one size: open .transform() with a sizing transform such as "
                 "forebay.Resize((224, 224)). forebay.index.files records the sizes of local images "
-                "when every file's header reads, and warns which files it could not read"
+                "and warns which files it could not read"
             )
         both = np.stack([np.asarray(a[names[1]], np.int64), np.asarray(a[names[0]], np.int64)], 1)
-        shapes, counts = np.unique(both, axis=0, return_counts=True)
+        # (0 x 0: a file indexing could not read)
+        read = both[(both > 0).all(1)]
+        shapes, counts = np.unique(read if len(read) else both, axis=0, return_counts=True)
         if len(shapes) != 1:
             top = np.argsort(-counts)[:3]
             seen = ", ".join(

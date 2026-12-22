@@ -150,10 +150,17 @@ def index_table(
             or `classes` is missing from the table, a name is not in its `classes`, an offset is
             past the end of its file, a file is in another store, or a `.npy` file is not a
             little-endian, C-order array of the column's first file's dtype and row shape (the
-            message names the file)."""
+            message names the file).
+        FileNotFoundError: None of the files exists. When some are missing, their rows are kept and
+            a warning names them."""
     if (rows is None) == (rows_path is None):
         raise ValueError(
             "forebay.index.table: pass the table as rows= or as rows_path=, exactly one of them"
+        )
+    if file_columns is not None and not isinstance(file_columns, Mapping):
+        raise TypeError(
+            f"forebay.index.table: file_columns={file_columns!r} is not a dict of the columns that "
+            'hold files, such as {"image": forebay.index.File()}'
         )
     dataset_uri, out = written_to(manifest_dir, files_dir)
     table = rows_path if rows is None else rows
@@ -211,6 +218,8 @@ def _index_table(
                 cols[k] = v
     # Local video file columns: a media index per file, and the first's planner columns.
     files = dict(files)
+    # Files whose problems a warning has named.
+    named: set[str] = set()
     if "://" not in dataset_uri:
         first_video = True
         for c in list(files):
@@ -223,7 +232,9 @@ def _index_table(
             ):
                 root = files[c].files_dir or dataset_uri
                 at = [i for i, v in enumerate(cols[c]) if isinstance(v, str)]
-                got = _media_indexes(dataset_uri, [_resolve(cols[c][i], root) for i in at], c)
+                videos = [_resolve(cols[c][i], root) for i in at]
+                named.update(videos)
+                got = _media_indexes(dataset_uri, videos, c)
                 idx: dict[str, list[Any]] = {k: [None] * n for k in got}
                 for k, vv in got.items():
                     for i, x in zip(at, vv):
@@ -242,17 +253,19 @@ def _index_table(
     # Local image file columns: width / height from headers, for crop reporting and planning.
     if "://" not in dataset_uri and "width" not in cols and "height" not in cols:
         for c in files:
-            vals = [v for v in cols[c] if isinstance(v, str)]
+            vals = [v for v in cols[c] if v is not None]
             if (
                 vals
-                and len(vals) == len(cols[c])
+                and all(isinstance(v, str) for v in vals)
                 and all(v.lower().endswith(IMAGE_EXT) for v in vals)
                 and files[c].offset == 0
                 and files[c].length is None
             ):
                 sizes = _image_sizes([_resolve(v, files[c].files_dir or dataset_uri) for v in vals])
                 if sizes is not None:
-                    cols["width"], cols["height"] = [w for w, _ in sizes], [h for _, h in sizes]
+                    of = iter(sizes)
+                    wh = [(0, 0) if v is None else next(of) for v in cols[c]]
+                    cols["width"], cols["height"] = [w for w, _ in wh], [h for _, h in wh]
                 break
     refs: dict[str, list[tuple[str, int, int | None] | None]] = {}
     for c, spec in files.items():
@@ -270,6 +283,9 @@ def _index_table(
         refs[c] = out_c
     uris = sorted({r[0] for c in refs for r in refs[c] if r is not None})
     M.check_same_store(dataset_uri, uris)
+    need = sorted({r[0] for c in refs for r in refs[c] if r is not None and r[2] is None})
+    size = dict(zip(need, M.sizes_of_present(need, endpoint)))
+    _report_missing([u for u in need if size[u] is None and u not in named], len(need))
     # .npy file columns: each header is read once; the column holds the arrays' data as raw rows.
     npy_kinds: dict[str, Kind] = {}
     for c, spec in files.items():
@@ -279,9 +295,12 @@ def _index_table(
             and whole
             and all(r[0].lower().endswith(".npy") and r[1] == 0 and r[2] is None for r in whole)
         ):
-            refs[c], npy_kinds[c] = _npy.column_ranges(c, refs[c], endpoint)
-    need = sorted({r[0] for c in refs for r in refs[c] if r is not None and r[2] is None})
-    size = dict(zip(need, M.sizes(need, endpoint)))
+            there = [r if r is not None and size[r[0]] is not None else None for r in refs[c]]
+            ranges, npy_kinds[c] = _npy.column_ranges(c, there, endpoint)
+            refs[c] = [
+                (r[0], 0, 0) if r is not None and got is None else got
+                for r, got in zip(refs[c], ranges)
+            ]
     obj = {u: i for i, u in enumerate(uris)}
     blobs: dict[str, tuple[list[int], list[int], list[int]]] = {}
     for c, rs in refs.items():
@@ -296,9 +315,12 @@ def _index_table(
                 continue
             u, a, length = r
             if length is None:
-                length = size[u] - a
+                whole_len = size[u]
+                if whole_len is not None and a > whole_len:
+                    raise ValueError(f"{u}: offset {a} past the end ({whole_len} bytes)")
+                length = 0 if whole_len is None else whole_len - a
             if length < 0:
-                raise ValueError(f"{u}: offset {a} past the end ({size[u]} bytes)")
+                raise ValueError(f"{u}: length {length} is negative")
             o.append(obj[u])
             off.append(a)
             ln.append(length)
@@ -443,8 +465,8 @@ def index_files(
     ```
 
     The files stay where they are. Image sizes are read from the headers of local JPEG, PNG and AVIF
-    files. When the sizes are known, batches also report each sample's crop box and flip, in
-    `batch["crop"]` and `batch["flip"]`.
+    files, and are 0 for a file that is missing or damaged. When the sizes are known, batches also
+    report each sample's crop box and flip, in `batch["crop"]` and `batch["flip"]`.
 
     Use [`forebay.index.table`][forebay.index.table] for several files per row, parts of files, or
     labels from a
@@ -469,7 +491,9 @@ def index_files(
     Raises:
         ValueError: No files match, `file_paths` is not a pattern or a list, a path does not match
             `fields_from_path`, or a `.npy` file is not a little-endian, C-order array of the first
-            file's dtype and row shape."""
+            file's dtype and row shape.
+        FileNotFoundError: None of the files exists. When some are missing, their rows are kept and
+            a warning names them."""
     paths = _paths(file_paths, endpoint)
     if not paths:
         raise ValueError(f"no files from {file_paths!r}")
@@ -506,10 +530,15 @@ VIDEO_EXT = (
 IMAGE_EXT = (".jpg", ".jpeg", ".png", ".avif", ".webp", ".tif", ".tiff", ".jp2", ".j2k", ".j2c")
 
 
-def _image_sizes(paths: Sequence[str]) -> list[tuple[int, int]] | None:
-    """(width, height) of each local image from its header, or `None` if any is unreadable.
+#: The package's own frames, which warnings skip to name the caller's line.
+_OURS = (os.path.dirname(os.path.dirname(os.path.abspath(__file__))),)
 
-    Never a partial column. Warns, naming the first few, when any header cannot be read.
+
+def _image_sizes(paths: Sequence[str]) -> list[tuple[int, int]] | None:
+    """(width, height) of each local image from its header, or `None` if no header can be read.
+
+    An image whose header cannot be read is 0 x 0. Warns, naming the first few such files; files
+    that do not exist are left to `_report_missing`.
 
     The first 64 KiB holds the header of almost every file (a JPEG's frame header follows its EXIF
     and ICC segments); a file whose header lies further in is read whole. Threads: the parser
@@ -526,21 +555,50 @@ def _image_sizes(paths: Sequence[str]) -> list[tuple[int, int]] | None:
                     return _forebay.image_size(head)
                 except ValueError:
                     return _forebay.image_size(head + f.read())
+        except FileNotFoundError:
+            return (0, 0)
         except (OSError, ValueError):
             return None
 
     with ThreadPoolExecutor(max_workers=min(32, (os.cpu_count() or 4) * 2)) as ex:
         sizes = list(ex.map(one, paths, chunksize=64))
     bad = [p for p, s in zip(paths, sizes) if s is None]
+    known = [s or (0, 0) for s in sizes]
+    some = any(w > 0 for w, _ in known)
     if bad:
+        kept = (
+            "are kept with width and height 0, and their samples fail when they are read: "
+            "Plan(where='width > 0') leaves them out"
+            if some
+            else "are kept without a width and height, and their samples fail when they are read"
+        )
         warnings.warn(
             f"forebay.index: {len(bad)} of {len(paths)} images have no readable header "
-            f"({', '.join(bad[:3])}{', ...' if len(bad) > 3 else ''}), so the manifest records no "
-            "width and height; fix or remove them and index again to record the sizes",
-            skip_file_prefixes=(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),),
+            f"({', '.join(bad[:3])}{', ...' if len(bad) > 3 else ''}). Their rows {kept}",
+            skip_file_prefixes=_OURS,
         )
-        return None
-    return [s for s in sizes if s is not None]
+    return known if some else None
+
+
+def _report_missing(gone: Sequence[str], of: int) -> None:
+    """Warn about the files that do not exist, or raise when that is all of them.
+
+    Raises:
+        FileNotFoundError: None of the files exists."""
+    if not gone:
+        return
+    shown = ", ".join(gone[:3]) + (", ..." if len(gone) > 3 else "")
+    if len(gone) == of:
+        raise FileNotFoundError(
+            f"forebay.index: none of the {of} files exists ({shown}); relative paths start from "
+            "files_dir="
+        )
+    warnings.warn(
+        f"forebay.index: {len(gone)} of {of} files do not exist ({shown}). Their rows are kept, "
+        "and their samples fail when they are read: restore the files or leave out their rows, and "
+        "index again",
+        skip_file_prefixes=_OURS,
+    )
 
 
 def _report_bad_videos(column: str, seen: Mapping[str, tuple[bytes, dict[str, Any]] | str]) -> None:
@@ -560,7 +618,7 @@ def _report_bad_videos(column: str, seen: Mapping[str, tuple[bytes, dict[str, An
         f"forebay.index: {len(bad)} of {len(seen)} videos in column {column!r} cannot be decoded "
         f"({shown}); their rows are kept, and their samples fail when they are read. Leave them "
         "out or convert them, and index again",
-        skip_file_prefixes=(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),),
+        skip_file_prefixes=_OURS,
     )
 
 

@@ -502,7 +502,7 @@ def _follow_plan(
         w = np.asarray(rows_tbl[names[0]], np.int64)[perm]
         h = np.asarray(rows_tbl[names[1]], np.int64)[perm]
         size = np.asarray(
-            [_target_size(int(y), int(x), spec) for y, x in zip(h, w)], np.int64
+            [_target_size(max(int(y), 1), max(int(x), 1), spec) for y, x in zip(h, w)], np.int64
         ).reshape(-1, 2)
         packed = pack_follow(w, h, size[:, 1], size[:, 0])
         blobs = np.asarray(refs[c], np.int64)
