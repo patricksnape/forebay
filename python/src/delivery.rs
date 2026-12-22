@@ -341,6 +341,8 @@ enum Input {
 /// `forebay.kernel.KernelStage`: the user's Triton kernels, whose outputs join the batch's columns.
 #[derive(Clone)]
 struct Kernels {
+    /// The Python stage's.
+    name: String,
     exec: Arc<Mutex<KernelExec>>,
     spec: KernelSpec,
     inputs: Vec<Input>,
@@ -349,7 +351,7 @@ struct Kernels {
 
 impl Stage<Batch, Error> for Kernels {
     fn name(&self) -> &str {
-        "KernelStage"
+        &self.name
     }
 
     fn run(&mut self, b: &mut Batch) -> Result<(), Error> {
@@ -523,12 +525,14 @@ impl DeliveryStage {
         }))
     }
 
-    /// The kernels of `exec` on `inputs`, in its spec's order; `outputs` names what they return.
+    /// The kernels of `exec` on `inputs`, in its spec's order; `outputs` names what they return, and
+    /// `name` is the stage's in reports.
     #[staticmethod]
     fn kernels(
         exec: &crate::engine::KernelExec,
         inputs: Vec<InputArg>,
         outputs: Vec<String>,
+        name: String,
     ) -> PyResult<Self> {
         let inputs = inputs
             .into_iter()
@@ -542,6 +546,7 @@ impl DeliveryStage {
             })
             .collect::<PyResult<_>>()?;
         Ok(DeliveryStage(Made::Kernels(Kernels {
+            name,
             exec: exec.inner.clone(),
             spec: exec.spec.clone(),
             inputs,

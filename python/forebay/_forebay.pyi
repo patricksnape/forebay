@@ -1503,6 +1503,7 @@ class DeliveryStage:
         exec: KernelExec,
         inputs: list[tuple[int | None, str | None] | tuple[bytes, str, list[int]]],
         outputs: list[str],
+        name: str,
     ) -> DeliveryStage: ...
 
 @final

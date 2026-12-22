@@ -943,11 +943,12 @@ class KernelStage:
         dtypes: dict[str, str],
         columns: Mapping[str, tuple[int | None, str | None]],
         device: int,
+        name: str = "KernelStage",
     ) -> F.DeliveryStage:
         """The stage for the image engine's delivery thread.
 
         `dtypes` are the batch's columns there, to which the delivered outputs are added. `columns`
-        says where each is (`_forebay.DeliveryStage`)."""
+        says where each is (`_forebay.DeliveryStage`), and `name` is the stage's in reports."""
         from forebay import _forebay
 
         names = tuple(dtypes[v] for _, v in self.inputs if isinstance(v, str))
@@ -962,7 +963,7 @@ class KernelStage:
         for o in self.outputs:
             if not o.keep:
                 del dtypes[o.column]
-        return _forebay.DeliveryStage.kernels(ex, inputs, outs)
+        return _forebay.DeliveryStage.kernels(ex, inputs, outs, name)
 
     def _prepare(self, names: tuple[str, ...], dev: int) -> F.KernelExec:
         """The executor for these input dtypes on `dev` (checked, compiled, registered: once)."""

@@ -163,6 +163,8 @@ if TYPE_CHECKING:
     import torch
     from torch.distributed.device_mesh import DeviceMesh
 
+    from forebay.heatmap import HeatmapStage
+
     from forebay._decode import Decoded
     from forebay._forebay import CpuPool
     from forebay._media import MediaPlan
@@ -8316,11 +8318,11 @@ class Pipeline:
             yield s, batch
             s += 1
 
-    def _native_columns(self) -> dict[str, tuple[_At, str]] | None:
-        """The columns a delivery thread's stages can read: `{batch key: (where, dtype)}`.
+    def _native_columns(self) -> dict[str, _Column] | None:
+        """The columns a delivery thread's stages can read, by batch key.
 
         None when the engines have no such thread: it takes images, and tensors joined with them,
-        on a GPU. Without fields' dtypes, which `_native_fields` reads."""
+        on a GPU. Without the fields."""
         images = [*([] if self._image is None else [self._image]), *self._more_images]
         if (
             not images
@@ -8334,32 +8336,29 @@ class Pipeline:
         route = self._route()
         E = _routing.Engine
 
-        def pixels(m: _Image) -> str:
-            return "uint8" if m.pixels is None or m.pixels.rgb8 else m.pixels.dtype.value
+        def images_of(m: _Image, part: int) -> _Column:
+            dtype = "uint8" if m.pixels is None or m.pixels.rgb8 else m.pixels.dtype.value
+            return _Column((part, None), dtype, m.size)
 
         by_column = {m.column: m for m in images}
         if not route.joined:
             (m,) = images
-            return (
-                {self._key_of(m.column): ((0, None), pixels(m))}
-                if route.engine is E.IMAGE
-                else None
-            )
+            return {self._key_of(m.column): images_of(m, 0)} if route.engine is E.IMAGE else None
         # (the join gathers list fields in Python, by the rows it delivered)
         if _list_fields(self):
             return None
-        out: dict[str, tuple[_At, str]] = {}
+        out: dict[str, _Column] = {}
         for i, b in enumerate(route.branches):
             columns = b.sources[0].columns
             if b.engine is E.IMAGE:
                 m = by_column[columns[0]]
-                out[self._key_of(m.column)] = ((i, None), pixels(m))
+                out[self._key_of(m.column)] = images_of(m, i)
             elif b.engine is E.TENSOR:
-                for name, dtype, _, ragged, _ in self._tensors:
+                for name, dtype, shape, ragged, _ in self._tensors:
                     if name in columns:
                         if ragged:
                             return None
-                        out[self._key_of(name)] = ((i, name), dtype.value)
+                        out[self._key_of(name)] = _Column((i, name), dtype.value, tuple(shape))
             else:
                 return None
         return out
@@ -8371,13 +8370,14 @@ class Pipeline:
         from forebay.arrays import dtype_name
         from forebay.augment import Augment
         from forebay.geometric import FollowCrops
+        from forebay.heatmap import HeatmapStage
         from forebay.kernel import KernelStage
         from forebay.mixup import MixupStage
 
         columns = self._native_columns()
         if columns is None:
             return 0
-        images = {k: dtype for k, ((_, name), dtype) in columns.items() if name is None}
+        images = {k: c.dtype for k, c in columns.items() if c.at[1] is None}
         # The columns a stage can read there; list fields are cut to a batch's real items in Python.
         lists = {self._key_of(c) for c in _list_fields(self)}
         known = {*columns, *(self._key_of(c) for c in self._fields)} - lists
@@ -8394,6 +8394,8 @@ class Pipeline:
                 and self._annotated_sizes() is None
             ):
                 pass
+            elif isinstance(f, HeatmapStage) and self._heatmap_size(f, columns, known, n):
+                known.add(f.hm.key)
             elif isinstance(f, MixupStage) and self._mixes(f.mx, images, known):
                 known.add(f.mx.key)
             elif (
@@ -8407,6 +8409,38 @@ class Pipeline:
             else:
                 return n
         return len(self._maps)
+
+    def _heatmap_size(
+        self, f: HeatmapStage, columns: Mapping[str, _Column], known: set[str], n: int
+    ) -> tuple[int, int, int] | None:
+        """The points, image height and image width of map stage `n`, the heatmaps `f`.
+
+        None when the delivery thread cannot draw them: `HeatmapStage` does, or says what is
+        wrong."""
+        from forebay.augment import Augment
+        from forebay.geometric import params
+
+        points, image = columns.get(f.column), columns.get(f.hm.image)
+        if (
+            points is None
+            or points.dtype != "float32"
+            or points.shape is None
+            or len(points.shape) < 2
+            or points.shape[-1] != 2
+            or image is None
+            or image.at[1] is not None
+            or image.shape is None
+            or f.hm.key in known
+            or _renamed(self._names, f.hm.key) != f.hm.key
+        ):
+            return None
+        h, w = image.shape
+        for g in self._maps[:n]:
+            if isinstance(g, Augment) and g._geo and f.hm.image in g.columns:
+                # (any draw: the output size is the batch's)
+                made = params(g._geo, [0], h, w)
+                h, w = made["ch"], made["cw"]
+        return None if h % f.hm.stride or w % f.hm.stride else (points.shape[-2], h, w)
 
     def _mixes(self, mx: Mixup, images: Mapping[str, str], known: set[str]) -> bool:
         """Whether the delivery thread can run `mx` on `images` beside the columns `known`.
@@ -8438,6 +8472,7 @@ class Pipeline:
         from forebay.arrays import dtype_name
         from forebay.augment import Augment
         from forebay.geometric import FollowCrops
+        from forebay.heatmap import HeatmapStage
         from forebay.kernel import KernelStage
         from forebay.mixup import MixupStage
 
@@ -8445,14 +8480,19 @@ class Pipeline:
         if not n or found is None:
             return []
         assert self._device is not None
-        columns = {k: at for k, (at, _) in found.items()}
-        dtypes = {k: dtype for k, (_, dtype) in found.items()}
+        columns = {k: c.at for k, c in found.items()}
+        dtypes = {k: c.dtype for k, c in found.items()}
         # (the first engine delivers the fields)
         for c, v in _resolve_fields(self).items() if self._fields else ():
             columns[self._key_of(c)], dtypes[self._key_of(c)] = (0, c), v.dtype.name
         out: list[_forebay.DeliveryStage] = []
-        for f in self._maps[:n]:
-            if isinstance(f, FollowCrops):
+        for i, f in enumerate(self._maps[:n]):
+            if isinstance(f, HeatmapStage):
+                size = self._heatmap_size(f, found, set(), i)
+                assert size is not None
+                out.append(f._native(dtypes, columns, size, self._device))
+                columns[f.hm.key] = (None, f.hm.key)
+            elif isinstance(f, FollowCrops):
                 out.append(f._native(columns, self._device))
             elif isinstance(f, Augment):
                 out.append(f._native(columns, self._device))
@@ -8670,6 +8710,15 @@ _CAMERA_OWN = frozenset(
 
 #: Where a column of a delivery thread's batch is (`_forebay.DeliveryStage`).
 _At: TypeAlias = "tuple[int | None, str | None]"
+
+
+class _Column(NamedTuple):
+    """A column a delivery thread's stages can read."""
+
+    at: _At
+    dtype: str
+    #: One sample's shape; an image's height and width. None when it is not known up front.
+    shape: tuple[int, ...] | None
 
 
 class _Ahead(NamedTuple):

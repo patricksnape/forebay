@@ -25,7 +25,7 @@ contour; `along` 0 keeps them isotropic.
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
@@ -321,6 +321,21 @@ class HeatmapStage:
     def writes(self) -> tuple[str, ...]:
         """The keys the stage adds to the batch: the heatmaps."""
         return (self.hm.key,)
+
+    def _native(
+        self,
+        dtypes: dict[str, str],
+        columns: Mapping[str, tuple[int | None, str | None]],
+        size: tuple[int, int, int],
+        device: int,
+    ) -> _forebay.DeliveryStage:
+        """The stage for a delivery thread (as `KernelStage._native`).
+
+        `size` is the number of points per sample and the image's height and width."""
+        from forebay.kernel import KernelStage
+
+        k = kernel(self.hm, *size, column=self.column, key=self.hm.key, coords=self.coords)
+        return KernelStage([k])._native(dtypes, columns, device, name=type(self).__name__)
 
     def __call__(self, batch: Batch) -> Batch:
         """Add the heatmaps to the batch.

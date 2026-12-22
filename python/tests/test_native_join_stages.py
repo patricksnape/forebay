@@ -124,6 +124,27 @@ def test_mixup_after_a_join(dataset_dir: str) -> None:
     assert both(p, stages=3)[0]["target"].shape == (6, 4)
 
 
+AFFINE = forebay.RandomAffine(20, (0.1, 0.1))
+
+
+@pytest.mark.parametrize("ops", [OPS, (AFFINE, NORM)], ids=["crop", "affine"])
+def test_heatmaps_follow_the_moved_points(dataset_dir: str, ops: Any) -> None:
+    hm = forebay.Heatmaps(sigma=2.0, stride=4, contours=((True, (0, 1, 2)),))
+    p = pipe(dataset_dir, POINTS, ops=ops).heatmaps(hm)
+    side = 48 if ops is OPS else SIDE
+    got = both(p, stages=len(p._maps))
+    assert got[0]["heatmap"].shape == (6, 5, side // 4, side // 4)
+    assert got[0]["heatmap"].amax() > 0.5
+    names = [n for n, _, _ in p._state["stats"]["join"].stage_times()]
+    assert names[-1] == "HeatmapStage"
+
+
+def test_a_size_heatmaps_cannot_take_raises(dataset_dir: str) -> None:
+    p = pipe(dataset_dir, POINTS).heatmaps(forebay.Heatmaps(stride=5))
+    with pytest.raises(ValueError, match="not a multiple of stride 5"):
+        next(iter(p))
+
+
 def test_ranks_get_their_own_batches(dataset_dir: str) -> None:
     for rank in (0, 1):
         both(pipe(dataset_dir, MASK, world_size=2, rank=rank))
