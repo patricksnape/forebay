@@ -83,6 +83,47 @@ def test_the_gpu_moves_lists_as_the_cpu_does(ds: forebay.Dataset, crop: bool) ->
             np.testing.assert_allclose(moved, np.asarray(want[k]), atol=0.01, err_msg=k)
 
 
+@pytest.mark.filterwarnings("ignore::RuntimeWarning")
+@pytest.mark.parametrize(
+    "device",
+    [
+        "cpu",
+        pytest.param(
+            "cuda:0",
+            marks=pytest.mark.skipif(
+                os.environ.get("FOREBAY_GPU_TESTS") != "1", reason="needs FOREBAY_GPU_TESTS=1"
+            ),
+        ),
+    ],
+)
+def test_an_unreadable_image_zeroed_keeps_its_boxes(tmp_path: Path, device: str) -> None:
+    from PIL import Image
+
+    rows = _rows(tmp_path)
+    rows["segments"] = [str(tmp_path / f"{i}-segments.png") for i in range(N)]
+    for i, f in enumerate(rows["segments"]):
+        Image.fromarray(np.full((S, S), i, np.uint8)).save(f)
+    bad = 5
+    for c in ("image", "segments"):
+        Path(rows[c][bad]).write_bytes(b"?")
+    files = {c: forebay.index.File() for c in ("image", "segments")}
+    made = forebay.index.table(str(tmp_path / "ds"), rows, file_columns=files).dataset
+    p = forebay.Pipeline(
+        forebay.Plan(made, global_batch_size=N, seed=3),
+        forebay.Image(),
+        forebay.Image("segments", role=forebay.Role.MASK, belongs_to="image"),
+        BOXES,
+    ).transform(forebay.RandomResizedCrop(32))
+    zero = forebay.OnFailure.ZERO
+    p = p.to_numpy(on_failure=zero) if device == "cpu" else p.to_torch(device, on_failure=zero)
+    ((_, b),) = p.epoch(0)
+    boxes, valid = (np.asarray(b[k].cpu() if device != "cpu" else b[k]) for k in ("boxes", "valid"))
+    for i, row in enumerate(b["row"]):
+        assert valid[i] == (row != bad)
+        same = np.array_equal(boxes[i, : row % 3 + 1], np.float32(rows["boxes"][row]))
+        assert same == (row == bad)
+
+
 def test_fields_deliver_rows_of_boxes_with_offsets(ds: forebay.Dataset) -> None:
     plan = forebay.Plan(ds, global_batch_size=4, shuffle=forebay.Shuffle.NONE)
     b = next(iter(forebay.Pipeline(plan, forebay.Fields("boxes")).to_numpy()))[1]

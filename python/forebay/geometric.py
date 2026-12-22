@@ -38,7 +38,7 @@ from forebay._typing import F64, Array, Batch, DLPack, NDArray
 from forebay.arrays import pinned_copy
 from forebay.options import Coords, Dist, Role
 from forebay.random import batch_draws, normal, uniform
-from forebay.keys import ImageKey, meta_of
+from forebay.keys import ImageKey, Meta, meta_of
 
 if TYPE_CHECKING:
     import torch
@@ -1116,9 +1116,24 @@ class FollowCrops:
         from forebay.host import stage_pool
 
         prefix = self.crop_key[: -len("crop")]
+        h, w = (int(s) for s in batch[self.image].shape[-2:])
+
+        def zeroed() -> NDArray:
+            # (on the output device: read only when a crop is missing or differs)
+            valid = batch.get(Meta.VALID.value)
+            if valid is None:
+                return np.zeros(len(crop), bool)
+            return ~np.asarray(valid.cpu() if hasattr(valid, "cpu") else valid, bool)
+
         # The lane's own array, read in place.
         crop = np.asarray(batch[self.crop_key], np.float32).reshape(-1, 4)
-        if np.isnan(crop).any():
+        missing = np.isnan(crop).any(1)
+        if missing.any():
+            # A zeroed image that was never read has no crop: the whole output moves nothing.
+            unread = missing & zeroed()
+            crop = np.where(unread[:, None], np.asarray((0, 0, w, h), np.float32), crop)
+            missing = missing & ~unread
+        if missing.any():
             raise ValueError(
                 f"transform: moving {', '.join(sorted(self.targets))} with the decoder's crops "
                 "needs each image's width and height in the dataset: index the files with "
@@ -1133,14 +1148,15 @@ class FollowCrops:
         )
         for m in self.masks:
             k = meta_of(m, ImageKey.CROP)
-            if k in batch and not np.array_equal(
-                np.asarray(batch[k], np.float32).reshape(-1, 4), crop
-            ):
+            if k not in batch:
+                continue
+            drawn = np.asarray(batch[k], np.float32).reshape(-1, 4)
+            differs = (drawn != crop).any(1)
+            if differs.any() and (differs & ~zeroed()).any():
                 raise ValueError(
                     f"transform: mask column {m!r} drew other crops than {self.image!r}: a mask is "
                     "sized with its image only when both are stored at the same size"
                 )
-        h, w = (int(s) for s in batch[self.image].shape[-2:])
         live = [
             c for c in self.targets if c in batch and self.targets[c] not in (Role.IMAGE, Role.NONE)
         ]
