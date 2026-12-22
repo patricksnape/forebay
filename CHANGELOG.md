@@ -89,6 +89,9 @@ All notable changes to forebay are recorded here. The format follows
   (HEVC under 144 pixels, H.264 4:4:4 on many GPUs). They failed when NVDEC got them, a different set in each run.
 - An audio clip longer than its plan's `Budget(seconds=)` is a step of its own, as documented; it ended the loop with
   `engine stopped`. A loop warns when an audio file is longer than its row's `duration`, to which it is cut.
+- A pipeline of `forebay.Python`, `forebay.Bytes` or `Tensor(decoder=)` planned its epochs with a second reader, whose
+  512 MB of read buffers (and, for a remote dataset, second disk cache) nothing used. An error raised by a
+  `forebay.Python` function kept the loop's read buffers until Python's garbage collector ran.
 - A token loop on a busy GPU no longer stops for ever. When every upload buffer was still being copied to the GPU, the
   loop waited for a batch that needed one of those buffers.
 - A TIFF whose channels are stored in planes is read; one such file made a loop wait for ever. A crash in a decoder fails

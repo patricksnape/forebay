@@ -4547,7 +4547,11 @@ class Pipeline:
                     return
                 if snap == "error":
                     assert isinstance(x, BaseException)
-                    raise x
+                    try:
+                        raise x
+                    finally:
+                        # (the error's traceback holds this frame: no cycle)
+                        x = None
                 if evg is not None:
                     torch.cuda.current_stream(self._device).wait_event(evg)
                 assert isinstance(snap, dict)
@@ -4600,7 +4604,11 @@ class Pipeline:
                     return
                 if snap == "error":
                     assert isinstance(x, BaseException)
-                    raise x
+                    try:
+                        raise x
+                    finally:
+                        # (the error's traceback holds this frame: no cycle)
+                        x = None
                 assert isinstance(snap, dict)
                 self._state.update(snap)
                 if ev is not None:
@@ -7545,7 +7553,7 @@ class Pipeline:
             from forebay.python_stage import row_source
 
             # A grid's windows are the rows: the row source plans them as the engine does.
-            return row_source(self)
+            return row_source(self, read_blobs=False)
         if engine is E.BOXES:
             patch_args, patch_kw = self._patch_args()
             return _forebay.PatchPlanner(*patch_args, **patch_kw)

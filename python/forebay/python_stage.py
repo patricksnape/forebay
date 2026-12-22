@@ -222,12 +222,14 @@ def _to_device(obj: Any, dev: torch.device) -> Any:
     return obj
 
 
-def row_source(pipe: Pipeline) -> _forebay.RowSource:
+def row_source(pipe: Pipeline, read_blobs: bool = True) -> _forebay.RowSource:
     """Return the `RowSource` of a pipeline of rows.
 
     Args:
         pipe: A pipeline with a `forebay.Python` source, a window engine, or decoded and raw byte
             columns.
+        read_blobs: False: it plans the rows and knows their sizes, and holds no read buffers or
+            cache.
     """
     from forebay import _forebay
 
@@ -245,13 +247,14 @@ def row_source(pipe: Pipeline) -> _forebay.RowSource:
     # Decoded and raw byte columns: their decode lanes' rows.
     if spec is None:
         cols = [d.decoder.column for d in pipe._decoders] + list(pipe._bytes)
-        return _forebay.RowSource(p.dataset._root, p.local_batch_size, cols, **kw)
-    # (fields alone read no blob: the source plans the rows, and holds no read buffers or cache)
+        return _forebay.RowSource(
+            p.dataset._root, p.local_batch_size, cols, read_blobs=read_blobs, **kw
+        )
     return _forebay.RowSource(
         p.dataset._root,
         p.local_batch_size,
         None if spec.columns is None else list(spec.columns),
-        read_blobs=not isinstance(spec.fn, FieldsOf),
+        read_blobs=read_blobs and not isinstance(spec.fn, FieldsOf),
         **kw,
     )
 
@@ -414,7 +417,7 @@ def iter_python(pipe: Pipeline, engines: list[_Lane]) -> Generator[tuple[int, An
         if isinstance(item, BaseException):
             raise item
         s, uses, blobs, empty = item
-        futs = []
+        calls = []
         for (row, position, epoch, copy, draw), b in zip(uses, blobs):
             smp = {
                 Meta.ROW.value: row,
@@ -428,9 +431,11 @@ def iter_python(pipe: Pipeline, engines: list[_Lane]) -> Generator[tuple[int, An
             if fields:
                 for k, v in fields.items():
                     smp[k] = v[row]
-            futs.append(pool.submit(call, smp))
-        inflight.append((s, uses, futs, empty))
+            calls.append(pool.submit(call, smp))
+        inflight.append((s, uses, calls, empty))
 
+    futs: list[Future[_Result]] = []
+    results: list[_Result] = []
     try:
         for _ in range(max(1, lookahead)):
             submit()
@@ -513,6 +518,9 @@ def iter_python(pipe: Pipeline, engines: list[_Lane]) -> Generator[tuple[int, An
         # Drop read-ahead steps now (a cycle holds their buffers); drain again once the reader
         # stops.
         inflight.clear()
+        # An error's traceback holds this frame, and these hold the error: without the cycle, the
+        # failed sample's read buffer is freed with the error.
+        futs, results = [], []
         for _ in range(2):
             while True:
                 try:
@@ -584,7 +592,7 @@ def plan_view_python(pipe: Pipeline, steps: int, start: int | None) -> PlanView:
     from forebay.plan_view import PlanView
 
     spec = pipe._python
-    src = row_source(pipe)
+    src = row_source(pipe, read_blobs=False)
     s0 = pipe._start_step if start is None else start
     per = src.preview_steps(s0, steps)
     sm: dict[str, list[int]] = {
