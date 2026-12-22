@@ -2,6 +2,7 @@
 stays down."""
 
 import io
+import re
 import threading
 import time
 from collections.abc import Iterator
@@ -65,15 +66,25 @@ def test_an_outage_that_ends_costs_no_sample(
     store: tuple[Server, str], source: str, status: int
 ) -> None:
     server, uri = store
-    refusals = iter([status] * 8)
-    server.fail = lambda path: next(refusals, None)
+    left, lock = 8, threading.Lock()
+
+    def fail(path: str) -> int | None:
+        nonlocal left
+        with lock:
+            left -= 1
+            return status if left >= 0 else None
+
+    server.fail = fail
     pipe = _pipe(uri, source, overload_first_wait_ms=50, overload_max_wait_ms=200)
     rows: list[int] = []
     for _, b in pipe.epoch(0):
         assert b["failures"] == 0 and _value(b, source) == b["row"].tolist()
         rows += b["row"].tolist()
     assert rows == list(range(N))
-    assert "store: 8 reads failed and were sent again" in pipe.explain(print_report=False).text()
+    report = pipe.explain(print_report=False).text()
+    sent_again = re.search(r"store: (\d+) reads failed and were sent again", report)
+    # (a request the server is too slow to answer is sent again as well)
+    assert sent_again is not None and int(sent_again[1]) >= 8, report
 
 
 @pytest.mark.parametrize("source", ["image", "t"])

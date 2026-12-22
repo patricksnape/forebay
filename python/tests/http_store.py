@@ -11,6 +11,9 @@ from collections.abc import Callable
 class Server(http.server.ThreadingHTTPServer):
     """Serves `root`: ranged GETs (counted unless under `_forebay/`), HEAD, and a WebDAV listing."""
 
+    #: The engine connects many times at once: the default of 5 drops some, and they stall.
+    request_queue_size = 128
+
     def __init__(self, root: str) -> None:
         self.root, self.media = root, []
         # The status to answer a read of a path outside `_forebay/` with, or None to serve it.
