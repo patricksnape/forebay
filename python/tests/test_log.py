@@ -75,7 +75,8 @@ def test_a_record_says_when_where_and_what():
     emit(Level.WARNING, "hello")
     forebay.log.flush()
     (r,) = got
-    assert before <= r.time_ns <= time.time_ns()
+    # (Windows: Python's clock moves in steps of 16 ms, the record's does not)
+    assert before <= r.time_ns <= time.time_ns() + 50_000_000
     assert (r.level, r.target, r.message) == (Level.WARNING, "forebay.test", "hello")
 
 

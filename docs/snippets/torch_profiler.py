@@ -14,7 +14,7 @@ pipe = (
 model = torch.nn.Conv2d(3, 8, 3).cuda()
 
 
-def save(prof):
+def save(prof: profile) -> None:
     prof.export_chrome_trace("data/run-torch.json")
     forebay.add_to_torch_trace("data/run-torch.json")
 
