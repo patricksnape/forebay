@@ -530,7 +530,7 @@ impl Indexes {
                 forebay_index::IngestOptions { validate: false },
             )?;
             if let Err(e) = forebay_index::audio::refine_file(&mut ix, &path) {
-                debug(format_args!("audio timeline {}: {e}", path.display()));
+                log::debug!("audio timeline {}: {e}", path.display());
             }
             Ok::<_, forebay_index::IngestError>(ix)
         })
@@ -555,8 +555,4 @@ impl Indexes {
         }
         Ok(ix)
     }
-}
-
-fn debug(m: std::fmt::Arguments) {
-    forebay_runtime::debug::log("video", m);
 }

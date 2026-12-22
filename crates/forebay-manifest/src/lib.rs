@@ -1300,6 +1300,7 @@ impl Manifest {
         if meta.format_version != FORMAT_VERSION {
             return Err(ManifestError::Version(meta.format_version));
         }
+        log::debug!("manifest {}: {} rows", resolved.display(), meta.rows);
         // (compressed at rest: the node's decompressed copy, mapped and shared through the page cache)
         let batches = decode_ipc(files.mapped(ROWS, cache_dir)?)?;
         let mut starts = vec![0u64];

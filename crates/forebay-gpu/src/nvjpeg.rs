@@ -247,6 +247,7 @@ impl Nvjpeg {
                 ),
                 "nvjpegCreateEx",
             )?;
+            log::debug!("nvJPEG decodes with its {backend:?} backend");
             Ok(Arc::new(Nvjpeg {
                 handle,
                 backend,

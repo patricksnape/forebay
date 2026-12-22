@@ -15,6 +15,7 @@ workspace = true
 crt = ["forebay-io/crt"]
 
 [dependencies]
+log = { workspace = true }
 forebay-core = { workspace = true }
 forebay-io = { workspace = true }
 forebay-plan = { workspace = true }

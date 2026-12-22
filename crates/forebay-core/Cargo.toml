@@ -11,6 +11,7 @@ rust-version.workspace = true
 workspace = true
 
 [dependencies]
+log = { workspace = true }
 
 [target.'cfg(not(windows))'.dependencies]
 libc = "0.2"

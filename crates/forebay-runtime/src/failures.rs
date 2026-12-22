@@ -3,6 +3,8 @@
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
 
+use forebay_core::logger::Throttle;
+
 /// Failures kept per log: the newest.
 const KEPT: usize = 1024;
 
@@ -127,17 +129,27 @@ impl FailureLog {
         }
     }
 
-    /// Record a failed sample, and print it when `forebay.debug(log=True)` is on. Engines work ahead, so `step` may
-    /// not be delivered yet.
+    /// Record a failed sample, and log it: each at debug, a count with the newest every ten seconds, and one that
+    /// will stop the run as a warning. Engines work ahead, so `step` may not be delivered yet.
     pub fn record(&self, step: u64, row: u64, why: Why) {
-        crate::debug::log(
-            &self.source,
-            format_args!(
-                "step {step}, row {row}: {} failed: {}",
-                why.stage.name(),
-                why.reason
-            ),
+        static SUMMARY: Throttle = Throttle::new(10_000);
+        let what = format_args!(
+            "{:?}, step {step}, row {row}: {} failed: {}",
+            &*self.source,
+            why.stage.name(),
+            why.reason
         );
+        if why.stops {
+            // (the loop logs the error when it gets to that step; every later read of a store that is down fails too)
+            static STOPS: Throttle = Throttle::new(10_000);
+            if STOPS.pass().is_some() {
+                log::warn!("the run will stop at a failed sample: {what}");
+            }
+        } else if let Some(n) = SUMMARY.pass() {
+            log::info!("{n} samples failed, the newest {what}");
+        } else {
+            log::debug!("{what}");
+        }
         if why.stops {
             let mut out = self.stop.lock().unwrap();
             if out.as_ref().is_none_or(|o| step < o.0) {

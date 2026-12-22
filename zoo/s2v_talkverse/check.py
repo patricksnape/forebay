@@ -39,7 +39,7 @@ import reference as R  # noqa: E402
 root, repo = sys.argv[1:3]
 primed_dir = sys.argv[3] if len(sys.argv) > 3 else None
 if os.environ.get("CHECK_LOG"):
-    forebay.debug(log=True)
+    forebay.log.set_level(forebay.log.Level.DEBUG)
 r = Report("s2v_talkverse")
 ref = R.dataset(root, repo)
 g = type(ref).__getitem__.__globals__  # (the module's globals: its `random`)

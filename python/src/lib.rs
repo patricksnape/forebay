@@ -13,11 +13,13 @@ mod failures;
 mod host;
 mod index;
 mod join;
+mod logging;
 mod media;
 mod offsets;
 mod prime;
 mod sql;
 mod table;
+mod telemetry;
 mod text;
 mod token_writer;
 mod tokens;
@@ -29,6 +31,7 @@ fn _forebay(m: &Bound<'_, PyModule>) -> PyResult<()> {
     // Whether this platform can drive NVIDIA GPUs (the driver is loaded at run time, when a pipeline first uses
     // a GPU): every build has the engine and its CPU paths; macOS has no NVIDIA driver.
     m.add("HAS_CUDA", cfg!(not(target_os = "macos")))?;
+    logging::register(m)?;
     index::register(m)?;
     augment::register(m)?;
     text::register(m)?;
@@ -48,5 +51,6 @@ fn _forebay(m: &Bound<'_, PyModule>) -> PyResult<()> {
     token_writer::register(m)?;
     cpu_stages::register(m)?;
     prime::register(m)?;
+    telemetry::register(m)?;
     Ok(())
 }

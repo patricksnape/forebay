@@ -21,6 +21,7 @@ use std::time::Duration;
 
 use cudarc::driver::{CudaContext, CudaEvent, CudaSlice, CudaStream, DevicePtr, sys};
 use forebay_core::Buf;
+use forebay_core::logger::Wait;
 use forebay_io::{Config as IoConfig, Read, Scheduler, StreamOpts};
 use forebay_plan::{Config as PlanConfig, PerSample, Plan, Repeats, Sampler, Shuffle};
 use futures::StreamExt;
@@ -2716,6 +2717,12 @@ where
         let stop = Stop::new();
         let outs_closed = outs.clone();
         stop.on_stop(move || outs_closed.close());
+        log::debug!(
+            "tensor engine started at step {} on {:?}, {} samples a step on this rank",
+            cfg.start_step,
+            cfg.device,
+            cfg.batch
+        );
         Ok(TensorLane {
             stop,
             finished: false,
@@ -2934,6 +2941,7 @@ impl TensorLane {
         if let Outs::Cuda { ctx, .. } = &self.outs {
             ctx.bind_to_thread()?;
         }
+        let mut stalled = Wait::default();
         let wait = forebay_core::trace::span(c"tensor.wait");
         let (p, ready) = loop {
             if let Some(x) = self.pending.remove(&self.next) {
@@ -2947,6 +2955,7 @@ impl TensorLane {
                     if self.stop.is_stopped() {
                         return Err(Error::Other("tensor engine stopped".into()));
                     }
+                    stalled.check(|| format!("tensor step {}", self.next));
                 }
                 Err(RecvTimeoutError::Disconnected) => {
                     return Err(match self.fault.lock().unwrap().clone() {
@@ -3182,6 +3191,7 @@ fn emit(
 
 impl Drop for TensorLane {
     fn drop(&mut self) {
+        log::debug!("tensor engine stopped before step {}", self.next);
         let _ = self.finish();
     }
 }

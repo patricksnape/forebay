@@ -10,7 +10,7 @@
 //! Timestamps are CLOCK_MONOTONIC (Python's time.monotonic_ns), so spans from Python join the same
 //! timeline via [`record`]. With neither backend active a span is one relaxed load.
 use std::ffi::CStr;
-use std::sync::atomic::{AtomicU8, AtomicUsize, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicUsize, Ordering::Relaxed};
 use std::sync::{Mutex, OnceLock};
 
 struct Event {
@@ -55,9 +55,10 @@ fn nvtx() -> &'static Nvtx {
         .expect("NVTX is on only once its calls are set")
 }
 
-/// Start recording spans in memory (at most `max_events`; later ones are counted and dropped),
-/// discarding any not yet dumped.
-pub fn start(max_events: usize) {
+/// Start recording spans in memory, discarding any not yet dumped. Of more than `max_events`, the first are kept and
+/// the rest counted, or with `newest` the older half makes room.
+pub fn start(max_events: usize, newest: bool) {
+    NEWEST.store(newest, Relaxed);
     MAX.store(max_events, Relaxed);
     EVENTS.lock().unwrap().clear();
     DROPPED.store(0, Relaxed);
@@ -136,14 +137,19 @@ fn tid() -> u32 {
 }
 
 static MAX: AtomicUsize = AtomicUsize::new(0);
+static NEWEST: AtomicBool = AtomicBool::new(false);
 
 fn push_event(e: Event) {
     let mut ev = EVENTS.lock().unwrap();
-    if ev.len() < MAX.load(Relaxed) {
-        ev.push(e);
-    } else {
-        DROPPED.fetch_add(1, Relaxed);
+    let max = MAX.load(Relaxed);
+    if ev.len() >= max {
+        if !NEWEST.load(Relaxed) {
+            DROPPED.fetch_add(1, Relaxed);
+            return;
+        }
+        ev.drain(..max.div_ceil(2));
     }
+    ev.push(e);
 }
 
 /// A span: open from [`span`] until dropped (on the thread that opened it).
@@ -249,57 +255,83 @@ pub fn record(name: &str, t0_ns: u64, t1_ns: u64) {
     });
 }
 
-/// Stop recording, write the recorded spans as Chrome trace JSON to `path` and clear them; returns
-/// the span count and the number dropped over the cap.
-pub fn dump(path: &std::path::Path) -> std::io::Result<(usize, usize)> {
-    stop();
-    use std::io::Write;
-    let ev = std::mem::take(&mut *EVENTS.lock().unwrap());
-    let threads = THREADS.lock().unwrap().clone();
-    let pid = std::process::id();
-    let mut f = std::io::BufWriter::new(std::fs::File::create(path)?);
-    write!(f, "{{\"displayTimeUnit\":\"ms\",\"traceEvents\":[")?;
-    let mut first = true;
-    let mut sep = |f: &mut std::io::BufWriter<std::fs::File>| -> std::io::Result<()> {
-        if !first {
-            f.write_all(b",\n")?;
+/// Write `events` as Chrome trace events, separated by commas, with the names of their threads. `pid` is a JSON value;
+/// `shift_ns` is added to every time.
+fn write_events(
+    f: &mut impl std::io::Write,
+    events: &[&Event],
+    pid: &str,
+    shift_ns: i64,
+) -> std::io::Result<()> {
+    let clean = |s: &str| s.replace(['"', '\\'], "_");
+    let used: std::collections::HashSet<u32> = events.iter().map(|e| e.tid).collect();
+    let mut sep = "";
+    for (t, name) in THREADS.lock().unwrap().iter() {
+        if used.contains(t) {
+            let name = clean(name);
+            write!(
+                f,
+                "{sep}{{\"ph\":\"M\",\"name\":\"thread_name\",\"pid\":{pid},\"tid\":{t},\"args\":{{\"name\":\"{name}\"}}}}"
+            )?;
+            sep = ",\n";
         }
-        first = false;
-        Ok(())
-    };
-    for (t, name) in &threads {
-        sep(&mut f)?;
-        let name = name.replace(['"', '\\'], "_");
-        write!(
-            f,
-            "{{\"ph\":\"M\",\"name\":\"thread_name\",\"pid\":{pid},\"tid\":{t},\"args\":{{\"name\":\"{name}\"}}}}"
-        )?;
     }
-    for e in &ev {
-        sep(&mut f)?;
+    for e in events {
+        // (whole and thousandths apart: an f64 of us since 1970 has no thousandths)
+        let t0 = e.t0 as i64 + shift_ns;
         write!(
             f,
-            "{{\"ph\":\"X\",\"name\":\"{}\",\"pid\":{pid},\"tid\":{},\"ts\":{:.3},\"dur\":{:.3}",
-            e.name.replace(['"', '\\'], "_"),
+            "{sep}{{\"ph\":\"X\",\"name\":\"{}\",\"pid\":{pid},\"tid\":{},\"ts\":{}.{:03},\"dur\":{:.3}",
+            clean(e.name),
             e.tid,
-            e.t0 as f64 / 1e3,
+            t0.div_euclid(1000),
+            t0.rem_euclid(1000),
             e.t1.saturating_sub(e.t0) as f64 / 1e3
         )?;
         match e.arg {
             Some((k, v)) => write!(f, ",\"args\":{{\"{k}\":{v}}}}}")?,
             None => write!(f, "}}")?,
         }
+        sep = ",\n";
     }
-    writeln!(f, "]}}")?;
-    f.flush()?;
+    Ok(())
+}
+
+/// Stop recording and write the recorded spans as Chrome trace JSON to `path` (`None`: nowhere) and clear them;
+/// returns the span count and the number dropped over the cap.
+pub fn dump(path: Option<&std::path::Path>) -> std::io::Result<(usize, usize)> {
+    use std::io::Write;
+    stop();
+    let ev = std::mem::take(&mut *EVENTS.lock().unwrap());
+    if let Some(path) = path {
+        let mut f = std::io::BufWriter::new(std::fs::File::create(path)?);
+        write!(f, "{{\"displayTimeUnit\":\"ms\",\"traceEvents\":[")?;
+        let all: Vec<&Event> = ev.iter().collect();
+        write_events(&mut f, &all, &std::process::id().to_string(), 0)?;
+        writeln!(f, "]}}")?;
+        f.flush()?;
+    }
     Ok((ev.len(), DROPPED.swap(0, Relaxed)))
+}
+
+/// The spans recorded so far that overlap `from_ns..to_ns`, as Chrome trace events separated by commas, for another
+/// profiler's trace: `pid` and `shift_ns` as in [`write_events`]. Recording goes on.
+pub fn events_between(from_ns: u64, to_ns: u64, pid: &str, shift_ns: i64) -> (Vec<u8>, usize) {
+    let ev = EVENTS.lock().unwrap();
+    let within: Vec<&Event> = ev
+        .iter()
+        .filter(|e| e.t1 >= from_ns && e.t0 <= to_ns)
+        .collect();
+    let mut out = Vec::with_capacity(within.len() * 120);
+    write_events(&mut out, &within, pid, shift_ns).expect("writing to memory");
+    (out, within.len())
 }
 
 #[cfg(test)]
 mod tests {
     #[test]
     fn records_and_dumps() {
-        super::start(1000);
+        super::start(1000, false);
         {
             let _s = super::span(c"test.outer").arg("bytes", 7);
             let _t = super::span(c"test.inner");
@@ -308,7 +340,19 @@ mod tests {
         super::record("py.wait", t, t + 1000);
         super::stamp().end("test.stamp");
         let p = std::env::temp_dir().join(format!("forebay-trace-{}.json", std::process::id()));
-        assert!(super::dump(&p).unwrap().0 >= 3);
+        let (part, n) = super::events_between(t, t + 1000, "\"fb\"", 1_000_000);
+        let part = String::from_utf8(part).unwrap();
+        let ts = t + 1_000_000;
+        assert!(n >= 1 && part.contains(&format!("\"ts\":{}.{:03}", ts / 1000, ts % 1000)));
+        assert!(part.contains("\"pid\":\"fb\"") && part.contains("thread_name"));
+        assert!(super::dump(Some(&p)).unwrap().0 >= 3);
+        super::start(4, true);
+        for i in 0..6 {
+            super::record("n", i, i + 1);
+        }
+        let (newest, _) = super::events_between(5, 6, "1", 0);
+        assert!(String::from_utf8(newest).unwrap().contains("0.005"));
+        assert!(super::dump(None).unwrap().0 <= 4);
         assert_eq!(super::state() & super::RECORD, 0);
         let s = std::fs::read_to_string(&p).unwrap();
         std::fs::remove_file(&p).ok();

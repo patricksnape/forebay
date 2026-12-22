@@ -1,6 +1,5 @@
 """explain() reads the stats from the first batch on (start-up excluded from rates and waits)."""
 
-import collections
 import types
 
 import numpy as np
@@ -23,14 +22,13 @@ def test_steady_excludes_startup():
         "first": 5.0,
         "first_samples": 256,
         "last": 5.2,
-        "waits": collections.deque([5.0, 0.1, 0.1], maxlen=10000),
         "wait_s": 5.2,
         "first_wait": 5.0,
         "lanes": [],
     }
     s = _steady(st)
     assert s["startup"] == 5.0 and s["t0"] == 5.0 and s["samples"] == 512 and s["steps"] == 2
-    assert list(s["waits"]) == [0.1, 0.1] and abs(s["wait_s"] - 0.2) < 1e-9
+    assert abs(s["wait_s"] - 0.2) < 1e-9
     # The pipeline's own stats are untouched.
     assert st["t0"] == 0.0
 
@@ -43,7 +41,6 @@ def test_steady_single_batch_unchanged():
         "first": 5.0,
         "first_samples": 256,
         "last": 5.0,
-        "waits": [5.0],
         "wait_s": 5.0,
         "first_wait": 5.0,
         "lanes": [],
@@ -59,7 +56,6 @@ def test_map_note_reports_stage_share():
         "samples": 300,
         "t0": 0.0,
         "last": 1.0,
-        "waits": [0.007] * 50,
         "wait_s": 0.35,
         "map_ns": {"Augment": (40 * 4_000_000, 40)},
         "lanes": [],
@@ -81,7 +77,6 @@ def test_map_note_makes_no_finding_for_prefetched_stages():
         "samples": 300,
         "t0": 0.0,
         "last": 1.0,
-        "waits": [0.001] * 50,
         "wait_s": 0.05,
         "map_ns": {"Augment": (40 * 4_000_000, 40)},
         "lanes": [],
@@ -96,7 +91,7 @@ def test_map_note_silent_without_stages():
     from forebay.explain import Report, _map_note
 
     r = Report()
-    st = {"steps": 5, "waits": [0.01], "wait_s": 0.05, "t0": 0, "last": 1}
+    st = {"steps": 5, "wait_s": 0.05, "t0": 0, "last": 1}
     _map_note(_ahead(0), st, _Verdict.of(st), r)
     assert not r.summary and not r.findings
 
@@ -159,7 +154,6 @@ def test_the_wait_share_is_over_the_whole_run_past_the_recent_window(token_pipe,
         first_samples=8,
         steps=n,
         samples=n * 8,
-        waits=collections.deque([0.005] * 10_000, maxlen=10_000),
         wait_s=0.01 + steps * 0.005,
     )
     report = token_pipe.explain(print_report=False)

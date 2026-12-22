@@ -121,7 +121,7 @@ def _compile_all(arch: int) -> dict[str, str]:
     import json
     import warnings
 
-    from forebay import _forebay
+    from forebay import _forebay, log
     from forebay.kernels.aot import KERNELS, compile_kernel
 
     out: dict[str, str] = {}
@@ -147,6 +147,8 @@ def _compile_all(arch: int) -> dict[str, str]:
         _forebay.register_triton_kernel(
             name, k.pop("cubin"), json.dumps({x: v for x, v in k.items() if x != "ptx"})
         )
+    if compiled := sum(source == "compiled" for source in out.values()):
+        log._emit(log.Level.INFO, "kernels", f"{compiled} GPU kernels compiled for sm_{arch}")
     if failed:
         why = out[failed[0]]
         # Points at the caller of ensure_compiled, past once and its lambda.

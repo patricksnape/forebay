@@ -11,6 +11,7 @@ rust-version.workspace = true
 workspace = true
 
 [dependencies]
+log = { workspace = true }
 arrow = { version = "58", features = ["ipc", "ipc_compression"] }
 crc32fast = "1"
 forebay-source = { workspace = true }

@@ -55,6 +55,8 @@ rust-version = "1.90"
 # Internal crates: one path + version each (crates.io needs a version on every dependency; all follow the
 # workspace version). Crates use `forebay-x = { workspace = true }`.
 [workspace.dependencies]
+# The logging facade of every crate; the Python extension installs forebay_core::logger behind it.
+log = { version = "0.4", features = ["std"] }
 forebay-augment = { path = "crates/forebay-augment", version = "=0.1.0-rc.4" }
 forebay-codec = { path = "crates/forebay-codec", version = "=0.1.0-rc.4" }
 forebay-columns = { path = "crates/forebay-columns", version = "=0.1.0-rc.4" }

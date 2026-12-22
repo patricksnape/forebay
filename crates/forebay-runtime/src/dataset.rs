@@ -35,6 +35,9 @@ impl Dataset {
     ) -> Result<Self> {
         let remote = forebay_io::remote_store(uri, endpoint, region)
             .map_err(|e| Error::Read(e.to_string()))?;
+        if remote.is_some() {
+            log::debug!("reading {uri} from its store");
+        }
         Ok(match remote {
             Some(r) => {
                 let dir = match manifest {

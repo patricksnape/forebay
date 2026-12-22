@@ -4,7 +4,6 @@ use std::collections::HashSet;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::{Mutex, OnceLock};
 
-static LOG: AtomicBool = AtomicBool::new(false);
 static VERIFY: AtomicBool = AtomicBool::new(false);
 static NO_SKIP: AtomicBool = AtomicBool::new(false);
 
@@ -17,15 +16,6 @@ pub fn no_skip() -> bool {
     NO_SKIP.load(Relaxed)
 }
 
-/// Print each skipped / failed item's reason to stderr.
-pub fn set_log(on: bool) {
-    LOG.store(on, Relaxed);
-}
-
-pub fn log_enabled() -> bool {
-    LOG.load(Relaxed)
-}
-
 /// Check every video clip's frames against a separate decode of each frame (slow; tests only).
 pub fn set_verify(on: bool) {
     VERIFY.store(on, Relaxed);
@@ -33,13 +23,6 @@ pub fn set_verify(on: bool) {
 
 pub fn verify_enabled() -> bool {
     VERIFY.load(Relaxed)
-}
-
-/// `msg` on stderr when logging is on.
-pub fn log(engine: &str, msg: std::fmt::Arguments) {
-    if log_enabled() {
-        eprintln!("forebay {engine}: {msg}");
-    }
 }
 
 /// Where a test-injected failure happens.

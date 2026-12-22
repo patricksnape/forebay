@@ -1806,6 +1806,7 @@ dependencies = [
  "forebay-runtime",
  "forebay-source",
  "futures",
+ "log",
  "thiserror 2.0.21",
  "tokio",
 ]
@@ -1837,6 +1838,7 @@ dependencies = [
  "forebay-runtime",
  "forebay-source",
  "futures",
+ "log",
  "thiserror 2.0.21",
  "tokio",
  "zstd",
@@ -1876,6 +1878,7 @@ name = "forebay-core"
 version = "0.1.0-rc.4"
 dependencies = [
  "libc",
+ "log",
  "windows-sys 0.61.2",
 ]
 
@@ -1895,6 +1898,7 @@ dependencies = [
  "forebay-core",
  "libc",
  "libloading 0.9.1",
+ "log",
  "md-5 0.10.6",
  "thiserror 2.0.21",
 ]
@@ -1916,6 +1920,7 @@ dependencies = [
  "forebay-source",
  "futures",
  "libc",
+ "log",
  "object_store 0.14.2",
  "thiserror 2.0.21",
  "tokio",
@@ -1941,6 +1946,7 @@ dependencies = [
  "forebay-core",
  "futures",
  "libc",
+ "log",
  "miniz_oxide 0.8.9",
  "mountpoint-s3-client",
  "object_store 0.14.2",
@@ -1954,6 +1960,7 @@ dependencies = [
  "arrow",
  "crc32fast",
  "forebay-source",
+ "log",
  "memmap2",
  "tempfile",
  "thiserror 2.0.21",
@@ -2014,6 +2021,7 @@ dependencies = [
  "forebay-video",
  "futures",
  "libc",
+ "log",
  "object_store 0.13.2",
  "object_store 0.14.2",
  "pyo3",
@@ -2037,6 +2045,7 @@ dependencies = [
  "forebay-source",
  "futures",
  "libc",
+ "log",
  "object_store 0.14.2",
  "rayon",
  "thiserror 2.0.21",
@@ -2065,6 +2074,7 @@ dependencies = [
  "forebay-source",
  "futures",
  "libc",
+ "log",
  "object_store 0.14.2",
  "thiserror 2.0.21",
  "tokio",
@@ -2084,6 +2094,7 @@ dependencies = [
  "forebay-runtime",
  "forebay-source",
  "futures",
+ "log",
  "thiserror 2.0.21",
  "tokio",
 ]
@@ -2106,6 +2117,7 @@ dependencies = [
  "forebay-source",
  "futures",
  "libc",
+ "log",
  "md-5 0.10.6",
  "object_store 0.14.2",
  "thiserror 2.0.21",

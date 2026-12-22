@@ -18,6 +18,7 @@ workspace = true
 # One build on every platform: the engine and every CPU path; NVIDIA's libraries (driver, NVDEC, nvJPEG, nvCOMP)
 # are loaded at run time where present. No CUDA toolkit is needed (cudarc's fixed cuda-12000 bindings).
 [dependencies]
+log = { workspace = true }
 pyo3 = { version = "0.30", features = ["extension-module", "abi3-py312"] }
 forebay-index = { workspace = true, features = ["libav"] }
 forebay-manifest = { workspace = true }

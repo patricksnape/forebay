@@ -18,6 +18,7 @@
 //! that opens and starts the engine, and one per step through [`ItemRunner`].
 //!
 //! The interface is unstable: decoders are listed by name in forebay's own build.
+use forebay_core::logger::Wait;
 use std::borrow::Borrow;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, sync_channel};
 use std::sync::{Arc, Mutex};
@@ -995,13 +996,14 @@ impl<D: CpuDecoder> ItemEngine<D> {
             .rx
             .as_ref()
             .ok_or_else(|| Error::Other("decode: the engine is finished".into()))?;
+        let mut stalled = Wait::default();
         loop {
             if self.stop.is_stopped() {
                 return Err(Error::Other("decode: stopped".into()));
             }
             match rx.recv_timeout(POLL) {
                 Ok(r) => return r,
-                Err(RecvTimeoutError::Timeout) => {}
+                Err(RecvTimeoutError::Timeout) => stalled.check(|| "a decoded step".into()),
                 Err(RecvTimeoutError::Disconnected) => {
                     return Err(Error::Other("decode engine stopped".into()));
                 }

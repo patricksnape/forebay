@@ -23,6 +23,7 @@ use cudarc::driver::{CudaContext, CudaEvent, CudaSlice, CudaStream, DevicePtrMut
 use forebay_codec::image::native::{Depth, Pixels};
 use forebay_codec::image::{CropPlan, Decoder, random_resized_crop};
 use forebay_core::arena::Region;
+use forebay_core::logger::Wait;
 use forebay_core::{Arena, Buf};
 use forebay_gpu::kernels::CropDesc;
 use forebay_gpu::pinned::PinnedRegion;
@@ -1089,14 +1090,10 @@ fn reserve(b: &Batch, bytes: usize) -> Option<Res> {
     if off + bytes + headroom > b.staging.len() {
         b.full.fetch_add(1, Relaxed);
         let so = b.spill_used.fetch_add(bytes, Relaxed);
-        forebay_runtime::debug::log(
-            "image",
-            format_args!(
-                "step {}: staging region full ({} of {} bytes): an item of {bytes} spills",
-                b.step,
-                off,
-                b.staging.len()
-            ),
+        log::debug!(
+            "step {}: staging region full ({off} of {} bytes): an item of {bytes} spills",
+            b.step,
+            b.staging.len()
         );
         return Some(Res {
             off: b.staging.len() + so,
@@ -5473,6 +5470,12 @@ where
                 io.abort();
             });
         }
+        log::debug!(
+            "image engine started at step {} on {:?}, {} samples a step on this rank",
+            cfg.start_step,
+            cfg.device,
+            cfg.batch
+        );
         Ok(ImageLane {
             stop,
             finished: false,
@@ -5554,11 +5557,11 @@ impl ImageLane {
         self.window_sched.as_ref()
     }
 
-    /// Printed once when next_batch has waited 30 s: where the pipeline stands.
-    fn report_stall(&self) {
+    /// Where the engine stands, for the warning about a long wait.
+    fn progress(&self) -> String {
         let pending: Vec<u64> = self.pending.keys().copied().take(8).collect();
-        eprintln!(
-            "forebay image lane: waited 30 s for step {}: IO has dispatched steps < {} ({}); decoded \
+        format!(
+            "step {}: IO has dispatched steps < {} ({}); decoded \
              and waiting: {pending:?}; uploads in flight: {}; read arena: {}; {}",
             self.next,
             self.dispatched.load(Relaxed),
@@ -5570,7 +5573,7 @@ impl ImageLane {
             self.cuda.as_ref().map_or(0, |c| c.inflight.len()),
             arena_summary(self.sched.arena()),
             self.sched.stats(),
-        );
+        )
     }
 
     /// Staging buffers whose upload has completed go back to the decode side; the error of an nvCOMP status that
@@ -5658,7 +5661,7 @@ impl ImageLane {
             cu.ctx.bind_to_thread()?;
         }
         let wait = forebay_core::trace::span(c"image.wait");
-        let (t_wait, mut warned) = (std::time::Instant::now(), false);
+        let mut stalled = Wait::default();
         let b = loop {
             // (a delivered batch whose GPU decompression reported a corrupt chunk fails the loop at the next
             // batch: its validation finishes after its delivery, see docs/development/gpu-contract.md)
@@ -5679,10 +5682,7 @@ impl ImageLane {
                     if self.stop.is_stopped() {
                         return Err(Error::Other("image engine stopped".into()));
                     }
-                    if !warned && t_wait.elapsed() > Duration::from_secs(30) {
-                        warned = true;
-                        self.report_stall();
-                    }
+                    stalled.check(|| self.progress());
                 }
                 Err(RecvTimeoutError::Disconnected) => {
                     return Err(match self.fatal.lock().unwrap().clone() {
@@ -6660,6 +6660,7 @@ impl Engine for ImageLane {
 
 impl Drop for ImageLane {
     fn drop(&mut self) {
+        log::debug!("image engine stopped before step {}", self.next);
         let _ = self.finish();
     }
 }

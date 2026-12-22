@@ -19,6 +19,7 @@
 //! The cache decides what to keep; the store only holds the bytes. One cache per directory per
 //! process ([`PlanCache::shared`]), holding at most its `cap`. Several processes may share a directory (each counts its own entries against its own
 //! `cap`, and an entry another process removed is a miss).
+use forebay_core::logger::Throttle;
 use std::collections::{BTreeSet, HashMap};
 use std::io::Write as _;
 use std::ops::Range;
@@ -413,7 +414,16 @@ impl PlanCache {
                             drop(st);
                             w.store.remove(k);
                         }
-                        (false, _) => st.remove(k),
+                        (false, _) => {
+                            st.remove(k);
+                            static WARNED: Throttle = Throttle::new(60_000);
+                            if let Some(n) = WARNED.pass() {
+                                log::warn!(
+                                    "{n} cache entries could not be written (is the disk full?); \
+                                     their data is read from the store again"
+                                );
+                            }
+                        }
                     }
                 }
             })?;

@@ -30,6 +30,7 @@
 //! * **Cache hook** consulted before the transport (implementations come in v1).
 pub use crate::transport::Chunk;
 use crate::transport::{Cancel, ChunkSink, Error, ErrorKind, Transport, cancelled_error};
+use forebay_core::logger::Throttle;
 use forebay_core::stats::Histogram;
 use forebay_core::{Arena, Buf, BufMut};
 use std::collections::BTreeMap;
@@ -138,11 +139,30 @@ impl Retry {
             if left.is_zero() {
                 return Err(Error::unavailable(n, since, &e));
             }
+            failing(&e, n);
             // (requests of different tasks spread by the clock's low digits)
             let jitter = f64::from(since.elapsed().subsec_nanos() % 1000) / 1000.0;
             tokio::time::sleep(self.wait(e.kind, n, jitter).min(left)).await;
         }
         unreachable!("attempts run out")
+    }
+}
+
+/// Log a request that is sent again after its `n`th failure, `e`: a warning every ten seconds at most, with how many
+/// there were.
+fn failing(e: &Error, n: u32) {
+    static WARNED: Throttle = Throttle::new(10_000);
+    if let Some(requests) = WARNED.pass() {
+        let what = match e.kind {
+            ErrorKind::Throttled => "the store asks for fewer requests",
+            _ => "requests to storage fail",
+        };
+        log::warn!(
+            "{what}: {requests} sent again since the last such warning, the newest after {}",
+            e.msg
+        );
+    } else {
+        log::debug!("failure {n} of a request, to be sent again: {}", e.msg);
     }
 }
 
@@ -196,6 +216,7 @@ impl Failing {
             return Err(Error::unavailable(failed, since, &e));
         }
         inner.c.retries.fetch_add(1, Ordering::Relaxed);
+        failing(&e, failed);
         // The last attempt is at the timeout.
         Ok(r.wait(e.kind, n, inner.jitter()).min(left))
     }

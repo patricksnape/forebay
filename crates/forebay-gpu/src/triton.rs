@@ -233,8 +233,8 @@ pub fn load(ctx: &Arc<CudaContext>, name: &str) -> Result<Kernel, DriverError> {
         }
     }
     let Some((_, ptx, json)) = BASELINE.iter().find(|(n, _, _)| *n == name) else {
-        eprintln!(
-            "forebay ERROR: GPU kernel {name} is unavailable: {why}, and this build embeds no prebuilt \
+        log::error!(
+            "GPU kernel {name} is unavailable: {why}, and this build embeds no prebuilt \
              baseline (release wheels do). Check that Triton is installed (forebay.kernels.ensure_compiled())."
         );
         return Err(DriverError(
@@ -251,8 +251,8 @@ pub fn load(ctx: &Arc<CudaContext>, name: &str) -> Result<Kernel, DriverError> {
         .unwrap()
         .insert(name.to_string())
     {
-        eprintln!(
-            "forebay WARNING: GPU kernel {name} runs from the prebuilt baseline PTX (sm_75, compiled by the \
+        log::warn!(
+            "GPU kernel {name} runs from the prebuilt baseline PTX (sm_75, compiled by the \
              driver): {why}. It works, but may be slower than a build for this GPU; check that Triton is \
              installed and see forebay.kernels.ensure_compiled()."
         );

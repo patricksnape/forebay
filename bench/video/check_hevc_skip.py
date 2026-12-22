@@ -24,7 +24,8 @@ variants = {
     "x265-tl": ["-c:v", "libx265", "-preset", "fast", "-x265-params", "bframes=4:b-pyramid=1:temporal-layers=3:log-level=error"],
     "nvenc-b": ["-c:v", "hevc_nvenc", "-bf", "3", "-preset", "p4"],
 }
-fb.debug(verify=True, log=True, no_skip=os.environ.get("NO_SKIP") == "1")
+fb.log.set_level(fb.log.Level.DEBUG)
+fb.debug(verify=True, no_skip=os.environ.get("NO_SKIP") == "1")
 for name, enc in variants.items():
     if ONLY and name not in ONLY:
         continue

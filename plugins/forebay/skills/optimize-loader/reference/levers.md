@@ -395,7 +395,7 @@ for stages that run on the loop's own thread (a `.map` function, or any stage wi
 | Pre-crop the videos to the crop regions (speed) | video | whole frames are decoded for small crops | crop while ingesting, or store frames as JPEG rows, read as clips with `Plan(units=forebay.Clips(..., group=, crop=))` and `forebay.Image` |
 | Turn on the decoded pool (speed) | video | several units decode the same clip | `forebay.tuning.Video(gpu_pool_mb=)` |
 | Ingest the folder once into a packed dataset (speed or cost) | video | the videos are indexed on the fly on each run | `forebay.tools.ingest_video` |
-| N clips shorter than requested; N items skipped / replaced (quality) | video | problems in the data | `short=forebay.Short.SKIP`; `forebay.debug(log=True)` |
+| N clips shorter than requested; N items skipped / replaced (quality) | video | problems in the data | `short=forebay.Short.SKIP`; `pipe.failed_samples()` |
 | Decompress on the GPU (or add workers); Reading binds (workers idle); The PCIe link binds (speed or cost) | boxes | CPU decompression, the reads, or the link binds | `decompress=forebay.Decompress.GPU`; `StorageWindow(reuse=per_row)`; a smaller dtype |
 | The PCIe link binds; Read more items at once; The store's throughput binds; Latency binds the reads; Tensors are small for object storage (speed or cost) | tensor | the link, concurrency, the store or the request size binds | `io.io_limit`; `forebay.tune` (`loader.lookahead`, `tensor.remote_window`); store several items per row; a nearer store or a local copy |
 | More threads for the per-sample function; Reads bind (speed) | `forebay.Python` | its threads are saturated, or the reader is | `forebay.tuning.Python(threads=)`; `StorageWindow` or `Runs` |

@@ -21,6 +21,7 @@ use std::time::Duration;
 use cudarc::driver::{CudaContext, CudaEvent, CudaSlice, CudaStream, DevicePtr, sys};
 use forebay_core::BufMut;
 use forebay_core::arena::Region;
+use forebay_core::logger::Wait;
 use forebay_gpu::{Codec, Decoder, DecoderConfig, Output};
 use forebay_index::{FrameGroup, MediaIndex, VideoCodec, VideoTrack, plan_frames};
 use forebay_io::{
@@ -1461,8 +1462,8 @@ fn verify(
             Some(w) if w == have => {}
             Some(w) => {
                 let diff = w.iter().zip(&have).filter(|(a, b)| a != b).count();
-                eprintln!(
-                    "forebay verify: pts {p} mismatches in {diff} of {} bytes (also decoded from the \
+                log::error!(
+                    "verify: pts {p} mismatches in {diff} of {} bytes (also decoded from the \
                      previous keyframe)",
                     w.len()
                 );
@@ -1470,13 +1471,13 @@ fn verify(
             }
             None if first > 0 => unverifiable += 1,
             None => {
-                eprintln!("forebay verify: pts {p} mismatches (run from the first keyframe)");
+                log::error!("verify: pts {p} mismatches (run from the first keyframe)");
                 bad += 1;
             }
         }
     }
-    eprintln!(
-        "forebay verify: {} frames, {bad} mismatches, {unverifiable} unverifiable on their own (open GOP)",
+    log::debug!(
+        "verify: {} frames, {bad} mismatches, {unverifiable} unverifiable on their own (open GOP)",
         shown.len()
     );
     if bad > 0 {
@@ -3583,7 +3584,10 @@ impl VideoLane {
             move || {
                 let msg = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)) {
                     Ok(Ok(())) => return,
-                    Ok(Err(m)) => format!("{name} thread failed: {m}"),
+                    Ok(Err(m)) => {
+                        log::error!("{name} thread failed: {m}");
+                        format!("{name} thread failed: {m}")
+                    }
                     Err(e) => {
                         let m = e
                             .downcast_ref::<String>()
@@ -4167,6 +4171,12 @@ impl VideoLane {
             }),
             _ => None,
         };
+        log::debug!(
+            "video engine started at step {} on {:?}, {} samples a step on this rank",
+            cfg.start_step,
+            cfg.device,
+            cfg.batch
+        );
         Ok(VideoLane {
             generation,
             media: media_fed,
@@ -4248,6 +4258,7 @@ impl VideoLane {
             cu.ctx.bind_to_thread()?;
         }
         let t_wait = std::time::Instant::now();
+        let mut stalled = Wait::default();
         let wait = forebay_core::trace::span(c"video.wait");
         let b = loop {
             self.retire_audio();
@@ -4261,7 +4272,9 @@ impl VideoLane {
                 Ok(b) => {
                     self.pending.insert(b.step, b);
                 }
-                Err(RecvTimeoutError::Timeout) => {}
+                Err(RecvTimeoutError::Timeout) => {
+                    stalled.check(|| format!("video step {}", self.next));
+                }
                 Err(RecvTimeoutError::Disconnected) => {
                     let m = self.panicked.lock().unwrap().clone();
                     return Err(Error::Other(m.unwrap_or_else(|| "engine stopped".into())));
@@ -4845,6 +4858,7 @@ impl forebay_source::Reports for VideoLane {
 
 impl Drop for VideoLane {
     fn drop(&mut self) {
+        log::debug!("video engine stopped before step {}", self.next);
         // Stop the decoders (they drain and exit) and any IO waiting for an output buffer, so the
         // lane's threads, decoders and device memory go with it.
         self.jobs.close();

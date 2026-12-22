@@ -9,6 +9,18 @@ All notable changes to forebay are recorded here. The format follows
 
 ### Added
 
+- `forebay.add_to_torch_trace(torch_trace_path)` adds forebay's timeline to a trace that `torch.profiler` exported, on the
+  same clock. While a torch profiler records, the wait for a batch and each `.map` stage are ranges of it
+  (`forebay.wait`, `forebay.map.<Stage>`). `forebay.trace()` without a path records for it.
+- `forebay.log`: forebay's log, written by the engine on a thread of its own. `forebay.log.set_level(forebay.log.Level.DEBUG)`
+  sets how much (`DEBUG`, `INFO`, `WARNING` or `ERROR`; `INFO` by default, a few lines per run), and
+  `forebay.log.set_sink(...)` sets where: `Stderr()`, `File(log_path)`, `Logger()` for Python's `logging`, a function of one
+  record, or `None`. `forebay.log.recent()` returns the last records, and `forebay.log.report_crashes()` writes them when
+  the process crashes. Storage that fails or asks for fewer requests, a step waited for 30 s, and a crash in an engine
+  thread are now logged.
+- A running loop logs its samples per second and its wait for data every minute (`forebay.log.set_progress(interval_ms=)`),
+  and each epoch of ten seconds or more ends with a summary. `pipe.stats()` has `wait_ms_p50`, `wait_ms_p95`, `step_ms_p50`
+  and `step_ms_p95`, and its percentiles cover the whole run after the first batch.
 - `plan.quality()` measures how close a plan's order comes to a true shuffle: coverage, ranks, epochs, storage order and
   how evenly each batch holds the classes. It reads no data, and `quality.ok` suits a test.
 - `pipe.check()` reports batches that mix their classes badly, missing labels, local files that are gone and a batch larger
@@ -85,6 +97,7 @@ All notable changes to forebay are recorded here. The format follows
 
 ### Removed
 
+- `forebay.debug(log=)`: use `forebay.log.set_level(forebay.log.Level.DEBUG)`.
 - `batch["skipped"]`: every failed sample is counted in `batch["failures"]`.
 - `position` in `state_dict()`, `start_position=` of `batch_at`, and `start_step=` and `start_position=` of `item_at`: a step
   always starts at its planned position. A state saved by 0.1.0rc4 after a skipped sample resumes at its step's planned
@@ -127,7 +140,7 @@ All notable changes to forebay are recorded here. The format follows
 - `pipe.check()` works on a dataset whose `label` has fractions, a `.map` function that returns None raises a message that
   names it, and `forebay.index` explains swapped arguments and a `.bin` file without its `.idx`.
 - An AVI file whose B-frames have no display order is refused when it is indexed. Its frames came out in decode order.
-- `forebay.debug(log=True)` prints the failures of every engine, images included.
+- The failures of every engine reach the log, images included.
 - Reading more local files than forebay keeps open (at most 4,096) opened them one at a time. Files open concurrently,
   which matters most for folders of many files on a network filesystem.
 - The first batch of a large dataset hashed every row's key, although the manifest records the digest; the recorded one

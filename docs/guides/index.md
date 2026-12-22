@@ -28,5 +28,6 @@ working example, and then covers the variations and the limits.
   plan, what each step reads, the memory it will hold, and any sample or batch exactly as training will see it.
 - [Can you trust the order?](plan-quality.md): how well a plan shuffles, measured against a true shuffle.
 - [Querying the plan](plan-view.md): what a pipeline will read, as SQL, before any IO.
+- [Logging](logging.md): how much forebay logs, where the log goes, and what is left of it after a crash.
 - [Coding agents](agents.md): the Claude Code skills that convert an existing loader to forebay and make a forebay loader faster, and what to check in their results.
 - [Coming from torch DataLoader](migrate-pytorch.md): how a `Dataset`, a sampler, a `DataLoader` and torchvision, timm or albumentations transforms map to forebay, and what has no counterpart.

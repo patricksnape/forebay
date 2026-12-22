@@ -23,6 +23,7 @@ use std::time::Duration;
 use cudarc::driver::{CudaContext, CudaEvent, CudaStream, DevicePtr, sys};
 use forebay_core::Buf;
 use forebay_core::arena::Region;
+use forebay_core::logger::Wait;
 use forebay_gpu::pinned::PinnedRegion;
 use forebay_io::{Config as IoConfig, Read, Scheduler};
 use forebay_plan::{BySample, Config as PlanConfig, PerSample, Plan, Repeats, Sampler, Shuffle};
@@ -1700,6 +1701,12 @@ impl AudioLane {
             }
         });
         let len = n / cfg.batch.max(1) as u64;
+        log::debug!(
+            "audio engine started at step {} on {:?}, {} samples a step on this rank",
+            cfg.start_step,
+            cfg.device,
+            cfg.batch
+        );
         Ok(AudioLane {
             generation,
             epochs,
@@ -1772,6 +1779,7 @@ impl AudioLane {
         if let Some(cu) = &self.cuda {
             cu.ctx.bind_to_thread()?;
         }
+        let mut stalled = Wait::default();
         let wait = forebay_core::trace::span(c"audio.wait");
         let b = loop {
             self.retire();
@@ -1783,6 +1791,7 @@ impl AudioLane {
                     self.pending.insert(b.step, b);
                 }
                 Err(RecvTimeoutError::Timeout) => {
+                    stalled.check(|| format!("audio step {}", self.next));
                     if let Some(e) = self.fatal.lock().unwrap().clone() {
                         return Err(Error::Read(e));
                     }
@@ -2111,6 +2120,7 @@ impl forebay_source::Reports for AudioLane {
 
 impl Drop for AudioLane {
     fn drop(&mut self) {
+        log::debug!("audio engine stopped before step {}", self.next);
         if let Some(cu) = &self.cuda {
             cu.pool.close();
         }

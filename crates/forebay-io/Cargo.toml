@@ -17,6 +17,7 @@ object-store = ["dep:object_store"]
 crt = ["dep:mountpoint-s3-client"]
 
 [dependencies]
+log = { workspace = true }
 miniz_oxide = "0.8"
 forebay-core = { workspace = true }
 futures = "0.3"

@@ -35,10 +35,8 @@ def test_without_runtime_cubin_baseline_or_clear_error():
     if out.returncode == 0:
         assert out.stdout.strip() == "baseline"
         assert (
-            "forebay WARNING: GPU kernel image_crop_resize runs from the prebuilt baseline PTX"
-            in out.stderr
+            "GPU kernel image_crop_resize runs from the prebuilt baseline PTX" in out.stderr
+            and "WARNING" in out.stderr
         )
     else:
-        assert "forebay ERROR: GPU kernel image_crop_resize is unavailable" in out.stderr, (
-            out.stderr[-2000:]
-        )
+        assert "GPU kernel image_crop_resize is unavailable" in out.stderr, out.stderr[-2000:]

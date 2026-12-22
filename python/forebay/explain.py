@@ -11,8 +11,6 @@ from __future__ import annotations
 
 import os
 
-import collections
-import itertools
 import math
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
@@ -209,11 +207,6 @@ def _steady(st: _Stats) -> _Stats:
         st["steps"] - 1,
     )
     s["wait_s"] = st["wait_s"] - st.get("first_wait", 0.0)
-    # The first wait is still in the window.
-    if len(st["waits"]) == st["steps"]:
-        s["waits"] = collections.deque(
-            itertools.islice(st["waits"], 1, None), maxlen=st["waits"].maxlen
-        )
     return s
 
 

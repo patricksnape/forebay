@@ -69,7 +69,8 @@ a pipeline that has none of the sources it covers.
 
 [`Pipeline.stats`][forebay.Pipeline.stats] gives the raw counters behind `explain`. It reports the steps and
 samples delivered, `samples_per_s`, the time the consumer waited for a batch (`wait_ms_mean` over the whole
-run, `wait_ms_p99` over the last 10,000 batches), and the IO scheduler's summary for each source under `io`. A
+run, and `wait_ms_p50`, `wait_ms_p95` and `wait_ms_p99` after the first batch), the time from one batch to the
+next (`step_ms_p50`, `step_ms_p95`), and the IO scheduler's summary for each source under `io`. A
 batch that failed on its way to the loop (a `.map` that raised, a failure limit exceeded) is not counted. Its rate counts from the start of
 iteration, start-up included: 649/s above, against 18,144/s steady-state in `explain`. So compare a
 benchmark with `explain`'s rate, not with `stats()`. Use `stats()` for a logging hook and `explain()` for a
@@ -202,6 +203,21 @@ waits and uploads. On the consumer's thread it shows `python.wait`, time blocked
 
 Under Nsight Systems the engine's spans appear as NVTX ranges in the `forebay` domain, with no `trace` needed.
 
+### With the PyTorch profiler
+
+`torch.profiler` shows forebay's GPU kernels and uploads beside the model's. While it records, the loop's wait for a
+batch (`forebay.wait`) and your `.map` stages (`forebay.map.<Stage>`) are ranges too, so they are in its trace and in
+`key_averages()`. This needs no setting.
+
+[`forebay.add_to_torch_trace`][forebay.add_to_torch_trace] adds the engine's spans to the exported file, on the same clock:
+reads, decoding and uploads, with one row per engine thread. Call it after the export, inside a `forebay.trace()` block:
+
+```python
+--8<-- "snippets/torch_profiler.py"
+```
+
+With a schedule, each exported file gets the spans of its own steps.
+
 ```python
 --8<-- "snippets/explain_trace.py"
 ```
@@ -213,9 +229,10 @@ Under Nsight Systems the engine's spans appear as NVTX ranges in the `forebay` d
 `max_events` caps the number of spans at 2,000,000 by default. Spans over the cap are dropped with a
 warning.
 
+The [log](../guides/logging.md) says what the engine did, and why a sample failed.
+
 [`forebay.debug`][forebay.debug] sets process-wide switches:
 
-- `log=True` prints why each item was skipped or failed.
 - `verify=True` checks every video clip's frames against a separate decode. It is slow and meant for tests.
 - `no_skip=True` feeds every packet to the decoder, so no non-reference pictures are skipped.
 

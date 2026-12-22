@@ -13,6 +13,7 @@
 //! Lanes on the CPU ([`Device::Cpu`]) hand out [`HostTensor`]s instead: the batch stays in the host
 //! staging region the decode threads wrote it into, and the region goes back to the lane when the
 //! consumer drops the tensor (DLPack kDLCPU, or the Python buffer protocol).
+use forebay_core::logger::Wait;
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, SyncSender};
@@ -254,6 +255,7 @@ impl BufferPool {
         let p = &self.0;
         let mut g = p.state.lock().unwrap();
         let mut waiting = None;
+        let mut stalled = Wait::default();
         loop {
             if p.closed.load(Ordering::Relaxed) {
                 return Err(Error::Other("engine closed".into()));
@@ -284,6 +286,7 @@ impl BufferPool {
                 return Ok(unsafe { stream.alloc::<u8>(p.bytes) }?);
             }
             // (Every buffer out: the consumer holds them, or they are in batches being made.)
+            stalled.check(|| format!("one of {} device buffers to come back", g.1));
             if waiting.is_none() {
                 waiting = Some(forebay_core::trace::span(c"pool.wait"));
             }
@@ -1506,6 +1509,10 @@ impl LaneGpu {
     /// CUDA device `ordinal`, a new stream on it, and staging of `cap` bytes (None: sized by the lane).
     pub fn new(ordinal: usize, cap: Option<usize>) -> Result<LaneGpu> {
         let ctx = CudaContext::new(ordinal)?;
+        forebay_core::info_once!(
+            "CUDA device {ordinal}: {}",
+            ctx.name().unwrap_or_else(|_| "unknown".into())
+        );
         let stream = ctx.new_stream()?;
         Ok(LaneGpu {
             staging: Staging::new(Some(ctx.clone()), cap),

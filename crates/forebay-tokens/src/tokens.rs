@@ -15,6 +15,7 @@ use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
 use cudarc::driver::{CudaContext, CudaEvent, CudaStream, DevicePtr, sys};
 use forebay_core::arena::Region;
 use forebay_core::fxhash::{FastMap, FastSet};
+use forebay_core::logger::Wait;
 use forebay_gpu::pinned::PinnedRegion;
 use forebay_io::{Read, Scheduler};
 use forebay_plan::Last;
@@ -1540,6 +1541,12 @@ where
         let worker = std::thread::Builder::new()
             .name("forebay-tokens".into())
             .spawn(move || rt.block_on(w.run()))?;
+        log::debug!(
+            "token engine started at step {} on {:?}, {} samples a step on this rank",
+            cfg.start_step,
+            cfg.device,
+            cfg.batch
+        );
         Ok(TokenLane {
             cfg,
             rx,
@@ -1589,6 +1596,7 @@ impl TokenLane {
     /// The next step's batch.
     fn deliver(&mut self) -> Result<TokenBatch> {
         let _waiting = self.waiting.enter();
+        let mut stalled = Wait::default();
         let st = loop {
             // (in the wait: with every region uploading, the worker has none to make this batch in)
             self.retire();
@@ -1598,6 +1606,7 @@ impl TokenLane {
                     if self.stop.is_stopped() {
                         return Err(Error::Other("token engine stopped".into()));
                     }
+                    stalled.check(|| "the next step's tokens".into());
                 }
                 Err(_) => return Err(Error::Other("token engine stopped".into())),
             }
@@ -1719,6 +1728,7 @@ impl Engine for TokenLane {
 
 impl Drop for TokenLane {
     fn drop(&mut self) {
+        log::debug!("token engine stopped");
         let _ = self.finish();
     }
 }

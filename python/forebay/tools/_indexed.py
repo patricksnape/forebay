@@ -65,7 +65,7 @@ def indexed(
     """The `Indexed` of a manifest published for `dataset_uri`.
 
     It is published to `out`, a `_forebay` directory, when given."""
-    from forebay import Dataset
+    from forebay import Dataset, log
 
     root = dataset_uri
     if out is not None:
@@ -76,4 +76,5 @@ def indexed(
             if os.path.basename(o) == "_forebay" or o.endswith("/_forebay")
             else o
         )
+    log._emit(log.Level.INFO, "index", f"{int(rows):,} rows indexed in {root}")
     return Indexed(Dataset(root, endpoint=endpoint), manifest_path, int(rows), tuple(columns))

@@ -23,6 +23,7 @@ use std::time::Duration;
 
 use cudarc::driver::{CudaContext, CudaEvent, CudaSlice, CudaStream, DevicePtr, sys};
 use forebay_core::arena::Arena;
+use forebay_core::logger::Wait;
 use forebay_core::{Buf, Region};
 use forebay_gpu::pinned::PinnedRegion;
 use forebay_io::{Config as IoConfig, Read, Scheduler};
@@ -547,6 +548,12 @@ where
                 }
             }
         });
+        log::debug!(
+            "box engine started at step {} on {:?}, {} samples a step on this rank",
+            cfg.start_step,
+            cfg.device,
+            cfg.batch
+        );
         Ok(BoxLane {
             next: cfg.start_step,
             epochs,
@@ -930,6 +937,7 @@ impl BoxLane {
     fn take(&mut self) -> Result<Arc<Staged>> {
         let wait = forebay_core::trace::span(c"boxes.wait");
         let t_wait = std::time::Instant::now();
+        let mut stalled = Wait::default();
         let bt = loop {
             self.retire();
             if let Some(x) = self.pending.remove(&self.next) {
@@ -946,6 +954,7 @@ impl BoxLane {
                     self.pending.insert(b.step, b);
                 }
                 Err(RecvTimeoutError::Timeout) => {
+                    stalled.check(|| format!("box step {}", self.next));
                     if self.io.is_finished() && self.pending.is_empty() {
                         return Err(Error::Other(
                             self.fatal
@@ -1402,6 +1411,7 @@ impl Engine for BoxLane {
 
 impl Drop for BoxLane {
     fn drop(&mut self) {
+        log::debug!("box engine stopped before step {}", self.next);
         if !self.finished {
             self.finished = true;
             let _ = self.teardown();

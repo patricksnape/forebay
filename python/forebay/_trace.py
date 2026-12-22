@@ -7,6 +7,11 @@ They are recorded beside the engines' spans (`_forebay.trace_record`, on the clo
 
 from __future__ import annotations
 
+import gzip
+import os
+import re
+import shutil
+import sys
 import time
 from collections.abc import Callable
 from typing import Any, TypeVar
@@ -42,3 +47,73 @@ def next_batch(lane: Any, of: Callable[[Any], T]) -> T:
     out = of(got)
     end("python.batch", t0)
     return out
+
+
+def torch_profiler() -> Any:
+    """The module `torch.autograd.profiler` while a torch profiler records in this process.
+
+    None otherwise. It never imports torch."""
+    m = sys.modules.get("torch.autograd.profiler")
+    return m if m is not None and getattr(m, "_is_profiler_enabled", False) else None
+
+
+#: How much of each end of a torch trace is read for its clock and its window.
+_ENDS = 1 << 20
+_BASE = re.compile(rb'"baseTimeNanoseconds"\s*:\s*(\d+)')
+_EVENTS = re.compile(rb'"traceEvents"\s*:\s*\[')
+#: The event that spans what the profiler recorded.
+_WINDOW = re.compile(
+    rb'"name"\s*:\s*"PyTorch Profiler[^"]*"[^{}]*?"ts"\s*:\s*([\d.]+)\s*,\s*"dur"\s*:\s*([\d.]+)'
+)
+_PROCESS = (
+    b'{"ph":"M","name":"process_name","pid":"forebay","tid":0,"args":{"name":"forebay"}},\n'
+    b'{"ph":"M","name":"process_sort_index","pid":"forebay","tid":0,"args":{"sort_index":-1}}'
+)
+
+
+def add_to_torch_trace(path: str | os.PathLike[str]) -> int:
+    """`forebay.add_to_torch_trace`: the recorded spans, put before the file's own events.
+
+    The rest of the file is copied, not parsed: these files reach gigabytes."""
+    if not RECORDING[0]:
+        raise RuntimeError(
+            "forebay.add_to_torch_trace: nothing is recorded; put the profiled loop, and this "
+            "call, inside `with forebay.trace():`"
+        )
+    path = os.fspath(path)
+    opened: Any = gzip.open if path.endswith(".gz") else open
+    # Of the wall clock less the monotonic one, now: the profiler has just stopped.
+    offset = time.time_ns() - time.monotonic_ns()
+    tail = b""
+    with opened(path, "rb") as f:
+        head = f.read(_ENDS)
+        while block := f.read(_ENDS):
+            tail = tail[-_ENDS:] + block
+    events = _EVENTS.search(head)
+    if events is None:
+        raise ValueError(f"forebay.add_to_torch_trace: {path} is not a trace of torch.profiler")
+    base = int(m[1]) if (m := _BASE.search(head)) else 0
+    shift = offset - base
+    start, end = 0, time.monotonic_ns()
+    if window := list(_WINDOW.finditer(head + tail)):
+        at, wide = (float(x) for x in window[-1].groups())
+        start = max(int(at * 1e3) - shift, 0)
+        end = start + int(wide * 1e3)
+    spans, n = _forebay.trace_events(start, end, '"forebay"', shift)
+    if not n:
+        return 0
+    with opened(path, "rb") as f:
+        rest = f.read(events.end() + 1024)[events.end() :]
+        empty = rest.lstrip().startswith(b"]")
+        new = f"{path}.forebay.gz" if path.endswith(".gz") else f"{path}.forebay"
+        try:
+            with opened(new, "wb") as out:
+                out.write(head[: events.end()] + _PROCESS + b",\n" + spans)
+                out.write((b"" if empty else b",\n") + rest)
+                shutil.copyfileobj(f, out, _ENDS)
+            os.replace(new, path)
+        except BaseException:
+            if os.path.exists(new):
+                os.remove(new)
+            raise
+    return n

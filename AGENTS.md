@@ -90,6 +90,8 @@ several cameras each take a `name=`.
   `pipe.positions_of(row, epochs=)` says where a row is delivered, and `pipe.item_at(position)` /
   `pipe.batch_at(step)` make the sample or batch exactly as training will get it (same samples, same random
   draws), the last epoch included.
+- forebay logs to standard error at level info: a few lines per run, the speed every minute and a summary per epoch. `forebay.log.set_level(forebay.log.Level.DEBUG)` adds each
+  failed sample and retried request; `forebay.log.set_sink(forebay.log.File(path))` moves the log.
 - `pipe.resources()` before training lists what the pipeline will hold (host, pinned host, GPU, disk) against what
   the machine has free, and what to change when memory is short. For a remote dataset it suggests a local cache
   (`forebay.tuning.IO(cache_mb=)`); turning it on is the user's choice.
@@ -174,8 +176,14 @@ These are decisions, not suggestions; a change that breaks one needs the maintai
   option changed in one place is changed everywhere at once: one pattern per concept, no half-migrations.
 - **Machine-dependent knobs live in `forebay.Tuning`**, chosen at run time and measured by `forebay.tune`, never
   compiled-in constants.
+- **Logging stays out of the way.** Rust code logs with `log::` macros (`forebay_core::logger` writes them), Python with
+  `forebay.log._emit`; nothing prints. Info is once per run, per step or sample is debug, and an event that can repeat goes
+  through a `Throttle`.
 - **Built-in stages are native.** Decode, augmentation, mixup, mosaic and text run in Rust, CUDA or Triton with no
   per-batch Python; `.map` and `.python` are the escape hatches for user code.
+- **Rust does the work, Python is the front end.** Major functionality lives in the Rust crates; Python declares, checks and
+  wraps. The path of a batch never goes from Rust to Python and back to Rust: an engine finishes its batch before Python
+  sees it. User code (`.map`, `forebay.Python`, a custom sampler) is the only exception.
 - **User-facing code says `import forebay` and `forebay.X`**, never an alias. Data-in tools are `forebay.index.*`.
 
 ### Documentation

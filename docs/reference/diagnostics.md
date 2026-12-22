@@ -111,6 +111,10 @@ What `explain` and `stats` return, and a timeline of a run.
     options:
       heading_level: 3
 
+::: forebay.add_to_torch_trace
+    options:
+      heading_level: 3
+
 ::: forebay.debug
     options:
       heading_level: 3

@@ -4547,16 +4547,13 @@ fn decode_blob<'py>(py: Python<'py>, data: &[u8]) -> PyResult<Bound<'py, pyo3::t
     Ok(pyo3::types::PyBytes::new(py, &v))
 }
 
-/// Debug switches (forebay.debug): log each skipped / failed item; verify video frames against a
-/// separate decode. None leaves a switch as it is.
+/// Debug switches (forebay.debug): verify video frames against a separate decode; decode every
+/// picture. None leaves a switch as it is.
 #[pyfunction]
-#[pyo3(signature = (log=None, verify=None, no_skip=None))]
-fn set_debug(log: Option<bool>, verify: Option<bool>, no_skip: Option<bool>) {
+#[pyo3(signature = (verify=None, no_skip=None))]
+fn set_debug(verify: Option<bool>, no_skip: Option<bool>) {
     if let Some(n) = no_skip {
         forebay_runtime::debug::set_no_skip(n);
-    }
-    if let Some(l) = log {
-        forebay_runtime::debug::set_log(l);
     }
     if let Some(v) = verify {
         forebay_runtime::debug::set_verify(v);
@@ -4612,14 +4609,29 @@ fn decode_lossless<'py>(
 
 /// Start recording spans in memory (forebay.trace's context manager calls this).
 #[pyfunction]
-fn trace_start(max_events: usize) {
-    forebay_core::trace::start(max_events)
+fn trace_start(max_events: usize, newest: bool) {
+    forebay_core::trace::start(max_events, newest)
 }
 
-/// Stop recording and write the spans as Chrome trace JSON to `path`; returns (spans, dropped).
+/// The recorded spans that overlap [from_ns, to_ns] (time.monotonic_ns()) as Chrome trace events separated by
+/// commas, and their number: `pid` is a JSON value, `shift_ns` is added to every time.
 #[pyfunction]
-fn trace_dump(py: Python<'_>, path: std::path::PathBuf) -> PyResult<(usize, usize)> {
-    py.detach(|| forebay_core::trace::dump(&path)).map_err(err)
+fn trace_events<'py>(
+    py: Python<'py>,
+    from_ns: u64,
+    to_ns: u64,
+    pid: &str,
+    shift_ns: i64,
+) -> (Bound<'py, PyBytes>, usize) {
+    let (b, n) = py.detach(|| forebay_core::trace::events_between(from_ns, to_ns, pid, shift_ns));
+    (PyBytes::new(py, &b), n)
+}
+
+/// Stop recording and write the spans as Chrome trace JSON to `path` (None: nowhere); returns (spans, dropped).
+#[pyfunction]
+fn trace_dump(py: Python<'_>, path: Option<std::path::PathBuf>) -> PyResult<(usize, usize)> {
+    py.detach(|| forebay_core::trace::dump(path.as_deref()))
+        .map_err(err)
 }
 
 /// Record a finished span (CLOCK_MONOTONIC ns: time.monotonic_ns()) on the calling thread.
@@ -4717,6 +4729,7 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(nvtx_pop, m)?)?;
     m.add_function(wrap_pyfunction!(trace_dump, m)?)?;
     m.add_function(wrap_pyfunction!(trace_start, m)?)?;
+    m.add_function(wrap_pyfunction!(trace_events, m)?)?;
     m.add_function(wrap_pyfunction!(trace_record, m)?)?;
     m.add_function(wrap_pyfunction!(encode_blob, m)?)?;
     m.add_function(wrap_pyfunction!(manifest_open, m)?)?;

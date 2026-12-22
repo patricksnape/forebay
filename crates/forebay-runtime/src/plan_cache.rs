@@ -84,6 +84,11 @@ pub fn for_dataset(
     };
     match PlanCache::shared(&key, cap, make) {
         Ok(c) => {
+            forebay_core::info_once!(
+                "remote reads are cached in {} ({store:?}, up to {} MB)",
+                dir.display(),
+                cap >> 20
+            );
             if store == CacheStore::Ram {
                 // (a cache in memory lives with the process: the next pipeline over the dataset finds
                 // it, as a later run finds files)
@@ -100,8 +105,8 @@ pub fn for_dataset(
             })
         }
         Err(e) => {
-            eprintln!(
-                "forebay: cache {} not opened ({e}); reading without it",
+            log::warn!(
+                "the cache {} could not be opened, so reads go without it: {e}",
                 dir.display()
             );
             None
@@ -137,8 +142,8 @@ fn cufile() -> Option<&'static Arc<cudarc::cufile::Cufile>> {
             }
             cudarc::cufile::Cufile::new()
                 .map_err(|e| {
-                    eprintln!(
-                        "forebay: GPUDirect Storage unavailable ({e:?}); the cache is read as files"
+                    log::warn!(
+                        "GPUDirect Storage is not available, so the cache is read as files: {e:?}"
                     )
                 })
                 .ok()

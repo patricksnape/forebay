@@ -129,6 +129,7 @@ nav:
       - Before you train: guides/before-training.md
       - Can you trust the order?: guides/plan-quality.md
       - Querying the plan: guides/plan-view.md
+      - Logging: guides/logging.md
       - Coding agents: guides/agents.md
   - Examples:
       - examples/index.md
@@ -175,6 +176,7 @@ nav:
       - Lance datasets: reference/lance.md
       - SQL: reference/sql.md
       - Diagnostics: reference/diagnostics.md
+      - Logging: reference/log.md
       - Options: reference/options.md
       - Kernels: reference/kernels.md
       - Native types: reference/native.md

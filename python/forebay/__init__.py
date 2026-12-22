@@ -54,7 +54,7 @@ from numpy.typing import ArrayLike
 from forebay import _forebay
 from forebay import options as _options
 from forebay import _routing
-from forebay import _trace
+from forebay import _telemetry, _trace
 from forebay.keys import (
     _ZEROED,
     AudioKey,
@@ -237,6 +237,7 @@ from forebay.annotations import attributes
 from forebay import _working  # noqa: E402
 from forebay import index  # noqa: E402
 from forebay import lance  # noqa: E402
+from forebay import log  # noqa: E402
 from forebay import writer  # noqa: E402
 from forebay import gop, kinds, priming, sizing, text  # noqa: E402
 from forebay._resume import ResumeState  # noqa: E402
@@ -324,6 +325,7 @@ __all__ = [
     "Epochs",
     "ResumeState",
     "trace",
+    "add_to_torch_trace",
     "debug",
     "Tuning",
     "tune",
@@ -461,6 +463,7 @@ _SUBMODULES = (
     "kernel",
     "kinds",
     "lance",
+    "log",
     "mixup",
     "mosaic",
     "options",
@@ -688,14 +691,22 @@ class PipelineStats(TypedDict, total=False):
         samples: Samples delivered.
         samples_per_s: Delivery rate.
         wait_ms_mean: Mean time the consumer waited for a batch over the run, in ms.
-        wait_ms_p99: 99th percentile of that wait over the last 10,000 batches, in ms.
+        wait_ms_p50: Median of that wait after the first batch, in ms, to within 5%.
+        wait_ms_p95: Its 95th percentile.
+        wait_ms_p99: Its 99th percentile.
+        step_ms_p50: Median time from one batch to the next, in ms, to within 5%.
+        step_ms_p95: Its 95th percentile.
         io: Per engine, the IO scheduler summary."""
 
     steps: int
     samples: int
     samples_per_s: float
     wait_ms_mean: float
+    wait_ms_p50: float
+    wait_ms_p95: float
     wait_ms_p99: float
+    step_ms_p50: float
+    step_ms_p95: float
     io: list[str]
 
 
@@ -758,8 +769,8 @@ class _Stats(TypedDict):
 
     steps: int
     samples: int
-    #: The last 10,000 waits, for recent percentiles.
-    waits: collections.deque[float]
+    #: The wait and the step of every batch after the first, which includes start-up.
+    times: _forebay.LoopTimes
     #: Seconds the consumer waited for batches, in total.
     wait_s: float
     lanes: list[_Lane]
@@ -4742,7 +4753,7 @@ class Pipeline:
             # The lane's real items, for _epoch_post: no stage sees them.
             valid = b.pop("_valid", None)
             before = {k: v for k, v in b.items() if k in owned} if id(f) in unchecked else None
-            with _nvtx_range(f"map.{type(f).__name__}"):
+            with _range(f"map.{type(f).__name__}"):
                 out = f(b)
             if before is not None:
                 unchecked.discard(id(f))
@@ -5023,6 +5034,7 @@ class Pipeline:
         self._state["step"] = int(state["step"])
         # An epoch(e) loop continues from it.
         object.__setattr__(self, "_resume_step", int(state["step"]))
+        log._emit(log.Level.INFO, "pipeline", f"resuming at step {int(state['step'])}")
         object.__setattr__(
             self, "_resume_ranks", None if state.get("ranks") is None else int(state["ranks"])
         )
@@ -5400,15 +5412,18 @@ class Pipeline:
         st = self._state.get("stats")
         if not st:
             return {}
-        # The recent waits, for the percentile.
-        waits = sorted(st["waits"]) or [0.0]
         wall = max(st["last"] - st["t0"], 1e-9)
+        waits, steps = st["times"].counts()
         return {
             "steps": st["steps"],
             "samples": st["samples"],
             "samples_per_s": st["samples"] / wall,
             "wait_ms_mean": 1e3 * st["wait_s"] / max(st["steps"], 1),
-            "wait_ms_p99": 1e3 * waits[min(len(waits) - 1, int(len(waits) * 0.99))],
+            "wait_ms_p50": _telemetry.ms(waits, 0.5),
+            "wait_ms_p95": _telemetry.ms(waits, 0.95),
+            "wait_ms_p99": _telemetry.ms(waits, 0.99),
+            "step_ms_p50": _telemetry.ms(steps, 0.5),
+            "step_ms_p95": _telemetry.ms(steps, 0.95),
             "io": [lane.io_stats() for lane in st["lanes"]],
         }
 
@@ -5479,7 +5494,7 @@ class Pipeline:
         st: _Stats = {
             "steps": 0,
             "samples": 0,
-            "waits": collections.deque(maxlen=10000),
+            "times": _forebay.LoopTimes(),
             "wait_s": 0.0,
             "lanes": lanes,
             "t0": t0,
@@ -5498,7 +5513,22 @@ class Pipeline:
         except GeneratorExit:
             failed = False
             raise
+        except Exception as e:
+            log._emit(
+                log.Level.ERROR,
+                "pipeline",
+                f"the loop stopped after {st['steps']} batches: {type(e).__name__}: "
+                + str(e).partition("\n")[0],
+            )
+            raise
         finally:
+            level = log.Level.INFO if st["last"] - t0 >= log._SUMMARY_S else log.Level.DEBUG
+            if st["steps"] and "_part" not in self._state and _forebay.log_enabled(level.value):
+                epoch = self._state.get("_epoch")
+                what = "the loop" if epoch is None else f"epoch {epoch}"
+                p = self.plan
+                what += f", rank {p.rank}" if p.world_size > 1 else ""
+                log._emit(level, "pipeline", _telemetry.summary(what, st))
             # Signal every lane before waiting on any (a helper may block in `next`), then drop
             # them.
             closing = list(lanes)
@@ -5527,16 +5557,19 @@ class Pipeline:
         import time
 
         lib = self._lib
+        quiet = "_part" in self._state
+        mark = _telemetry.Mark(st)
+        times = st["times"]
 
         while True:
             t = time.perf_counter()
-            if _trace.RECORDING[0] or nsys:
+            if _trace.RECORDING[0] or nsys or _trace.torch_profiler() is not None:
                 w0 = time.monotonic_ns()
                 # Absent on the first traced step.
                 if "step_ns" in st:
                     # The consumer's time between batches.
                     rec("python.step", st["step_ns"], w0)
-                with _nvtx_range("forebay.wait"):
+                with _range("wait"):
                     item = self._next(gen)
                 st["step_ns"] = time.monotonic_ns()
                 rec("python.wait", w0, st["step_ns"])
@@ -5554,14 +5587,19 @@ class Pipeline:
             sup = self._state.get("_supervised")
             # The commit point: progress and delivery counters change together.
             wait = now - t
-            st["waits"].append(wait)
             st["wait_s"] += wait
             st["steps"] += 1
             st["samples"] += n
-            st["last"] = now
+            previous, st["last"] = st["last"], now
             # Time to the first batch (planning, lane start-up).
             if st["steps"] == 1:
                 st["first"], st["first_samples"], st["first_wait"] = now, st["samples"], wait
+                mark = _telemetry.Mark(st)
+            else:
+                times.add(wait, now - previous)
+                if now - mark.at >= log._progress_s and not quiet:
+                    log._emit(log.Level.INFO, "pipeline", _telemetry.progress(item[0], st, mark))
+                    mark = _telemetry.Mark(st)
             if sup:
                 counted, slots = sup.popleft()
                 st["supervised"] = st["supervised"] + counted if "supervised" in st else counted
@@ -5970,6 +6008,20 @@ class Pipeline:
         _LIVE_ITERATORS.add(g)
         return g
 
+    def _summary(self) -> str:
+        """The pipeline in one line, for the log."""
+        p = self.plan
+        where = self._devices or (self._device,)
+        on = ", ".join("the CPU" if d is None else f"cuda:{d}" for d in where)
+        ranks = f", rank {p.rank} of {p.world_size}" if p.world_size > 1 else ""
+        root = getattr(p.dataset, "_root", type(p.dataset).__name__)
+        columns = dict.fromkeys(c for s in _routing.sources(self) for c in s.columns)
+        columns |= dict.fromkeys([t[0] for t in self._tensors] + [c.column for c in self._lists])
+        return (
+            f"{', '.join(columns) or 'fields'} of {root}: "
+            f"{p.global_batch_size:,} samples a step{ranks}, on {on}"
+        )
+
     def _iterate(self) -> _Gen:
         # This iteration starts at the resume point itself.
         object.__setattr__(self, "_resume_step", None)
@@ -6004,6 +6056,7 @@ class Pipeline:
 
             for d in self._devices or ((self._device,) if self._device is not None else ()):
                 ensure_compiled(d)
+        log._emit(log.Level.INFO, "pipeline", self._summary(), once=True)
         lanes: list[_Lane] = []
         if self._devices and len(self._devices) > 1:
             # One lane per device in this process: device i is data-parallel rank r * n + i.
@@ -6020,6 +6073,9 @@ class Pipeline:
                 )
                 for i, d in enumerate(self._devices)
             ]
+            for sp in subs:
+                # The whole loop's log covers them.
+                sp._state["_part"] = True
             its = [iter(sp) for sp in subs]
 
             def gen() -> _Gen:
@@ -7716,6 +7772,7 @@ class Pipeline:
         for k in ("_planner", "_window_plan", "_token_plan", "_order", "_order_errors"):
             if k in self._state:
                 sub._state[k] = self._state[k]
+        sub._state["_epoch"] = epoch
         # load_state_dict's step: the epoch that holds it continues from it.
         resume = self._resume_step
         if resume is not None and resume >= b:
@@ -8547,20 +8604,22 @@ def source_rows(x: Pipeline | Dataset | Pack) -> I64:
     return np.arange(a.rows, dtype=np.int64)
 
 
-def debug(log: bool | None = None, verify: bool | None = None, no_skip: bool | None = None) -> None:
+def debug(verify: bool | None = None, no_skip: bool | None = None) -> None:
     """Turn on debugging aids for all pipelines of this process.
 
-    Arguments that you leave out keep their current setting.
+    Arguments that you leave out keep their current setting. For more detail about what forebay
+    does, see [`forebay.log.set_level`][forebay.log.set_level].
 
     Args:
-        log: Print why each failed sample could not be read or decoded.
         verify: Check every video clip against a second, independent decode. This is slow.
         no_skip: Decode video pictures that could be skipped because no other picture needs them."""
-    _forebay.set_debug(log, verify, no_skip)
+    _forebay.set_debug(verify, no_skip)
 
 
 @contextlib.contextmanager
-def trace(trace_path: str | os.PathLike[str], max_events: int = 2_000_000) -> Generator[None]:
+def trace(
+    trace_path: str | os.PathLike[str] | None = None, max_events: int = 2_000_000
+) -> Generator[None]:
     """Record a timeline of the pipelines that run inside the `with` block.
 
     ```python
@@ -8573,17 +8632,21 @@ def trace(trace_path: str | os.PathLike[str], max_events: int = 2_000_000) -> Ge
     threads and the uploads, the planning of each step, the join of several sources and Python's
     work on each batch. On your own thread, `python.wait` is time spent waiting for data, and
     `python.step` is your training step. Nsight Systems shows the engine's events without this call.
+    To see them beside your model's operators, use
+    [`add_to_torch_trace`][forebay.add_to_torch_trace].
 
     Args:
-        trace_path: The file to write, in Chrome's trace format.
-        max_events: The most events to record. Later ones are dropped, with a warning."""
-    _forebay.trace_start(max_events)
+        trace_path: The file to write, in Chrome's trace format. `None` writes no file: the events
+            are for `add_to_torch_trace`.
+        max_events: The most events to hold. With a file, later ones are dropped with a warning;
+            without one, the oldest make room."""
+    _forebay.trace_start(max_events, trace_path is None)
     _trace.RECORDING[0] = True
     try:
         yield
     finally:
         _trace.RECORDING[0] = False
-        _, dropped = _forebay.trace_dump(str(trace_path))
+        _, dropped = _forebay.trace_dump(None if trace_path is None else str(trace_path))
         if dropped:
             import warnings
 
@@ -8591,6 +8654,37 @@ def trace(trace_path: str | os.PathLike[str], max_events: int = 2_000_000) -> Ge
                 f"forebay.trace: {dropped} spans over max_events={max_events} were dropped",
                 stacklevel=3,
             )
+
+
+def add_to_torch_trace(torch_trace_path: str | os.PathLike[str]) -> int:
+    """Add forebay's timeline to a trace file that `torch.profiler` exported.
+
+    ```python
+    def save(prof):
+        prof.export_chrome_trace("run.json")
+        forebay.add_to_torch_trace("run.json")
+
+
+    with forebay.trace(), torch.profiler.profile(on_trace_ready=save) as prof:
+        for step, batch in pipe.epoch(0):
+            train(batch)
+            prof.step()
+    ```
+
+    The file then has a process named `forebay`, with one row for each engine thread, on the clock
+    of the operators and the GPU kernels. Only the events inside the profiled steps are added. Call
+    it inside a [`forebay.trace`][forebay.trace] block, right after the export.
+
+    Args:
+        torch_trace_path: The file that `export_chrome_trace` wrote (`.json` or `.json.gz`).
+
+    Returns:
+        The number of events added.
+
+    Raises:
+        RuntimeError: No `forebay.trace` block is active.
+        ValueError: The file is not a trace of `torch.profiler`."""
+    return _trace.add_to_torch_trace(torch_trace_path)
 
 
 _NVTX: list[bool] = []
@@ -8605,10 +8699,17 @@ def _nvtx_active(name: str) -> Generator[None]:
         _forebay.nvtx_pop()
 
 
-def _nvtx_range(name: str) -> contextlib.AbstractContextManager[object]:
-    """An NVTX range (domain "forebay", beside the engine's) under Nsight Systems, else a no-op.
+def _range(name: str) -> contextlib.AbstractContextManager[object]:
+    """A range of the profiler that collects them, else a no-op.
 
-    No array library needed."""
+    That is NVTX (domain "forebay", beside the engine's) under Nsight Systems, or `torch.profiler`
+    while it records, when the program uses torch."""
     if not _NVTX:
         _NVTX.append(bool(getattr(_forebay, "nvtx_enabled", lambda: False)()))
-    return _nvtx_active(name) if _NVTX[0] else contextlib.nullcontext()
+    if _NVTX[0]:
+        return _nvtx_active(name)
+    profiler = _trace.torch_profiler()
+    if profiler is None:
+        return contextlib.nullcontext()
+    ranged: contextlib.AbstractContextManager[object] = profiler.record_function(f"forebay.{name}")
+    return ranged
