@@ -843,7 +843,12 @@ async fn hedging_covers_parts_of_multipart_reads() {
         "{st}"
     );
     assert!(st.hedges - h0 > 30 && wins > 30, "{st}");
-    assert!(cancelled >= wins, "primaries cancelled: {cancelled}, {st}");
+    // A losing primary is stopped at the store, or before it was sent when it still waited for admission.
+    let unsent = ((40 + 250) * 8 + st.retries).saturating_sub(st.parts);
+    assert!(
+        cancelled + unsent >= wins,
+        "primaries cancelled: {cancelled}, never sent: {unsent}, {st}"
+    );
     // Unhedged, ~22% of 8-part reads would straggle (1 - 0.97^8); hedged, only reads whose hedge
     // straggled too (~3% of hedges).
     assert!(
