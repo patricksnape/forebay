@@ -180,7 +180,8 @@ def test_a_failed_read_moves_no_other_sample(tmp_path):
     assert (failed.step, failed.row, failed.source) == (0, 0, "image")
     assert failed.path is not None and Path(failed.path) == Path(paths[0])
     assert (again.step, again.row) == (1, 0) and failed.stage is forebay.errors.Stage.READ
-    assert paths[0] in str(warned[0].message) and failed.reason in str(warned[0].message)
+    message = str(warned[0].message)
+    assert Path(paths[0]).as_posix() in message and failed.reason in message
     assert live[0]["row"][1:].tolist() == [1, 2, 3] and live[0]["row"][0] in (1, 2, 3)
     assert live[1]["position"][:3].tolist() == [4, 5, 6]
     with warnings.catch_warnings():
