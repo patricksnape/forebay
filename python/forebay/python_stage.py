@@ -53,8 +53,8 @@ Sample: TypeAlias = dict[str, Any]
 _Use: TypeAlias = tuple[int, int, int, int, int]
 #: (step, uses, per use its blobs (None: unreadable), whether it is an empty batch's padding).
 _Item: TypeAlias = tuple[int, list[_Use], list[list["_forebay.Blob | bytes | None"]], bool]
-#: fn's result for one sample, and the error that replaced it (on_error=REPLACE).
-_Result: TypeAlias = tuple[Any, Exception | None]
+#: One sample of a step: (step, slot).
+_Slot: TypeAlias = tuple[int, int]
 
 
 def knobs(pipe: Pipeline) -> tuple[int, int, int]:
@@ -377,11 +377,16 @@ def iter_python(pipe: Pipeline, engines: list[_Lane]) -> Generator[tuple[int, An
             local.state = spec.worker_init(Worker(n, max(1, threads)))
         return local.state
 
-    def call(sample: Sample) -> _Result:
+    # The errors of replaced samples (on_error=REPLACE), until their step is made. Not the calls'
+    # results: a pool thread's frame would hold its error, whose traceback holds that frame, and
+    # the cycle would keep the sample's read buffer until the garbage collector runs.
+    errors: dict[_Slot, Exception] = {}
+
+    def call(sample: Sample, at: _Slot) -> Any:
         t = time.perf_counter()
         st = state() if spec.worker_init is not None else None
         try:
-            return (spec.fn(sample) if spec.worker_init is None else spec.fn(sample, st)), None
+            return spec.fn(sample) if spec.worker_init is None else spec.fn(sample, st)
         except Exception as e:  # noqa: BLE001
             # User code can raise anything.
             if spec.on_error is OnError.RAISE:
@@ -390,12 +395,15 @@ def iter_python(pipe: Pipeline, engines: list[_Lane]) -> Generator[tuple[int, An
                     "(Python(on_error=forebay.OnError.REPLACE) replaces such samples)"
                 )
                 raise
-            return None, e
+            # (a loop that has stopped collects no more)
+            if not stop.is_set():
+                errors[at] = e
+            return None
         finally:
             add_time("fn_s", t)
 
     pool = ThreadPoolExecutor(max_workers=max(1, threads), thread_name_prefix="forebay-python")
-    inflight: deque[tuple[int, list[_Use], list[Future[_Result]], bool]] = deque()
+    inflight: deque[tuple[int, list[_Use], list[Future[Any]], bool]] = deque()
     dev = None
     if spec.device is not None or pipe._library == "torch":
         import torch
@@ -418,7 +426,7 @@ def iter_python(pipe: Pipeline, engines: list[_Lane]) -> Generator[tuple[int, An
             raise item
         s, uses, blobs, empty = item
         calls = []
-        for (row, position, epoch, copy, draw), b in zip(uses, blobs):
+        for i, ((row, position, epoch, copy, draw), b) in enumerate(zip(uses, blobs)):
             smp = {
                 Meta.ROW.value: row,
                 Meta.POSITION.value: position,
@@ -431,24 +439,24 @@ def iter_python(pipe: Pipeline, engines: list[_Lane]) -> Generator[tuple[int, An
             if fields:
                 for k, v in fields.items():
                     smp[k] = v[row]
-            calls.append(pool.submit(call, smp))
+            calls.append(pool.submit(call, smp, (s, i)))
         inflight.append((s, uses, calls, empty))
 
-    futs: list[Future[_Result]] = []
-    results: list[_Result] = []
+    futs: list[Future[Any]] = []
+    failed: dict[int, Exception] = {}
     try:
         for _ in range(max(1, lookahead)):
             submit()
         while True:
             s, uses, futs, empty = inflight.popleft()
-            results = [f.result() for f in futs]
+            outs = [f.result() for f in futs]
             submit()
-            fails = [i for i, (_, e) in enumerate(results) if e is not None]
-            outs = [r for r, _ in results]
+            failed = {i: errors.pop((s, i)) for i in range(len(outs)) if (s, i) in errors}
+            fails = list(failed)
             delivered = list(uses)
             zeroed: list[int] = []
             for i in fails:
-                log.record(s, uses[i][0], repr(results[i][1]))
+                log.record(s, uses[i][0], repr(failed[i]))
             if fails:
                 if len(fails) == len(outs):
                     # (nothing to zero either: the shape of an output is known from another's)
@@ -458,13 +466,14 @@ def iter_python(pipe: Pipeline, engines: list[_Lane]) -> Generator[tuple[int, An
                         "can replace them",
                         pipe._failed(s, s + 1),
                         s,
-                    ) from results[fails[0]][1]
+                    ) from failed[fails[0]]
 
                 from forebay import _forebay
 
                 # (replaced whole by another sample of the batch, as the engines do, and counted)
                 subs = (
-                    _forebay.substitutes([r[1] is not None for r in results], len(outs), s)[0] or []
+                    _forebay.substitutes([i in failed for i in range(len(outs))], len(outs), s)[0]
+                    or []
                 )
                 zero = pipe._on_failure is OnFailure.ZERO
                 for i in fails:
@@ -520,7 +529,8 @@ def iter_python(pipe: Pipeline, engines: list[_Lane]) -> Generator[tuple[int, An
         inflight.clear()
         # An error's traceback holds this frame, and these hold the error: without the cycle, the
         # failed sample's read buffer is freed with the error.
-        futs, results = [], []
+        futs, failed = [], {}
+        errors.clear()
         for _ in range(2):
             while True:
                 try:

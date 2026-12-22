@@ -35,8 +35,11 @@ class _Probe:
     """Stands for a sample's read buffer: alive as long as the sample is."""
 
 
+@pytest.mark.parametrize("on_error", list(forebay.OnError))
 @pytest.mark.parametrize("prefetch", [True, False])
-def test_an_error_does_not_keep_its_sample(tmp_path: Path, prefetch: bool) -> None:
+def test_an_error_does_not_keep_its_sample(
+    tmp_path: Path, prefetch: bool, on_error: forebay.OnError
+) -> None:
     probes: list[weakref.ref[_Probe]] = []
 
     def fail(sample: dict[str, Any]) -> dict[str, Any]:
@@ -44,20 +47,53 @@ def test_an_error_does_not_keep_its_sample(tmp_path: Path, prefetch: bool) -> No
         probes.append(weakref.ref(sample["probe"]))
         raise ValueError("bad sample")
 
-    pipe = forebay.Pipeline(_plan(tmp_path / "ds"), forebay.Python(fail, columns=["x"]))
+    pipe = forebay.Pipeline(
+        _plan(tmp_path / "ds"), forebay.Python(fail, columns=["x"], on_error=on_error)
+    )
     if not prefetch:
         # A Python map runs on the loop's own thread.
         pipe = pipe.map(lambda b: b)
     gc.collect()
     gc.disable()
     try:
-        with pytest.raises(ValueError, match="bad sample") as caught:
+        # (every sample of the step fails: replaced ones raise too, from the function's error)
+        with pytest.raises((ValueError, forebay.errors.StepFailed)) as caught:
             next(iter(pipe.to_numpy()))
-        del caught
+        error = caught.value if on_error is forebay.OnError.RAISE else caught.value.__cause__
+        assert isinstance(error, ValueError) and error.__traceback__ is not None
+        del caught, error
         end = time.monotonic() + 20
         # (the worker threads let go of their last call as they stop)
         while any(p() is not None for p in probes) and time.monotonic() < end:
             time.sleep(0.05)
         assert probes and all(p() is None for p in probes)
     finally:
+        gc.enable()
+
+
+def test_a_replaced_sample_is_freed_while_the_loop_runs(tmp_path: Path) -> None:
+    probes: list[weakref.ref[_Probe]] = []
+
+    def fail_on_one(sample: dict[str, Any]) -> dict[str, Any]:
+        if sample["row"] == 1:
+            sample["probe"] = _Probe()
+            probes.append(weakref.ref(sample["probe"]))
+            raise ValueError("bad sample")
+        return {"n": sample["row"]}
+
+    pipe = forebay.Pipeline(
+        _plan(tmp_path / "ds"),
+        forebay.Python(fail_on_one, columns=["x"], on_error=forebay.OnError.REPLACE),
+    )
+    gc.collect()
+    gc.disable()
+    it = iter(pipe.to_numpy())
+    try:
+        with pytest.warns(RuntimeWarning, match="bad sample"):
+            for _ in range(20):
+                next(it)
+        # (steps made ahead hold theirs)
+        assert len(probes) >= 10 and all(p() is None for p in probes[:5])
+    finally:
+        it.close()
         gc.enable()
