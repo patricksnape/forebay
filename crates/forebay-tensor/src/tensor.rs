@@ -2886,7 +2886,8 @@ impl JoinPart for ReportedTensor {
                 for (_, t) in &mut b.tensors {
                     t.zero_slots(slots)?;
                 }
-                for l in &mut b.ragged_lens {
+                // (a column of a fixed shape has no lengths)
+                for l in b.ragged_lens.iter_mut().filter(|l| !l.is_empty()) {
                     slots.iter().for_each(|&s| l[s] = 0);
                 }
                 b.zeroed = slots.to_vec();

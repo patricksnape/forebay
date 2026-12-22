@@ -120,6 +120,19 @@ def test_every_slot_is_one_example_and_each_failure_counts_once(rows: str, devic
 
 
 @pytest.mark.parametrize("device", DEVICES)
+def test_a_failed_example_is_zeroed_in_every_engine(rows: str, device: str) -> None:
+    pipe = _pipe(rows, device, on_failure=forebay.OnFailure.ZERO)
+    seen = 0
+    for _, b in pipe.epoch(0):
+        valid = _host(b["valid"])
+        for v, r, raw, img in zip(valid, b["row"], _host(b["raw"]), _host(b["image"])):
+            assert v == (r not in BAD_TENSOR)
+            assert (raw == (r if v else 0)).all() and (img == (r if v else 0)).all()
+            seen += not v
+    assert seen == len(BAD_TENSOR)
+
+
+@pytest.mark.parametrize("device", DEVICES)
 def test_a_held_batch_keeps_its_contents_while_later_batches_arrive(rows: str, device: str) -> None:
     forebay._forebay.inject_failures(io_rows=list(BAD_IMAGE))
     try:
