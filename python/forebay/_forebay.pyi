@@ -1489,6 +1489,7 @@ class DeliveryStage:
         images: tuple[int | None, str | None],
         masks: list[tuple[str, tuple[int | None, str | None]]],
         targets: list[tuple[Role, tuple[int | None, str | None]]],
+        host: list[tuple[int | None, str | None]],
     ) -> DeliveryStage: ...
     @staticmethod
     def mixup(

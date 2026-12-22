@@ -2,6 +2,7 @@
 //! several, so Python receives finished batches.
 use cudarc::driver::CudaStream;
 use forebay_augment::augment_exec::AugmentExec;
+use forebay_augment::geometric::boxes as boxes_moved;
 use forebay_augment::geometric_exec::GeometricExec;
 use forebay_augment::kernel_exec::KernelExec;
 use forebay_image::image::{ImageBatch, ImageLane};
@@ -117,6 +118,9 @@ pub(crate) struct Batch {
     pub draws: Vec<u64>,
     /// The columns the stages have added.
     pub made: Vec<(String, BatchTensor)>,
+    /// Columns moved in host memory: their tensors are out of date until the next stage, which reads these values
+    /// and replaces them.
+    host: Vec<(At, Vec<u8>)>,
     /// Where the elements a stage kept come from.
     pub kept: Vec<Kept>,
 }
@@ -130,7 +134,7 @@ pub(crate) struct Kept {
 }
 
 /// Where a column of a batch is: (its engine's part, None: added by a stage; its name there, None: the images).
-#[derive(Clone, FromPyObject)]
+#[derive(Clone, PartialEq, FromPyObject)]
 pub(crate) struct At(Option<usize>, Option<String>);
 
 impl Batch {
@@ -282,6 +286,8 @@ struct FollowCrops {
     /// Image columns that are masks, which the decoder crops itself: (batch key, where).
     masks: Vec<(String, At)>,
     targets: Vec<(Role, At)>,
+    /// Boxes that a mosaic replaces next, moved in host memory, where it reads them.
+    host: Vec<At>,
 }
 
 impl FollowCrops {
@@ -332,6 +338,38 @@ impl Stage<Batch, Error> for FollowCrops {
             f => f.to_vec(),
         };
         let params = crop_params(&boxes, &flips, size)?;
+        for at in &self.host {
+            let t = b.column(at)?;
+            let &[n, width, d] = t.shape() else {
+                return Err(Error::Stage("transform: padded boxes expected".into()));
+            };
+            let maps: Vec<f32> = params
+                .fwd
+                .iter()
+                .flatten()
+                .flatten()
+                .map(|&v| v as f32)
+                .collect();
+            let old = download(t)?;
+            let old: Vec<f32> = old
+                .as_chunks()
+                .0
+                .iter()
+                .map(|&v| f32::from_le_bytes(v))
+                .collect();
+            if d < 4 || old.len() as i64 != n * width * d || maps.len() as i64 != n * 9 {
+                return Err(Error::Stage(
+                    "transform: float32 boxes of the batch's images expected".into(),
+                ));
+            }
+            let mut moved = vec![0.0; old.len()];
+            boxes_moved(&old, &maps, width as usize, d as usize, &mut moved);
+            b.host
+                .push((at.clone(), le_bytes(&moved, f32::to_le_bytes)));
+        }
+        if self.targets.is_empty() {
+            return Ok(());
+        }
         let mut exec = self.exec.lock().unwrap();
         move_columns(b, &mut exec, &self.targets, None, Some(params))
     }
@@ -491,6 +529,15 @@ fn le_bytes<T: Copy, const N: usize>(v: &[T], f: impl Fn(T) -> [u8; N]) -> Vec<u
     v.iter().flat_map(|&x| f(x)).collect()
 }
 
+fn download(t: &BatchTensor) -> Result<Vec<u8>, Error> {
+    let BatchTensor::Cuda(t) = t else {
+        return Err(Error::Stage("a batch on the GPU expected".into()));
+    };
+    let mut out = vec![0; t.span_bytes()];
+    t.copy_to_host(&mut out)?;
+    Ok(out)
+}
+
 /// A padded list column in host memory.
 struct HostRows {
     data: Vec<u8>,
@@ -502,22 +549,16 @@ struct HostRows {
 }
 
 impl HostRows {
-    /// Copy a column down, once the GPU has made it.
+    /// A column's values: the last stage's in host memory, or copied down once the GPU has made them.
     fn read(b: &mut Batch, (rows, lengths): &Padded) -> Result<HostRows, Error> {
-        fn down(t: &BatchTensor) -> Result<Vec<u8>, Error> {
-            let BatchTensor::Cuda(t) = t else {
-                return Err(Error::Stage("a batch on the GPU expected".into()));
-            };
-            let mut out = vec![0; t.span_bytes()];
-            t.copy_to_host(&mut out)?;
-            Ok(out)
-        }
-        let lengths = down(b.column(lengths)?)?
+        let lengths = download(b.column(lengths)?)?
             .as_chunks::<8>()
             .0
             .iter()
             .map(|&v| i64::from_le_bytes(v) as usize)
             .collect::<Vec<_>>();
+        let moved = b.host.iter().position(|(at, _)| at == rows);
+        let moved = moved.map(|i| b.host.swap_remove(i).1);
         let t = b.column(rows)?;
         let &[n, width, ..] = t.shape() else {
             return Err(Error::Stage(format!(
@@ -525,7 +566,10 @@ impl HostRows {
                 t.shape()
             )));
         };
-        let data = down(t)?;
+        let data = match moved {
+            Some(v) => v,
+            None => download(t)?,
+        };
         let slots = (n * width) as usize;
         let rows = HostRows {
             row: data.len().checked_div(slots).unwrap_or(0),
@@ -735,12 +779,14 @@ impl DeliveryStage {
         images: At,
         masks: Vec<(String, At)>,
         targets: Vec<(Role, At)>,
+        host: Vec<At>,
     ) -> Self {
         DeliveryStage(Made::FollowCrops(FollowCrops {
             exec: exec.inner.clone(),
             images,
             masks,
             targets,
+            host,
         }))
     }
 
@@ -876,6 +922,7 @@ impl Thread {
                 joined,
                 draws,
                 made: Vec::new(),
+                host: Vec::new(),
                 kept: Vec::new(),
             }))
         };

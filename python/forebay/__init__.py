@@ -8556,7 +8556,11 @@ class Pipeline:
                 assert size is not None
                 out.append(f._native(dtypes, columns, size, self._device))
                 columns[f.hm.key] = (None, f.hm.key)
-            elif isinstance(f, (FollowCrops, MosaicStage)):
+            elif isinstance(f, FollowCrops):
+                after = self._maps[i + 1] if i + 1 < n else None
+                boxes = after.boxes if isinstance(after, MosaicStage) else None
+                out.append(f._native(columns, self._device, boxes))
+            elif isinstance(f, MosaicStage):
                 out.append(f._native(columns, self._device))
             elif isinstance(f, Augment):
                 out.append(f._native(columns, self._device))

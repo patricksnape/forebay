@@ -1083,9 +1083,14 @@ class FollowCrops:
         return FollowCrops({**self.targets, **targets}, self.image, self.crop_key, self.masks)
 
     def _native(
-        self, columns: Mapping[str, tuple[int | None, str | None]], device: int
+        self,
+        columns: Mapping[str, tuple[int | None, str | None]],
+        device: int,
+        replaced: str | None = None,
     ) -> _forebay.DeliveryStage:
-        """The stage for a delivery thread; `columns` says where each batch column is."""
+        """The stage for a delivery thread; `columns` says where each batch column is.
+
+        `replaced`: the boxes the next stage, a mosaic, reads in host memory and replaces."""
         from forebay import _forebay
 
         ex = _exec((), device)
@@ -1093,10 +1098,11 @@ class FollowCrops:
         targets = [
             (_role(r), columns[c])
             for c, r in self.targets.items()
-            if c in columns and r not in (Role.IMAGE, Role.NONE)
+            if c in columns and c != replaced and r not in (Role.IMAGE, Role.NONE)
         ]
+        host = [columns[c] for c in self.targets if c == replaced and c in columns]
         masks = [(m, columns[m]) for m in self.masks]
-        return _forebay.DeliveryStage.follow_crops(ex, columns[self.image], masks, targets)
+        return _forebay.DeliveryStage.follow_crops(ex, columns[self.image], masks, targets, host)
 
     def __call__(self, batch: Batch) -> Batch:
         """Move the batch's targets with its images' crops.

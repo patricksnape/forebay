@@ -331,6 +331,8 @@ pub struct DeviceTensor {
     consumer: Option<sys::CUstream>,
     /// Keeps `consumer` alive when it is one of forebay's own streams: a batch may outlive the stage that read it.
     reader: Option<Arc<CudaStream>>,
+    /// The host memory these values were uploaded from, while they are the same: a padded list column's.
+    host: Option<Vec<u8>>,
     /// Exported with no consumer stream (DLPack `stream=None` / `-1`): the consumer's work on the
     /// buffer is on a stream forebay does not know, so the buffer is reused only after the context
     /// synchronises.
@@ -364,6 +366,7 @@ impl DeviceTensor {
             device,
             consumer: None,
             reader: None,
+            host: None,
             unordered: false,
         }
     }
@@ -392,6 +395,7 @@ impl DeviceTensor {
             ready,
             consumer: None,
             reader: None,
+            host: None,
             unordered: false,
         }
     }
@@ -404,6 +408,7 @@ impl DeviceTensor {
     /// Queue `f(base address, stream)` on the tensor's stream after the work its ready event covers, then move the
     /// ready event past it (before export: the tensor is still the lane's).
     fn on_stream(&mut self, f: impl FnOnce(u64, sys::CUstream) -> Result<()>) -> Result<()> {
+        self.host = None;
         self.ctx.bind_to_thread()?;
         self.stream.wait(&self.ready)?;
         f(self.ptr(), self.stream.cu_stream())?;
@@ -570,6 +575,8 @@ impl DeviceTensor {
     /// itself; `Some(null)`: the legacy default stream): the stream is made to wait on `ready`, and
     /// on drop the buffer goes back to its pool after the work the consumer queued on it so far.
     pub fn export_to(&mut self, consumer: Option<sys::CUstream>) -> Result<()> {
+        // (the consumer may write to it)
+        self.host = None;
         if let (Some(old), Some(new)) = (self.consumer, consumer)
             && old != new
         {
@@ -646,10 +653,17 @@ impl DeviceTensor {
     }
 
     /// Copy the tensor's span (span_bytes(): its elements as laid out by its strides) to host
-    /// memory `dst`, after the tensor is ready; returns once the copy is done. The copy is queued
+    /// memory `dst`, after the tensor is ready; returns once the copy is done (at once when the values are still in
+    /// host memory). The copy is queued
     /// on the tensor's own stream (never the default stream).
     pub fn copy_to_host(&self, dst: &mut [u8]) -> Result<()> {
         let n = self.span_bytes();
+        if let Some(h) = self.host.as_deref().and_then(|h| h.get(..dst.len()))
+            && dst.len() == n
+        {
+            dst.copy_from_slice(h);
+            return Ok(());
+        }
         if dst.len() != n {
             return Err(Error::Other(format!(
                 "copy_to_host: {} bytes given, the tensor spans {n}",
@@ -1756,21 +1770,25 @@ pub fn field_tensors(
     mut cuda: Option<(&Arc<CudaContext>, &Arc<CudaStream>, &mut Uploads)>,
 ) -> Result<Vec<FieldPart>> {
     let mut out = Vec::with_capacity(cols.len());
-    let mut put = |name: &str, bytes: Vec<u8>, dtype: DType, shape: Vec<i64>| -> Result<()> {
-        let f = match cuda.as_mut() {
-            Some((ctx, stream, up)) => FieldOut::Device(up.upload(ctx, stream, &bytes)?, dtype),
-            None => FieldOut::Host(bytes, dtype),
+    let mut put =
+        |name: &str, bytes: Vec<u8>, dtype: DType, shape: Vec<i64>, keep: bool| -> Result<()> {
+            let f = match cuda.as_mut() {
+                Some((ctx, stream, up)) => {
+                    let buf = up.upload(ctx, stream, &bytes)?;
+                    FieldOut::Device(buf, dtype, keep.then_some(bytes))
+                }
+                None => FieldOut::Host(bytes, dtype),
+            };
+            out.push(FieldPart {
+                name: name.to_string(),
+                out: f,
+                shape,
+            });
+            Ok(())
         };
-        out.push(FieldPart {
-            name: name.to_string(),
-            out: f,
-            shape,
-        });
-        Ok(())
-    };
     for c in cols {
         match &c.list {
-            None => put(&c.name, c.gather(idx), c.dtype, shape.to_vec())?,
+            None => put(&c.name, c.gather(idx), c.dtype, shape.to_vec(), false)?,
             Some(list) => {
                 let (values, offsets, lengths) = c.gather_lists(list, idx, valid);
                 let per = list.row.iter().product::<i64>();
@@ -1779,16 +1797,23 @@ pub fn field_tensors(
                     None => vec![values.len() as i64 / (c.dtype.size() as i64 * per)],
                 };
                 dims.extend(&list.row);
-                put(&c.name, values, c.dtype, dims)?;
+                put(&c.name, values, c.dtype, dims, list.pad.is_some())?;
                 if list.pad.is_none() {
                     put(
                         &list.offsets_key,
                         offsets,
                         DType::I64,
                         vec![idx.len() as i64 + 1],
+                        false,
                     )?;
                 }
-                put(&list.length_key, lengths, DType::I64, shape.to_vec())?;
+                put(
+                    &list.length_key,
+                    lengths,
+                    DType::I64,
+                    shape.to_vec(),
+                    list.pad.is_some(),
+                )?;
             }
         }
     }
@@ -1823,7 +1848,8 @@ pub fn field_batch(
 
 /// A field's batch values before they become a [`BatchTensor`] (device ones once the batch's ready event exists).
 pub enum FieldOut {
-    Device(CudaSlice<u8>, DType),
+    /// (and the host memory it was uploaded from, where a stage may want it: padded lists)
+    Device(CudaSlice<u8>, DType, Option<Vec<u8>>),
     Host(Vec<u8>, DType),
 }
 
@@ -1835,8 +1861,8 @@ impl FieldOut {
         cuda: Option<(&Arc<CudaContext>, &Arc<CudaStream>, &Arc<CudaEvent>)>,
     ) -> Result<BatchTensor> {
         Ok(match (self, cuda) {
-            (FieldOut::Device(buf, dtype), Some((ctx, stream, ready))) => {
-                BatchTensor::Cuda(DeviceTensor::owned(
+            (FieldOut::Device(buf, dtype, host), Some((ctx, stream, ready))) => {
+                let mut t = DeviceTensor::owned(
                     ctx.clone(),
                     buf,
                     stream.clone(),
@@ -1844,7 +1870,9 @@ impl FieldOut {
                     None,
                     dtype,
                     ready.clone(),
-                ))
+                );
+                t.host = host;
+                BatchTensor::Cuda(t)
             }
             (FieldOut::Host(bytes, dtype), _) => {
                 let region = Arc::new(PinnedRegion::host(bytes.len().max(8)));
