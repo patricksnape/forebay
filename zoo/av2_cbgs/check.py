@@ -6,6 +6,7 @@ python zoo/av2_cbgs/check.py DATA_DIR (from prepare.py)"""
 import json
 import os
 import sys
+import tempfile
 
 import numpy as np
 import torch
@@ -61,40 +62,51 @@ import pyarrow as pa  # noqa: E402
 import pyarrow.ipc as ipc  # noqa: E402
 
 import forebay  # noqa: E402
+from forebay.priming import prime_for  # noqa: E402
 from forebay.tools._manifest import read_rows  # noqa: E402
 
 mrows = read_rows(os.path.join(uri, "_forebay"), None)
 objs = ipc.open_file(pa.py_buffer(zipfile.ZipFile(forebay.Dataset(uri).manifest_path()).read("objects.arrow"))).read_all()
 opaths = objs.column(objs.column_names[0]).to_pylist()
-it = iter(pipe.to_torch("cuda:0"))
-diffs, sweeps_ok, padded = [], True, 0
 attrs = forebay.attributes(forebay.Dataset(uri))
 logs = np.asarray(attrs["log"])
 # (the stored int64 times: attrs.values holds them as float64, which rounds nanoseconds)
 row_of = {(int(lg), int(t)): i for i, (lg, t) in enumerate(zip(logs, np.asarray(attrs.stored["timestamp_ns"])))}
-for k, (_, b) in enumerate(it):
-    rws = b["row"]
-    for c in CAMS:
+
+
+def check_batches(p, name):
+    """The cameras and sweeps of `p`'s first batches against the files; `p` reads the dataset or a primed copy."""
+    source = np.asarray(forebay.source_rows(p))
+    it = iter(p.to_torch("cuda:0"))
+    diffs, sweeps_ok, padded = [], True, 0
+    for k, (_, b) in enumerate(it):
+        rws = source[np.asarray(b["row"])]
+        for c in CAMS:
+            for j, row in enumerate(rws):
+                p_ = opaths[int(np.asarray(mrows[f"{c}_object"])[row])]
+                p_ = p_ if os.path.isabs(p_) else "/" + p_
+                ref = np.asarray(Image.open(p_).convert("RGB").resize((512, 256), Image.BILINEAR)).astype(np.float32)
+                diffs.append(np.abs(b[c][j].permute(1, 2, 0).cpu().numpy().astype(np.float32) - ref).mean())
+        ts, pad = b["timestamp_ns"].cpu().numpy(), b[forebay.keys.is_pad_of("timestamp_ns")].cpu().numpy()
         for j, row in enumerate(rws):
-            p_ = opaths[int(np.asarray(mrows[f"{c}_object"])[row])]
-            p_ = p_ if os.path.isabs(p_) else "/" + p_
-            ref = np.asarray(Image.open(p_).convert("RGB").resize((512, 256), Image.BILINEAR)).astype(np.float32)
-            diffs.append(np.abs(b[c][j].permute(1, 2, 0).cpu().numpy().astype(np.float32) - ref).mean())
-    ts, pad = b["timestamp_ns"].cpu().numpy(), b[forebay.keys.is_pad_of("timestamp_ns")].cpu().numpy()
-    for j, row in enumerate(rws):
-        sw = np.asarray([row_of.get((int(logs[row]), int(t)), -1) for t in ts[j]])  # the sweeps' rows
-        sweeps_ok &= bool((sw >= 0).all()) and sw[-1] == row
-        q = row + np.arange(-5, 1)
-        valid = (q >= 0) & (logs[np.clip(q, 0, N - 1)] == logs[row])
-        sweeps_ok &= bool((pad[j] == ~valid).all()) and bool((sw[valid] == q[valid]).all())
-        padded += int(pad[j].any())
-    if k == 10:
-        break
-it.close()
-r.check("7 ring cameras (7 image engines) == the files at the row (PIL bilinear), mean abs uint8", np.mean(diffs) < 3,
-        mean=float(np.mean(diffs)), worst=float(max(diffs)))
-r.check("previous sweeps: rows of the same log, the current last, padded at log starts", bool(sweeps_ok),
-        samples_padded=padded)
+            sw = np.asarray([row_of.get((int(logs[row]), int(t)), -1) for t in ts[j]])  # the sweeps' rows
+            sweeps_ok &= bool((sw >= 0).all()) and sw[-1] == row
+            q = row + np.arange(-5, 1)
+            valid = (q >= 0) & (logs[np.clip(q, 0, N - 1)] == logs[row])
+            sweeps_ok &= bool((pad[j] == ~valid).all()) and bool((sw[valid] == q[valid]).all())
+            padded += int(pad[j].any())
+        if k == 10:
+            break
+    it.close()
+    r.check(f"{name}: 7 ring cameras (7 image engines) == the files at the row (PIL bilinear), mean abs uint8",
+            np.mean(diffs) < 3, mean=float(np.mean(diffs)), worst=float(max(diffs)))
+    r.check(f"{name}: previous sweeps: rows of the same log, the current last, padded at log starts", bool(sweeps_ok),
+            samples_padded=padded)
+
+
+check_batches(pipe, "as-is")
+with tempfile.TemporaryDirectory() as tmp:
+    check_batches(prime_for(pipe, tmp, codec=forebay.Codec.JPEG).pipeline, "primed")
 r.gap("mmdet3d draws the CBGS list once and reuses it every epoch; forebay rounds expected uses per epoch "
       "(same expectation, fresh draws)")
 r.gap("sweep point clouds: forebay gathers the sweeps' lidar times; reading / ego-motion-compensating the lidar feather "

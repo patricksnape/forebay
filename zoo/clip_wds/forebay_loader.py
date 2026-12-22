@@ -46,7 +46,6 @@ def pipeline(
                 scale=(0.9, 1.0),
                 interpolation=forebay.Interpolation.BICUBIC,
             ),
-            forebay.HFlip(),
         )
     else:
         p = p.transform(

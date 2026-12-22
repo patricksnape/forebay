@@ -39,4 +39,4 @@ The workload is pusht with 2 x 96^2 frames, state and 16-step actions, at batch 
 The loader is CPU-bound on AV1 decode with libdav1d.
 
 ## Caveats
-- GPU AV1 decode needs a GPU with NVDEC AV1 (Ampere or newer). On older GPUs, such as the Turing card used here, AV1 decodes on the CPU.
+- GPU AV1 decode needs a GPU whose NVDEC decodes AV1, such as an RTX 30 or 40 series card, an A10 or an L4. On the others, the A100 and H100 included, AV1 decodes on the CPU.

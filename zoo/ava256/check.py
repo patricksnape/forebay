@@ -48,6 +48,6 @@ r.check("average texture (AVIF) vs official, max abs levels", max(tex_d) <= 5, w
 r.check("mesh vertices (normalised) == official", bool(vert_ok))
 r.check("head pose, camera rotation / position in head coordinates == official", bool(geo_ok))
 r.check("focal / principal point at the downsample == official", bool(k_ok))
-r.gap("AVIF decodes on the CPU (libdav1d); NVDEC AV1 (Ampere+) could decode it on the GPU")
+r.gap("AVIF decodes on the CPU (libdav1d); an NVDEC with AV1 could decode it on the GPU")
 r.gap("YUV -> RGB in float vs libyuv's fixed point: within 1 level on all but ~0.01% of pixels (<= 4)")
 r.done()

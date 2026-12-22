@@ -38,7 +38,8 @@ def canonical(workers):
                   # pad_value 0 does, so batches collate)
                   SpatialPadd(keys=["image", "label"], spatial_size=(96, 96, 96))])
     ds = CacheDataset(files, tf, cache_rate=1.0, num_workers=4, progress=False)
-    dl = DataLoader(ds, batch_size=B // 4, shuffle=True, num_workers=workers, pin_memory=True)
+    dl = DataLoader(ds, batch_size=B // 4, shuffle=True, num_workers=workers, pin_memory=True,
+                    persistent_workers=workers > 0)  # (an epoch is 4 batches: restarting workers would dominate)
 
     def gen():
         while True:
@@ -68,10 +69,10 @@ def forebay_run(pipe):
 
 
 if __name__ == "__main__":
-    w, _ = _bench.best_workers(canonical, options=(2, 4, 8), batches=20, warm=4)
+    w, _ = _bench.best_workers(canonical, options=(2, 4, 8), warm=4)
     plain, win = pipeline(False), pipeline(True)
     _bench.compare("medical_monai", {f"MONAI CacheDataset (workers {w})": lambda: canonical(w),
                                      "forebay (ingested volumes)": forebay_run(plain),
-                                     "forebay + window plan": forebay_run(win)}, batches=40, warm=6)
+                                     "forebay + window plan": forebay_run(win)}, warm=6)
     _bench.profile("medical_monai", "forebay plain", plain)
     _bench.profile("medical_monai", "forebay window", win)

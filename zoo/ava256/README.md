@@ -20,5 +20,5 @@ epoch; camera image vs the official loader (mean < 0.2 levels); texture (max <= 
 vertices, head pose, camera rotation / position and focal / principal point equal.
 
 Gaps:
-- OPEN: AVIF decodes on the CPU (libdav1d); NVDEC AV1 (Ampere+) could decode it on the GPU.
+- OPEN: AVIF decodes on the CPU (libdav1d); an NVDEC with AV1 could decode it on the GPU.
 - YUV -> RGB in float vs libyuv's fixed point: within 1 level on all but ~0.01% of pixels (<= 4).

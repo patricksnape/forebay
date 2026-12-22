@@ -3,15 +3,18 @@
 CBGSDataset._get_sample_indices (reference.py) over the samples, each sample's cameras by
 LoadMultiViewImageFromFiles' decode (cv2.imread, BGR -> RGB) and a cv2 bilinear resize, the previous
 5 sweeps' rows within the log; a torch DataLoader (best num_workers) - vs forebay on the files in
-place (Balance(multi=forebay.Multi.SUM), 7 image engines with DCT-scaled decode, .offsets for the sweeps). Both
-deliver uint8 [4, 3, 256, 512] per camera on the GPU.
-python zoo/av2_cbgs/bench.py DATA_DIR (from prepare.py)"""
+place (Balance(multi=forebay.Multi.SUM), 7 image engines with DCT-scaled decode, the sweeps' lidar times). Both
+deliver uint8 [4, 3, 256, 512] per camera on the GPU. The primed row reads a copy of the cameras at that size, in
+PRIMED_DIR (made there if absent).
+python zoo/av2_cbgs/bench.py DATA_DIR PRIMED_DIR (DATA_DIR from prepare.py)"""
 import json
 import os
 import sys
 
 import numpy as np
 import torch
+
+import forebay
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, ".."))
@@ -21,7 +24,7 @@ import forebay_loader as L  # noqa: E402
 import reference as R  # noqa: E402
 from prepare import CAMS  # noqa: E402
 
-uri = sys.argv[1]
+uri, primed_dir = sys.argv[1:3]
 B, H, W = 4, 256, 512
 
 
@@ -65,7 +68,7 @@ def forebay_run(pipe):
         try:
             for _, b in it:
                 _bench._check(b)
-                yield (*[b[c] for c in CAMS], b["sweeps"])
+                yield (*[b[c] for c in CAMS], b["timestamp_ns"])
         finally:
             it.close()
     return gen
@@ -78,8 +81,11 @@ if __name__ == "__main__":
     logs = np.asarray(fbp.plan.attributes()["log"])
     paths = {c: _bench.source_paths(uri, column=c) for c in CAMS}
     _bench.warm(*sorted({os.path.dirname(p) for c in CAMS for p in paths[c]}))
-    w, _ = _bench.best_workers(lambda w: canonical(w, paths, logs, cats, C), options=(4, 8, 12), batches=20, warm=4)
+    w, _ = _bench.best_workers(lambda w: canonical(w, paths, logs, cats, C), options=(4, 8, 12), warm=4)
+    primed = _bench.primed(fbp, primed_dir, tune=False, codec=forebay.Codec.JPEG)
     _bench.compare("av2_cbgs", {f"mmdet3d path ported: CBGS + cv2 multi-view load (workers {w})":
                                 lambda: canonical(w, paths, logs, cats, C),
-                                "forebay (7 image engines, DCT-scaled decode)": forebay_run(fbp)}, batches=40, warm=6)
+                                "forebay (7 image engines, DCT-scaled decode)": forebay_run(fbp),
+                                "forebay primed": forebay_run(primed)}, warm=6)
     _bench.profile("av2_cbgs", "forebay", fbp)
+    _bench.profile("av2_cbgs", "forebay primed", primed)

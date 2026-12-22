@@ -68,7 +68,7 @@ def fb(pipe_of=base):
     return make
 
 
-w, _ = _bench.best_workers(lambda n: talkverse(n)(), options=(2, 3), batches=12, warm=2)
+w, _ = _bench.best_workers(lambda n: talkverse(n)(), options=(2, 3), warm=2)
 loaders = {f"TalkVerse dataset ({w} workers)": talkverse(w)}
 loaders.update({f"forebay ({d})": fb(lambda d=d: base(d)) for d in DECODES})
 if primed_dir is not None:
@@ -76,4 +76,4 @@ if primed_dir is not None:
 
     _bench.primed(base(), primed_dir, tune=False)  # (made once; the decode modes read the same primed dataset)
     loaders.update({f"forebay primed ({d})": fb(lambda d=d: primed_pipeline(base(d), primed_dir)) for d in DECODES})
-_bench.compare("s2v_talkverse", loaders, repeats=2, batches=24, warm=3)
+_bench.compare("s2v_talkverse", loaders, repeats=2, warm=3)

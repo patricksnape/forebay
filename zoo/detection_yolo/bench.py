@@ -50,7 +50,7 @@ def forebay_run(pipe):
 
 if __name__ == "__main__":
     _bench.warm(os.path.join(ydir, "labels"), *sorted({os.path.dirname(p) for p in _bench.source_paths(uri)}))
-    w, _ = _bench.best_workers(canonical, options=(4, 8, 12), batches=30, warm=6)
+    w, _ = _bench.best_workers(canonical, options=(4, 8, 12), warm=6)
     fbp = L.pipeline(uri, lvis_json, batch=B)
     # Primed + tuned: the images transcoded to training resolution in read order (prime_for), the
     # boxes still keyed by source row; tuned IO knobs (forebay.tune).
@@ -61,6 +61,6 @@ if __name__ == "__main__":
     bk = bk.mosaic(forebay.Mosaic(imgsz=S))
     _bench.compare("detection_yolo", {f"ultralytics YOLODataset (workers {w})": lambda: canonical(w),
                                       "forebay (image engine + mosaic kernel)": forebay_run(fbp),
-                                      "forebay primed + tuned": forebay_run(bk)}, batches=60, warm=6)
+                                      "forebay primed + tuned": forebay_run(bk)}, warm=6)
     _bench.profile("detection_yolo", "forebay", fbp)
     _bench.profile("detection_yolo", "forebay primed", bk)

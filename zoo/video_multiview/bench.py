@@ -82,17 +82,13 @@ if __name__ == "__main__":
     if not os.path.exists(os.path.join(index_dir, "_forebay")):
 
         forebay.index.files(index_dir, os.path.join(mp4s, "*.mp4"), column="media")
-    w, _ = _bench.best_workers(canonical, options=(4, 8, 12), batches=15, warm=3)
-    asis, ing = L.pipeline(index_dir, V), L.pipeline(lance_uri, V)
-    # The 3 crops of a clip are 3 units: without the decoded pool each decodes the clip again.
-    pool = forebay.Tuning(video=forebay.tuning.Video(gpu_pool_mb=256))
-    asis_p, ing_p = asis.tuned(pool), ing.tuned(pool)
-    ing_h = L.pipeline(lance_uri, V, decode=forebay.VideoDecode.HYBRID).tuned(pool)
+    w, _ = _bench.best_workers(canonical, options=(4, 8, 12), warm=3)
+    nvdec = forebay.VideoDecode.NVDEC
+    asis, asis_nvdec, ing = L.pipeline(index_dir, V), L.pipeline(index_dir, V, decode=nvdec), L.pipeline(lance_uri, V)
     _bench.compare("video_multiview", {f"mmaction-style decord (workers {w})": lambda: canonical(w),
                                        "forebay as-is (mp4 files)": forebay_run(asis),
-                                       "forebay as-is + decoded pool": forebay_run(asis_p),
-                                       "forebay ingested + decoded pool": forebay_run(ing_p),
-                                       "forebay ingested + pool + hybrid decode": forebay_run(ing_h)}, batches=30, warm=4)
+                                       "forebay as-is, NVDEC only": forebay_run(asis_nvdec),
+                                       "forebay ingested": forebay_run(ing)}, warm=4)
     _bench.profile("video_multiview", "forebay as-is", asis)
-    _bench.profile("video_multiview", "forebay as-is + pool", asis_p)
-    _bench.profile("video_multiview", "forebay ingested + pool + hybrid", ing_h)
+    _bench.profile("video_multiview", "forebay as-is, NVDEC only", asis_nvdec)
+    _bench.profile("video_multiview", "forebay ingested", ing)

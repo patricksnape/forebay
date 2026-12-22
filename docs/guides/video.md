@@ -507,7 +507,8 @@ and a variable-length caption embedding in a training batch.
 
 - NVDEC decodes whole frames, whatever the crop. Region-of-interest decode needs the
   [clips path](clips.md) (JPEG rows) or a re-encoded cropped video.
-- NVDEC decodes H.264 and HEVC, and AV1 from Ampere on. The CPU threads decode those and VP9, VP8 and
+- NVDEC decodes H.264 and HEVC, and on some GPUs AV1: the RTX 30 and 40 series, A10, L4 and L40S decode it, the
+  A100 and H100 do not. The CPU threads decode those and VP9, VP8 and
   MPEG-4 Part 2 too: `AUTO` and `HYBRID` send the clips of a codec your GPU's NVDEC lacks to them, and
   `decode=forebay.VideoDecode.NVDEC` raises at the first such clip: decode on the CPU, or transcode the
   column to H.264 when priming with [`forebay.writer.Video`][forebay.writer.Video]. No decoder takes a

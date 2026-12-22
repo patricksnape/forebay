@@ -91,7 +91,7 @@ def forebay_run(pipe):
 
 
 if __name__ == "__main__":
-    w, _ = _bench.best_workers(canonical, options=(4, 8, 12), batches=30, warm=5)
+    w, _ = _bench.best_workers(canonical, options=(4, 8, 12), warm=5)
     pipe = L.pipeline(uri, B).transform(forebay.Normalize((0.5, 0.5, 0.5), (0.5, 0.5, 0.5)))
     # Primed + tuned: the images in read order at the buckets' resolution (headroom for the crops);
     # captions and annotation sets come along.
@@ -99,6 +99,6 @@ if __name__ == "__main__":
     bk = bk.transform(forebay.Normalize((0.5, 0.5, 0.5), (0.5, 0.5, 0.5)))
     _bench.compare("sd_kohya", {f"kohya dataset (workers {w})": lambda: canonical(w),
                                 "forebay as-is (JPEGs in place)": forebay_run(pipe),
-                                "forebay primed + tuned": forebay_run(bk)}, batches=60, warm=8)
+                                "forebay primed + tuned": forebay_run(bk)}, warm=8)
     _bench.profile("sd_kohya", "forebay as-is", pipe)
     _bench.profile("sd_kohya", "forebay primed", bk)

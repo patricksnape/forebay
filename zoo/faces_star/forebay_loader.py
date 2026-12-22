@@ -86,7 +86,7 @@ def pipeline(
     jitter: tuple[float, float] = (0.1, 0.05),
     seed: int = 0,
     augment: bool = True,
-    decode: forebay.VideoDecode = forebay.VideoDecode.NVDEC,
+    decode: forebay.VideoDecode = forebay.VideoDecode.AUTO,
 ) -> forebay.Pipeline:
     """Read the 300VW videos as they are (`uri`: META/lance), one clip
     per face track."""

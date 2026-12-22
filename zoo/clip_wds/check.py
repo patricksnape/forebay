@@ -49,6 +49,15 @@ r.check("every key once per epoch (forebay; reference too)", sorted(seen[:n]) ==
 r.check("caption tokens identical for the same key", tok_eq == len(seen), equal=tok_eq, of=len(seen))
 r.check("eval images close to OpenCLIP's (PSNR on normalised range ~4)", np.median(ps) > 25, median_db=float(np.median(ps)),
         p5_db=float(np.percentile(ps, 5)))
+# Training images: open_clip's train transform is a random resized crop of 90 to 100% of the area, with no flip.
+import open_clip  # noqa: E402
+
+names = [type(t).__name__ for t in open_clip.image_transform(224, is_train=True).transforms]
+it = iter(forebay_loader.pipeline(root, B, True, tok).to_torch("cuda:0"))
+flips = np.concatenate([np.asarray(next(it)[1]["flip"]) for _ in range(10)])
+it.close()
+r.check("training images flipped as often as open_clip's (never)", not flips.any() and "RandomHorizontalFlip" not in names,
+        flipped=float(flips.mean()), open_clip=str(names))
 # forebay.text.Tokenizer (HF tokenizers in Rust, CLIP's tokenizer.json) == open_clip's tokenizer on every
 # caption of every sample (the primed + tuned bench row uses it: no tokenizer processes).
 all_caps = [a.strip() for c in column_strings(forebay.Dataset(root), "captions") for a in (c or "").split("\n") if a.strip()]

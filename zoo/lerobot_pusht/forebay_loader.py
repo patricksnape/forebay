@@ -4,7 +4,7 @@
 its index in the episode, its time in the shared AV1 mp4, its state and action.
 The video is not copied: every row names the one mp4, whose media index is
 written once under the dataset directory. The frames decode on the CPU with
-libdav1d, because NVDEC needs an Ampere or newer GPU for AV1. The batch holds:
+libdav1d, because the NVDEC of many GPUs (the A100 included) lacks AV1. The batch holds:
 
 - `batch["video"]`: the frames at -0.1 s and 0 s from each anchor frame;
 - `batch["observation.state"]` and `batch["action"]`: the state and action
@@ -44,7 +44,7 @@ def index(root: str, out: str) -> str:
             ],
             "action": [np.asarray(x, np.float32) for x in d["action"]],
         },
-        files={"media": forebay.index.File()},
+        file_columns={"media": forebay.index.File()},
     )
     return out
 

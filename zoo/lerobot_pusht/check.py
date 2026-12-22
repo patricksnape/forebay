@@ -87,5 +87,5 @@ it.close()
 r.check("two cameras (video columns) in one pipeline: synchronised clips",
         bool(torch.equal(b2["cam_a_frame"], b2["cam_b_frame"])) and bool(torch.equal(b2["cam_a"], b2["cam_b"])),
         keys=",".join(k for k in sorted(b2) if k.startswith("cam_")))
-r.gap("AV1 on the GPU needs NVDEC AV1 (Ampere+); Turing / older decode AV1 on the CPU (libdav1d)")
+r.gap("AV1 on the GPU needs an NVDEC with AV1 (not Turing, A100 or H100); others decode it on the CPU (libdav1d)")
 r.done()

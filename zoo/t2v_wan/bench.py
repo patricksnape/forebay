@@ -91,8 +91,8 @@ def fb(pipe_of):
 if not os.path.exists(os.path.join(cache, "_forebay")):
     with open(os.path.join(root, "captions.json")) as f:
         L.cache_latents(primed, cache, json.load(f))
-w, _ = _bench.best_workers(lambda n: musubi(n)(), options=(4, 8, 12), batches=40, warm=4)
+w, _ = _bench.best_workers(lambda n: musubi(n)(), options=(4, 8, 12), warm=4)
 _bench.compare("t2v_wan", {f"musubi-tuner decode + resize ({w} workers)": musubi(w),
-                           "forebay pixel path": fb(lambda: L.pixel_pipeline(primed))}, repeats=3, batches=10**6, warm=8)
+                           "forebay pixel path": fb(lambda: L.pixel_pipeline(primed))}, repeats=3, warm=8)
 _bench.compare("t2v_wan latents", {"forebay latent path": fb(lambda: L.latent_pipeline(cache))}, repeats=3,
-               batches=10**6, warm=8)
+               warm=8)

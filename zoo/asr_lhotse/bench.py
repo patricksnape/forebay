@@ -73,11 +73,11 @@ if __name__ == "__main__":
     cuts = lhotse_cuts()
     edges = R.edges([c.duration for c in cuts], 10)
     _bench.warm(os.path.join(corpus, "LibriSpeech", "train-clean-100"), uri)
-    w, _ = _bench.best_workers(lambda w: canonical(w, cuts), options=(4, 8, 12), batches=30, warm=6)
+    w, _ = _bench.best_workers(lambda w: canonical(w, cuts), options=(4, 8, 12), warm=6)
     fbp = L.pipeline(uri, edges, MAXD)
     tuned = _bench.tuned(fbp)
     _bench.compare("asr_lhotse", {f"Lhotse DynamicBucketingSampler + collate_audio (workers {w})": lambda: canonical(w, cuts),
                                   "forebay (audio engine, budget batches)": forebay_run(fbp),
-                                  "forebay tuned": forebay_run(tuned)}, batches=100, warm=10)
+                                  "forebay tuned": forebay_run(tuned)}, warm=10)
     _bench.profile("asr_lhotse", "forebay", fbp)
     _bench.profile("asr_lhotse", "forebay tuned", tuned)

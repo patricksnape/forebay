@@ -1,9 +1,8 @@
 """Throughput, robotics policy input (LeRobot v3.0 pusht, diffusion-policy deltas, B 64): LeRobot's
 __getitem__ path, ported (lerobot isn't installed here: its dependency tree pins its own torch) -
 per sample the delta_timestamps query rows from the in-memory table (reference.item) and the video
-frames by LeRobot's decode_video_frames_torchvision with the pyav backend: open the episode mp4,
-seek to the first query timestamp, decode forward to the last, keep the closest frame of each
-(tolerance 1e-4 s) - in a torch DataLoader (best num_workers), vs forebay on the dataset as-is (the
+frames by LeRobot's decode_video_frames_torchcodec, its default backend: a decoder per file kept
+open in each worker, the frames by index (tolerance 1e-4 s) - in a torch DataLoader (best num_workers), vs forebay on the dataset as-is (the
 AV1 mp4 in place, one row per frame, CPU libdav1d decode, neighbour rows for the state / action chunks). Both deliver the two
 96^2 frames, 2 states and a 16-step action chunk per sample on the GPU.
 python zoo/lerobot_pusht/bench.py PUSHT_ROOT INDEX_DIR"""
@@ -25,29 +24,21 @@ B = 64
 VIDEO = os.path.join(root, "videos/observation.image/chunk-000/file-000.mp4")
 
 
-def decode_frames(path, timestamps, tolerance_s=1e-4):
-    """LeRobot decode_video_frames_torchvision (pyav backend), ported: seek to the first
-    timestamp (the keyframe before it), decode forward until past the last, return the closest
-    decoded frame of each timestamp as uint8 [T, 3, H, W]."""
-    import av
+_decoders: dict = {}  # (each worker process keeps its open decoders, as LeRobot's VideoDecoderCache does)
 
-    first, last = min(timestamps), max(timestamps)
-    frames, pts = [], []
-    with av.open(path) as c:
-        st = c.streams.video[0]
-        c.seek(int(first / st.time_base), stream=st, backward=True, any_frame=False)
-        for f in c.decode(st):
-            t = float(f.pts * st.time_base)
-            frames.append(f.to_ndarray(format="rgb24"))
-            pts.append(t)
-            if t >= last:
-                break
-    q, p = np.asarray(timestamps)[:, None], np.asarray(pts)[None, :]
-    dist = np.abs(q - p)
-    j = dist.argmin(1)
-    if (dist[np.arange(len(j)), j] > tolerance_s).any():
-        raise RuntimeError(f"frames at {timestamps} not within {tolerance_s} s of the decoded {pts}")
-    return torch.from_numpy(np.stack([frames[k] for k in j])).permute(0, 3, 1, 2)
+
+def decode_frames(path, timestamps, tolerance_s=1e-4):
+    """LeRobot decode_video_frames_torchcodec, ported: a cached decoder per file, each timestamp's
+    frame by its index at the average frame rate, as uint8 [T, 3, H, W]."""
+    from torchcodec.decoders import VideoDecoder
+
+    if path not in _decoders:
+        _decoders[path] = VideoDecoder(path, seek_mode="approximate")
+    decoder = _decoders[path]
+    got = decoder.get_frames_at(indices=[round(t * decoder.metadata.average_fps) for t in timestamps])
+    if (np.abs(np.asarray(got.pts_seconds) - np.asarray(timestamps)) > tolerance_s).any():
+        raise RuntimeError(f"frames at {timestamps} not within {tolerance_s} s of the decoded {got.pts_seconds}")
+    return got.data
 
 
 class LeRobotItems(torch.utils.data.Dataset):
@@ -92,11 +83,11 @@ if __name__ == "__main__":
     d = R.load(root)
     L.index(root, index)
     _bench.warm(root, index)
-    w, _ = _bench.best_workers(lambda w: canonical(w, d), options=(4, 8, 12), batches=10, warm=3)
+    w, _ = _bench.best_workers(lambda w: canonical(w, d), options=(4, 8, 12), warm=3)
     fbp = L.pipeline(index, batch=B)
     tuned = _bench.tuned(fbp)
     _bench.compare("lerobot_pusht", {f"LeRobot __getitem__ path, ported (workers {w})": lambda: canonical(w, d),
                                      "forebay (AV1 in place, CPU decode, offsets)": forebay_run(fbp),
-                                     "forebay tuned": forebay_run(tuned)}, batches=30, warm=4)
+                                     "forebay tuned": forebay_run(tuned)}, warm=4)
     _bench.profile("lerobot_pusht", "forebay", fbp)
     _bench.profile("lerobot_pusht", "forebay tuned", tuned)

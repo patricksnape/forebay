@@ -44,7 +44,7 @@ ENTRIES: dict[str, list[str]] = {
     "t2v_wan": ["{root}/datasets/zoo/t2v_wan", "{root}/mediabatch/kohya-ss_musubi-tuner"],
     # the rest
     "asr_lhotse": ["{root}/datasets/librispeech/lance-train-clean-100", "{root}/datasets/librispeech"],
-    "av2_cbgs": ["{root}/datasets/zoo/av2-index"],
+    "av2_cbgs": ["{root}/datasets/zoo/av2-index", "{root}/datasets/zoo/av2-primed"],
     "ava256": ["{root}/datasets/zoo/ava256/20230405--1635--AAN112/decoder", "{root}/datasets/zoo/ava256-index",
                "{root}/datasets/zoo/ava256-baked"],
     "mnist_from_loader": ["{root}/datasets/zoo/mnist", "{root}/datasets/zoo/mnist-forebay"],

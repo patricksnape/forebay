@@ -50,7 +50,7 @@ def forebay_run(pipe, extra=()):
 
 if __name__ == "__main__":
     _bench.warm(image_dir, uri)
-    w, _ = _bench.best_workers(canonical, options=(4, 8, 12), batches=30, warm=6)
+    w, _ = _bench.best_workers(canonical, options=(4, 8, 12), warm=6)
     fbp = L.pipeline(uri, meta, batch=B)
     fbc = L.pipeline(uri, meta, batch=B, contours=True)
     # Tuned (no prime: the face boxes are in source pixels, which a downscaling prime would move).
@@ -61,6 +61,6 @@ if __name__ == "__main__":
         "forebay (face box decode, fused augment, GPU heatmaps)": forebay_run(fbp),
         "forebay + contour heatmaps": forebay_run(fbc, ("contour",)),
         "forebay tuned": forebay_run(fbt),
-    }, batches=60, warm=6)
+    }, warm=6)
     _bench.profile("landmarks_rwsa", "forebay", fbp)
     _bench.profile("landmarks_rwsa", "forebay tuned", fbt)
