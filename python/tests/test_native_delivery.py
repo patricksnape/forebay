@@ -17,18 +17,27 @@ MEAN, STD = (0.485, 0.456, 0.406), (0.229, 0.224, 0.225)
 SIZING = (forebay.RandomResizedCrop(64), forebay.HFlip())
 
 
+def index(root):
+    forebay.index.files(
+        str(root / "ds"),
+        str(root / "images" / "*" / "*.jpg"),
+        fields_from_path=forebay.index.IMAGE_FOLDER,
+    )
+
+
 @pytest.fixture(scope="module")
 def dataset_dir(tmp_path_factory):
     from PIL import Image
 
     root = tmp_path_factory.mktemp("delivery")
     rng = np.random.default_rng(0)
-    (root / "images").mkdir()
+    for c in range(4):
+        (root / "images" / f"c{c}").mkdir(parents=True)
     for i in range(40):
         low = rng.integers(0, 255, (6, 8, 3), np.uint8)
         im = Image.fromarray(low).resize((120 + i, 90 + i % 7), Image.Resampling.BICUBIC)
-        im.save(root / "images" / f"{i:03}.jpg")
-    forebay.index.files(str(root / "ds"), str(root / "images" / "*.jpg"))
+        im.save(root / "images" / f"c{i % 4}" / f"{i:03}.jpg")
+    index(root)
     return str(root / "ds")
 
 
@@ -41,7 +50,7 @@ def pipe(dataset_dir, *ops, native=True, zero=False, maps=(), **plan):
     failures = {"on_failure": forebay.OnFailure.ZERO} if zero else {}
     p = p.to_torch("cuda:0", **failures)
     if not native:
-        object.__setattr__(p, "_native_stage", lambda: None)
+        object.__setattr__(p, "_native_prefix", lambda: 0)
     return p
 
 
@@ -79,8 +88,108 @@ NORM = forebay.Normalize(MEAN, STD)
 )
 def test_the_batches_are_those_of_the_python_path(dataset_dir, ops, plan):
     p = pipe(dataset_dir, *ops, **plan)
-    assert isinstance(p._maps[0], Augment) and p._native_stage() is not None
+    assert isinstance(p._maps[0], Augment) and p._native_prefix() == 1
     assert_same(batches(p), batches(pipe(dataset_dir, *ops, native=False, **plan)))
+
+
+def kernels():
+    """Two stages: a scaled copy with a drawn gain, a table and a scratch column; then its sum."""
+    pytest.importorskip("triton")
+    from _native_kernels import block_sum, gain
+    from forebay import kernel as K
+
+    n, per = K.numel("image"), K.numel("image") // K.samples()
+    first = forebay.Kernel(
+        gain,
+        args={
+            "x": forebay.In("image"),
+            "label": forebay.In("label"),
+            "table": np.array([1.0, 2.0, 3.0, 4.0], np.float32),
+            "draws": K.DRAWS,
+            "out": forebay.Out("scaled", forebay.DType.FLOAT32, K.like("image")),
+            "seen": forebay.Out("seen", forebay.DType.INT64, (K.samples(),), keep=False),
+            "per": per,
+        },
+        grid=(K.samples(), K.cdiv(per, 1024)),
+        constexprs={"BLOCK": 1024},
+    )
+    second = forebay.Kernel(
+        block_sum,
+        args={
+            "x": forebay.In("scaled"),
+            "out": forebay.Out("total", forebay.DType.FLOAT32, (1,)),
+            "n": n,
+        },
+        grid=(1,),
+        constexprs={"BLOCK": 1024},
+    )
+    return first, second
+
+
+@pytest.mark.parametrize("ops", [(), (NORM,)], ids=["uint8", "augmented"])
+@pytest.mark.parametrize("last", [forebay.Last.WRAP, forebay.Last.PARTIAL])
+def test_kernels_run_there_and_never_see_padding(dataset_dir, ops, last):
+    first, second = kernels()
+    plan = {"global_batch_size": 12, "last": last}
+
+    def make(native):
+        p = forebay.Pipeline(
+            forebay.Plan(forebay.Dataset(dataset_dir), seed=3, **plan),
+            forebay.Image(),
+            forebay.Fields("label"),
+        )
+        p = p.transform(*SIZING, *ops).kernel(first).kernel(second).to_torch("cuda:0")
+        if native:
+            assert p._native_prefix() == len(p._maps) == 2 + bool(ops)
+        else:
+            object.__setattr__(p, "_native_prefix", lambda: 0)
+        return p
+
+    got = batches(make(True))
+    assert_same(got, batches(make(False)))
+    assert "seen" not in got[0] and got[0]["scaled"].shape == got[0]["image"].shape
+    # (a reduction over the batch: padding would change it)
+    for b in got:
+        assert torch.allclose(b["total"], b["scaled"].double().sum().float(), rtol=1e-3)
+    if last is forebay.Last.PARTIAL:
+        assert len(got[3]["row"]) == 4
+
+
+@pytest.mark.parametrize("mode", list(forebay.MixupMode))
+def test_mixup_runs_there(dataset_dir, mode):
+    def make(native, last=forebay.Last.WRAP):
+        p = forebay.Pipeline(
+            forebay.Plan(forebay.Dataset(dataset_dir), global_batch_size=12, seed=3, last=last),
+            forebay.Image(),
+            forebay.Fields("label"),
+        )
+        mx = forebay.Mixup(num_classes=4, mixup_alpha=0.8, cutmix_alpha=1.0, mode=mode)
+        p = p.transform(*SIZING, NORM).mixup(mx).to_torch("cuda:0")
+        if not native:
+            object.__setattr__(p, "_native_prefix", lambda: 0)
+        return p
+
+    p = make(True)
+    assert p._native_prefix() == 2
+    got = batches(p)
+    assert_same(got, batches(make(False)))
+    assert got[0]["target"].shape == (12, 4)
+    # (a partial batch may be odd, which Python reports)
+    assert make(True, forebay.Last.PARTIAL)._native_prefix() == 1
+
+
+def test_a_stage_python_must_run_ends_the_native_ones(dataset_dir):
+    first, second = kernels()
+    p = forebay.Pipeline(
+        forebay.Plan(forebay.Dataset(dataset_dir), global_batch_size=8, seed=3),
+        forebay.Image(),
+        forebay.Fields("label"),
+    )
+    p = p.transform(*SIZING, NORM).kernel(first).map(lambda b: b).kernel(second)
+    p = p.to_torch("cuda:0")
+    assert p._native_prefix() == 2
+    b = next(iter(p))[1]
+    assert torch.allclose(b["total"], b["scaled"].double().sum().float(), rtol=1e-3)
 
 
 def test_a_map_after_the_stage_gets_its_output(dataset_dir):
@@ -149,9 +258,9 @@ def test_a_failed_step_raises_its_own_error(dataset_dir, tmp_path):
     import shutil
 
     shutil.copytree(f"{dataset_dir}/../images", tmp_path / "images")
-    for f in (tmp_path / "images").iterdir():
+    for f in (tmp_path / "images").glob("*/*.jpg"):
         f.write_bytes(b"\xff\xd8\xff nothing")
-    forebay.index.files(str(tmp_path / "ds"), str(tmp_path / "images" / "*.jpg"))
+    index(tmp_path)
     errors = []
     for native in (True, False):
         p = pipe(str(tmp_path / "ds"), NORM, native=native)
@@ -167,9 +276,9 @@ def test_crops_of_unread_images_are_drawn_for_the_size_the_decoder_makes(
     import shutil
 
     shutil.copytree(f"{dataset_dir}/../images", tmp_path / "images")
-    (tmp_path / "images" / "003.jpg").write_bytes(b"\xff\xd8\xff nothing")
+    (tmp_path / "images" / "c3" / "003.jpg").write_bytes(b"\xff\xd8\xff nothing")
     with pytest.warns(UserWarning, match="no readable header"):
-        forebay.index.files(str(tmp_path / "ds"), str(tmp_path / "images" / "*.jpg"))
+        index(tmp_path)
     # As an annotation set with the images' width and height gives them.
     sizes = (np.full(40, 130, np.int64), np.full(40, 95, np.int64))
     monkeypatch.setattr("forebay.annotations.set_sizes", lambda ds, column: sizes)
@@ -177,7 +286,7 @@ def test_crops_of_unread_images_are_drawn_for_the_size_the_decoder_makes(
     out = []
     for native in (True, False):
         p = pipe(str(tmp_path / "ds"), *ops, native=native, zero=True)
-        assert (p._native_stage() is not None) is native
+        assert p._native_prefix() == int(native)
         out.append(batches(p, (0,)))
     assert_same(*out)
     assert out[0][0]["image"].shape[-2:] == (32, 48)

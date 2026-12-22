@@ -195,6 +195,7 @@ __all__ = [
     "AudioLane",
     "BoxLane",
     "AugmentExec",
+    "DeliveryStage",
     "GeometricExec",
     "KernelExec",
     "CpuAugmentExec",
@@ -1394,6 +1395,7 @@ _NextBatch: TypeAlias = tuple[
     list[tuple[str, GpuTensor | HostTensor]],
     bytearray,
     _Settled,
+    bytearray | None,
 ]
 #: VideoLane.next: (step, frames, audio, rows, positions, starts, (failures, failed examples
 #: (`_Settled`), bucket, short, frame index, crop rects, units, feature windows and their rows,
@@ -1466,6 +1468,22 @@ _NextBoxes: TypeAlias = tuple[
 ]
 #: PatchPlanner.volume: (dtype, channels, (D, H, W), chunk, voxels per label value 1..K).
 _VolumeInfo: TypeAlias = tuple[str, int, tuple[int, int, int], tuple[int, int, int], list[int]]
+
+@final
+class DeliveryStage:
+    """A stage the image engine's delivery thread runs (`ImageLane.deliver`)."""
+
+    @staticmethod
+    def augment(exec: AugmentExec, occlude: bool) -> DeliveryStage: ...
+    @staticmethod
+    def mixup(exec: KernelExec, spec: MixupSpec, label: str, target: str) -> DeliveryStage: ...
+    #: inputs: a column (None: the images), or a table's (bytes, dtype, shape).
+    @staticmethod
+    def kernels(
+        exec: KernelExec,
+        inputs: list[str | tuple[bytes, str, list[int]] | None],
+        outputs: list[str],
+    ) -> DeliveryStage: ...
 
 @final
 class ImageLane:
@@ -1554,7 +1572,7 @@ class ImageLane:
         self, out: tuple[int, int], widths: _Ints, heights: _Ints, draws: _Ints
     ) -> tuple[bytes, bytes]: ...
     def deliver(
-        self, augment: AugmentExec, *, occlude: bool, draws: str, seed: int, depth: int
+        self, stages: list[DeliveryStage], *, draws: str, seed: int, trim: bool, depth: int
     ) -> None: ...
     #: Each delivery stage's (name, host time in ns, batches).
     def stage_times(self) -> list[tuple[str, int, int]]: ...

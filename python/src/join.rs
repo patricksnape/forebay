@@ -589,7 +589,10 @@ impl Join {
             .into_iter()
             .map(|p| {
                 Ok(match p {
-                    Part::Image(b) => image_next(py, b).into_pyobject(py)?.into_any().unbind(),
+                    Part::Image(b) => image_next(py, b, None)
+                        .into_pyobject(py)?
+                        .into_any()
+                        .unbind(),
                     Part::Tensor(b) => tensor_next(py, b).into_pyobject(py)?.into_any().unbind(),
                     Part::Boxes(b) => box_next(py, b).into_pyobject(py)?.into_any().unbind(),
                     Part::Video(b) => video_next(py, b).into_pyobject(py)?.into_any().unbind(),

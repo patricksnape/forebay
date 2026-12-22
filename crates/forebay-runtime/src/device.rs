@@ -723,6 +723,14 @@ pub enum BatchTensor {
 }
 
 impl BatchTensor {
+    /// Keep the first `n` entries along the leading dimension.
+    pub fn narrow(&mut self, n: i64) -> Result<()> {
+        match self {
+            BatchTensor::Cuda(t) => t.narrow(n),
+            BatchTensor::Host(t) => t.narrow(n),
+        }
+    }
+
     /// The tensor's shape.
     pub fn shape(&self) -> &[i64] {
         match self {
@@ -1276,6 +1284,33 @@ impl Imported {
                 dtype: t.dtype,
                 shape: t.shape.clone(),
                 strides: t.element_strides(),
+            },
+        })
+    }
+}
+
+impl Imported {
+    /// Host memory read in place: `data` holds `shape` contiguous values of `dtype`.
+    ///
+    /// # Safety
+    /// `data` must stay alive, and unchanged, until every use of the returned value has ended.
+    pub unsafe fn host(data: &[u8], dtype: DType, shape: Vec<i64>) -> Result<Imported> {
+        let bytes = shape.iter().product::<i64>() * dtype.size() as i64;
+        if bytes != data.len() as i64 {
+            return Err(Error::Other(format!(
+                "{} bytes hold no {} values of shape {shape:?}",
+                data.len(),
+                dtype.name()
+            )));
+        }
+        Ok(Imported {
+            mt: std::ptr::null_mut(),
+            view: View {
+                ptr: data.as_ptr() as u64,
+                memory: Memory::Host,
+                dtype,
+                strides: View::contiguous_strides(&shape),
+                shape,
             },
         })
     }

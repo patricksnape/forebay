@@ -59,6 +59,8 @@ All notable changes to forebay are recorded here. The format follows
 - `.transform` on a single image column runs in the engine on the GPU path, on a Rust thread of its own, and Python receives
   finished batches. With 32 images of 80x80 a batch, a loop runs at 4,800 steps/s instead of 2,200 (Ryzen 5 3600, RTX 2060
   SUPER). The batches are the same.
+- `.mixup` and `.kernel` stages that directly follow `.transform` on a single image column run on that thread too. With 32
+  images of 64x64 a batch and one kernel, a loop runs at 4,100 steps/s instead of 1,770 (same machine).
 - Datasets of videos must be indexed again: the media index records each video's rotation, bit depth and chroma. A dataset
   indexed by an earlier version fails with a message that says so.
 - A video with a rotation in its display matrix, as phones write, is delivered upright, and its `width` and `height` are

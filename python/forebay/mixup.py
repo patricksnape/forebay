@@ -473,6 +473,22 @@ class MixupStage:
         """The keys the stage adds to the batch: the mixed targets."""
         return (self.mx.key,)
 
+    def _native(self, dtypes: dict[str, str], label: str, device: int) -> _forebay.DeliveryStage:
+        """The stage for the image engine's delivery thread.
+
+        `dtypes` are the batch's columns there, to which the targets are added; `label` is the
+        engine's name of the label column."""
+        from forebay import _forebay
+        from forebay.kernel import KernelStage
+
+        mx = self.mx
+        st = KernelStage(kernels(mx))
+        # (the order in which the Rust stage passes them)
+        assert [v for _, v in st.inputs] == ["x", "_lam", "_cut", "_box", "labels"]
+        names = (dtypes[mx.column], "float32", "int32", "int64", dtypes[mx.label])
+        dtypes[mx.key] = "float32"
+        return _forebay.DeliveryStage.mixup(st._prepare(names, device), _native(mx), label, mx.key)
+
     def __call__(self, batch: Batch) -> Batch:
         """Mix the batch's image column and write the soft targets.
 

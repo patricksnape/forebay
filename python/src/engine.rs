@@ -1131,7 +1131,8 @@ type Settled = (Vec<(usize, usize)>, Vec<usize>);
 
 /// (step, images, positions, (rows, failures, crops as f32 x, y, w, h per image (bytes), flips as one byte per image
 /// (empty: not drawn), extra, units, epochs, valid items), [(field, tensor)], short-edge (height, width) per item
-/// (empty otherwise), failed examples ([`Settled`])); positions, rows, units, epochs and sizes as int64 buffers.
+/// (empty otherwise), failed examples ([`Settled`]), draw keys (from a delivery thread)); positions, rows, units, epochs,
+/// sizes and draw keys as int64 buffers.
 pub(crate) type NextBatch<'py> = (
     u64,
     LaneTensor,
@@ -1149,6 +1150,7 @@ pub(crate) type NextBatch<'py> = (
     Vec<(String, LaneTensor)>,
     Bound<'py, PyByteArray>,
     Settled,
+    Option<Bound<'py, PyByteArray>>,
 );
 /// A lane batch's tensor as Python receives it: a GpuTensor, or a HostTensor from a CPU lane.
 #[derive(IntoPyObject)]
@@ -1886,38 +1888,42 @@ impl ImageLane {
 
     /// Next batch ([`NextBatch`]). The GIL is released while waiting.
     fn next<'py>(&self, py: Python<'py>) -> PyResult<NextBatch<'py>> {
-        let b = match self.delivery.next(py) {
-            Some(b) => b.ok_or_else(|| closed("image"))?,
-            None => open_lane(py, &self.lane, "image", |l| l.next_batch())?,
-        };
-        Ok(image_next(py, b.map_err(crate::failures::engine_err)?))
+        match self.delivery.next(py) {
+            Some(b) => {
+                let b = b
+                    .ok_or_else(|| closed("image"))?
+                    .map_err(crate::failures::engine_err)?;
+                Ok(image_next(py, b.batch, Some(b.draws)))
+            }
+            None => {
+                let b = open_lane(py, &self.lane, "image", |l| l.next_batch())?;
+                Ok(image_next(
+                    py,
+                    b.map_err(crate::failures::engine_err)?,
+                    None,
+                ))
+            }
+        }
     }
 
-    /// Finish the batches on a thread of the lane's own: `next` then returns them after `augment`, with the plan's
-    /// draw keys (`draws`, `seed`), up to `depth` made ahead. Call it once, before the first `next`.
-    #[pyo3(signature = (augment, *, occlude, draws, seed, depth))]
+    /// Finish the batches on a thread of the lane's own: `next` then returns them after `stages`, run with the plan's
+    /// draw keys (`draws`, `seed`), up to `depth` made ahead. `trim`: cut each batch to its real items first. Call it
+    /// once, before the first `next`.
+    #[pyo3(signature = (stages, *, draws, seed, trim, depth))]
     fn deliver(
         &self,
-        augment: &AugmentExec,
-        occlude: bool,
+        stages: Vec<PyRef<'_, crate::delivery::DeliveryStage>>,
         draws: &str,
         seed: u64,
+        trim: bool,
         depth: usize,
     ) -> PyResult<()> {
-        let stage = crate::delivery::Augment {
-            exec: augment.inner.clone(),
-            keys: crate::delivery::Keys {
-                draws: parse_draws(draws)?,
-                seed,
-            },
-            occlude,
+        let keys = crate::delivery::Keys {
+            draws: parse_draws(draws)?,
+            seed,
         };
-        self.delivery.start(
-            Arc::clone(&self.lane),
-            depth,
-            vec![Box::new(stage)],
-            self.stop.clone(),
-        )
+        let (lane, stop) = (Arc::clone(&self.lane), self.stop.clone());
+        self.delivery.start(lane, keys, trim, &stages, depth, stop)
     }
 
     /// Each delivery stage's (name, host time in ns, batches) so far.
@@ -1927,7 +1933,11 @@ impl ImageLane {
 }
 
 /// An image batch as Python receives it ([`NextBatch`]).
-pub(crate) fn image_next(py: Python<'_>, b: forebay_image::image::ImageBatch) -> NextBatch<'_> {
+pub(crate) fn image_next(
+    py: Python<'_>,
+    b: forebay_image::image::ImageBatch,
+    draws: Option<Vec<u64>>,
+) -> NextBatch<'_> {
     // (crops and flips as bytes: one buffer each, not a Python object per value)
     let crops: Vec<u8> = b
         .crops
@@ -1955,6 +1965,7 @@ pub(crate) fn image_next(py: Python<'_>, b: forebay_image::image::ImageBatch) ->
             .collect::<Vec<_>>(),
         i64_buffer(py, b.image_sizes.iter().flatten().copied()),
         (b.replaced, b.zeroed),
+        draws.map(|d| i64_buffer(py, d.into_iter().map(|k| k as i64))),
     )
 }
 
@@ -4791,6 +4802,7 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<TensorLane>()?;
     m.add_class::<AudioLane>()?;
     m.add_class::<AugmentExec>()?;
+    m.add_class::<crate::delivery::DeliveryStage>()?;
     m.add_class::<GeometricExec>()?;
     m.add_class::<KernelExec>()?;
     m.add_function(wrap_pyfunction!(quiesce, m)?)?;
@@ -4810,7 +4822,7 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
 /// kernels on the caller's stream (the array library's current stream), the GIL released.
 #[pyclass(module = "forebay._forebay")]
 pub struct AugmentExec {
-    inner: Arc<Mutex<forebay_augment::augment_exec::AugmentExec>>,
+    pub(crate) inner: Arc<Mutex<forebay_augment::augment_exec::AugmentExec>>,
 }
 
 #[pymethods]
@@ -5008,8 +5020,8 @@ impl GeometricExec {
 /// A KernelSpec's launches in one call per batch, the GIL released.
 #[pyclass(module = "forebay._forebay")]
 pub struct KernelExec {
-    inner: Mutex<forebay_augment::kernel_exec::KernelExec>,
-    spec: forebay_plan::kernel::KernelSpec,
+    pub(crate) inner: Arc<Mutex<forebay_augment::kernel_exec::KernelExec>>,
+    pub(crate) spec: forebay_plan::kernel::KernelSpec,
 }
 
 #[pymethods]
@@ -5031,7 +5043,7 @@ impl KernelExec {
             })
             .map_err(err)?;
         Ok(KernelExec {
-            inner: Mutex::new(ex),
+            inner: Arc::new(Mutex::new(ex)),
             spec,
         })
     }

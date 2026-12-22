@@ -1079,12 +1079,15 @@ class Augment:
         )
         return self.columns == (column,) and not moved
 
-    def _exec_for(self, column: str, device: int) -> tuple[_forebay.AugmentExec, bool] | None:
-        """The executor of the stage on `column`, and whether it applies `Occlude`."""
+    def _native(self, column: str, device: int) -> _forebay.DeliveryStage:
+        """The stage on image `column` for the image engine's delivery thread."""
+        from forebay import _forebay
+
         ex = _exec(self.ops, self.dtype, device)
+        assert ex is not None
         oc = _one(self.ops, Occlude)
         occlude = oc is not None and (oc.columns is None or column in oc.columns)
-        return None if ex is None else (ex, occlude)
+        return _forebay.DeliveryStage.augment(ex, occlude)
 
     def _others(self, batch: Batch) -> dict[str, Role]:
         if self.targets is None:

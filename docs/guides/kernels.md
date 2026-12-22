@@ -6,7 +6,7 @@ flexible:
 
 | | what you write | runs | per-batch Python |
 |---|---|---|---|
-| [`Pipeline.kernel`][forebay.Pipeline.kernel] | a Triton function and a declaration of its arguments | launched from Rust on the batch's columns, GIL released | none |
+| [`Pipeline.kernel`][forebay.Pipeline.kernel] | a Triton function and a declaration of its arguments | launched from Rust on the batch's columns, GIL released | none in the engine, else one call per batch |
 | [`Pipeline.map`][forebay.Pipeline.map] | `fn(batch) -> batch` | your Python on the consumer's thread, GPU work queued on a side stream | one call per batch |
 | [`forebay.Python`][forebay.Python] | `fn(sample) -> sample` | your Python in a thread pool, on forebay's plan and IO | one call per sample |
 
@@ -32,7 +32,9 @@ matches the keyed draw: True
 this GPU once with Triton and cached it on disk, under `~/.cache/forebay/kernels` by default. It registered
 the cubin with its Rust launcher. For each batch, it imports the `image` column, allocates `bright` on the
 executor's stream, evaluates the grid and the numbers from the batch's shapes, and launches the kernel.
-Nothing in that per-batch path calls Python. On this machine, the whole snippet takes 2.4 s with an empty
+In a pipeline with one image source, the kernels that follow `.transform` or `.mixup` directly run on the engine's
+own thread, and nothing in that per-batch path calls Python. In the other pipelines, after a `.map`, and for a
+kernel that reads a list column or metadata such as `row`, Python makes one call per batch to launch them. On this machine, the whole snippet takes 2.4 s with an empty
 kernel cache and 2.0 s with a warm one.
 
 Two practical points:

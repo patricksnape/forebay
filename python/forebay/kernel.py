@@ -938,6 +938,29 @@ class KernelStage:
             out[o.column] = wrap_like(t, like_)
         return out
 
+    def _native(
+        self, dtypes: dict[str, str], columns: Mapping[str, str | None], device: int
+    ) -> F.DeliveryStage:
+        """The stage for the image engine's delivery thread.
+
+        `dtypes` are the batch's columns there, to which the delivered outputs are added. `columns`
+        names each as the engine does (None: the images)."""
+        from forebay import _forebay
+
+        names = tuple(dtypes[v] for _, v in self.inputs if isinstance(v, str))
+        ex = self._prepare(names, device)
+        inputs: list[str | tuple[bytes, str, list[int]] | None] = [
+            columns[v] if isinstance(v, str) else (v.tobytes(), v.dtype.name, list(v.shape))
+            for _, v in self.inputs
+        ]
+        for o in self.outputs:
+            dtypes[o.column] = _out_dtype(o, dtypes)
+        outs = [o.column for o in self._kept]
+        for o in self.outputs:
+            if not o.keep:
+                del dtypes[o.column]
+        return _forebay.DeliveryStage.kernels(ex, inputs, outs)
+
     def _prepare(self, names: tuple[str, ...], dev: int) -> F.KernelExec:
         """The executor for these input dtypes on `dev` (checked, compiled, registered: once)."""
         from forebay import _forebay

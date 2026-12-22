@@ -4466,7 +4466,8 @@ class Pipeline:
         native = self._native_ahead()
         # The delivery thread's: one per batch ahead, one in the stage and one its kernels read.
         out = self._max_batches_out + (native + 2 if native else 0)
-        prefetch = 0 if native and len(self._maps) == 1 else self._prefetch_depth()
+        whole = native and self._native_prefix() == len(self._maps)
+        prefetch = 0 if whole else self._prefetch_depth()
         return out + (2 * prefetch + 2 if prefetch > 0 else 0)
 
     def _prefetch_depth(self) -> int:
@@ -5663,7 +5664,11 @@ class Pipeline:
         declared: set[str] | None = (
             None
             if self._python is not None
-            else (set(self._reserved()) | {self._engine_key(k) for k, _ in self._named()})
+            else (
+                set(self._reserved())
+                | {self._engine_key(k) for k, _ in self._named()}
+                | self._state.get("_native_writes", set())
+            )
         )
         # (list fields and decoders' ragged outputs: padding items hold empty lists)
         padded = self._padded_lists()
@@ -8294,18 +8299,20 @@ class Pipeline:
             yield s, batch
             s += 1
 
-    def _native_ahead(self) -> int:
-        """The finished batches the image engine's delivery thread keeps ahead.
+    def _native_prefix(self) -> int:
+        """How many of the first map stages the image engine's delivery thread runs.
 
-        0 when it cannot run the first map stage, which then runs on the batches Python receives."""
+        The others, and all after them, run on the batches Python receives."""
+        from forebay.arrays import dtype_name
         from forebay.augment import Augment
+        from forebay.kernel import KernelStage
+        from forebay.mixup import MixupStage
 
-        im, first = self._image, self._maps[0] if self._maps else None
+        im = self._image
         if (
             im is None
             or self._device is None
-            or not isinstance(first, Augment)
-            or not first._only_moves(self._key_of(im.column))
+            or not self._maps
             or im.clips is not None
             or im.buckets
             or im.crop is Crop.SHORT_EDGE
@@ -8313,46 +8320,119 @@ class Pipeline:
             or self._route().joined
         ):
             return 0
+        image = self._key_of(im.column)
+        # The columns a stage can read there; list fields are cut to a batch's real items in Python.
+        lists = set(_list_fields(self))
+        known = {image, *(self._key_of(c) for c in self._fields if c not in lists)}
+        dtype = self._engine_dtype()
+        augmented = False
+        for n, f in enumerate(self._maps):
+            if isinstance(f, Augment) and not augmented and f._only_moves(image):
+                augmented, dtype = True, dtype_name(f.dtype)
+            elif isinstance(f, MixupStage) and self._mixes(f.mx, image, dtype, known):
+                known.add(f.mx.key)
+            elif (
+                isinstance(f, KernelStage)
+                and not lists
+                and known.issuperset(f._col_index)
+                and known.isdisjoint(f._out_index)
+                and all(_renamed(self._names, c) == c for c in f._out_index)
+            ):
+                known.update(f.writes())
+            else:
+                return n
+        return len(self._maps)
+
+    def _engine_dtype(self) -> str:
+        """The dtype of the images the image engine makes."""
+        px = None if self._image is None else self._image.pixels
+        return "uint8" if px is None or px.rgb8 else px.dtype.value
+
+    def _mixes(self, mx: Mixup, image: str, dtype: str, known: set[str]) -> bool:
+        """Whether the delivery thread can run `mx` on `dtype` images beside the columns `known`.
+
+        What it cannot run, `MixupStage` does, or says what is wrong."""
+        if (
+            mx.column != image
+            or mx.label not in known
+            or mx.key in known
+            or _renamed(self._names, mx.key) != mx.key
+            or dtype not in ("float32", "bfloat16", "float16")
+            # (batches of an odd size cannot be paired)
+            or self.plan.last is Last.PARTIAL
+            or self.plan.local_batch_size % 2
+        ):
+            return False
+        columns = {self._key_of(c): v for c, v in _resolve_fields(self).items()}
+        v = columns.get(mx.label)
+        return v is not None and v.ndim == 1 and v.dtype.name in ("int64", "int32")
+
+    def _native_ahead(self) -> int:
+        """The finished batches the delivery thread keeps ahead (0: the engine has none)."""
+        if not self._native_prefix():
+            return 0
         return 2 if self._prefetch is None else max(1, int(self._prefetch))
 
-    def _native_stage(self) -> _NativeStage | None:
-        """The first map stage as the delivery thread runs it (None: it does not)."""
+    def _native_stages(self) -> list[_forebay.DeliveryStage]:
+        """The stages of `_native_prefix`, compiled for the pipeline's GPU."""
+        from forebay.arrays import dtype_name
         from forebay.augment import Augment
+        from forebay.kernel import KernelStage
+        from forebay.mixup import MixupStage
 
-        ahead = self._native_ahead()
-        if not ahead:
-            return None
+        n = self._native_prefix()
+        if not n:
+            return []
         assert self._image is not None and self._device is not None
-        first = cast("Augment", self._maps[0])
-        found = first._exec_for(self._key_of(self._image.column), self._device)
-        return None if found is None else _NativeStage(*found, ahead)
+        image = self._key_of(self._image.column)
+        dtypes = {image: self._engine_dtype()}
+        if self._fields:
+            dtypes.update({self._key_of(c): v.dtype.name for c, v in _resolve_fields(self).items()})
+        out: list[_forebay.DeliveryStage] = []
+        for f in self._maps[:n]:
+            if isinstance(f, Augment):
+                out.append(f._native(image, self._device))
+                dtypes[image] = dtype_name(f.dtype)
+            elif isinstance(f, MixupStage):
+                out.append(f._native(dtypes, self._engine_key(f.mx.label), self._device))
+            else:
+                assert isinstance(f, KernelStage)
+                columns = {c: None if c == image else self._engine_key(c) for c in dtypes}
+                out.append(f._native(dtypes, columns, self._device))
+        return out
 
     def _image_run(self, lanes: list[_Lane]) -> tuple[Pipeline, Callable[[Pipeline], _Gen]]:
         """The image engine's batches, and the pipeline of the stages left to run on them."""
         import copy
 
-        stage = self._native_stage()
-        if stage is None:
+        n, ahead = self._native_prefix(), self._native_ahead()
+        if not n:
             return self, lambda p: p._iter_image(lanes)
+        stages = self._native_stages()
         # (a copy that shares this pipeline's state)
         left = copy.copy(self)
-        object.__setattr__(left, "_maps", self._maps[1:])
+        object.__setattr__(left, "_maps", self._maps[n:])
         if not left._maps:
             # Nothing is left for the helper threads: the delivery thread works ahead.
             object.__setattr__(left, "_prefetch", 0)
-        object.__setattr__(left, "_max_batches_out", self._max_batches_out + stage.ahead + 2)
-        return left, lambda p: p._iter_image(lanes, stage)
+        object.__setattr__(left, "_max_batches_out", self._max_batches_out + ahead + 2)
+        self._state["_native_writes"] = {
+            c for f in self._maps[:n] for c in getattr(f, "writes", tuple)()
+        }
+        return left, lambda p: p._iter_image(lanes, stages, ahead)
 
-    def _iter_image(self, lanes: list[_Lane], stage: _NativeStage | None = None) -> _Gen:
-        """The image engine's batches, after `stage` when its delivery thread runs one."""
+    def _iter_image(
+        self, lanes: list[_Lane], stages: Sequence[_forebay.DeliveryStage] = (), ahead: int = 0
+    ) -> _Gen:
+        """The image engine's batches, after `stages` on its delivery thread, `ahead` made early."""
         lane, batch_of = self._image_lane(lanes)
-        if stage is not None:
+        if stages:
             lane.deliver(
-                stage.augment,
-                occlude=stage.occlude,
+                list(stages),
                 draws=self.plan.draws.value,
                 seed=int(self.plan.seed) & 0xFFFFFFFFFFFFFFFF,
-                depth=stage.ahead,
+                trim=not _list_fields(self),
+                depth=ahead,
             )
         while True:
             step, batch = _trace.next_batch(lane, batch_of)
@@ -8436,6 +8516,7 @@ class Pipeline:
                 field_ts,
                 size_b,
                 (_, zeroed),
+                draw_b,
             ) = got
             img = lib.wrap(images)
             rows: NDArray = np.frombuffer(row_b, np.int64)
@@ -8445,8 +8526,12 @@ class Pipeline:
             drawn = np.frombuffer(crop_b, np.float32).reshape(-1, 4)
             # (the draw keys, one per position: a clip's frames share their clip's)
             epochs = np.frombuffer(epoch_b, np.int64)
-            draws = _draws_of(
-                self.plan.draws, self.plan.seed, units if im.clips else rows, epochs, positions
+            draws: I64 = (
+                _draws_of(
+                    self.plan.draws, self.plan.seed, units if im.clips else rows, epochs, positions
+                )
+                if draw_b is None
+                else np.frombuffer(draw_b, np.int64)
             )
             # Regions of rows (`Rows(crop=)`): one image per sample.
             if im.clips and im.one_frame:
@@ -8487,8 +8572,8 @@ class Pipeline:
                 Meta.DRAW.value: draws,
                 "_valid": valid,
             }
-            if lane_fields:
-                # Clips: [B, T], one value per frame.
+            if field_ts:
+                # Clips: [B, T], one value per frame. The delivery thread's kernels add theirs.
                 batch.update({n: lib.wrap(t) for n, t in field_ts})
             if im.buckets and media is None:
                 batch[ImageKey.BUCKET.value] = int(self._image_buckets()[int(rows[0])])
@@ -8515,15 +8600,6 @@ _CAMERA_OWN = frozenset(
         VideoKey.SHORT.value,
     }
 )
-
-
-class _NativeStage(NamedTuple):
-    """An `Augment` stage run by the image engine's delivery thread."""
-
-    augment: _forebay.AugmentExec
-    occlude: bool
-    #: Finished batches kept ahead.
-    ahead: int
 
 
 def _batch_part(of: Callable[[Any], tuple[Any, ...]], got: Any) -> Batch:
