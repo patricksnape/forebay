@@ -122,7 +122,9 @@ class ResizeShortestEdge:
     It works as detectron2's `ResizeShortestEdge` does.
 
     The long side is capped at `max_size`, and the batch is padded on the right and bottom to a
-    canvas whose sides are multiples of `divisibility`. Each image's resized `(height, width)` is in
+    canvas whose sides are multiples of `divisibility`. With a
+    [`StorageWindow`][forebay.StorageWindow], the canvas fits the batch's largest image; otherwise
+    it fits the largest image possible. Each image's resized `(height, width)` is in
     `batch["image_size"]`. It needs the dataset's `width` and `height` attributes.
 
     Args:

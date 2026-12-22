@@ -8330,7 +8330,6 @@ class Pipeline:
             or not self._maps
             or self._media is not None
             or any(m.clips is not None or m.buckets for m in images)
-            or any(m.crop is Crop.SHORT_EDGE for m in images)
         ):
             return None
         route = self._route()
@@ -8338,7 +8337,9 @@ class Pipeline:
 
         def images_of(m: _Image, part: int) -> _Column:
             dtype = "uint8" if m.pixels is None or m.pixels.rgb8 else m.pixels.dtype.value
-            return _Column((part, None), dtype, m.size)
+            # (a window plan sizes each batch of ResizeShortestEdge by its largest image)
+            varies = m.crop is Crop.SHORT_EDGE and self.plan.window is not None
+            return _Column((part, None), dtype, None if varies else m.size)
 
         by_column = {m.column: m for m in images}
         if not route.joined:
@@ -8382,8 +8383,16 @@ class Pipeline:
         lists = {self._key_of(c) for c in _list_fields(self)}
         known = {*columns, *(self._key_of(c) for c in self._fields)} - lists
         augmented = False
+        # (annotated sizes replay an unread image's crop at the size of its batch, which Python then
+        # needs as the decoder made it)
+        unsized = any(c.at[1] is None and c.shape is None for c in columns.values())
         for n, f in enumerate(self._maps):
-            if isinstance(f, Augment) and not augmented and f._runs_on(images, lists):
+            if (
+                isinstance(f, Augment)
+                and not augmented
+                and f._runs_on(images, lists)
+                and not (f._geo and unsized and self._annotated_sizes() is not None)
+            ):
                 augmented = True
                 images.update(dict.fromkeys(f.columns, dtype_name(f.dtype)))
             elif (
