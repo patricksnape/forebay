@@ -1,10 +1,15 @@
-"""ultralytics' dataset layout for the images of forebay's LVIS index, for the canonical row:
+"""The LVIS images for both loaders. forebay's dataset, OUT/index: each image's file, its boxes (xyxy pixels) and their
+LVIS category ids. ultralytics' layout, for the canonical row:
 OUT/images/train/<file>.jpg (symlinks to the same JPEGs forebay reads) and OUT/labels/train/<file>.txt
 (YOLO format: class cx cy w h, normalised; LVIS category ids 1..1203 as classes 0..1202).
 python zoo/detection_yolo/prepare.py LVIS_INDEX LVIS_V1_VAL_JSON OUT"""
 import json
 import os
 import sys
+
+import numpy as np
+
+import forebay
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, ".."))
@@ -19,6 +24,12 @@ def main(uri, lvis_json, out):
     for a in d["annotations"]:
         by.setdefault(a["image_id"], []).append((a["bbox"], a["category_id"]))
     paths = _bench.source_paths(uri)
+    rows = {"image": paths, "boxes": [], "cls": []}
+    for iid in meta["image_id"]:
+        boxes = [[x, y, x + w, y + h] for (x, y, w, h), _ in by.get(iid, [])]
+        rows["boxes"].append(np.asarray(boxes, np.float32).reshape(-1, 4))
+        rows["cls"].append(np.asarray([c for _, c in by.get(iid, [])], np.int64))
+    forebay.index.table(os.path.join(out, "index"), rows, file_columns={"image": forebay.index.File()})
     os.makedirs(os.path.join(out, "images", "train"), exist_ok=True)
     os.makedirs(os.path.join(out, "labels", "train"), exist_ok=True)
     for iid, p in zip(meta["image_id"], paths):

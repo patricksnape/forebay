@@ -2,7 +2,7 @@
 Mosaic / RandomPerspective classes replayed with forebay's draws (partners, centre, matrix): the
 mosaic image, boxes and classes; and the draw distributions (centre U[s/2, 3s/2), scale
 U(0.5, 1.5), translation s x U(0.4, 0.6)).
-python zoo/detection_yolo/check.py LVIS_INDEX LVIS_V1_VAL_JSON"""
+python zoo/detection_yolo/check.py YOLO_DIR (from prepare.py)"""
 import copy
 import os
 import random
@@ -19,15 +19,17 @@ import forebay  # noqa: E402
 import forebay_loader as L  # noqa: E402
 from forebay import mosaic as MO  # noqa: E402
 
-uri, lvis = sys.argv[1:3]
+uri = os.path.join(sys.argv[1], "index")
 r = Report("detection_yolo")
 import ultralytics.data.augment as UA  # noqa: E402
 from ultralytics.utils.instance import Instances  # noqa: E402
 
-raw = L.pipeline(uri, lvis, batch=16, mosaic=False)
+raw = L.pipeline(uri, batch=16, mosaic=False)
 it = iter(raw.to_torch("cuda:0"))
 _, b = next(it)
 it.close()
+for k in ("boxes", "cls"):  # (each image's own, without the padding)
+    b[k] = [v[:n] for v, n in zip(b[k].cpu(), b["boxes_len"].tolist())]
 m = forebay.Mosaic(imgsz=L.S)
 draws = b["draw"]
 img, boxes, cls = MO.apply(b["image"], np.asarray(b["image_size"]), b["boxes"], b["cls"], m, draws)

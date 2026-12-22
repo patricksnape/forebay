@@ -13,11 +13,11 @@ The canonical loader is ultralytics 8.x `data/augment.py`, whose own classes `ch
 ```
 
 - [`forebay.Image`][forebay.Image] with `ResizeShortestEdge` resizes each image with its long side at 640 and places it at the top left, as ultralytics' `load_image` does.
-- A [`Pipeline.map`][forebay.Pipeline.map] stage attaches each image's boxes, scaled to the resized image. It looks the boxes up by the source dataset's rows through [`forebay.source_rows`][forebay.source_rows], so it still works after a primed dataset renumbers the rows. Its `targets=` declare the boxes a `BOXES` follower of the image and the classes their companion ([`forebay.Target`][forebay.Target]).
+- The dataset stores each image's boxes and classes, which `prepare.py` writes with [`forebay.index.table`][forebay.index.table]. [`forebay.Tensor`][forebay.Tensor] delivers them padded to 300 per image (the images have at most 294), with their number in `batch["boxes_len"]`. The boxes belong to the image, so the resize scales them too; the classes belong to the boxes, so the mosaic keeps both in step.
 - [`Pipeline.mosaic`][forebay.Pipeline.mosaic] with [`forebay.Mosaic`][forebay.Mosaic] composes the canvas on the GPU, warps with cv2's pixel convention and applies the same box rules. It also does RandomHSV, with OpenCV's 8-bit HSV conversion ported and per-image LUTs as in ultralytics, and the flip. Draws are keyed by seed and position, and mosaic partners come from the batch.
 
 ## Checked against the canonical loader
-`python zoo/detection_yolo/check.py LVIS_INDEX lvis_v1_val.json` runs the check on COCO val2017 images with LVIS boxes.
+`python zoo/detection_yolo/check.py YOLO_DIR` runs the check on COCO val2017 images with LVIS boxes.
 
 | | result |
 |---|---|
@@ -26,7 +26,9 @@ The canonical loader is ultralytics 8.x `data/augment.py`, whose own classes `ch
 | centre / scale / translation draws | U[320, 960) / U(0.5, 1.5) / 640 x U(0.4, 0.6) |
 
 ## Throughput
-The workload is LVIS val2017 at imgsz 640 and batch 16. Prepare it with `python zoo/detection_yolo/prepare.py LVIS_INDEX LVIS_JSON YOLO_DIR`, then run `bench.py LVIS_INDEX LVIS_JSON YOLO_DIR`. Figures are samples/s in steady state, the median of alternating runs, on an A100-SXM4-80GB with 16 CPU cores and 64 GiB of RAM (Modal) and the data in the page cache. "As-is" is forebay on the data as it is, indexed in place with default settings. "Primed + tuned" is forebay on data prepared with [`prime_for`][forebay.priming.prime_for], with settings from [`tune`][forebay.tune]. [Performance](../performance/index.md) describes the method.
+The workload is LVIS val2017 at imgsz 640 and batch 16. Prepare it with `python zoo/detection_yolo/prepare.py LVIS_INDEX LVIS_JSON YOLO_DIR`, then run `bench.py YOLO_DIR`. Figures are samples/s in steady state, the median of alternating runs, on an A100-SXM4-80GB with 16 CPU cores and 64 GiB of RAM (Modal) and the data in the page cache. "As-is" is forebay on the data as it is, indexed in place with default settings. "Primed + tuned" is forebay on data prepared with [`prime_for`][forebay.priming.prime_for], with settings from [`tune`][forebay.tune]. [Performance](../performance/index.md) describes the method.
+
+The forebay rows were measured with a loader that attached the boxes in a `Pipeline.map`, not with the one above.
 
 | loader | rate | vs canonical | RAM added | VRAM added | first batch |
 |---|---|---|---|---|---|

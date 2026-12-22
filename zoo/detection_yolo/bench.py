@@ -2,9 +2,9 @@
 YOLODataset + InfiniteDataLoader (build_yolo_dataset / build_dataloader with its default training
 hyperparameters: Mosaic 1.0, RandomPerspective translate 0.1 scale 0.5, RandomHSV, fliplr 0.5; best
 num_workers) on prepare.py's layout of the same JPEGs, vs forebay (the image engine's long-side-640
-resize, a box map, .mosaic: Mosaic + RandomPerspective + RandomHSV + flip in one kernel). Both
+resize, boxes from the dataset, .mosaic: Mosaic + RandomPerspective + RandomHSV + flip in one kernel). Both
 deliver uint8 [16, 3, 640, 640] on the GPU with per-image boxes.
-python zoo/detection_yolo/bench.py LVIS_INDEX LVIS_V1_VAL_JSON YOLO_DIR (from prepare.py)"""
+python zoo/detection_yolo/bench.py YOLO_DIR (from prepare.py)"""
 import os
 import sys
 
@@ -13,9 +13,9 @@ sys.path.insert(0, os.path.join(HERE, ".."))
 sys.path.insert(0, HERE)
 import _bench  # noqa: E402
 import forebay_loader as L  # noqa: E402
-import forebay  # noqa: E402
 
-uri, lvis_json, ydir = sys.argv[1:4]
+ydir = sys.argv[1]
+uri = os.path.join(ydir, "index")
 B, S = 16, 640
 
 
@@ -51,14 +51,11 @@ def forebay_run(pipe):
 if __name__ == "__main__":
     _bench.warm(os.path.join(ydir, "labels"), *sorted({os.path.dirname(p) for p in _bench.source_paths(uri)}))
     w, _ = _bench.best_workers(canonical, options=(4, 8, 12), warm=6)
-    fbp = L.pipeline(uri, lvis_json, batch=B)
-    # Primed + tuned: the images transcoded to training resolution in read order (prime_for), the
-    # boxes still keyed by source row; tuned IO knobs (forebay.tune).
-    bake_dir = os.path.join(os.path.dirname(os.path.abspath(ydir)), "yolo-lvis-baked")
-    bk = _bench.primed(L.pipeline(uri, lvis_json, batch=B, mosaic=False), bake_dir)
-    bx = next(m for m in bk._maps if isinstance(m, L.Boxes))
-    bx.src = forebay.source_rows(bk)
-    bk = bk.mosaic(forebay.Mosaic(imgsz=S))
+    fbp = L.pipeline(uri, batch=B)
+    # Primed + tuned: the images transcoded to training resolution in read order (prime_for),
+    # tuned IO knobs (forebay.tune).
+    bake_dir = os.path.join(ydir, "primed")
+    bk = _bench.primed(fbp, bake_dir)
     _bench.compare("detection_yolo", {f"ultralytics YOLODataset (workers {w})": lambda: canonical(w),
                                       "forebay (image engine + mosaic kernel)": forebay_run(fbp),
                                       "forebay primed + tuned": forebay_run(bk)}, warm=6)

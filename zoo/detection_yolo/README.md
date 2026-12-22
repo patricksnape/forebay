@@ -7,11 +7,11 @@ translate 0.1, scale 0.5, size 640), RandomHSV(0.015, 0.7, 0.4), RandomFlip(0.5)
 M, clipped, box_candidates (w, h > 2, area > 10% of the scaled box, aspect < 100).
 
 forebay: `forebay.Pipeline(plan, forebay.Image()).transform(forebay.ResizeShortestEdge(640, max_size=640, divisibility=640))` (long side
-640, top-left), a `.map` with each image's boxes and classes (`targets={"boxes": forebay.Target(forebay.Role.BOXES,
-belongs_to="image"), "cls": forebay.Target(belongs_to="boxes")}`), `.mosaic(forebay.Mosaic(imgsz=640))` (GPU canvas,
+640, top-left), each image's boxes and classes from the dataset (`forebay.Tensor("boxes", role=forebay.Role.BOXES,
+belongs_to="image", pad=300)`, `forebay.Tensor("cls", belongs_to="boxes", pad=300)`), `.mosaic(forebay.Mosaic(imgsz=640))` (GPU canvas,
 grid_sample warp with cv2's pixel convention, the same box rules), draws keyed by seed and position.
 
-Check (`python zoo/detection_yolo/check.py LVIS_INDEX lvis_v1_val.json`, COCO val2017 + LVIS boxes):
+Check (`python zoo/detection_yolo/check.py YOLO_DIR`, COCO val2017 + LVIS boxes):
 | | result |
 |---|---|
 | mosaic + perspective + RandomHSV + RandomFlip vs ultralytics replayed with forebay's draws | 0.0006 levels mean |
@@ -28,13 +28,13 @@ Gaps:
   and MixUp (ultralytics defaults 0).
 
 Bench (`python zoo/detection_yolo/prepare.py LVIS_INDEX LVIS_JSON YOLO_DIR`, then
-`bench.py LVIS_INDEX LVIS_JSON YOLO_DIR`): ultralytics' own build_yolo_dataset / build_dataloader
+`bench.py YOLO_DIR`): ultralytics' own build_yolo_dataset / build_dataloader
 (default training hyperparameters) on the same JPEGs vs forebay as-is and primed + tuned.
 
 - FIXED (found by the bench): the mosaic kernel located each tap's patch per channel (48 masked
   gathers a pixel; now 12) and ran its coordinates in float64 (1/32 rate on consumer GPUs): 5.2 ->
   1.2 ms per 16 x 640^2 batch (vs ultralytics: 0.0005 levels mean).
-- FIXED: primes renumber rows; side tables keyed by row (these boxes) read forebay.source_rows (the
+- FIXED: primes renumber rows; side tables keyed by row read forebay.source_rows (the
   prime's `source_row` column). Short-edge resizes prime at the largest short side / long-side cap
   (was 1.43 x the output's short side: 928 for 640).
 
