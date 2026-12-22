@@ -123,6 +123,9 @@ pub struct VideoConfig {
     /// The video blob column (its index: `<blob>_index`); several video lanes over one plan read
     /// one camera each.
     pub blob: String,
+    /// Another camera's video column, whose videos the clips' starts are drawn on (None: `blob`'s own): cameras of
+    /// different lengths or keyframes then show the same moment.
+    pub clock: Option<String>,
     /// Manifest directory (default `<uri>/_forebay`; for s3:// datasets fetched to a local cache).
     pub manifest: Option<PathBuf>,
     pub endpoint: Option<String>,
@@ -296,6 +299,7 @@ impl VideoConfig {
     pub fn new(uri: impl Into<String>, batch: usize, frames: u32) -> Self {
         VideoConfig {
             draws: Default::default(),
+            clock: None,
             fields: Vec::new(),
             fields_by_unit: false,
             failures: Default::default(),
@@ -514,27 +518,40 @@ struct ClipTimes {
     /// The unit was shorter than the clip (frames past its end repeat the last one).
     short: bool,
     aligned: bool,
+    /// The video has too few frames for the clip wherever it starts.
+    too_short: bool,
     /// Mean GOP of the video and the clip's span (seconds).
     gop: f64,
     span: f64,
 }
 
-/// `frames` frames `spacing` apart, starting where the planner's clip draw (`sel`: the unit's span
-/// and a uniform draw) resolves against this video's duration and keyframes (`align`).
-fn clip_times(
+/// A clip on one video's time, from the video's first frame.
+struct Drawn {
+    start: f64,
+    /// Seconds the clip covers, and those the video has.
+    len: f64,
+    duration: f64,
+    short: bool,
+    aligned: bool,
+    /// Frame k's time from the clip start.
+    rel: Vec<f64>,
+}
+
+/// Where the planner's clip draw (`sel`: the unit's span and a uniform draw) resolves against a video's duration and
+/// keyframes (`align`), for `frames` frames `spacing` apart.
+fn draw_clip(
     v: &VideoTrack,
     tl: &forebay_index::Timeline,
     frames: u32,
-    spacing: Spacing,
+    spacing: &Spacing,
     sel: &Selection,
-    clamp: Option<(f64, f64)>,
-) -> ClipTimes {
+) -> Drawn {
     let (pts, period) = (&tl.pts, tl.period);
     let sec = |t: i64| v.time_base.seconds(t);
     let first = sec(pts[0]);
     let last = sec(*pts.last().unwrap());
     // Frame k's time from the clip start.
-    let rel: Vec<f64> = match &spacing {
+    let rel: Vec<f64> = match spacing {
         Spacing::Stride(n) => (0..frames)
             .map(|k| k as f64 * period * (*n).max(1) as f64)
             .collect(),
@@ -545,14 +562,13 @@ fn clip_times(
     };
     let span = rel.last().copied().unwrap_or(0.0);
     // The clip covers its last frame's display period; the video its last frame's.
-    let duration_all = last - first + period;
+    let duration = last - first + period;
     let len = match spacing {
-        Spacing::Spread(window) => window,
+        Spacing::Spread(window) => *window,
         // The whole unit (its span within the video).
-        Spacing::All => (sel.hi.min(duration_all) - sel.lo).max(period),
+        Spacing::All => (sel.hi.min(duration) - sel.lo).max(period),
         _ => span + period,
     };
-    let duration = last - first + period;
     let keyframes = &tl.keyframes;
     let pick = match &sel.pick {
         Pick::Clip { align, u, .. } => Pick::Clip {
@@ -577,6 +593,48 @@ fn clip_times(
         Ok(Resolved::Frames(t)) => (t.first().copied().unwrap_or(0.0), false, false),
         Err(_) => (0.0, false, false),
     };
+    Drawn {
+        start,
+        len,
+        duration,
+        short,
+        aligned,
+        rel,
+    }
+}
+
+/// The clip's frames of this video: `frames` frames `spacing` apart, starting where its draw resolves on this video,
+/// or on `clock`, the video of another camera.
+fn clip_times(
+    v: &VideoTrack,
+    tl: &forebay_index::Timeline,
+    clock: Option<(&VideoTrack, &forebay_index::Timeline)>,
+    frames: u32,
+    spacing: Spacing,
+    sel: &Selection,
+    clamp: Option<(f64, f64)>,
+) -> ClipTimes {
+    let (pts, period) = (&tl.pts, tl.period);
+    let sec = |t: i64| v.time_base.seconds(t);
+    let first = sec(pts[0]);
+    let last = sec(*pts.last().unwrap());
+    let mut own = draw_clip(v, tl, frames, &spacing, sel);
+    let too_short = own.short;
+    if let Some((cv, ct)) = clock {
+        let c = draw_clip(cv, ct, frames, &spacing, sel);
+        let eps = period * 1e-3;
+        own.short = c.start + own.len > own.duration + eps;
+        own.aligned = tl.keyframes.iter().any(|k| (k - c.start).abs() < eps);
+        own.start = c.start;
+    }
+    let Drawn {
+        start,
+        len,
+        duration,
+        short,
+        aligned,
+        rel,
+    } = own;
     // A clip of offsets kept inside an episode starts at its unit's start, even before the video's first frame or
     // with its last frame on the video's last: the clamp keeps every frame inside the episode, so it is never short.
     let (start, short) = match (clamp, &spacing) {
@@ -682,7 +740,8 @@ fn clip_times(
         t0,
         short,
         aligned,
-        gop: duration / keyframes.len().max(1) as f64,
+        too_short,
+        gop: duration / tl.keyframes.len().max(1) as f64,
         span: len,
     }
 }
@@ -1132,6 +1191,7 @@ impl Session {
                 .decoder(codec, if filling { (0, 0) } else { size })
                 .ok_or_else(|| format!("no decoder for {codec:?}"))?;
             dec.set_crop(if filling { None } else { f.crop });
+            dec.set_turn(v.turn);
             let stream = dec.stream().clone();
             let st0 = dec.stats();
             if let Some(ev) = &b.writable {
@@ -1655,6 +1715,7 @@ fn cpu_run(w: &mut crate::video_cpu::CpuWorker, f: &mut Fetched, stats: &LaneSta
                 &targets,
                 (h, wd),
                 f.crop,
+                v.turn,
                 filler.is_some(),
             )?
         };
@@ -1879,7 +1940,8 @@ async fn read_chunked(
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Decoders {
     cpu: bool,
-    nvdec: Vec<VideoCodec>,
+    /// The codecs NVDEC takes, 4:4:4 or not, at which frame sizes.
+    nvdec: Vec<(VideoCodec, bool, forebay_gpu::FrameSizes)>,
 }
 
 impl Decoders {
@@ -1895,42 +1957,59 @@ impl Decoders {
                 (VideoCodec::Hevc, Codec::Hevc),
                 (VideoCodec::Av1, Codec::Av1),
             ] {
-                if c.supported(ctx)
-                    .map_err(|e| Error::Other(format!("NVDEC's {} support: {e}", v.name())))?
-                {
-                    out.nvdec.push(v);
+                for c444 in [false, true] {
+                    let sizes = c
+                        .supported(ctx, c444)
+                        .map_err(|e| Error::Other(format!("NVDEC's {} support: {e}", v.name())))?;
+                    out.nvdec.extend(sizes.map(|s| (v, c444, s)));
                 }
             }
         }
         Ok(out)
     }
 
-    fn takes(&self, c: VideoCodec) -> bool {
-        self.nvdec.contains(&c) || (self.cpu && crate::video_cpu::cpu_codec(c).is_some())
+    fn takes(&self, v: &VideoTrack) -> bool {
+        !self.cpu_only(v) || (self.cpu && crate::video_cpu::cpu_codec(v.codec).is_some())
     }
 
-    /// Whether only the CPU workers decode `c`.
-    fn cpu_only(&self, c: VideoCodec) -> bool {
-        !self.nvdec.contains(&c)
+    /// Whether only the CPU workers decode `v`: NVDEC takes neither its codec, its chroma nor its frame size.
+    fn cpu_only(&self, v: &VideoTrack) -> bool {
+        let c444 = v.chroma == forebay_index::Chroma::Yuv444;
+        let (w, h) = v.stored_size();
+        !self
+            .nvdec
+            .iter()
+            .any(|(c, c4, s)| (*c, *c4) == (v.codec, c444) && s.hold(w, h))
     }
 
-    /// Why no decoder of the lane takes the video of `row`, of codec `c`.
-    fn refusal(&self, row: u64, c: VideoCodec) -> String {
-        if crate::video_cpu::cpu_codec(c).is_some() {
-            format!(
-                "video lane: row {row} is {} video, which this GPU's NVDEC does not decode; decode it on the CPU \
-                 (decode=forebay.VideoDecode.CPU or AUTO), or transcode it to H.264 when priming \
-                 (forebay.prime(..., transcode={{column: forebay.writer.Video()}}))",
-                c.name()
-            )
-        } else {
-            format!(
-                "video lane: row {row} is in a video codec forebay does not decode (it decodes H.264, HEVC, AV1, \
-                 VP9, VP8 and MPEG-4 Part 2); re-encode the video to H.264 before indexing it (ffmpeg -i in \
-                 -c:v libx264 out.mp4)"
-            )
-        }
+    /// Why no decoder of the lane takes the video `v` of `row`.
+    fn refusal(&self, row: u64, v: &VideoTrack) -> String {
+        let (w, h) = v.stored_size();
+        format!(
+            "video lane: row {row} is {w}x{h} {} video, which this GPU's NVDEC does not decode; decode it on the CPU \
+             (decode=forebay.VideoDecode.CPU or AUTO), or transcode it to H.264 when priming \
+             (forebay.prime(..., transcode={{column: forebay.writer.Video()}}))",
+            v.codec.name()
+        )
     }
+}
+
+/// A video's index and timeline.
+type Indexed = (Arc<MediaIndex>, Arc<forebay_index::Timeline>);
+
+/// The index of `row`'s video in the camera that sets the clips' starts (None: the lane's own).
+async fn on_clock(
+    clock: &Option<Arc<Indexes>>,
+    row: u64,
+) -> Option<std::result::Result<Indexed, Why>> {
+    let c = clock.as_ref()?;
+    Some(c.get(row).await.and_then(|ix| {
+        let tl = c
+            .timeline(row, &ix)
+            .filter(|t| !t.pts.is_empty())
+            .ok_or_else(|| Why::decode("its video track holds no frames"))?;
+        Ok((ix, tl))
+    }))
 }
 
 /// Plan one item's clip from its media index: the frames to show, the packet groups to read and
@@ -1942,6 +2021,7 @@ fn plan_clip(
     refused: &Mutex<Option<String>>,
     ix: std::result::Result<Arc<MediaIndex>, Why>,
     tl: Option<Arc<forebay_index::Timeline>>,
+    clock: Option<std::result::Result<Indexed, Why>>,
     it: &PlanItem,
     frames: u32,
     shape_hw: (u32, u32),
@@ -1963,14 +2043,26 @@ fn plan_clip(
     let tl = tl
         .filter(|_| !v.packets.pts.is_empty())
         .ok_or_else(|| Why::decode("its video track holds no frames"))?;
-    if !decoders.takes(v.codec) {
-        let why = decoders.refusal(row, v.codec);
+    // (a video no decoder takes is a failed sample; one the lane's own decoders lack stops the lane)
+    if let Some(what) = v.undecodable() {
+        return Err(Why::decode(format!(
+            "{what}: convert it (ffmpeg -i in -c:v libx264 -pix_fmt yuv420p out.mp4)"
+        )));
+    }
+    if !decoders.takes(v) {
+        let why = decoders.refusal(row, v);
         refused.lock().unwrap().get_or_insert_with(|| why.clone());
         return Err(Why::decode(why));
     }
     let clamp = unit_clamp.and_then(|c| c.get(it.unit as usize).copied());
     let anchored = matches!(spacing, Spacing::Offsets(_));
-    let ct = clip_times(v, &tl, frames, spacing, &it.selection, clamp);
+    let clock = clock
+        .transpose()
+        .map_err(|e| e.within("the first camera's video, which sets the clip's start"))?;
+    let clock = clock
+        .as_ref()
+        .and_then(|(ix, tl)| Some((ix.video.as_ref()?, &**tl)));
+    let ct = clip_times(v, &tl, clock, frames, spacing, &it.selection, clamp);
     // The clip's time: its first output frame's presentation time, so the audio and tensor windows line up
     // with the frames shown (the drawn start falls between frames); with offsets, the anchor.
     let t0 = if anchored {
@@ -2014,7 +2106,7 @@ fn plan_clip(
                 })
                 .flatten()
         });
-    if ct.short && short_policy == Short::Skip {
+    if ct.too_short && short_policy == Short::Skip {
         return Err(Why::decode("shorter than the clip"));
     }
     let groups =
@@ -2619,11 +2711,11 @@ impl VideoPlanner {
         };
         let stats = LaneStats::default();
         let planned: Vec<Option<Planned>> = if resolve {
-            let ixs: Vec<std::result::Result<Arc<MediaIndex>, Why>> = self.rt.block_on(
+            let ixs: Vec<_> = self.rt.block_on(
                 futures::stream::iter(items.iter().map(|(_, it, _)| it.span.sample))
                     .map(|r| {
-                        let ix = m.indexes.clone();
-                        async move { ix.get(r).await }
+                        let (ix, clock) = (m.indexes.clone(), m.clock.clone());
+                        async move { (ix.get(r).await, on_clock(&clock, r).await) }
                     })
                     .buffered(64)
                     .collect(),
@@ -2637,7 +2729,7 @@ impl VideoPlanner {
             items
                 .iter()
                 .zip(ixs)
-                .map(|((_, it, bucket), ix)| {
+                .map(|((_, it, bucket), (ix, clock))| {
                     let sh = m.shapes[*bucket as usize];
                     let tl = ix
                         .as_ref()
@@ -2648,6 +2740,7 @@ impl VideoPlanner {
                         &refused,
                         ix,
                         tl,
+                        clock,
                         it,
                         sh.0,
                         (sh.1, sh.2),
@@ -2989,6 +3082,8 @@ struct VideoModel {
     /// The read arena's bytes (sched's).
     arena_bytes: usize,
     indexes: Arc<Indexes>,
+    /// The indexes of the camera that sets the clips' starts ([`VideoConfig::clock`]).
+    clock: Option<Arc<Indexes>>,
     index_stats: Arc<crate::video_source::IndexStats>,
     shapes: Vec<(u32, u32, u32)>,
     bucketed: bool,
@@ -3011,7 +3106,16 @@ fn open_video(
             ObjectStoreTransport::new(st.clone()),
         ))),
         None => Arc::new(forebay_io::InflateTransport::new(Arc::new(
-            FileTransport::new("/"),
+            match cfg.source {
+                // (a file that changed since it was indexed stops the run)
+                SourceKind::Manifest => {
+                    let dir = cfg.manifest.clone();
+                    let dir = dir.unwrap_or_else(|| PathBuf::from(&cfg.uri).join("_forebay"));
+                    FileTransport::new("/")
+                        .expecting(forebay_runtime::dataset::indexed_sizes(&cfg.uri, &dir))
+                }
+                SourceKind::Folder => FileTransport::new("/"),
+            },
         ))),
     };
     // A remote manifest source's dataset, pinned at the manifest version it opened (its cache's key).
@@ -3110,6 +3214,22 @@ fn open_video(
         whole,
     ));
     let index_stats = indexes.stats.clone();
+    let clock = cfg
+        .clock
+        .as_ref()
+        .map(|c| -> Result<_> {
+            let rows = Arc::new(rows.camera(c)?);
+            Ok(Arc::new(Indexes::new(
+                sched.clone(),
+                objects.clone(),
+                rows,
+                None,
+                false,
+                1,
+                None,
+            )))
+        })
+        .transpose()?;
 
     // Batch shapes; bucketing when there is more than one.
     let shapes: Vec<(u32, u32, u32)> = if cfg.buckets.is_empty() {
@@ -3129,20 +3249,23 @@ fn open_video(
         })
         .collect();
     if !missing.is_empty() {
-        let ix2 = indexes.clone();
-        let got: Vec<(u64, std::result::Result<Arc<MediaIndex>, Why>)> = rt.block_on(
+        let (ix2, clock2) = (indexes.clone(), clock.clone().filter(|_| need_dur));
+        let got: Vec<_> = rt.block_on(
             futures::stream::iter(missing)
                 .map(|r| {
-                    let ix = ix2.clone();
-                    async move { (r, ix.get(r).await) }
+                    let (ix, clock) = (ix2.clone(), clock2.clone());
+                    async move { (r, ix.get(r).await, on_clock(&clock, r).await) }
                 })
                 .buffer_unordered(64)
                 .collect(),
         );
-        for (r, ix) in got {
+        for (r, ix, on) in got {
             if let Ok(ix) = ix {
                 let m = &mut meta[r as usize];
-                m.0 = ix.duration_s;
+                m.0 = match on {
+                    Some(Ok((c, _))) => c.duration_s,
+                    _ => ix.duration_s,
+                };
                 if let Some(v) = &ix.video {
                     (m.1, m.2) = (v.width, v.height);
                 }
@@ -3249,6 +3372,7 @@ fn open_video(
         sched,
         arena_bytes: arena_cap,
         indexes,
+        clock,
         index_stats,
         shapes,
         bucketed,
@@ -3354,6 +3478,7 @@ impl VideoLane {
             meta: meta_io,
             sched,
             indexes,
+            clock,
             index_stats,
             shapes,
             bucketed,
@@ -3610,8 +3735,9 @@ impl VideoLane {
             // Stage 1 (concurrent, in order): index (cached / built) + frame plan. Small memory.
             let planned = futures::stream::iter(feed)
                 .map(|(q, it, bucket)| {
-                    let (indexes, shapes, stats, crops, decoders, refused) = (
+                    let (indexes, clock, shapes, stats, crops, decoders, refused) = (
                         indexes.clone(),
+                        clock.clone(),
                         shapes2.clone(),
                         stats2.clone(),
                         crops.clone(),
@@ -3630,11 +3756,13 @@ impl VideoLane {
                             false => ix,
                         };
                         let tl = ix.as_ref().ok().and_then(|x| indexes.timeline(row, x));
+                        let clock = on_clock(&clock, row).await;
                         let planned = plan_clip(
                             &decoders,
                             &refused,
                             ix,
                             tl,
+                            clock,
                             &it,
                             frames,
                             shape_hw,
@@ -3978,7 +4106,7 @@ impl VideoLane {
                 let cpu_only = item
                     .as_ref()
                     .and_then(|i| i.0.video.as_ref())
-                    .is_some_and(|v| decoders_io.cpu_only(v.codec));
+                    .is_some_and(|v| decoders_io.cpu_only(v));
                 let f = Fetched {
                     crop,
                     slot,

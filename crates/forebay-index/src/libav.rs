@@ -2,7 +2,7 @@
 //! packets records what the index needs. The fields are the ones `ffprobe -show_streams -show_packets` prints,
 //! read from the same library, so an index does not depend on an external program.
 use crate::annexb;
-use crate::{AudioTrack, Packets, TimeBase, VideoCodec, VideoTrack};
+use crate::{AudioTrack, Chroma, Packets, TimeBase, VideoCodec, VideoTrack};
 use std::ffi::{CStr, CString, c_int, c_void};
 use std::path::Path;
 use std::ptr;
@@ -100,6 +100,58 @@ fn codec_name(id: ff::AVCodecID) -> String {
     unsafe { CStr::from_ptr(ff::avcodec_get_name(id)) }
         .to_string_lossy()
         .into_owned()
+}
+
+/// Clockwise quarter turns that bring the stream's frames upright, from its display matrix.
+///
+/// SAFETY: `par` belongs to an open demuxer.
+unsafe fn quarter_turns(par: &ff::AVCodecParameters) -> u8 {
+    // SAFETY: coded_side_data holds nb_coded_side_data entries.
+    let sd = unsafe {
+        ff::av_packet_side_data_get(
+            par.coded_side_data,
+            par.nb_coded_side_data,
+            ff::AVPacketSideDataType::AV_PKT_DATA_DISPLAYMATRIX,
+        )
+    };
+    // SAFETY: null, or an entry of the array above.
+    let Some(sd) = (unsafe { sd.as_ref() }).filter(|s| s.size >= 9 * 4) else {
+        return 0;
+    };
+    // SAFETY: a display matrix is nine 32-bit integers (native order), of any alignment.
+    let m = unsafe { ptr::read_unaligned(sd.data as *const [i32; 9]) };
+    let degrees = (m[1] as f64).atan2(m[0] as f64).to_degrees();
+    (degrees / 90.0).round().rem_euclid(4.0) as u8
+}
+
+/// The bits per sample and chroma sampling of a stream (0 and unknown when it does not say).
+fn pixel_format(par: &ff::AVCodecParameters) -> (u8, Chroma) {
+    if par.format < 0 {
+        return (0, Chroma::Unknown);
+    }
+    // SAFETY: a video stream's format is an AVPixelFormat of this libavutil; an unknown one gives null.
+    let d = unsafe {
+        ff::av_pix_fmt_desc_get(std::mem::transmute::<c_int, ff::AVPixelFormat>(par.format))
+            .as_ref()
+    };
+    let Some(d) = d else {
+        return (0, Chroma::Unknown);
+    };
+    let chroma = match (d.nb_components, d.log2_chroma_w, d.log2_chroma_h) {
+        (3, 1, 1) => Chroma::Yuv420,
+        (3, 1, 0) => Chroma::Yuv422,
+        (3, 0, 0) => Chroma::Yuv444,
+        _ => Chroma::Other,
+    };
+    (d.comp[0].depth.clamp(0, 255) as u8, chroma)
+}
+
+/// Whether an MPEG-4 Part 2 packet holds a B-frame (the coding type after its VOP start code).
+fn mpeg4_b_frame(packet: &[u8]) -> bool {
+    packet
+        .windows(5)
+        .find(|w| w[..4] == [0, 0, 1, 0xB6])
+        .is_some_and(|w| w[4] >> 6 == 2)
 }
 
 /// The demuxed side of [`crate::ingest_with`]: format name, size, duration and the tracks with their packets.
@@ -225,11 +277,21 @@ unsafe fn read_packets(inp: &mut Input) -> Result<Demuxed, IngestError> {
                             param_sets: Vec::new(),
                         },
                     };
+                    let turn = quarter_turns(par);
+                    let (bits, chroma) = pixel_format(par);
+                    let stored = (par.width.max(0) as u32, par.height.max(0) as u32);
+                    let (width, height) = match turn % 2 {
+                        1 => (stored.1, stored.0),
+                        _ => stored,
+                    };
                     video = Some(VideoTrack {
                         stream_index: si as u32,
                         codec,
-                        width: par.width.max(0) as _,
-                        height: par.height.max(0) as _,
+                        width,
+                        height,
+                        turn,
+                        bits,
+                        chroma,
                         time_base: tb(st.time_base),
                         extradata: ex,
                         nal_length_size: cfg.nal_length_size,
@@ -266,6 +328,8 @@ unsafe fn read_packets(inp: &mut Input) -> Result<Demuxed, IngestError> {
         if inp.pkt.is_null() {
             return Err(IngestError::Demux("allocating a packet".into()));
         }
+        // Frames without a presentation time, and any stored out of display order.
+        let (mut untimed, mut b_frames) = (false, false);
         loop {
             let r = ff::av_read_frame(inp.ic, inp.pkt);
             if r == ff::AVERROR_EOF {
@@ -277,6 +341,19 @@ unsafe fn read_packets(inp: &mut Input) -> Result<Demuxed, IngestError> {
             let p = &*inp.pkt;
             let si = p.stream_index as usize;
             if let Some(Some((is_video, ai))) = slot.get(si).copied() {
+                // With B-frames, AVI leaves the other frames without a time.
+                if is_video {
+                    untimed |= p.pts == ff::AV_NOPTS_VALUE;
+                    let codec = video.as_ref().unwrap().codec;
+                    let par = &*(**ic.streams.add(si)).codecpar;
+                    b_frames |= match codec {
+                        VideoCodec::Mpeg4 => mpeg4_b_frame(std::slice::from_raw_parts(
+                            p.data,
+                            p.size.max(0) as usize,
+                        )),
+                        _ => par.video_delay > 0,
+                    };
+                }
                 let packets = if is_video {
                     &mut video.as_mut().unwrap().packets
                 } else {
@@ -324,6 +401,12 @@ unsafe fn read_packets(inp: &mut Input) -> Result<Demuxed, IngestError> {
                 packets.skip_start.push(skip);
             }
             ff::av_packet_unref(inp.pkt);
+        }
+        if untimed && b_frames {
+            return Err(IngestError::Parse(format!(
+                "its {format} container records no display order for its B-frames; rewrite it as MP4 without \
+                 re-encoding: ffmpeg -fflags +genpts -i in.avi -c copy out.mp4"
+            )));
         }
         Ok(Demuxed {
             format,

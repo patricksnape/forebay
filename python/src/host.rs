@@ -58,7 +58,14 @@ fn host_memory() -> (Option<u64>, Option<u64>) {
     }
 }
 
+/// The CPUs that share the calling thread's last-level cache (empty where the platform does not say).
+#[pyfunction]
+fn cache_domain_cpus() -> Vec<usize> {
+    forebay_core::topology::current_cache_domain_cpus()
+}
+
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(host_memory, m)?)?;
+    m.add_function(wrap_pyfunction!(cache_domain_cpus, m)?)?;
     Ok(())
 }

@@ -188,6 +188,13 @@ def union(
     # (`dataset` is a category however many rows each dataset has; a column that is text in every
     # dataset that has it stays text)
     cats = ["dataset", *dict.fromkeys(c for _, _, m in parts for c in m["category_columns"])]
+    # Class names: the first dataset's order, then the names only later ones have.
+    orders: dict[str, dict[str, None]] = {}
+    for _, _, m in parts:
+        for c, names in m["classes"].items():
+            orders.setdefault(c, {}).update(dict.fromkeys(names))
+    for c, order in orders.items():
+        order.update(dict.fromkeys(sorted({v for v in scalars[c] if v is not None} - set(order))))
     texts = [
         c
         for c in scalar_cols
@@ -202,6 +209,6 @@ def union(
         "forebay.tools.union",
         None,
         endpoint,
-        categories=cats,
+        categories={c: list(orders[c]) if c in orders else None for c in cats},
         texts=texts,
     )

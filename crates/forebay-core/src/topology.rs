@@ -106,6 +106,14 @@ pub fn current_cache_domain() -> usize {
     0
 }
 
+/// The CPUs of the calling thread's L3 domain (empty when unknown).
+pub fn current_cache_domain_cpus() -> Vec<usize> {
+    let here = current_cache_domain();
+    let cpus = topology().cpu_domain.iter().enumerate();
+    cpus.filter_map(|(cpu, &d)| (d as usize == here).then_some(cpu))
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -121,5 +129,8 @@ mod tests {
     #[test]
     fn current_domain_is_in_range() {
         assert!(current_cache_domain() < cache_domains());
+        if cfg!(target_os = "linux") {
+            assert!(!current_cache_domain_cpus().is_empty());
+        }
     }
 }

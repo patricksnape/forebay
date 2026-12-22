@@ -49,7 +49,14 @@ that fails to read in any column is replaced, whole, in every column.
 To get a padded array instead, give `pad=`. Suppose each sample has up to 32 boxes and each box contains four
 float32 coordinates: `forebay.Tensor("boxes", pad=32)` delivers `batch["boxes"]` of shape `(B, 32, 4)`. For item
 `i`, the first `batch["boxes_len"][i]` rows contain boxes and the remaining rows are zero. Use the reported
-lengths to exclude padding from the loss.
+lengths to exclude padding from the loss. A sample with more rows than `pad` stops the run with an error that names
+its row count, so pad to at least the longest sample.
+
+Short arrays such as boxes can also live in the table itself, as lists: a row of
+`forebay.index.table("data/ds", {"image": paths, "boxes": boxes}, ...)` holds a list of `[x1, y1, x2, y2]` lists or an
+`(n, 4)` array. `forebay.Fields("boxes")` delivers them end to end with their offsets, as stored.
+`forebay.Tensor("boxes", role=forebay.Role.BOXES, belongs_to="image", pad=32)` delivers `(B, 32, 4)` as float32 and
+[moves them with the image](augment.md#targets-through-the-sizing-transforms).
 
 ## Store tensors compressed
 

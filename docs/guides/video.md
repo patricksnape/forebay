@@ -400,8 +400,9 @@ uses VRAM.
 A dataset can have several video columns, with one file per camera per row. One pipeline then has one
 `forebay.Video` source per column, each with a `name=` of its own:
 `forebay.Pipeline(plan, forebay.Video("front", name="front"), forebay.Video("side", name="side"))`. The
-sources share the plan, so they get the same samples, the same clip starts and the same draws, and the cameras
-stay synchronised.
+sources share the plan, so they get the same samples and the same draws. Each clip's start is drawn on the first
+camera's video, its length and its keyframes, and every camera shows that moment, so the cameras stay synchronised.
+A camera whose video ends earlier repeats its last frame.
 
 ```python
 --8<-- "snippets/video_cameras.py"
@@ -509,8 +510,11 @@ and a variable-length caption embedding in a training batch.
 - NVDEC decodes H.264 and HEVC, and AV1 from Ampere on. The CPU threads decode those and VP9, VP8 and
   MPEG-4 Part 2 too: `AUTO` and `HYBRID` send the clips of a codec your GPU's NVDEC lacks to them, and
   `decode=forebay.VideoDecode.NVDEC` raises at the first such clip: decode on the CPU, or transcode the
-  column to H.264 when priming with [`forebay.writer.Video`][forebay.writer.Video]. A video in any other
-  codec raises in every mode: re-encode it to H.264 before indexing it.
+  column to H.264 when priming with [`forebay.writer.Video`][forebay.writer.Video]. No decoder takes a
+  video in another codec, or in more than 8 bits or 4:2:2. Indexing names such videos, and their samples fail; convert
+  them with `ffmpeg -i in.mp4 -c:v libx264 -pix_fmt yuv420p out.mp4`.
+- A video with a rotation in its display matrix, as phones write, is delivered upright. Its `width`, `height` and
+  `crop` are those of the upright frame. Rotations are rounded to quarter turns, and mirroring is ignored.
 - A folder source has no manifest, so `forebay.attributes`, annotation sets and multi-view clips are
   unavailable. Index the folder to use them.
 - Keyframe-aligned clip starts (`align=KEYFRAME`) are as coarse as the GOP. Check `starts_per_s`.

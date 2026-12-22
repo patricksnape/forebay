@@ -22,5 +22,6 @@ pub mod triton;
 
 pub use color::{ColorParams, Matrix};
 pub use decoder::{
-    Codec, DecodeError, Decoder, DecoderConfig, DecoderStats, Frame, FrameFormat, Output,
+    Codec, DecodeError, Decoder, DecoderConfig, DecoderStats, Frame, FrameFormat, FrameSizes,
+    Output,
 };

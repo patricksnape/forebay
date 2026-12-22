@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import fnmatch
 import io
+import json
 import os
 import re
 import tempfile
@@ -19,7 +20,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
-from typing import IO, TYPE_CHECKING, Any
+from typing import IO, TYPE_CHECKING, Any, NamedTuple, TypeAlias
 
 import numpy as np
 
@@ -217,12 +218,42 @@ def read_rows(manifest_path: str, endpoint: str | None = None) -> _table.Table:
     rows.pop("_row", None)
     meta = read_meta(d, endpoint)
     blob_columns = meta["blob_columns"]
-    widen_rows(rows, blob_columns, meta["dtypes"])
+    shape_lists(widen_rows(rows, blob_columns, meta["dtypes"]), meta["kinds"])
     rows.update(grouped_locations(d, blob_columns, endpoint))
     t = read_text_table(d, endpoint)
     if t is not None:
         rows.update(t)
     return rows
+
+
+def shape_lists(table: dict[str, Any], kinds: Mapping[str, JSON]) -> dict[str, Any]:
+    """Give each list column of rows its rows' shape (its kind's): `(n, 4)` boxes, stored flat."""
+    for c, k in kinds.items():
+        shape = k.get("shape") or ()
+        col = table.get(c)
+        if len(shape) > 1 and isinstance(col, np.ndarray) and col.dtype == object:
+            for i, x in enumerate(col):
+                col[i] = x.reshape(-1, *shape[1:])
+    return table
+
+
+def _flat_lists(name: str, col: Any) -> tuple[Any, tuple[int, ...]]:
+    """A list column of rows as flat lists, and one row's shape (`()`: it holds flat lists).
+
+    Raises:
+        ValueError: The lists' rows differ in shape."""
+    if not (isinstance(col, list) and col and isinstance(col[0], np.ndarray)):
+        return col, ()
+    shapes = {x.shape[1:] for x in col if x.ndim > 1}
+    if not shapes:
+        return col, ()
+    if len(shapes) > 1 or any(x.ndim == 1 and x.size for x in col):
+        seen = sorted({x.shape[1:] for x in col if x.size})
+        raise ValueError(
+            f"column {name!r} holds lists whose rows differ in shape ({seen[:4]}): every row of a "
+            "list column of boxes or points has one shape"
+        )
+    return [x.reshape(-1) for x in col], shapes.pop()
 
 
 def blob_bytes(manifest_path: str, endpoint: str | None = None) -> int:
@@ -488,24 +519,82 @@ def row_key_digest(columns: Mapping[str, Any]) -> str | None:
     return None
 
 
-def files_stamp(dataset_uri: str, objects: Sequence[str]) -> str | None:
-    """A digest of a local dataset's objects as they are now: each one's size and modification time.
+#: The columns declared categories, or `{column: its class names in code order, or None}`.
+Categories: TypeAlias = "Sequence[str] | Mapping[str, Sequence[str] | None]"
 
-    Recorded with a manifest version, so a version written again over files rewritten in place (same
-    names, same sizes) is still told apart from the one before (`forebay._resume.data_identity`).
-    None for other stores (an object's size and time there would cost a request each)."""
+
+def class_lists(categories: Categories) -> dict[str, list[str]]:
+    """The class names in code order of the columns that `categories` gives them for."""
+    if not isinstance(categories, Mapping):
+        return {}
+    return {c: list(v) for c, v in categories.items() if v is not None}
+
+
+def _check_classes(column: str, order: Sequence[str], values: Iterable[Any]) -> None:
+    """Raise unless `order` has each name once, and every value of `column`."""
+    if len(set(order)) != len(order):
+        twice = sorted({c for c in order if list(order).count(c) > 1})
+        raise ValueError(f"classes of column {column!r}: {twice[:5]} are listed twice")
+    unknown = {v for v in values if v is not None} - set(order)
+    if unknown:
+        raise ValueError(
+            f"column {column!r} has the values {sorted(map(str, unknown))[:5]}, which are not in "
+            f"its classes ({len(order)} names)"
+        )
+
+
+class FileStamps(NamedTuple):
+    """A local dataset's files as they are when a manifest version is written."""
+
+    #: A digest of each one's size and modification time, so a version written again over files
+    #: rewritten in place is told apart from the one before (`forebay._resume.data_identity`).
+    digest: str
+    #: Each one's bytes, compared when it is opened (missing: not a file).
+    sizes: np.ma.MaskedArray[Any, Any]
+    #: `[path, modification time in ns]` of up to `STAMPED` of them, compared when a run starts.
+    times: list[tuple[str, int]]
+
+
+#: How many files have their modification time recorded.
+STAMPED = 16
+
+
+def file_stamps(dataset_uri: str, objects: Sequence[str]) -> FileStamps | None:
+    """The `FileStamps` of a local dataset's objects.
+
+    None for other stores: an object's size and time there would cost a request each."""
     import hashlib
+    import stat
 
     if split(dataset_uri)[0] != "file" or not objects:
         return None
     h = hashlib.sha256()
-    for o in objects:
+    sizes = np.ma.masked_all(len(objects), np.uint64)
+    times: list[tuple[str, int]] = []
+    every = max(1, len(objects) // STAMPED)
+    for i, o in enumerate(objects):
         try:
             st = os.stat(os.path.join(os.sep, o))
         except OSError:
             continue
         h.update(f"{o}\0{st.st_size}\0{st.st_mtime_ns}\n".encode())
-    return h.hexdigest()[:16]
+        if stat.S_ISREG(st.st_mode):
+            sizes[i] = st.st_size
+            if i % every == 0 and len(times) < STAMPED:
+                times.append((o, st.st_mtime_ns))
+    return FileStamps(h.hexdigest()[:16], sizes, times)
+
+
+def rewritten_files(meta: Mapping[str, Any]) -> list[str]:
+    """The files that `meta` has times of and that were modified since the dataset was indexed."""
+    out = []
+    for path, was in meta.get("file_times") or []:
+        try:
+            if os.stat(os.path.join(os.sep, path)).st_mtime_ns != was:
+                out.append(os.path.join(os.sep, path))
+        except OSError:
+            continue
+    return out
 
 
 def encode_meta(meta: Mapping[str, Any]) -> tuple[bytes, bytes]:
@@ -518,6 +607,7 @@ def encode_meta(meta: Mapping[str, Any]) -> tuple[bytes, bytes]:
         "builder": [str(meta.get("builder", ""))],
         **({"row_keys": [str(meta["row_keys"])]} if meta.get("row_keys") else {}),
         **({"files": [str(meta["files"])]} if meta.get("files") else {}),
+        **{k: [json.dumps(meta[k])] for k in ("file_times", "classes") if meta.get(k)},
     }
     blobs, text = list(meta.get("blob_columns", [])), set(meta.get("text_columns", []))
     cats = set(meta.get("category_columns", []))
@@ -639,7 +729,7 @@ def read_meta(dest: str, endpoint: str | None = None) -> JSON:
         columns declared categories, `stage_manifest(categories=)`; `dtypes`: each number or bool
         scalar column's dtype as written, which rows.arrow may store narrower; `row_keys`: the rows'
         key digest, `row_key_digest`; `files`: the objects' sizes and modification times when it was
-        written, `files_stamp`, for a local dataset).
+        written, `file_stamps`, for a local dataset).
 
     Raises:
         FileNotFoundError: No manifest there."""
@@ -670,6 +760,8 @@ def read_meta(dest: str, endpoint: str | None = None) -> JSON:
         },
         "row_keys": _table.tolist(m["row_keys"])[0] if "row_keys" in m else None,
         "files": _table.tolist(m["files"])[0] if "files" in m else None,
+        "file_times": json.loads(_table.tolist(m["file_times"])[0]) if "file_times" in m else [],
+        "classes": json.loads(_table.tolist(m["classes"])[0]) if "classes" in m else {},
     }
 
 
@@ -808,7 +900,7 @@ def stage_manifest(
     temp_dir: str | None = None,
     carry: "str | None | bool" = True,
     carry_endpoint: str | None = None,
-    categories: Sequence[str] = (),
+    categories: Categories = (),
     texts: Sequence[str] = (),
     extra: Mapping[str, bytes] | None = None,
 ) -> "Staged":
@@ -831,7 +923,8 @@ def stage_manifest(
     object / offset / length columns in rows.arrow.
 
     `categories`: string columns declared categories (a path template's fields, `writer.Category`),
-    recorded with the role `category`: attributes however many distinct values they have. `texts`:
+    recorded with the role `category`: attributes however many distinct values they have. A mapping
+    also gives a column's class names in code order (None: their sorted order). `texts`:
     string columns declared text (`writer.Text`), stored in text.arrow however few distinct values
     they have. Other string columns are categories when at most half their values are distinct
     (`is_text_column`).
@@ -857,12 +950,18 @@ def stage_manifest(
             continue
         rows.update(_locations(name, o, off, lens, len(objects)))
         required += [k for k in (f"{name}_object", f"{name}_offset", f"{name}_len") if k in rows]
+    for name, order in class_lists(categories).items():
+        _check_classes(name, order, scalars.get(name, []))
     index = grouped_index(blobs, n, group_rows) if group_rows and blobs else None
     text: dict[str, Any] = {}
     # Each number column's dtype as written: rows.arrow may hold it narrower.
     dtypes: dict[str, str] = {}
     for name, v in scalars.items():
-        col = _scalar(v)
+        col, row = _flat_lists(name, _scalar(v))
+        if row:
+            dt = np.result_type(*(x.dtype for x in col)).name
+            of = {"codec": "raw", "dtype": dt, "shape": [None, *row]}
+            kinds = {**(kinds or {}), name: of}
         if isinstance(col, np.ndarray) and col.dtype.kind in "biuf":
             dtypes[name] = col.dtype.name
         col = _narrow(col)
@@ -899,7 +998,7 @@ def stage_manifest(
         builder,
         kinds,
         dtypes,
-        [c for c in categories if c in scalars],
+        {c: class_lists(categories).get(c) for c in categories if c in scalars},
         index,
     )
     if carry is True:
@@ -1204,7 +1303,7 @@ def write_manifest(
     kinds: Mapping[str, "Kind | JSON"] | None = None,
     dataset_version: int = 0,
     group_rows: int | None = None,
-    categories: Sequence[str] = (),
+    categories: Categories = (),
     texts: Sequence[str] = (),
 ) -> str:
     """Write a manifest and publish it (`stage_manifest`, then `publish`).
@@ -1239,7 +1338,7 @@ def write_indexed(
     kinds: Mapping[str, "Kind | JSON"] | None = None,
     dataset_version: int = 0,
     rows: int | None = None,
-    categories: Sequence[str] = (),
+    categories: Categories = (),
 ) -> "Indexed":
     """`write_manifest`, returning an indexer's result: the dataset and the published version."""
     from forebay.tools._indexed import indexed
@@ -1276,7 +1375,7 @@ def _version_members(
     builder: str,
     kinds: Mapping[str, "Kind | JSON"] | None,
     dtypes: Mapping[str, str],
-    categories: Sequence[str],
+    categories: Categories,
     index: "GroupedIndex | None" = None,
 ) -> dict[str, bytes]:
     """One manifest version's tables, `{member name: Arrow IPC bytes}`, in the penstock's order."""
@@ -1311,7 +1410,9 @@ def _version_members(
     put("rows.arrow", _table.encode(rows, required=required))
     if text:
         put(TEXT_FILE, _table.encode(text, batch_rows=TEXT_BATCH))
-    put("objects.arrow", _table.encode({"path": list(objects)}, required=["path"]))
+    stamps = file_stamps(dataset_uri, objects)
+    sizes = {} if stamps is None else {"size": stamps.sizes}
+    put("objects.arrow", _table.encode({"path": list(objects), **sizes}, required=["path"]))
     put(
         "fragments.arrow",
         _table.encode(
@@ -1331,11 +1432,13 @@ def _version_members(
         "rows": n,
         "text_columns": list(text),
         "category_columns": list(categories),
+        "classes": class_lists(categories),
         "builder": builder,
         "row_keys": row_key_digest({**scalars, **rows}),
         "kinds": {c: _kind_json(k) for c, k in (kinds or {}).items()},
         "dtypes": dict(dtypes),
-        "files": files_stamp(dataset_uri, objects),
+        "files": None if stamps is None else stamps.digest,
+        "file_times": None if stamps is None else stamps.times,
     }
     mb, cb = encode_meta(meta)
     put(COLUMNS_FILE, cb)

@@ -20,6 +20,8 @@ const SAMPLEFORMAT_UINT: i32 = 1;
 const SAMPLEFORMAT_IEEEFP: i32 = 3;
 const PHOTOMETRIC_MINISBLACK: i32 = 1;
 const PHOTOMETRIC_RGB: i32 = 2;
+/// Samples stored pixel by pixel, not one plane per channel.
+const PLANARCONFIG_CONTIG: i32 = 1;
 
 #[repr(C)]
 #[derive(Default)]
@@ -245,6 +247,7 @@ impl TiffDecoder {
         };
         let samples = match (ii.sample_format[0], ii.bits_per_sample[0]) {
             _ if !(0..c).all(same) => None,
+            _ if c > 1 && ii.planar_config != PLANARCONFIG_CONTIG => None,
             _ if !matches!(ii.photometric_int, PHOTOMETRIC_MINISBLACK | PHOTOMETRIC_RGB) => None,
             (SAMPLEFORMAT_UINT, 8) => Some(Samples::U8),
             (SAMPLEFORMAT_UINT, 16) => Some(Samples::U16),

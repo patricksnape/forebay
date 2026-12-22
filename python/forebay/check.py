@@ -158,10 +158,34 @@ def _rank_issues(plan: Plan) -> list[Issue]:
     ]
 
 
+def _file_issues(plan: Plan) -> list[Issue]:
+    """Files modified since the dataset was indexed (of the few whose times the manifest has).
+
+    One whose size changed raises when it is read."""
+    from forebay import Dataset, SourceKind
+    from forebay.tools import _manifest as M
+
+    ds = plan.dataset
+    if not isinstance(ds, Dataset) or ds.kind is not SourceKind.MANIFEST or "://" in ds._root:
+        return []
+    files = M.rewritten_files(M.read_meta(ds._root.rstrip("/") + "/_forebay"))
+    if not files:
+        return []
+    return [
+        Issue(
+            Severity.WARNING,
+            "files modified since the dataset was indexed",
+            f"{files[0]} and others may hold other data than their index says",
+            "index the dataset again; if the files were only copied or touched, ignore this",
+        )
+    ]
+
+
 def _spec_checks(pipe: Pipeline) -> list[Issue]:
     out: list[Issue] = _tuning_issues(pipe) if hasattr(pipe, "_text_outputs") else []
     p = pipe.plan
     out += _rank_issues(p)
+    out += _file_issues(p)
     size = p.world_size
     if p.global_batch_size % size:
         out.append(

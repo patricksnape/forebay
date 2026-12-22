@@ -55,6 +55,8 @@ pub(crate) struct CpuWorker {
     decoders: HashMap<VideoCodec, CpuDecoder>,
     /// Crops: samples outside the frame get this colour (padding) instead of edge pixels.
     pad: Option<[u8; 3]>,
+    /// Clockwise quarter turns of the clip in hand.
+    turn: u8,
     /// Decoded pool fill in progress: each target frame's uploaded raw planes, by pts.
     keep: Option<HashMap<i64, crate::video_pool::PooledFrame>>,
 }
@@ -99,6 +101,7 @@ impl CpuWorker {
             cuda,
             decoders: HashMap::new(),
             pad,
+            turn: 0,
             keep: None,
         })
     }
@@ -145,7 +148,8 @@ impl CpuWorker {
     }
 
     /// Decode `runs` (each: Annex-B parameter sets, then (access unit, pts) in decode order) and
-    /// convert every decoded frame whose pts is in `targets` into its output slots ((h, w) RGB);
+    /// convert every decoded frame whose pts is in `targets` into its output slots ((h, w) RGB), turned clockwise by
+    /// `turn` quarters (`crop` is then in the upright frame);
     /// `keep`: also keep each target frame's raw planes on the device (take_kept), for the pool.
     #[allow(clippy::too_many_arguments)]
     pub fn decode(
@@ -156,8 +160,10 @@ impl CpuWorker {
         targets: &HashMap<i64, Target>,
         size: (u32, u32),
         crop: Option<[f32; 4]>,
+        turn: u8,
         keep: bool,
     ) -> Result<usize, String> {
+        self.turn = turn;
         if keep && self.cuda.is_none() {
             return Err("the decoded pool needs a CUDA device".into());
         }
@@ -240,7 +246,9 @@ impl CpuWorker {
         } else {
             Matrix::from_h273(f.colorspace as u8)
         };
-        let color = ColorParams::new(matrix, full || gbr).with_pad(self.pad);
+        let color = ColorParams::new(matrix, full || gbr)
+            .with_pad(self.pad)
+            .with_turn(self.turn);
         if let Some(k) = &mut self.keep {
             // SAFETY: fully written by the copy below.
             let mut d = unsafe { cu.stream.alloc::<u8>(bytes) }.map_err(|e| e.to_string())?;
@@ -325,7 +333,9 @@ impl CpuWorker {
         } else {
             Matrix::from_h273(f.colorspace as u8)
         };
-        let color = ColorParams::new(matrix, full || gbr).with_pad(self.pad);
+        let color = ColorParams::new(matrix, full || gbr)
+            .with_pad(self.pad)
+            .with_turn(self.turn);
         let n = 3 * (oh * ow) as usize;
         // (a frame shown in several clips: converted once, then copied)
         let Some((&first, rest)) = t.dst.split_first() else {
@@ -436,7 +446,9 @@ impl CpuWorker {
             .memcpy_htod(host, &mut dev.slice_mut(0..bytes))
             .map_err(|e| e.to_string())?;
         let matrix = Matrix::from_h273(f.colorspace as u8);
-        let color = ColorParams::new(matrix, full).with_pad(self.pad);
+        let color = ColorParams::new(matrix, full)
+            .with_pad(self.pad)
+            .with_turn(self.turn);
         if let Some(k) = &mut self.keep {
             // SAFETY: fully written by the copy below.
             let mut d = unsafe { cu.stream.alloc::<u8>(bytes) }.map_err(|e| e.to_string())?;

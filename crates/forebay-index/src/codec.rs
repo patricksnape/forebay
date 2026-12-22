@@ -3,16 +3,16 @@
 //! Packet columns are stored separately, each as zigzag varints of deltas from the previous value
 //! (positions, timestamps) or raw varints (sizes), with flags packed as bits. Typical cost is
 //! ~5-8 bytes per packet.
-use crate::{AudioTrack, MediaIndex, Packets, TimeBase, VideoCodec, VideoTrack};
+use crate::{AudioTrack, Chroma, MediaIndex, Packets, TimeBase, VideoCodec, VideoTrack};
 
 const MAGIC: &[u8; 4] = b"FBIX";
-const VERSION: u8 = 2;
+const VERSION: u8 = 3;
 
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
 pub enum CodecError {
     #[error("not a forebay index (bad magic)")]
     Magic,
-    #[error("unsupported index version {0}")]
+    #[error("another version of forebay wrote it (format {0}): index the videos again")]
     Version(u8),
     #[error("index is truncated or corrupt")]
     Corrupt,
@@ -193,6 +193,27 @@ fn codec_of(code: u64) -> VideoCodec {
     }
 }
 
+/// A chroma sampling's code in the index (fixed, as [`codec_code`]).
+fn chroma_code(c: Chroma) -> u64 {
+    match c {
+        Chroma::Unknown => 0,
+        Chroma::Yuv420 => 1,
+        Chroma::Yuv422 => 2,
+        Chroma::Yuv444 => 3,
+        Chroma::Other => 4,
+    }
+}
+
+fn chroma_of(code: u64) -> Chroma {
+    match code {
+        0 => Chroma::Unknown,
+        1 => Chroma::Yuv420,
+        2 => Chroma::Yuv422,
+        3 => Chroma::Yuv444,
+        _ => Chroma::Other,
+    }
+}
+
 fn put_tb(w: &mut W, tb: TimeBase) {
     w.i(tb.num);
     w.i(tb.den);
@@ -220,6 +241,9 @@ impl MediaIndex {
                 w.u(codec_code(v.codec));
                 w.u(v.width as u64);
                 w.u(v.height as u64);
+                w.u(v.turn as u64);
+                w.u(v.bits as u64);
+                w.u(chroma_code(v.chroma));
                 put_tb(&mut w, v.time_base);
                 w.bytes(&v.extradata);
                 w.u(v.nal_length_size as u64);
@@ -261,6 +285,9 @@ impl MediaIndex {
                 codec: codec_of(r.u()?),
                 width: r.u()? as u32,
                 height: r.u()? as u32,
+                turn: r.u()? as u8 & 3,
+                bits: r.u()? as u8,
+                chroma: chroma_of(r.u()?),
                 time_base: get_tb(&mut r)?,
                 extradata: r.bytes()?,
                 nal_length_size: r.u()? as u8,
@@ -309,5 +336,17 @@ mod tests {
         assert_eq!(codes, [0, 1, 2, 3, 4, 5, 6]);
         assert!(all.iter().all(|&c| codec_of(codec_code(c)) == c));
         assert_eq!(codec_of(99), Other);
+        for (i, c) in [
+            Chroma::Unknown,
+            Chroma::Yuv420,
+            Chroma::Yuv422,
+            Chroma::Yuv444,
+            Chroma::Other,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            assert_eq!((chroma_code(c), chroma_of(i as u64)), (i as u64, c));
+        }
     }
 }

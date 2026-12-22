@@ -56,22 +56,26 @@ fn summary<'py>(
     d.set_item("duration_s", ix.duration_s)?;
     if let Some(v) = &ix.video {
         let p = &v.packets;
-        let n = p.len();
+        // (a trimmed video's hidden frames are not counted)
+        let shown = forebay_index::display_order(v);
+        let n = shown.len();
         let fps = if n > 1 {
-            let (lo, hi) = (p.pts.iter().min().unwrap(), p.pts.iter().max().unwrap());
+            let (lo, hi) = (p.pts[shown[0]], p.pts[shown[n - 1]]);
             (n - 1) as f64 / v.time_base.seconds(hi - lo).max(1e-9)
         } else {
             0.0
         };
-        let keys: Vec<f64> = (0..n)
-            .filter(|&i| p.key[i])
-            .map(|i| v.time_base.seconds(p.pts[i]))
+        let keys: Vec<f64> = shown
+            .iter()
+            .filter(|&&i| p.key[i])
+            .map(|&i| v.time_base.seconds(p.pts[i]))
             .collect();
         d.set_item("video_codec", format!("{:?}", v.codec).to_lowercase())?;
         d.set_item("width", v.width)?;
         d.set_item("height", v.height)?;
         d.set_item("fps", fps)?;
         d.set_item("frames", n)?;
+        d.set_item("undecodable", v.undecodable())?;
         d.set_item("keyframe_times", keys)?;
     }
     if let Some(a) = ix.audio.first() {

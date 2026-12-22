@@ -348,7 +348,7 @@ fn decode_native(b: &[u8], jpeg: &mut Option<crate::image::Decoder>) -> Result<N
             tiff::decoder::Decoder::new(std::io::Cursor::new(b)).map_err(|e| bad("tiff", e))?;
         let (width, height) = d.dimensions().map_err(|e| bad("tiff", e))?;
         let (channels, alpha, depth) = tiff_layout(&mut d)?;
-        let samples = match d.read_image().map_err(|e| bad("tiff", e))? {
+        let samples = match formats::tiff::read(&mut d)? {
             R::U8(v) => Samples::U8(v),
             R::U16(v) => Samples::U16(v),
             R::F32(v) => Samples::F32(v),

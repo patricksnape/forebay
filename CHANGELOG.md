@@ -21,11 +21,40 @@ All notable changes to forebay are recorded here. The format follows
   connection (20 ms to 2 s). `pipe.explain()` reports the reads that were sent again.
 - `forebay.Fields("label", missing=-100)` sets what a missing integer or class is delivered as (default -1), for a loss
   that ignores that class.
+- Boxes and points in a list column of the table follow their image's crops and flips:
+  `forebay.Tensor("boxes", role=forebay.Role.BOXES, belongs_to="image", pad=32)` reads one, and `forebay.index.table` takes
+  `(n, 4)` arrays or nested lists. A pipeline warns when `Fields` delivers boxes or points as
+  stored beside transforms that move the image.
+- `forebay.index.table(classes={"species": names})` and `forebay.writer.Category(classes=names)` fix the codes of a column of
+  names. Pass a validation split the training split's (`forebay.attributes(train).names["species"]`): the codes followed the
+  names present in each split, so a split without a class numbered the others differently.
+- `forebay.tuning.Loader(placement=forebay.Placement.LOOP_CACHE)` keeps a pipeline's threads on the CPU cores that share a
+  last-level cache with the training loop. `forebay.tune` tries it for pipelines of tensors and tokens, which it speeds up
+  on processors with several such groups of cores.
 - `forebay.attributes` of a folder of videos (`SourceKind.FOLDER`) has each video's `label`, its first sub-directory, and
   that of a `forebay.Pack` each image's class number. `forebay.Fields("label")` delivers them.
 
 ### Changed
 
+- Datasets of videos must be indexed again: the media index records each video's rotation, bit depth and chroma. A dataset
+  indexed by an earlier version fails with a message that says so.
+- A video with a rotation in its display matrix, as phones write, is delivered upright, and its `width` and `height` are
+  the upright frame's. It was delivered on its side.
+- `forebay.index.files` and `forebay.index.table` no longer stop at a video they cannot read: they warn, naming such files
+  and those no decoder takes (10-bit, 4:2:2), and raise when that is all of them. A video with another extension no longer
+  leaves its whole column without an index.
+- `Normalize` on a CPU pipeline is looked up in a table when no other transform changes the pixels, with the same output.
+- Videos are indexed on all cores: 400 OpenVid files in 0.33 s, against 2.5 s, on a Ryzen 5 3600.
+- Several cameras of a row show the same moment when their videos differ in length or keyframes: each clip's start is drawn
+  on the first camera's video. Each camera drew it on its own, so a video one frame shorter put half the clips one frame
+  apart.
+- Videos trimmed without re-encoding (`ffmpeg -ss ... -c copy`) no longer give clips that repeat one frame: the hidden frames
+  before the cut are not counted. Index such videos again to correct their `frames` and `fps` columns.
+- `forebay.Tensor(pad=n)` stops the run at a sample with more than `n` rows and says how many it has. Such samples were
+  replaced by others, which left the most crowded images out of training.
+- A local file whose size changed since the dataset was indexed stops the run with `forebay.errors.ReadFailed`. It was read
+  with the old index: a `.npy` file written again with more rows gave its first ones. A run warns when files were modified
+  since. Datasets indexed by earlier versions have no sizes to compare; index them again to have the check.
 - A store that is down for a while no longer costs samples. A read that fails is sent again for up to two minutes, where it
   gave up after 5 attempts in under a second, and the loop then raises `forebay.errors.ReadFailed` instead of replacing the
   samples.
@@ -56,6 +85,19 @@ All notable changes to forebay are recorded here. The format follows
 
 ### Fixed
 
+- `VideoDecode.HYBRID` and `AUTO` send to the CPU the videos the GPU's NVDEC does not take for their frame size or chroma
+  (HEVC under 144 pixels, H.264 4:4:4 on many GPUs). They failed when NVDEC got them, a different set in each run.
+- An audio clip longer than its plan's `Budget(seconds=)` is a step of its own, as documented; it ended the loop with
+  `engine stopped`. A loop warns when an audio file is longer than its row's `duration`, to which it is cut.
+- A token loop on a busy GPU no longer stops for ever. When every upload buffer was still being copied to the GPU, the
+  loop waited for a batch that needed one of those buffers.
+- A TIFF whose channels are stored in planes is read; one such file made a loop wait for ever. A crash in a decoder fails
+  its sample instead of stopping the loop.
+- `pipe.epoch(e)` raises when `Last.DROP` leaves the epoch without a batch, as `for step, batch in pipe` does, and warns
+  when `e` ended before the state given to `load_state_dict`. It yielded nothing, or repeated the epoch, in silence.
+- `pipe.check()` works on a dataset whose `label` has fractions, a `.map` function that returns None raises a message that
+  names it, and `forebay.index` explains swapped arguments and a `.bin` file without its `.idx`.
+- An AVI file whose B-frames have no display order is refused when it is indexed. Its frames came out in decode order.
 - `forebay.debug(log=True)` prints the failures of every engine, images included.
 - Reading more local files than forebay keeps open (at most 4,096) opened them one at a time. Files open concurrently,
   which matters most for folders of many files on a network filesystem.

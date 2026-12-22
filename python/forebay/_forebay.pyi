@@ -27,7 +27,9 @@ _PackedBoxes: TypeAlias = tuple[bytearray, bytearray, list[int]]
 _Floats: TypeAlias = NDArray | Sequence[float]
 #: A lane's `fields=` column: (name, values as uint8, dtype name, and for a list column
 #: (int64 offsets, offsets key, lengths key)).
-_FieldArg: TypeAlias = tuple[str, NDArray, str, tuple[NDArray, str, str] | None]
+_FieldArg: TypeAlias = tuple[
+    str, NDArray, str, tuple[NDArray, str, str, tuple[int, ...], int | None] | None
+]
 #: forebay.Tuning.as_kw(): field -> value (None: the default). Must be a dict.
 _TuningKw: TypeAlias = dict[str, int | None]
 #: A planner's table: column name -> one list per column (element type by column).
@@ -191,6 +193,7 @@ __all__ = [
     "FailureLog",
     "StepLost",
     "ReadStopped",
+    "cache_domain_cpus",
     "inject_failures",
     "PatchPlanner",
     "RowSource",
@@ -1698,6 +1701,7 @@ class VideoPlanner:
         gpu_pool_mb: int = ...,
         unit_clamp: Sequence[tuple[float, float]] | None = ...,
         blob: str = ...,
+        clock: str | None = ...,
     ) -> Self: ...
     @property
     def len(self) -> int: ...
@@ -1786,6 +1790,7 @@ class VideoLane:
         gpu_pool_mb: int = ...,
         unit_clamp: Sequence[tuple[float, float]] | None = ...,
         blob: str = ...,
+        clock: str | None = ...,
         fields: Sequence[_FieldArg] | None = ...,
         fields_by_unit: bool = ...,
         on_failure: str = ...,
@@ -2453,8 +2458,13 @@ class FailureLog:
 
         Lanes work ahead: a step may not be delivered yet."""
 
-    def outage(self) -> tuple[int, str] | None:
-        """(step, reason) of the first step with a read that failed because the store is down."""
+    def stop(self) -> tuple[int, str] | None:
+        """(step, reason) of the first step with a failure that stops the run.
+
+        A store is down, or a file changed since it was indexed."""
+
+    def take_warnings(self) -> list[tuple[str, str]]:
+        """The warnings made since the last call, as (source, message): one per source and run."""
 
 @final
 class RowSource:
@@ -2724,6 +2734,8 @@ def quiesce() -> None: ...
 
 # --- host memory where there is no /proc (src/host.rs; forebay.host)
 def host_memory() -> tuple[int | None, int | None]: ...
+def cache_domain_cpus() -> list[int]:
+    """The CPUs that share the calling thread's last-level cache; empty where unknown."""
 
 # --- video encoding (src/encode.rs; forebay.tools.ingest_video.encode_video and prime wrap them)
 def encode_video(

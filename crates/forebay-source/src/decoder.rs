@@ -983,6 +983,11 @@ fn noted(e: DecodeError, failed: &mut Option<String>, fatal: &mut Option<String>
     }
 }
 
+/// A decoder's step on one item, its panic a corrupt item.
+fn caught(f: impl FnOnce() -> Outcome) -> Outcome {
+    forebay_core::caught(f).unwrap_or_else(|m| Err(DecodeError::Corrupt(m)))
+}
+
 /// Decode a batch: measure every item, allocate each output once, decode each item into its slots.
 ///
 /// `items[i]` is `None` for an item whose bytes could not be read; it fails like a corrupt one. A failed item's
@@ -1045,7 +1050,7 @@ pub fn decode_items_in<D: CpuDecoder + ?Sized, P: Parallel, B: Buffers + ?Sized>
         par.for_each(&mut work, |i, (r, f, x)| match &items[i] {
             None => **f = Some("unreadable".into()),
             Some(it) => {
-                if let Err(e) = dec.measure(it, r) {
+                if let Err(e) = caught(|| dec.measure(it, r)) {
                     r.fill(0);
                     noted(e, f, x);
                 }
@@ -1122,7 +1127,7 @@ pub fn decode_items_in<D: CpuDecoder + ?Sized, P: Parallel, B: Buffers + ?Sized>
                 rows: rows[i],
                 nulls: nl,
             };
-            if let Err(e) = dec.decode(it, &mut out) {
+            if let Err(e) = caught(|| dec.decode(it, &mut out)) {
                 noted(e, f, x);
             }
         });
@@ -1156,7 +1161,7 @@ mod tests {
 
     /// A test decoder: an item is `count` (one byte) then `count` little-endian u16s; output 0 is ragged u16 rows,
     /// output 1 the count as one i64, nullable: an empty item is null. A first byte of 255 is corrupt; one of 254
-    /// measures one row and fails after writing it.
+    /// measures one row and fails after writing it, and one of 253 or 252 panics when measured or decoded.
     struct Toy(Vec<Output>);
 
     impl Toy {
@@ -1177,7 +1182,8 @@ mod tests {
             match item.bytes.first() {
                 None => Ok(()),
                 Some(255) => Err(DecodeError::Corrupt("255".into())),
-                Some(254) => {
+                Some(253) => panic!("measured 253"),
+                Some(254 | 252) => {
                     rows[0] = 1;
                     Ok(())
                 }
@@ -1196,6 +1202,7 @@ mod tests {
                 return out.set_null(1);
             }
             let v = out.get::<u16>(0)?;
+            assert_ne!(item.bytes[0], 252, "decoded 252");
             if item.bytes[0] == 254 {
                 v[0] = 7;
                 return Err(DecodeError::Corrupt("254, after writing".into()));
@@ -1262,6 +1269,17 @@ mod tests {
         assert_eq!(d.columns[0].values, Values::U16(vec![1, 2, 9, 9, 9, 1, 2]));
         assert_eq!(d.columns[0].offsets(), vec![0, 2, 3, 4, 5, 7]);
         assert_eq!(d.columns[1].values, Values::I64(vec![2, 1, 1, 1, 2]));
+    }
+
+    #[test]
+    fn a_panic_fails_its_item_alone() {
+        let bufs = vec![enc(&[1, 2]), vec![253], vec![252], enc(&[9])];
+        let d = decode_batch(&Toy::new(), &items(&bufs), &Sequential).unwrap();
+        assert_eq!(d.failures(), vec![false, true, true, false]);
+        assert_eq!(d.columns[0].values, Values::U16(vec![1, 2, 9]));
+        let why = d.failed[1].as_deref().unwrap();
+        assert!(why.contains("measured 253"), "{why}");
+        assert!(d.failed[2].as_deref().unwrap().contains("decoded 252"));
     }
 
     /// Every output's values in a region of their own (as a GPU lane lends its pinned staging).

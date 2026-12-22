@@ -23,6 +23,7 @@ import pytest
 from PIL import Image
 
 import forebay
+from _corrupt import corrupt_arrays, garble
 from forebay import writer
 from forebay.options import DType
 
@@ -83,8 +84,7 @@ def images(tmp_path_factory: pytest.TempPathFactory) -> str:
         file_columns={"image": forebay.index.File()},
     )
     for i in BAD:
-        n = os.path.getsize(paths[i])
-        Path(paths[i]).write_bytes(b"\x89PNG\r\n\x1a\n" + bytes(range(256)) * (n // 256 + 1))
+        garble(paths[i])
     return str(d / "ds")
 
 
@@ -218,7 +218,7 @@ def test_a_step_whose_every_example_failed_raises(images: str) -> None:
 def test_images_and_tensors_replace_an_example_in_every_lane(
     tmp_path: Path, images: str, device: str
 ) -> None:
-    # Plus a tensor column; row 7's tensor is too long for its column, images of BAD fail.
+    # Plus a tensor column; row 7's tensor is corrupt, images of BAD fail.
     paths = sorted(str(p) for p in Path(images).parent.glob("*.png"))
     schema = {
         "image": writer.Blob(),
@@ -228,9 +228,10 @@ def test_images_and_tensors_replace_an_example_in_every_lane(
     rows = {
         "image": [Path(p).read_bytes() for p in paths],
         "label": [i % 3 for i in range(ROWS)],
-        "t": [np.full((5 if i == 7 else 2, 3), i, np.float32) for i in range(ROWS)],
+        "t": [np.full((2, 3), i, np.float32) for i in range(ROWS)],
     }
-    writer.write(str(tmp_path / "ds"), schema, [rows])
+    with corrupt_arrays("t", (7,)):
+        writer.write(str(tmp_path / "ds"), schema, [rows])
     plan = forebay.Plan(forebay.Dataset(str(tmp_path / "ds")), global_batch_size=6, seed=4)
     p = forebay.Pipeline(
         plan, forebay.Image(), forebay.Tensor("t", pad=2), forebay.Fields("label")
@@ -250,7 +251,9 @@ def test_images_and_tensors_replace_an_example_in_every_lane(
 
 @pytest.fixture(scope="module")
 def tensors(tmp_path_factory: pytest.TempPathFactory) -> str:
-    """Row i: `a` (2, 3) of i, `b` (n, 2) of i, n = 1 + i % 4 (rows of 4 overflow a column of 3)."""
+    """Row i: `a` (2, 3) of i, `b` (n, 2) of i, n = 1 + i % 4.
+
+    `b` and `c` are corrupt where n is 4."""
     d = tmp_path_factory.mktemp("tensors")
     schema = {
         "a": writer.Tensor(DType.FLOAT32, (2, 3)),
@@ -262,7 +265,9 @@ def tensors(tmp_path_factory: pytest.TempPathFactory) -> str:
         "b": [np.full((1 + i % 4, 2), i, np.int16) for i in range(ROWS)],
         "c": [np.full((1 + i % 4, 2), i, np.int16) for i in range(ROWS)],
     }
-    writer.write(str(d), schema, [rows])
+    long = tuple(range(3, ROWS, 4))
+    with corrupt_arrays("b", long), corrupt_arrays("c", long):
+        writer.write(str(d), schema, [rows])
     return str(d)
 
 
@@ -668,8 +673,7 @@ def sounds(tmp_path_factory: pytest.TempPathFactory) -> tuple[str, str]:
         )
         if name == "failed":
             for i in BAD_SOUNDS:
-                n = os.path.getsize(paths[i])
-                Path(paths[i]).write_bytes((b"RIFF" + bytes(range(256)) * (n // 256 + 1))[:n])
+                garble(paths[i])
         out.append(str(d / "ds"))
     return out[0], out[1]
 

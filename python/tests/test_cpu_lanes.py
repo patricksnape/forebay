@@ -469,21 +469,20 @@ def test_tensor_lane_on_cpu(tds, window):
 def test_tensor_lane_on_cpu_failed_reads_are_replaced(tmp_path):
     """Items read straight into reused host batch slots.
 
-    An item whose file is cut short (failing after some of its parts landed) or missing is replaced,
-    whole, by another row of its batch and counted, and every slot holds exactly the row it
-    names."""
+    An item whose file is short or missing is replaced, whole, by another row of its batch and
+    counted, and every slot holds exactly the row it names."""
     paths = []
     for i in range(16):
         p = tmp_path / f"t{i:02d}.bin"
         np.full((256, 1024), i + 1, np.float32).tofile(p)
         paths.append(str(p))
+    # Of the four 256 KiB parts of a 1 MiB item, two are there.
+    os.truncate(paths[3], (1 << 20) // 2 + 100)
     fb.index.table(
         str(tmp_path / "ds"),
         {"t": paths, "label": list(range(16))},
         file_columns={"t": fb.index.File()},
     )
-    # 1 MiB items read as four 256 KiB parts: two land, two fail.
-    os.truncate(paths[3], (1 << 20) // 2 + 100)
     os.remove(paths[5])
     tuning = fb.Tuning(io=fb.tuning.IO(part_mb=0.25))
     pipe = fb.Pipeline(

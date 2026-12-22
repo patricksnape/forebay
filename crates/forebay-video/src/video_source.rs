@@ -87,6 +87,26 @@ impl VideoRows {
         }
     }
 
+    /// The same rows of another video column, for its indexes alone.
+    pub(crate) fn camera(&self, blob: &str) -> Result<VideoRows> {
+        let VideoRows::Manifest { m, meta, .. } = self else {
+            return Err(Error::Other(format!(
+                "camera {blob:?}: a folder of videos has one video a row"
+            )));
+        };
+        let of = |c: &str| {
+            m.blob(c)
+                .ok_or_else(|| Error::Other(format!("manifest has no `{c}` blob")))
+        };
+        Ok(VideoRows::Manifest {
+            m: m.clone(),
+            media: of(blob)?,
+            index: of(&format!("{blob}_index"))?,
+            feats: Vec::new(),
+            meta: meta.clone(),
+        })
+    }
+
     /// Every video's (duration s, width, height).
     pub(crate) fn meta(&self) -> Vec<(f64, u32, u32)> {
         match self {
@@ -402,6 +422,9 @@ impl Indexes {
     async fn load(&self, row: u64) -> std::result::Result<MediaIndex, Why> {
         let r = &self.rows.get(row);
         let ix = match r.index {
+            Some((_, _, 0)) => Err(Why::decode(
+                "it has no media index: the file could not be read when the dataset was indexed",
+            )),
             Some((o, off, len)) => {
                 let rd = Read::new(self.objects[o as usize].clone(), off..off + len as u64);
                 match self.sched.read(rd).await {

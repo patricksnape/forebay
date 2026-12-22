@@ -24,7 +24,7 @@ from __future__ import annotations
 
 import os
 import tempfile
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
@@ -63,7 +63,15 @@ class Category:
 
     You can filter, weight and group by it, and `Fields` delivers it as integer codes. With a plain
     `str` column, forebay decides for you: a category if at most half of the values differ, and text
-    otherwise."""
+    otherwise.
+
+    Args:
+        classes: The names in code order, for example another split's
+            (`forebay.attributes(train).names["species"]`), so that the same name has the same code
+            in both. A name outside them raises an error. `None` uses the sorted names of the rows.
+    """
+
+    classes: Sequence[str] | None = None
 
 
 @dataclass(frozen=True)
@@ -870,7 +878,7 @@ class Writer:
             self.endpoint,
             self.kinds or None,
             group_rows=self.group_rows if self.blobs else None,
-            categories=[c for c, t in types.items() if isinstance(t, Category)],
+            categories={c: t.classes for c, t in types.items() if isinstance(t, Category)},
             texts=[c for c, t in types.items() if isinstance(t, Text)],
         )
         return self.rows

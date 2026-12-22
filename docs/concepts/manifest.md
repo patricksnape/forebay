@@ -99,10 +99,10 @@ add.
 <div class="fb-sheet" markdown="0">
 <table>
 <caption>objects.arrow</caption>
-<thead><tr><th class="fb-rownum">object</th><th>path</th></tr></thead>
+<thead><tr><th class="fb-rownum">object</th><th>path</th><th>size</th></tr></thead>
 <tbody>
-<tr><td class="fb-rownum">0</td><td>home/me/project/data/ing_shards/shard-0.tar</td></tr>
-<tr><td class="fb-rownum">1</td><td>home/me/project/data/ing_shards/shard-1.tar</td></tr>
+<tr><td class="fb-rownum">0</td><td>home/me/project/data/ing_shards/shard-0.tar</td><td>30720</td></tr>
+<tr><td class="fb-rownum">1</td><td>home/me/project/data/ing_shards/shard-1.tar</td><td>30720</td></tr>
 </tbody>
 </table>
 </div>
@@ -111,6 +111,11 @@ Paths are relative to the store's root. For a local dataset, a path is the absol
 leading `/`. For `s3://bucket/...`, it is the key in the bucket. If you move or copy a dataset as a whole,
 for example from a local disk to S3, forebay rebases the paths under its old location onto the new one, so
 the manifest still resolves.
+
+`size` is a local file's size in bytes when it was indexed. When a file has another size as forebay opens it, the
+byte ranges of its rows are no longer right, and the run stops with [`ReadFailed`][forebay.errors.ReadFailed]. Index the
+dataset again after changing its files. `meta.arrow` also holds the modification times of up to 16 files, and a run warns when
+one differs. Objects in a remote store have no recorded size.
 
 ## From a row to its bytes
 
@@ -148,11 +153,11 @@ row is then its own object, read whole from offset 0.
 <div class="fb-sheet" markdown="0">
 <table>
 <caption>its objects.arrow</caption>
-<thead><tr><th class="fb-rownum">object</th><th>path</th></tr></thead>
+<thead><tr><th class="fb-rownum">object</th><th>path</th><th>size</th></tr></thead>
 <tbody>
-<tr><td class="fb-rownum">0</td><td>home/me/project/data/images/cat/000.jpg</td></tr>
-<tr><td class="fb-rownum">1</td><td>home/me/project/data/images/cat/001.jpg</td></tr>
-<tr><td class="fb-rownum">2</td><td>home/me/project/data/images/cat/002.jpg</td></tr>
+<tr><td class="fb-rownum">0</td><td>home/me/project/data/images/cat/000.jpg</td><td>7473</td></tr>
+<tr><td class="fb-rownum">1</td><td>home/me/project/data/images/cat/001.jpg</td><td>4766</td></tr>
+<tr><td class="fb-rownum">2</td><td>home/me/project/data/images/cat/002.jpg</td><td>3661</td></tr>
 </tbody>
 </table>
 </div>

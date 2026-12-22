@@ -23,6 +23,7 @@ class _Plan:
     rank: int = 0
     window: object = None
     rule: object = "none"
+    dataset: object = None
     source: _Src = field(default_factory=_Src)
 
 

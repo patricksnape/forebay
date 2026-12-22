@@ -84,6 +84,33 @@ pub mod tiff {
         Decoder::new(std::io::Cursor::new(b)).map_err(|e| err("tiff")(e.to_string()))
     }
 
+    /// The first image's samples, interleaved: a planar file (one plane per channel) stores them apart.
+    pub(crate) fn read<R: std::io::Read + std::io::Seek>(
+        d: &mut Decoder<R>,
+    ) -> Result<DecodingResult> {
+        let e = |e: ::tiff::TiffError| err("tiff")(e.to_string());
+        let mut v = DecodingResult::U8(Vec::new());
+        let layout = d.read_image_to_buffer(&mut v).map_err(e)?;
+        if layout.planes <= 1 {
+            return Ok(v);
+        }
+        if v.as_buffer(0).as_bytes().len() < layout.complete_len {
+            return Err(err("tiff")("its planes are too large to decode".into()));
+        }
+        fn interleaved<T: Copy>(v: &[T], planes: usize) -> Vec<T> {
+            let n = v.len() / planes;
+            (0..n)
+                .flat_map(|i| (0..planes).map(move |p| v[p * n + i]))
+                .collect()
+        }
+        Ok(match v {
+            DecodingResult::U8(v) => DecodingResult::U8(interleaved(&v, layout.planes)),
+            DecodingResult::U16(v) => DecodingResult::U16(interleaved(&v, layout.planes)),
+            DecodingResult::F32(v) => DecodingResult::F32(interleaved(&v, layout.planes)),
+            _ => return Err(err("tiff")("unsupported sample format".into())),
+        })
+    }
+
     /// (width, height) of the first image in the file.
     pub fn size(b: &[u8]) -> Result<(u32, u32)> {
         decoder(b)?
@@ -111,7 +138,7 @@ pub mod tiff {
                 ));
             }
         };
-        match d.read_image().map_err(|e| err("tiff")(e.to_string()))? {
+        match read(&mut d)? {
             DecodingResult::U8(v) => pack_rgb(&v, channels, &mut out[..n], |x| x),
             DecodingResult::U16(v) => pack_rgb(&v, channels, &mut out[..n], |x| (x >> 8) as u8),
             _ => return Err(Error::Format("tiff", "unsupported sample format".into())),

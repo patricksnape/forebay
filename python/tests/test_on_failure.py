@@ -31,6 +31,7 @@ import pytest
 from PIL import Image
 
 import forebay
+from _corrupt import corrupt_arrays
 from forebay import writer
 from forebay.options import Codec, DType
 
@@ -71,6 +72,11 @@ GARBAGE = b"\x89PNG\r\n\x1a\n" + bytes(range(256)) * 4
 
 def _ffmpeg(*args: str) -> None:
     subprocess.run(["ffmpeg", "-loglevel", "error", "-y", *args], check=True)
+
+
+def _arrays() -> list[np.ndarray]:
+    """Row i's (2, 3) array of i + 1."""
+    return [np.full((2, 3), i + 1, np.float32) for i in range(ROWS)]
 
 
 class Data:
@@ -146,29 +152,27 @@ class Data:
 
     @staticmethod
     def _split(d: Path) -> str:
-        """As `_images`, with the images of BAD_IMAGE garbage and the tensors of BAD_TENSOR too long
-        for (2, 3)."""
+        """As `_images`, with the images of BAD_IMAGE garbage and the tensors of BAD_TENSOR
+        corrupt."""
         schema = {
             "image": writer.Blob(),
             "label": np.int64,
             "uid": np.int64,
             "t": writer.Tensor(DType.FLOAT32, (None, 3)),
         }
-        writer.write(
-            str(d),
-            schema,
-            [
-                {
-                    "image": [GARBAGE if i in BAD_IMAGE else _png(i) for i in range(ROWS)],
-                    "label": list(range(ROWS)),
-                    "uid": [2**53 + i for i in range(ROWS)],
-                    "t": [
-                        np.full((5 if i in BAD_TENSOR else 2, 3), i + 1, np.float32)
-                        for i in range(ROWS)
-                    ],
-                }
-            ],
-        )
+        with corrupt_arrays("t", BAD_TENSOR):
+            writer.write(
+                str(d),
+                schema,
+                [
+                    {
+                        "image": [GARBAGE if i in BAD_IMAGE else _png(i) for i in range(ROWS)],
+                        "label": list(range(ROWS)),
+                        "uid": [2**53 + i for i in range(ROWS)],
+                        "t": _arrays(),
+                    }
+                ],
+            )
         return str(d)
 
     @staticmethod
@@ -181,21 +185,19 @@ class Data:
 
     @staticmethod
     def _codec(d: Path, codec: Codec) -> str:
-        """Row i: a (2, 3) ragged float32 tensor of i + 1 (5 rows for BAD: too long for its column)
-        and a uid."""
+        """Row i: a (2, 3) ragged float32 tensor of i + 1 (corrupt for BAD) and a uid."""
         schema = {"t": writer.Tensor(DType.FLOAT32, (None, 3), codec), "uid": np.int64}
-        writer.write(
-            str(d),
-            schema,
-            [
-                {
-                    "t": [
-                        np.full((5 if i in BAD else 2, 3), i + 1, np.float32) for i in range(ROWS)
-                    ],
-                    "uid": [2**53 + i for i in range(ROWS)],
-                }
-            ],
-        )
+        with corrupt_arrays("t", BAD):
+            writer.write(
+                str(d),
+                schema,
+                [
+                    {
+                        "t": _arrays(),
+                        "uid": [2**53 + i for i in range(ROWS)],
+                    }
+                ],
+            )
         return str(d)
 
     @staticmethod

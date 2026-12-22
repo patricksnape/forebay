@@ -15,7 +15,7 @@ from typing import TYPE_CHECKING, Any
 
 import numpy as np
 
-from forebay.options import Align, Codec, Last, Role, VideoCrop
+from forebay.options import Align, Codec, DType, Last, Role, VideoCrop
 from forebay.sources import (
     SOURCES,
     Audio,
@@ -448,12 +448,13 @@ def _tensor_kind(plan: Plan, t: Tensor) -> Kind | None:
 
 
 def _tensor(p: Pipeline, plan: Plan, t: Tensor, has_video: bool) -> Pipeline:
-    from forebay import DType
     from forebay._decode import Decoder  # noqa: F401
 
     if t.decoder is not None:
         return p._add_lane(replace(t.decoder, column=t.column))
     k = _tensor_kind(plan, t)
+    if _is_list(plan, t.column):
+        return _list_tensor(p, t, k)
     u = plan.units
     if isinstance(u, Clips):
         if not has_video:
@@ -537,6 +538,72 @@ def _tensor(p: Pipeline, plan: Plan, t: Tensor, has_video: bool) -> Pipeline:
         ragged=t.pad is not None,
         decompress=t.decompress,
     )
+
+
+def _is_list(plan: Plan, column: str) -> bool:
+    """Whether `column` holds lists of numbers in the manifest's own table, not in files."""
+    from forebay import Dataset, SourceKind
+    from forebay.annotations import _manifest_scalars
+    from forebay.tools import _manifest as M
+
+    ds = plan.dataset
+    if not isinstance(ds, Dataset) or ds.kind is not SourceKind.MANIFEST:
+        return False
+    try:
+        meta = M.read_meta(ds._root.rstrip("/") + "/_forebay", ds.endpoint)
+    except Exception:  # noqa: BLE001
+        # As in `_kinds`: a manifest that cannot be read records nothing.
+        return False
+    if column not in meta["scalar_columns"] or column in meta["text_columns"]:
+        return False
+    col = _manifest_scalars(ds, text=False).get(column)
+    return isinstance(col, np.ndarray) and col.dtype == object
+
+
+#: The numbers of one point or box.
+_COORDS = {Role.POINTS: 2, Role.POINTS_INDEX: 2, Role.BOXES: 4}
+
+
+def _list_tensor(p: Pipeline, t: Tensor, k: Kind | None) -> Pipeline:
+    """A list column of the table read as an array of rows, delivered with the fields.
+
+    Raises:
+        ValueError: An option only reads arrays in files, or points or boxes without `pad`."""
+    from forebay import _ListColumn
+
+    unread = [o for o in ("rate", "seconds", "intensity", "rows") if getattr(t, o) is not None]
+    if unread or t.sizes:
+        raise ValueError(
+            f"Pipeline: {_name(t)}: {(unread or ['sizes'])[0]}= reads arrays stored in files, and "
+            f"{t.column!r} is a list column of the table"
+        )
+    if t.role in _COORDS and t.pad is None:
+        raise ValueError(
+            f"Pipeline: {_name(t)}: give pad=, the most rows of a sample: the transforms move "
+            "points and boxes padded to one shape"
+        )
+    if t.shape is not None:
+        row = tuple(int(x) for x in t.shape[1:] if x is not None)
+    elif k is not None and k.shape is not None:
+        row = tuple(int(x) for x in k.shape[1:] if x is not None)
+    else:
+        row = (_COORDS[t.role],) if t.role in _COORDS else ()
+    # Without a dtype, the column's own; points and boxes are moved as float32.
+    dtype = t.dtype or (DType.FLOAT32 if t.role in _COORDS else None)
+    if dtype is None:
+        dtype = DType(_manifest_list_dtype(p.plan, t.column))
+    p = p._add_fields(t.column)
+    return replace(p, _lists=(*p._lists, _ListColumn(t.column, dtype.value, row, t.pad)))
+
+
+def _manifest_list_dtype(plan: Plan, column: str) -> str:
+    """The dtype `Fields` delivers a list column in."""
+    from forebay import _WIDER
+    from forebay.annotations import _manifest_scalars
+
+    held = [x.dtype for x in _manifest_scalars(plan.dataset, text=False)[column] if x.size]
+    name = np.result_type(*held).name if held else "int64"
+    return _WIDER.get(name, name)
 
 
 def _boxes(p: Pipeline, plan: Plan, sources: Sequence[Any]) -> Pipeline:
@@ -802,8 +869,10 @@ def derived_keys(p: Pipeline) -> dict[str, str]:
     def add(key: str, what: str) -> None:
         out.setdefault(p._key_of(key), what)
 
+    padded = p._padded_lists()
     for name in _list_fields(p):
-        add(offsets_of(name), f"the offsets of list field {name!r}")
+        if name not in padded:
+            add(offsets_of(name), f"the offsets of list field {name!r}")
         add(length_of(name), f"the lengths of list field {name!r}")
     for f in p._fields:
         add(is_null_of(f), f"the null mask of field {f!r}")

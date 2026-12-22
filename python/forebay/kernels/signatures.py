@@ -364,6 +364,7 @@ def declarations() -> list[Kernel]:
                 **_floats("y_off", "y_scale", "c_scale", "r_cr", "g_cb", "g_cr", "b_cb"),
                 **_ints("gbr", "pad"),
                 **_floats("rx", "ry", "rw", "rh"),
+                **_ints("at", "by_x", "by_y"),
                 "MODE": 0,
             },
             {"BLOCK": 256},

@@ -2,7 +2,7 @@
 //! fetched (its newest version, unless the reader names a manifest) and mirrored locally; the handle pins the
 //! version it was opened at, and the reader's cache of remote reads is kept under that version
 //! ([`crate::plan_cache::for_dataset`]).
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use forebay_io::{FileTransport, ObjectStoreTransport, Transport};
@@ -51,16 +51,18 @@ impl Dataset {
                     dir,
                 )
             }
-            None => Dataset {
-                uri: uri.to_string(),
-                transport: Arc::new(forebay_io::InflateTransport::new(Arc::new(
-                    FileTransport::new("/"),
-                ))),
-                manifest: manifest
+            None => {
+                let manifest = manifest
                     .cloned()
-                    .unwrap_or_else(|| PathBuf::from(uri).join("_forebay")),
-                version: None,
-            },
+                    .unwrap_or_else(|| PathBuf::from(uri).join("_forebay"));
+                let files = FileTransport::new("/").expecting(indexed_sizes(uri, &manifest));
+                Dataset {
+                    uri: uri.to_string(),
+                    transport: Arc::new(forebay_io::InflateTransport::new(Arc::new(files))),
+                    manifest,
+                    version: None,
+                }
+            }
         })
     }
 
@@ -83,6 +85,19 @@ impl Dataset {
     pub fn version(&self) -> Option<&str> {
         self.version.as_deref()
     }
+}
+
+/// The sizes the files of the local dataset at `uri` had when it was indexed.
+pub fn indexed_sizes(uri: &str, manifest: &Path) -> forebay_io::Sizes {
+    let (uri, manifest) = (uri.to_string(), manifest.to_path_buf());
+    forebay_io::Sizes::new(move || {
+        let mut sizes = Vec::new();
+        // (a dataset without a manifest has none to compare)
+        let _ = forebay_manifest::Manifest::object_sizes(&manifest, &uri, |object, n| {
+            sizes.push((forebay_io::object_hash(object), n));
+        });
+        sizes
+    })
 }
 
 /// The runtime remote manifests fetch their index parts on (two workers, for the process).

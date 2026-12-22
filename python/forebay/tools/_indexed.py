@@ -41,6 +41,11 @@ def written_to(manifest_dir: str, files_dir: str | None) -> tuple[str, str | Non
     `manifest_dir`)."""
     from forebay._paths import location
 
+    if not isinstance(manifest_dir, (str, os.PathLike)):
+        raise TypeError(
+            "manifest_dir, the first argument, is where the manifest is written, not a "
+            f"{type(manifest_dir).__name__}: pass the files or the table second"
+        )
     if files_dir is None or location(files_dir).rstrip("/\\") == location(manifest_dir).rstrip(
         "/\\"
     ):

@@ -167,9 +167,40 @@ pub fn convert_host(
     if dw == 0 || dh == 0 {
         return;
     }
+    if cp.turn != 0 {
+        return convert_turned(planes, (sw, sh), out, (dw, dh), planar, cp, rect);
+    }
     let g = Geometry::new(planes.half, sw, sh, dw, dh, rect);
     check_planes(&planes, sw, sh);
     convert_rows(&planes, &g, out, dw, dh, planar, cp);
+}
+
+/// [`convert_host`] with `cp.turn`: the frame as stored, then each pixel to its place in the upright output.
+fn convert_turned(
+    planes: HostPlanes<'_>,
+    (sw, sh): (usize, usize),
+    out: &mut [u8],
+    (dw, dh): (usize, usize),
+    planar: bool,
+    cp: &ColorParams,
+    rect: Option<[f32; 4]>,
+) {
+    let t = cp.turned((sw as i32, sh as i32), (dw as i32, dh as i32), rect);
+    let (gw, gh) = (t.dw as usize, t.dh as usize);
+    let mut stored = vec![0u8; 3 * gw * gh];
+    let upright = ColorParams { turn: 0, ..*cp };
+    let rect = Some(t.rect);
+    convert_host(planes, sw, sh, &mut stored, gw, gh, true, &upright, rect);
+    let plane = dw * dh;
+    for (c, from) in stored.chunks_exact(plane).enumerate() {
+        for (dy, row) in from.chunks_exact(gw).enumerate() {
+            let first = t.at + dy as i32 * t.by_y;
+            for (dx, &v) in row.iter().enumerate() {
+                let i = (first + dx as i32 * t.by_x) as usize;
+                out[if planar { c * plane + i } else { 3 * i + c }] = v;
+            }
+        }
+    }
 }
 
 /// Panics unless every tap of the planes lies inside their slices (convert_rows reads unchecked).
@@ -554,6 +585,57 @@ mod tests {
                                 );
                             }
                         }
+                    }
+                }
+            }
+        }
+    }
+
+    /// A turned conversion is the upright one of the same frame turned: whole, and cropped.
+    #[test]
+    fn turns() {
+        let (sw, sh) = (6usize, 4usize);
+        let y = noise(sw * sh, 1);
+        let grey = vec![128u8; sw * sh];
+        let planes = HostPlanes {
+            y: (&y, sw),
+            u: (&grey, sw),
+            v: (&grey, sw),
+            half: false,
+        };
+        let cp = ColorParams::new(Matrix::Bt601, true);
+        for turn in 0..4u8 {
+            let (uw, uh) = if turn % 2 == 1 { (sh, sw) } else { (sw, sh) };
+            let source = |x: usize, y_: usize| -> u8 {
+                let (sx, sy) = match turn {
+                    0 => (x, y_),
+                    1 => (y_, sh - 1 - x),
+                    2 => (sw - 1 - x, sh - 1 - y_),
+                    _ => (sw - 1 - y_, x),
+                };
+                y[sy * sw + sx]
+            };
+            for (x0, y0, w, h) in [(0, 0, uw, uh), (1, 2, 3, 2)] {
+                let rect = Some([x0 as f32, y0 as f32, w as f32, h as f32]);
+                let mut got = vec![0u8; 3 * w * h];
+                convert_host(
+                    planes,
+                    sw,
+                    sh,
+                    &mut got,
+                    w,
+                    h,
+                    true,
+                    &cp.with_turn(turn),
+                    rect,
+                );
+                for dy in 0..h {
+                    for dx in 0..w {
+                        assert_eq!(
+                            got[dy * w + dx],
+                            source(x0 + dx, y0 + dy),
+                            "turn {turn} {dx},{dy}"
+                        );
                     }
                 }
             }

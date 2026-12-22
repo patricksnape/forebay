@@ -73,17 +73,8 @@ def test_an_object_that_is_not_a_table_is_refused(tmp_path: Any) -> None:
         forebay.index.table(str(tmp_path / "ds"), 42)  # type: ignore[arg-type]
 
 
-@pytest.mark.parametrize(
-    "boxes",
-    [
-        [[[0, 1, 2, 3]], [[4, 5, 6, 7], [8, 9, 10, 11]]],
-        [np.zeros((1, 4), np.float32), np.zeros((0, 4), np.float32)],
-        [[[0, 1, 2, 3], [4]], [[5]]],
-        np.zeros((2, 3, 4), np.float32),
-    ],
-    ids=["lists", "arrays", "uneven", "3-D"],
-)
-def test_nested_lists_are_refused(tmp_path: Any, boxes: Any) -> None:
+def test_nested_lists_of_uneven_rows_are_refused(tmp_path: Any) -> None:
+    boxes = [[[0, 1, 2, 3], [4]], [[5]]]
     with pytest.raises(ValueError, match=r"column boxes: .*forebay\.writer\.Tensor"):
         forebay.index.table(str(tmp_path / "ds"), {"label": [0, 1], "boxes": boxes})
 

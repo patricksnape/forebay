@@ -399,14 +399,14 @@ def test_fields_alone_fetch_nothing_from_a_remote_dataset(tmp_path: Path) -> Non
     import threading
     import time
 
-    from test_plan_view_transport import _Server
+    from http_store import Server
 
     rng = np.random.default_rng(0)
     with writer.Writer(
         str(tmp_path / "ds"), {"t": writer.Blob(), "label": np.int64}, group_rows=16
     ) as w:
         w.write({"t": [rng.bytes(4096) for _ in range(256)], "label": list(range(256))})
-    srv = _Server(str(tmp_path))
+    srv = Server(str(tmp_path))
     threading.Thread(target=srv.serve_forever, daemon=True).start()
     try:
         url = f"http://127.0.0.1:{srv.server_address[1]}/ds"

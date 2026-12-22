@@ -152,7 +152,7 @@ impl Error {
         Error::new(
             ErrorKind::Unavailable,
             format!(
-                "the store failed {failed} times in {} ms: {}",
+                "the store failed {failed} times in {} ms (forebay.tuning.Retry(timeout_ms=) sets how long): {}",
                 since.elapsed().as_millis(),
                 last.msg
             ),

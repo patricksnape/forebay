@@ -7,7 +7,8 @@ planes); the source rectangle (rx, ry, rw, rh) in display pixels (the whole fram
 resize; may extend past the frame: edge pixels repeat, or `pad` (0xRRGGBB, >= 0) fills outside);
 bilinear at pixel centres (align_corners false), chroma at its own resolution; BT.601 / 709 /
 2020 matrix from the colour parameters, `gbr` (4:4:4 only) for identity-matrix G, B, R planes;
-planar [3, dh, dw] or packed [dh, dw, 3] output."""
+planar [3, dh, dw] or packed [dh, dw, 3] output, where pixel (dx, dy) is stored at index
+`at + dx * by_x + dy * by_y` of its plane, which turns the frame."""
 
 import triton
 import triton.language as tl
@@ -61,6 +62,9 @@ def color_convert(
     ry,
     rw,
     rh,
+    at,
+    by_x,
+    by_y,
     MODE,
     BLOCK: tl.constexpr,
 ):
@@ -103,7 +107,7 @@ def color_convert(
         r = tl.where(outside, ((pad >> 16) & 255).to(tl.uint8), r)
         g = tl.where(outside, ((pad >> 8) & 255).to(tl.uint8), g)
         b = tl.where(outside, (pad & 255).to(tl.uint8), b)
-    i = offs.to(tl.int64)
+    i = (at + dx * by_x + dy * by_y).to(tl.int64)
     if planar != 0:
         plane = (dw * dh).to(tl.int64)
         tl.store(out + i, r, mask=live)

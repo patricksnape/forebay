@@ -711,7 +711,7 @@ fn decode(
     let bufs = bufs.as_ref().map_err(|e| e.reason.clone())?;
     out.resize_with(m.store.arrays().len(), Vec::new);
     ctr.decoded.fetch_add(1, Relaxed);
-    m.store.decode(key, bufs, out, scratch)
+    forebay_core::caught(|| m.store.decode(key, bufs, out, scratch))?
 }
 
 /// Cut slot `i` of a step into its staging; false when one of its chunks failed (or a test fault), its boxes then

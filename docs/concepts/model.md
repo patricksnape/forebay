@@ -397,7 +397,7 @@ The *output* picks the array library. Everything before it is the same for every
 ## Threads, lookahead and the hand-over
 
 forebay has no worker processes. Native threads read and decode batches ahead of your training loop, which only collects
-them. Five settings size this work:
+them. These settings size and place this work:
 
 | setting | default | meaning |
 |---|---|---|
@@ -405,7 +405,8 @@ them. Five settings size this work:
 | `loader.lookahead` | 4 | how many batches ahead to start reading |
 | `loader.max_batches_out` | 4 | how many finished batches a source may hold |
 | `loader.prefetch` | 2, or 0 with Python stages that hold the GIL | how many batches to collect and pass through `.map` ahead of the loop |
-| `io.io_limit` | 16 | how many reads run at once |
+| `loader.placement` | `forebay.Placement.ANYWHERE` | the CPU cores the pipeline's threads run on |
+| `io.io_limit` | 16 | how many reads run at once to begin with; the engine adapts the number |
 
 They are part of [`forebay.Tuning`][forebay.Tuning]. Set them yourself, or let [`forebay.tune`][forebay.tune] measure them
 for your machine ([Tuning](tuning.md)).

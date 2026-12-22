@@ -66,7 +66,9 @@ The column argument names the blob column. The same name is the batch key, and i
 
 Indexing reads no pixels. For video files, it reads each file's packet table once, with the FFmpeg
 libraries the wheel bundles (no external program), and stores forebay's media index beside the manifest, in `<dataset>/_forebay_media/`. It also adds the planner columns `duration`,
-`fps`, `frames`, `width`, `height` and `video_codec`.
+`fps`, `frames`, `width`, `height` and `video_codec`. A column is a column of videos when one of its files has a
+video's extension. A file that cannot be read or decoded is named in a warning. Its row is kept, and its samples fail when a
+loader reads them. Indexing raises when no video of the column can be decoded.
 
 From the command line, run `python -m forebay.tools.index_files MANIFEST_DIR 'images/**/*.jpg' --fields-from-path image-folder`, or
 `--path '{class}/{session}/{_}' --label class` for a template of your own.
@@ -92,7 +94,9 @@ classes: ['ant', 'zebra'] | val codes follow train's: [1]
 The pattern is matched against each path below the glob's fixed part, or below the common directory of a list
 of paths (`relative_to_dir=` sets another). Every path must match: one that does not raises an error naming it, rather than
 a row quietly losing its fields. A string field is a category attribute however many files share each value.
-`classes=` fixes the codes, such as a validation split's to the training split's.
+`classes=` fixes the codes, such as a validation split's to the training split's. For a table,
+`forebay.index.table(classes={"species": names})` does the same, with the training split's
+`forebay.attributes(train).names["species"]` as `names`.
 Two layouts are ready-made:
 
 | template | the class is |

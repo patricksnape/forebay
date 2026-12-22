@@ -83,6 +83,11 @@ _MEGATRON_HEAD = len(_MEGATRON_MAGIC) + 8 + 1 + 8 + 8
 def _megatron(bin_uri: str, endpoint: str | None) -> tuple[DType, str, int, int]:
     """(dtype, index URI, sequences, documents + 1) of a Megatron `.bin`'s `.idx`."""
     idx = bin_uri[: -len(".bin")] + ".idx"
+    if _size_or_none(idx, endpoint) is None:
+        raise FileNotFoundError(
+            f"{bin_uri} has no {idx}, which a Megatron file needs. For a headerless array, such as "
+            "nanoGPT writes, pass format=forebay.index.TokenFormat.RAW and its dtype="
+        )
     with M.open_ranged(idx, endpoint, block=64) as f:
         head = f.read(_MEGATRON_HEAD)
     m = len(_MEGATRON_MAGIC)

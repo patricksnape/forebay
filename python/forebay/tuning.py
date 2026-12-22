@@ -26,7 +26,7 @@ from dataclasses import asdict, dataclass, field, fields, replace
 from typing import TYPE_CHECKING, Any, cast
 
 from forebay.host import available_ram_bytes, cores, rss_bytes as _rss_bytes  # noqa: F401
-from forebay.options import CacheStore, Jpeg, Option, VideoDecode
+from forebay.options import CacheStore, Jpeg, Option, Placement, VideoDecode
 
 if TYPE_CHECKING:
     from forebay import Pipeline
@@ -41,7 +41,8 @@ class Loader:
 
     Args:
         threads: The decode threads of each engine. The default is this process's share of the
-            machine's cores.
+            machine's cores. Transforms of a CPU pipeline run on threads of their own
+            (`forebay.tuning.Stages(threads=)`).
         lookahead: How many batches ahead to start reading (default 4). More hides slow or uneven
             reads, and uses more memory. The video engine keeps at least 16 clips in flight, or 32
             with hybrid decoding.
@@ -51,12 +52,18 @@ class Loader:
         prefetch: How many batches to collect, and pass through `.map` functions, ahead of the loop
             on helper threads. The default is 2, or 0 when the pipeline has Python functions that
             hold the GIL, which then run in the loop's thread. Each prefetched batch needs two more
-            output buffers."""
+            output buffers.
+        placement: The CPU cores the pipeline's threads run on (default `Placement.ANYWHERE`).
+            `Placement.LOOP_CACHE` keeps them on the cores that share a cache with the training
+            loop, which helps small batches of tokens and tensors on processors with several such
+            groups of cores. It leaves the other cores idle, so it slows image and video decoding.
+            The loop's own thread is not restricted. Linux only; elsewhere it has no effect."""
 
     threads: int | None = None
     lookahead: int | None = None
     max_batches_out: int | None = None
     prefetch: int | None = None
+    placement: Placement | None = None
 
 
 @dataclass(frozen=True)
@@ -114,9 +121,10 @@ class IO:
     the cache, and [Memory and caching](../concepts/memory.md) the read arena.
 
     Args:
-        io_limit: The number of requests in flight at once (default 16). For an object store, start
-            from its latency multiplied by the request rate you need: 50 ms at 1,000 requests per
-            second needs 50.
+        io_limit: How many requests to start with in flight at once (default 16). The engine then
+            raises the number while that makes reads faster, and lowers it when the store is
+            overloaded. For an object store, start from its latency multiplied by the request rate
+            you need: 50 ms at 1,000 requests per second needs 50.
         io_threads: The threads that run IO. Raise it when reading is the bottleneck and cores are
             idle.
         part_mb: Split reads larger than this many MiB into parts fetched at the same time (default
@@ -324,7 +332,10 @@ SECTIONS: dict[str, type] = {
     "python": Python,
 }
 #: Knobs whose values are enums, by (section, knob): saved as their `.value`, read back as members.
-_ENUMS: dict[tuple[str, str], type[Option]] = {("io", "cache_store"): CacheStore}
+_ENUMS: dict[tuple[str, str], type[Option]] = {
+    ("io", "cache_store"): CacheStore,
+    ("loader", "placement"): Placement,
+}
 
 
 @dataclass(frozen=True)
@@ -638,7 +649,20 @@ def _lanes(pipe: "Pipeline") -> set[str]:
     return k
 
 
-def default_grid(pipe: "Pipeline") -> dict[str, list[int]]:
+def loop_cache_cpus() -> set[int] | None:
+    """The CPUs this process may use that share the calling thread's last-level cache.
+
+    `None` when they are all it may use, or the platform cannot tell or restrict them."""
+    from forebay import _forebay
+
+    if not hasattr(os, "sched_getaffinity"):
+        return None
+    allowed = os.sched_getaffinity(0)
+    near = allowed & set(_forebay.cache_domain_cpus())
+    return near if near and near != allowed else None
+
+
+def default_grid(pipe: "Pipeline") -> dict[str, list[Any]]:
     """Return the knobs worth sweeping for `pipe`'s engines and source, in sweep order.
 
     Args:
@@ -651,7 +675,7 @@ def default_grid(pipe: "Pipeline") -> dict[str, list[int]]:
     lanes = _lanes(pipe)
     uri = pipe.plan.dataset._root
     remote = "://" in uri and not uri.startswith("file://")
-    g: dict[str, list[int]] = {}
+    g: dict[str, list[Any]] = {}
     c = cores()
     if "tensor" in lanes:
         if remote:
@@ -693,6 +717,9 @@ def default_grid(pipe: "Pipeline") -> dict[str, list[int]]:
             # A CPU pipeline has no hybrid output batches.
             if pipe._device is not None:
                 g["video.hybrid_extra_mb"] = [512, 1024, 2048]
+    # (decoding needs every core; these engines mostly move bytes)
+    if lanes <= {"tensor"} and loop_cache_cpus() is not None:
+        g["loader.placement"] = [Placement.ANYWHERE, Placement.LOOP_CACHE]
     for out in pipe._text_outputs():
         g[f"text.{out}.workers"] = [0, 1, 2, 4]
     # Remote stores are latency-bound: requests in flight and read-ahead are the levers.

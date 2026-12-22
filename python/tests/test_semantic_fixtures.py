@@ -25,6 +25,7 @@ import numpy as np
 import pytest
 
 import forebay
+from _corrupt import corrupt_arrays
 from forebay import writer
 from forebay.options import Codec, DType
 
@@ -75,8 +76,10 @@ def _ragged(i: int) -> np.ndarray:
 TENSOR_ROWS = 20
 
 
-def _tensor_ds(root: Path, codec: Codec) -> forebay.Dataset:
-    """A fixed float32 (4, 12) column and a ragged int16 (1..5, 3) column."""
+def _tensor_ds(root: Path, codec: Codec, corrupt: bool = False) -> forebay.Dataset:
+    """A fixed float32 (4, 12) column and a ragged int16 (1..5, 3) column.
+
+    With `corrupt`, the ragged arrays of 4 and 5 rows are garbage."""
     schema = {
         "fixed": writer.Tensor(DType.FLOAT32, (4, 12), codec),
         "rag": writer.Tensor(DType.INT16, (None, 3), codec),
@@ -85,7 +88,9 @@ def _tensor_ds(root: Path, codec: Codec) -> forebay.Dataset:
         "fixed": [_ramp(i) for i in range(TENSOR_ROWS)],
         "rag": [_ragged(i) for i in range(TENSOR_ROWS)],
     }
-    writer.write(str(root), schema, [batch])
+    bad = tuple(i for i in range(TENSOR_ROWS) if corrupt and i % 5 >= 3)
+    with corrupt_arrays("rag", bad):
+        writer.write(str(root), schema, [batch])
     return forebay.Dataset(str(root))
 
 
@@ -306,6 +311,8 @@ class Data:
                 "tokens": lambda: _tokens_ds(d),
                 "raw": lambda: _tensor_ds(d, Codec.RAW),
                 "fbzc": lambda: _tensor_ds(d, Codec.FBZC),
+                "raw-corrupt": lambda: _tensor_ds(d, Codec.RAW, corrupt=True),
+                "fbzc-corrupt": lambda: _tensor_ds(d, Codec.FBZC, corrupt=True),
                 "fields": lambda: _fields_ds(d),
                 "image": lambda: _image_ds(d),
             }[name]()
@@ -319,9 +326,9 @@ def make(data: Data, case: str, tuning: forebay.Tuning | None = None) -> forebay
         world, rank = (2, 1) if case.endswith("rank1") else (1, 0)
         return token_pipe(data.get("tokens"), parts[1], parts[2], parts[3], world, rank, tuning)
     if kind == "tensor":
-        return tensor_pipe(
-            data.get(parts[1]), parts[2], parts[3], 3 if case.endswith("failures") else 5, tuning
-        )
+        failures = case.endswith("failures")
+        ds = data.get(parts[1] + ("-corrupt" if failures else ""))
+        return tensor_pipe(ds, parts[2], parts[3], 3 if failures else 5, tuning)
     if kind == "fields":
         return fields_pipe(data.get("fields"), parts[1])
     return image_pipe(data.get("image"), parts[1], tuning)
@@ -499,7 +506,7 @@ def test_a_failed_example_is_replaced_whole_and_counted(data: Data) -> None:
     failures = 0
     for _, b in got:
         rows = np.asarray(b["row"])
-        # Rows of 4 and 5 rows exceed the declared 3: each is replaced by another row of its batch.
+        # Arrays of 4 and 5 rows are corrupt: each is replaced by another row of its batch.
         assert not (1 + rows % 5 > 3).any(), rows
         for i, row in enumerate(rows):
             np.testing.assert_array_equal(np.asarray(b["fixed"])[i], _ramp(int(row)))

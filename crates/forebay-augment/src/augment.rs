@@ -134,6 +134,18 @@ struct Batch<'a> {
 }
 
 impl<'a> Batch<'a> {
+    /// Whether no op of sample `s` moves, mixes or redraws its pixels: each output value is then one stored value,
+    /// normalised.
+    fn stored_values(&self, s: usize) -> bool {
+        self.geo.is_empty()
+            && self.ord[s].iter().all(|c| !(BRIGHTNESS..=HUE).contains(c))
+            && !self.gray[s]
+            && self.gamma[s] == 1.0
+            && !self.blur_on[s]
+            && self.noise_alpha[s] <= 0.0
+            && !(self.erase && self.erase_box[s][2] > 0)
+    }
+
     fn new(
         sp: &AugmentSpec,
         x: Planes<'a, u8>,
@@ -363,6 +375,14 @@ fn image_body<O: FloatElem>(b: &Batch<'_>, img: usize, out: &mut [O]) {
         if !b.geo.is_empty() && axis_aligned(b, s) {
             column_taps(b, s, cols);
         }
+        if b.ra.is_none() && b.stored_values(s) {
+            table_rows(b, &src, out);
+            if let Some(boxes) = &b.occlude {
+                occlude(b, &boxes[s], out);
+            }
+            SCRATCH.set(sc);
+            return;
+        }
         let codes = b.ord[s];
         let cpos = codes.iter().position(|&c| c == CONTRAST);
         let blur = b.blur_on[s];
@@ -425,6 +445,30 @@ fn image_body<O: FloatElem>(b: &Batch<'_>, img: usize, out: &mut [O]) {
         }
     }
     SCRATCH.set(sc);
+}
+
+/// An image whose output values each depend on one stored value ([`Batch::stored_values`]): / 255 and Normalize, looked
+/// up in a table per channel.
+#[inline(always)]
+fn table_rows<O: FloatElem>(b: &Batch<'_>, src: &Src<'_>, out: &mut [O]) {
+    let (mean, std) = b.norm.unwrap_or(([0.0; 3], [1.0; 3]));
+    let p = b.ch * b.cw;
+    for (oc, plane) in out[..3 * p].chunks_exact_mut(p).enumerate() {
+        let c = if b.bgr { 2 - oc } else { oc };
+        let table: [O; 256] = std::array::from_fn(|v| O::from_f32((b.unit[v] - mean[c]) / std[c]));
+        for (oy, row) in plane.chunks_exact_mut(b.cw).enumerate() {
+            let from = &src.data[src.base + c * src.sc + oy * src.sh..];
+            if src.sw == 1 {
+                for (o, &v) in row.iter_mut().zip(from) {
+                    *o = table[v as usize];
+                }
+            } else {
+                for (o, &v) in row.iter_mut().zip(from.iter().step_by(src.sw)) {
+                    *o = table[v as usize];
+                }
+            }
+        }
+    }
 }
 
 #[inline(always)]
@@ -860,6 +904,27 @@ mod tests {
             )
             .unwrap();
         assert!(out.iter().zip(&x).all(|(&o, &v)| o == v as f32 / 255.0));
+        // Normalize and BGR alone: each value from one stored value.
+        let norm = AugSpec {
+            normalize: Some(forebay_plan::augment::Normalize {
+                mean: [0.485, 0.456, 0.406],
+                std: [0.229, 0.224, 0.225],
+                bgr: true,
+            }),
+            ..AugSpec::default()
+        };
+        let mut got = vec![0f32; x.len()];
+        let planes = Planes::contiguous(&x, [n, 3, h, w]).unwrap();
+        spec(norm)
+            .run(planes, 1, &[0, 1, 2], 0, true, &mut got)
+            .unwrap();
+        let (mean, std) = ([0.485f32, 0.456, 0.406], [0.229f32, 0.224, 0.225]);
+        for (i, &g) in got.iter().enumerate() {
+            let (img, oc, at) = (i / (3 * h * w), i / (h * w) % 3, i % (h * w));
+            let c = 2 - oc;
+            let v = x[(img * 3 + c) * h * w + at] as f32 / 255.0;
+            assert_eq!(g, (v - mean[c]) / std[c], "{img} {oc} {at}");
+        }
         // The same images channels-last ([N, H, W, 3] memory read as [N, 3, H, W]).
         let mut nhwc = vec![0u8; x.len()];
         for i in 0..n {

@@ -100,6 +100,7 @@ def index_table(
     endpoint: str | None = None,
     key: str | None = None,
     rows_path: str | None = None,
+    classes: Mapping[str, Sequence[str]] | None = None,
 ) -> Indexed:
     """Index a table in which each row refers to one or more files.
 
@@ -136,15 +137,20 @@ def index_table(
         key: The column that identifies rows. `None` uses the paths of the first file column, or row
             numbers if there are no files.
         rows_path: The table as a `.csv`, `.parquet` or `.jsonl` file, in place of `rows`.
+        classes: For columns of names, the names in code order: `{"species": ["cat", "dog"]}`
+            delivers cat as 0 and dog as 1. Pass the training split's to a validation split
+            (`forebay.attributes(train).names`), which may not have every class. By default the
+            codes follow the sorted names that the table has.
 
     Returns:
         The result, as an `Indexed`. Pass its `dataset` to [`Plan`][forebay.Plan].
 
     Raises:
         ValueError: Both or neither of `rows` and `rows_path` are given, a column in `file_columns`
-            is missing from the table, an offset is past the end of its file, a file is in another
-            store, or a `.npy` file is not a little-endian, C-order array of the column's first
-            file's dtype and row shape (the message names the file)."""
+            or `classes` is missing from the table, a name is not in its `classes`, an offset is
+            past the end of its file, a file is in another store, or a `.npy` file is not a
+            little-endian, C-order array of the column's first file's dtype and row shape (the
+            message names the file)."""
     if (rows is None) == (rows_path is None):
         raise ValueError(
             "forebay.index.table: pass the table as rows= or as rows_path=, exactly one of them"
@@ -152,7 +158,9 @@ def index_table(
     dataset_uri, out = written_to(manifest_dir, files_dir)
     table = rows_path if rows is None else rows
     assert table is not None
-    return _index_table(dataset_uri, table, file_columns or {}, scalars, out, endpoint, key)
+    return _index_table(
+        dataset_uri, table, file_columns or {}, scalars, out, endpoint, key, classes=classes
+    )
 
 
 def _index_table(
@@ -164,6 +172,7 @@ def _index_table(
     endpoint: str | None = None,
     key: str | None = None,
     categories: Sequence[str] = (),
+    classes: Mapping[str, Sequence[str]] | None = None,
 ) -> Indexed:
     # `categories`: string columns declared categories, besides the file columns' path templates.
     dataset_uri = location(dataset_uri)
@@ -206,9 +215,10 @@ def _index_table(
         first_video = True
         for c in list(files):
             vals = [v for v in cols[c] if isinstance(v, str)]
+            # One video makes a column of videos, whatever its other files are named, images aside.
             if (
-                vals
-                and all(v.lower().endswith(VIDEO_EXT) for v in vals)
+                any(v.lower().endswith(VIDEO_EXT) for v in vals)
+                and not any(v.lower().endswith(IMAGE_EXT) for v in vals)
                 and f"{c}_index" not in cols
             ):
                 root = files[c].files_dir or dataset_uri
@@ -317,6 +327,11 @@ def _index_table(
     for c in keep:
         if c != "source":
             sc[c] = cols[c]
+    for c in classes or {}:
+        if c not in sc:
+            raise ValueError(f"classes: no column {c!r} to keep (have {sorted(sc)})")
+        if not all(v is None or isinstance(v, str) for v in sc[c]):
+            raise ValueError(f"classes: column {c!r} holds numbers, which are its codes already")
     objects = [M.object_name(u) for u in uris]
     from forebay.kinds import infer
 
@@ -347,7 +362,7 @@ def _index_table(
         out,
         endpoint,
         kinds,
-        categories=cats,
+        categories={**dict.fromkeys(cats), **(classes or {})},
     )
 
 
@@ -364,7 +379,10 @@ def _paths(files: str | list[str] | tuple[str, ...], endpoint: str | None = None
             for line in listing.splitlines()
             if line.strip() and not line.startswith("#")
         ]
-    raise ValueError("file_paths: a glob, a .txt / .lst list of paths, or a Python list")
+    raise ValueError(
+        f"file_paths={files!r}: not a pattern such as 'images/**/*.jpg', a list of paths, or a "
+        ".txt, .lst or .list file of them. The arguments are (manifest_dir, file_paths)"
+    )
 
 
 def index_files(
@@ -442,7 +460,10 @@ def index_files(
     )
 
 
-VIDEO_EXT = (".mp4", ".mkv", ".mov", ".webm", ".avi", ".m4v")
+VIDEO_EXT = (
+    *(".mp4", ".mkv", ".mov", ".webm", ".avi", ".m4v"),
+    *(".flv", ".mpg", ".mpeg", ".m2ts", ".mts", ".3gp"),
+)
 IMAGE_EXT = (".jpg", ".jpeg", ".png", ".avif", ".webp", ".tif", ".tiff", ".jp2", ".j2k", ".j2c")
 
 
@@ -483,14 +504,43 @@ def _image_sizes(paths: Sequence[str]) -> list[tuple[int, int]] | None:
     return [s for s in sizes if s is not None]
 
 
+def _report_bad_videos(column: str, seen: Mapping[str, tuple[bytes, dict[str, Any]] | str]) -> None:
+    """Warn about the videos that cannot be read or decoded, or raise when that is all of them."""
+    bad = [got for got in seen.values() if isinstance(got, str)]
+    for p, got in seen.items():
+        if not isinstance(got, str) and got[1].get("undecodable"):
+            bad.append(f"{p}: {got[1]['undecodable']}")
+    if not bad:
+        return
+    shown = "; ".join(bad[:3]) + ("; ..." if len(bad) > 3 else "")
+    if len(bad) == len(seen):
+        raise ValueError(
+            f"column {column!r}: none of its {len(seen)} videos can be decoded ({shown})"
+        )
+    warnings.warn(
+        f"forebay.index: {len(bad)} of {len(seen)} videos in column {column!r} cannot be decoded "
+        f"({shown}); their rows are kept, and their samples fail when they are read. Leave them "
+        "out or convert them, and index again",
+        skip_file_prefixes=(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),),
+    )
+
+
 def _media_indexes(
     dataset_uri: str, paths: Sequence[str], column: str = "media"
 ) -> dict[str, list[Any]]:
     """Media facts of local video files.
 
     Columns `media_index` (sidecar index files under `DATASET/_forebay_media`), `duration`, `fps`,
-    `frames`, `width`, `height`, `video_codec`.
+    `frames`, `width`, `height`, `video_codec`. A file that cannot be read has no index and zeros,
+    and one that no decoder takes keeps its index; both are named in a warning.
+
+    Threads: the native indexer releases the GIL.
+
+    Raises:
+        ValueError: None of the files can be read and decoded.
     """
+    from concurrent.futures import ThreadPoolExecutor
+
     from forebay import _forebay
 
     d = os.path.join(dataset_uri, "_forebay_media")
@@ -505,11 +555,26 @@ def _media_indexes(
         "video_codec": [],
     }
     # Each file is read once: rows naming one video (e.g. one row per frame) share its index.
-    seen: dict[str, tuple[bytes, dict[str, Any]]] = {}
+    unique = list(dict.fromkeys(paths))
+
+    def one(p: str) -> tuple[bytes, dict[str, Any]] | str:
+        try:
+            return _forebay.ingest(p)
+        except (OSError, RuntimeError) as e:
+            return str(e)
+
+    with ThreadPoolExecutor(max_workers=os.cpu_count() or 4) as ex:
+        seen = dict(zip(unique, ex.map(one, unique)))
+    _report_bad_videos(column, seen)
     for p in paths:
-        if p not in seen:
-            seen[p] = _forebay.ingest(p)
-        index, s = seen[p]
+        got = seen[p]
+        if isinstance(got, str):
+            cols["media_index"].append(None)
+            for k in ("duration", "fps", "frames", "width", "height"):
+                cols[k].append(0.0 if k in ("duration", "fps") else 0)
+            cols["video_codec"].append("")
+            continue
+        index, s = got
         # Named by content: never rewritten, so every manifest version keeps its indexes.
         f = os.path.join(d, f"{column}-{hashlib.sha256(index).hexdigest()[:32]}.fbix")
         if not os.path.exists(f):

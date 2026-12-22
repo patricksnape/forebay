@@ -149,7 +149,7 @@ def _nested(name: str, shape: tuple[int, ...] | None = None) -> ValueError:
     held = "nested lists" if shape is None else f"arrays of shape {shape}"
     return ValueError(
         f"column {name}: a row holds one number, one string or one flat list of them, not {held}. "
-        "Write arrays such as boxes or keypoints with forebay.writer, as a "
+        "Give the rows of one list one shape, or write arrays with forebay.writer, as a "
         "forebay.writer.Tensor(dtype, shape) column"
     )
 

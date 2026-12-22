@@ -225,6 +225,13 @@ belong to. Those used most are also available directly under `forebay`.
       show_attribute_values: false
       show_bases: false
 
+::: forebay.options.Placement
+    options:
+      heading_level: 3
+      show_labels: false
+      show_attribute_values: false
+      show_bases: false
+
 ::: forebay.options.CacheStore
     options:
       heading_level: 3

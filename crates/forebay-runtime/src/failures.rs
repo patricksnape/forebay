@@ -30,15 +30,16 @@ impl Stage {
 pub struct Why {
     pub stage: Stage,
     pub reason: String,
-    /// The store is down ([`forebay_io::ErrorKind::Unavailable`]): the run stops, whatever its failure budget.
-    pub unavailable: bool,
+    /// Not the sample's fault (the store is down, a file changed, an option is too small): the run stops, whatever
+    /// its failure budget.
+    pub stops: bool,
 }
 
 impl From<forebay_io::Error> for Why {
     fn from(e: forebay_io::Error) -> Self {
         match e.kind {
-            forebay_io::ErrorKind::Unavailable => Why {
-                unavailable: true,
+            forebay_io::ErrorKind::Unavailable | forebay_io::ErrorKind::Changed => Why {
+                stops: true,
                 ..Why::read(e.msg)
             },
             _ => Why::read(e),
@@ -51,7 +52,7 @@ impl Why {
         Why {
             stage: Stage::Read,
             reason: e.to_string(),
-            unavailable: false,
+            stops: false,
         }
     }
 
@@ -59,7 +60,15 @@ impl Why {
         Why {
             stage: Stage::Decode,
             reason: e.to_string(),
-            unavailable: false,
+            stops: false,
+        }
+    }
+
+    /// A sample the pipeline's options cannot hold: every use of it would fail, so the run stops.
+    pub fn option(e: impl std::fmt::Display) -> Self {
+        Why {
+            stops: true,
+            ..Why::decode(e)
         }
     }
 }
@@ -82,13 +91,18 @@ pub struct Failure {
     pub why: Why,
 }
 
+/// A source and its warning.
+type SourceWarning = (Arc<str>, Option<String>);
+
 /// The failures of a run, shared by its engines: each records under its own source name.
 #[derive(Debug, Clone)]
 pub struct FailureLog {
     source: Arc<str>,
     kept: Arc<Mutex<VecDeque<Failure>>>,
-    /// The first step with a read that a store's outage failed, and the reason.
-    outage: Arc<Mutex<Option<(u64, String)>>>,
+    /// The first step with a failure that stops the run, and the reason.
+    stop: Arc<Mutex<Option<(u64, String)>>>,
+    /// Each source's one warning: None once it is taken.
+    warnings: Arc<Mutex<Vec<SourceWarning>>>,
 }
 
 impl Default for FailureLog {
@@ -96,7 +110,8 @@ impl Default for FailureLog {
         FailureLog {
             source: "".into(),
             kept: Arc::default(),
-            outage: Arc::default(),
+            stop: Arc::default(),
+            warnings: Arc::default(),
         }
     }
 }
@@ -107,7 +122,8 @@ impl FailureLog {
         FailureLog {
             source: source.into(),
             kept: self.kept.clone(),
-            outage: self.outage.clone(),
+            stop: self.stop.clone(),
+            warnings: self.warnings.clone(),
         }
     }
 
@@ -122,8 +138,8 @@ impl FailureLog {
                 why.reason
             ),
         );
-        if why.unavailable {
-            let mut out = self.outage.lock().unwrap();
+        if why.stops {
+            let mut out = self.stop.lock().unwrap();
             if out.as_ref().is_none_or(|o| step < o.0) {
                 *out = Some((step, why.reason.clone()));
             }
@@ -140,10 +156,27 @@ impl FailureLog {
         });
     }
 
-    /// The first step that a store's outage failed, and the reason. Engines work ahead, so the step may not be
+    /// The first step with a failure that stops the run, and the reason. Engines work ahead, so the step may not be
     /// delivered yet.
-    pub fn outage(&self) -> Option<(u64, String)> {
-        self.outage.lock().unwrap().clone()
+    pub fn stop(&self) -> Option<(u64, String)> {
+        self.stop.lock().unwrap().clone()
+    }
+
+    /// Warn of samples that are delivered, but not as their dataset describes them: the first message of each source
+    /// is kept, and its later ones are not made.
+    pub fn warn(&self, message: impl FnOnce() -> String) {
+        let mut w = self.warnings.lock().unwrap();
+        if w.iter().all(|(s, _)| *s != self.source) {
+            w.push((self.source.clone(), Some(message())));
+        }
+    }
+
+    /// The warnings made since the last call, each with its source.
+    pub fn take_warnings(&self) -> Vec<(String, String)> {
+        let mut w = self.warnings.lock().unwrap();
+        w.iter_mut()
+            .filter_map(|(s, m)| Some((s.to_string(), m.take()?)))
+            .collect()
     }
 
     /// The failures kept, oldest first.
@@ -155,6 +188,18 @@ impl FailureLog {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn each_source_warns_once() {
+        let log = FailureLog::default();
+        let (a, b) = (log.named("a"), log.named("b"));
+        a.warn(|| "first".into());
+        a.warn(|| "second".into());
+        assert_eq!(log.take_warnings(), [("a".into(), "first".into())]);
+        a.warn(|| "third".into());
+        b.warn(|| "other".into());
+        assert_eq!(log.take_warnings(), [("b".into(), "other".into())]);
+    }
 
     #[test]
     fn sources_share_a_log_that_keeps_the_newest() {

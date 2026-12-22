@@ -943,6 +943,15 @@ async fn decode_blocking(
 
 /// Why an item of `len` decoded bytes is not one of `spec`'s.
 fn misfit(spec: &TensorSpec, len: usize) -> Why {
+    let row = spec.row_bytes();
+    if spec.ragged && len > spec.bytes() && row > 0 && len.is_multiple_of(row) {
+        // (a crowded sample is not a damaged one: replacing it would quietly leave it out of training)
+        return Why::option(format!(
+            "it has {} rows, more than pad={}: pad to at least the longest sample's (forebay.Tensor(pad=))",
+            len / row,
+            spec.shape[0],
+        ));
+    }
     Why::decode(format!(
         "{len} bytes, and shape {:?} of {:?} takes {}{}",
         spec.shape,

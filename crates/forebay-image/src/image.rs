@@ -1322,13 +1322,20 @@ fn undecodable(blob: &[u8], aug: Aug) -> Why {
         }
         Ok(())
     };
-    match retry() {
-        Err(e) => Why::decode(e),
-        Ok(()) => Why::decode(format!(
+    match forebay_core::caught(retry) {
+        Err(m) => Why::decode(m),
+        Ok(Err(e)) => Why::decode(e),
+        Ok(Ok(())) => Why::decode(format!(
             "its layout is not one this source reads as {:?}",
             aug.px
         )),
     }
+}
+
+/// `f` of the job's stored image: None when it was not read, `f` gives none, or it panics.
+fn decoded<T>(job: &Job, f: impl FnOnce(&Buf) -> Option<T>) -> Option<T> {
+    let j = job.jpeg.as_ref()?;
+    forebay_core::caught(|| f(j)).ok().flatten()
 }
 
 /// Record that slot `slot`'s image was read and did not decode (one that was not read is recorded already).
@@ -2693,7 +2700,7 @@ fn decode_worker(
             b.sizes[job.slot].store((w as u64) << 32 | h as u64, Relaxed);
         }
         if aug.cpu_resize {
-            let ok = job.jpeg.as_ref().and_then(|j| {
+            let ok = decoded(&job, |j| {
                 if aug.px != Pixels::RGB8 {
                     let s = &mut cr.scratch;
                     return decode_px_cpu(&mut native, s, b, job.slot, j, job.draw, job.crop, aug);
@@ -2711,7 +2718,7 @@ fn decode_worker(
                 };
             }
         } else if aug.px != Pixels::RGB8 {
-            let d = job.jpeg.as_ref().and_then(|j| {
+            let d = decoded(&job, |j| {
                 if let Some(d) = gj
                     .as_mut()
                     .and_then(|g| decode_gpu_whole(g, b, &job, j, aug))
@@ -2725,7 +2732,7 @@ fn decode_worker(
             });
             record_desc(&job, d, aug);
         } else {
-            let d = job.jpeg.as_ref().and_then(|j| {
+            let d = decoded(&job, |j| {
                 let name = if aug.format == forebay_codec::image::Format::Fbzc {
                     c"image.decode.fbzc"
                 } else if forebay_codec::image::is_png(j) {
@@ -3063,17 +3070,18 @@ fn hw_decode_worker(
         let _fin = forebay_core::trace::span(c"image.hw.finish");
         for (i, job) in chunk.drain(..).enumerate() {
             let d = descs[i].take().or_else(|| {
-                let j = job.jpeg.as_ref()?;
                 let a = Aug {
                     out: job.batch.out,
                     ..aug
                 };
-                let _s =
-                    forebay_core::trace::span(c"image.decode.jpeg").arg("bytes", j.len() as u64);
-                if aug.gpu && aug.format == forebay_codec::image::Format::Fbzc {
-                    return stage_frame(&job.batch, job.slot, j, job.draw, job.crop, a);
-                }
-                decode_one(&mut dec, &job.batch, j, job.draw, job.crop, a)
+                decoded(&job, |j| {
+                    let _s = forebay_core::trace::span(c"image.decode.jpeg")
+                        .arg("bytes", j.len() as u64);
+                    if aug.gpu && aug.format == forebay_codec::image::Format::Fbzc {
+                        return stage_frame(&job.batch, job.slot, j, job.draw, job.crop, a);
+                    }
+                    decode_one(&mut dec, &job.batch, j, job.draw, job.crop, a)
+                })
             });
             record_desc(&job, d, aug);
             // (the chunk's time is counted once, as hw_ns)

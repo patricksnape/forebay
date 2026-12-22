@@ -132,6 +132,7 @@ def _version_scalars(version: str, endpoint: str | None, text: bool = True) -> _
     # rows.arrow may store int64 as int32: keep each column's written dtype
     meta = M.read_meta(version, endpoint)
     tbl = M.widen_rows(_table.read(version + "/rows.arrow", endpoint), [], meta["dtypes"])
+    M.shape_lists(tbl, meta["kinds"])
     located = set(M.locator_columns(meta["blob_columns"]))
     out = _table.Table({c: v for c, v in tbl.items() if c not in located and c != "_row"})
     if text:
@@ -192,14 +193,21 @@ def _sort_key(v: Hashable) -> tuple[int, Any]:
     return (1, str(v))
 
 
-def _codes(values: Sequence[Hashable | None]) -> tuple[I32, list[Hashable]]:
+def _codes(
+    values: Sequence[Hashable | None], classes: Sequence[Hashable] | None = None
+) -> tuple[I32, list[Hashable]]:
     """(int32 codes, names) of categorical values; None/NaN -> -1.
+
+    `classes`: the names in code order, when the dataset records them.
 
     Codes follow the sorted names, not the order the rows happen to be in, so a dataset and its
     primed dataset (or a re-ingest in another order) code the same values the same way, and string
     class names get the indices torchvision's ImageFolder gives them."""
-    present = {v for v in values if not (v is None or (isinstance(v, float) and np.isnan(v)))}
-    names = sorted(present, key=_sort_key)
+    if classes is None:
+        present = {v for v in values if not (v is None or (isinstance(v, float) and np.isnan(v)))}
+        names = sorted(present, key=_sort_key)
+    else:
+        names = list(classes)
     index = {n: i for i, n in enumerate(names)}
     out = np.fromiter((-1 if v not in index else index[v] for v in values), np.int32, len(values))
     return out, names
@@ -1125,9 +1133,8 @@ def builtin_attributes(ds: _Ds) -> _Builtin:
 
     # Text columns are never attributes.
     mt = _manifest_scalars(ds, text=False)
-    declared = set(
-        M.read_meta(ds._root.rstrip("/") + "/_forebay", _endpoint(ds))["category_columns"]
-    )
+    meta = M.read_meta(ds._root.rstrip("/") + "/_forebay", _endpoint(ds))
+    declared, classes = set(meta["category_columns"]), meta["classes"]
     cols = {c: v for c, v in mt.items() if c != "source"}
     for c, col in cols.items():
         if isinstance(col, np.ndarray) and col.dtype.kind in "biuf" and c != "id":
@@ -1160,7 +1167,7 @@ def builtin_attributes(ds: _Ds) -> _Builtin:
         elif isinstance(col, list) and all(x is None or isinstance(x, str) for x in col):
             # The same rule that keeps a string column out of text.arrow.
             if c in declared or not M.is_text_column(col):
-                codes, nm = _codes(col)
+                codes, nm = _codes(col, classes.get(c))
                 vals[c], kinds[c], names[c] = codes, AttrKind.CATEGORY, nm
     _CACHE[ck] = (vals, kinds, names, stored)
     return vals, kinds, names, stored

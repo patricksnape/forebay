@@ -1575,11 +1575,24 @@ impl TokenLane {
         self.sched.stats().to_string()
     }
 
+    /// Staging regions whose uploads have finished go back to the worker.
+    fn retire(&mut self) {
+        let Some(cu) = self.cuda.as_mut() else {
+            return;
+        };
+        while cu.inflight.front().is_some_and(|(e, _)| e.is_complete()) {
+            let (_, r) = cu.inflight.pop_front().unwrap();
+            let _ = self.free_tx.send(r);
+        }
+    }
+
     /// The next step's batch.
     fn deliver(&mut self) -> Result<TokenBatch> {
         let _waiting = self.waiting.enter();
         let st = loop {
-            match self.rx.recv_timeout(std::time::Duration::from_millis(20)) {
+            // (in the wait: with every region uploading, the worker has none to make this batch in)
+            self.retire();
+            match self.rx.recv_timeout(std::time::Duration::from_millis(5)) {
                 Ok(r) => break r?,
                 Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
                     if self.stop.is_stopped() {
@@ -1593,11 +1606,6 @@ impl TokenLane {
         let shape = vec![b as i64, t as i64];
         let tokens = match (&mut self.cuda, &self.host) {
             (Some(cu), _) => {
-                // Staging regions whose uploads have finished go back to the worker.
-                while cu.inflight.front().is_some_and(|(e, _)| e.is_complete()) {
-                    let (_, r) = cu.inflight.pop_front().unwrap();
-                    let _ = self.free_tx.send(r);
-                }
                 cu.ctx.bind_to_thread()?;
                 let out = cu.pool.get(&cu.stream)?;
                 let dst = out.device_ptr(&cu.stream).0;
@@ -2576,6 +2584,57 @@ mod tests {
         for want in &first {
             assert_eq!(&ids(&fresh.next_batch().unwrap(), 3 * 9 * 2), want);
         }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A GPU too busy to finish any upload leaves every staging region with the consumer: it gives them back
+    /// while it waits for the next batch, which the worker has no region to make without them.
+    /// FOREBAY_GPU_TESTS=1.
+    #[test]
+    fn a_consumer_waiting_for_a_batch_returns_the_regions_uploaded_meanwhile() {
+        if std::env::var("FOREBAY_GPU_TESTS").as_deref() != Ok("1") {
+            eprintln!("skipped (set FOREBAY_GPU_TESTS=1)");
+            return;
+        }
+        let (dir, sources) = dataset("busy_gpu", &[(0, 300), (1, 170)]);
+        let mut cfg = TokenLaneConfig::new(dir.to_str().unwrap(), 3, 8, sources);
+        cfg.device = Device::Cuda(0);
+        let regions = staging_regions(&cfg);
+        let mut lane = started(cfg).unwrap();
+        // The lane's stream does nothing until `busy` is dropped, 200 ms after the last region's upload is queued.
+        let (busy, idle) = std::sync::mpsc::channel::<()>();
+        let stream = lane.cuda.as_ref().unwrap().stream.clone();
+        unsafe extern "C" fn wait(idle: *mut std::ffi::c_void) {
+            // SAFETY: the boxed receiver below, handed to this one call.
+            let idle = unsafe { Box::from_raw(idle as *mut std::sync::mpsc::Receiver<()>) };
+            let _ = idle.recv();
+        }
+        let idle = Box::into_raw(Box::new(idle)) as *mut std::ffi::c_void;
+        // SAFETY: the stream is alive, and `wait` owns the receiver it is given.
+        unsafe {
+            cudarc::driver::result::stream::launch_host_function(stream.cu_stream(), wait, idle)
+        }
+        .unwrap();
+        let mut kept: Vec<_> = (0..regions).map(|_| lane.next_batch().unwrap()).collect();
+        let stop = lane.stop_handle();
+        let (done, waited) = std::sync::mpsc::channel::<()>();
+        let release = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(200));
+            drop(busy);
+            // (a lane that never delivers fails the test instead of hanging it)
+            if waited
+                .recv_timeout(std::time::Duration::from_secs(10))
+                .is_err()
+            {
+                stop.stop();
+            }
+        });
+        kept.push(lane.next_batch().expect("the batch after the busy spell"));
+        done.send(()).unwrap();
+        release.join().unwrap();
+        assert_eq!(kept.last().unwrap().step, regions as u64);
+        drop(kept);
+        lane.finish().unwrap();
         let _ = std::fs::remove_dir_all(dir);
     }
 

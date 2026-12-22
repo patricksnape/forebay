@@ -400,7 +400,8 @@ class Tensor:
     `batch[forebay.keys.offsets_of(column)]` where each starts; `pad=n` delivers `(B, n, ...)`
     padded with zeros instead, with `batch[forebay.keys.length_of(column)]`. Under `Boxes` every
     tensor of a volume is cut by the plan's box; under `Clips` a tensor with a `rate` is cut to the
-    clip's span.
+    clip's span. A list column of the table, such as each row's boxes given to
+    `forebay.index.table`, is read the same way.
 
     Args:
         column: The column.
@@ -409,7 +410,9 @@ class Tensor:
             column records none).
         shape: One item's shape. `None` takes the column's `Kind`. Under a media plan, `None` marks
             each axis that varies with the sample's key, sized by `sizes`.
-        pad: Deliver a column of rows of different lengths padded to `pad` rows.
+        pad: Deliver a column of rows of different lengths padded to `pad` rows. A sample with more
+            rows raises [`ReadFailed`][forebay.errors.ReadFailed], or a `ValueError` when the
+            pipeline is built if the table holds the lists.
         decompress: Where FBZC-compressed items are decompressed.
         rate: Under `Clips`: the column's rows per second of the video; each clip reads the rows of
             its span.

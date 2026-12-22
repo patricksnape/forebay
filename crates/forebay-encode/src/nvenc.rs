@@ -197,6 +197,7 @@ unsafe fn run(j: &mut Job, src: &CStr, dst: &CStr, spec: &VideoEncode) -> Result
                 audio[i] = Some(os);
             }
         }
+        copy_display_matrix(&*(*ist).codecpar, &mut *(*vost).codecpar)?;
         write_header(j, dst)?;
 
         // ffmpeg's default: the output starts at 0 (every stream shifted by the file's start time).
@@ -323,6 +324,35 @@ unsafe fn open_encoder(
 }
 
 /// Open `dst` and write the MP4 header, with `+faststart` (the index moves to the front at the trailer).
+/// Copy the display matrix (a phone video's rotation) of an input stream to its encoded output.
+///
+/// SAFETY: both belong to open streams.
+unsafe fn copy_display_matrix(
+    from: &ff::AVCodecParameters,
+    to: &mut ff::AVCodecParameters,
+) -> Result<(), String> {
+    let kind = ff::AVPacketSideDataType::AV_PKT_DATA_DISPLAYMATRIX;
+    // SAFETY: each side data array belongs to its stream; the new entry holds `size` bytes.
+    unsafe {
+        let sd = ff::av_packet_side_data_get(from.coded_side_data, from.nb_coded_side_data, kind);
+        let Some(sd) = sd.as_ref() else {
+            return Ok(());
+        };
+        let new = ff::av_packet_side_data_new(
+            &mut to.coded_side_data,
+            &mut to.nb_coded_side_data,
+            kind,
+            sd.size,
+            0,
+        );
+        if new.is_null() {
+            return Err("the output's display matrix".into());
+        }
+        ptr::copy_nonoverlapping(sd.data, (*new).data, sd.size);
+    }
+    Ok(())
+}
+
 unsafe fn write_header(j: &mut Job, dst: &CStr) -> Result<(), String> {
     // SAFETY: (the whole function) j.oc is the muxer open_encoder allocated.
     unsafe {

@@ -319,6 +319,22 @@ fn decode_worker(
     stats: Arc<AudioStats>,
 ) {
     let mut planes = Vec::new();
+    // A clip longer than its slot, which holds what its row's `duration` says, up to `max_seconds`.
+    let note_cut = |b: &Batch, slot: usize, total: usize| {
+        let cap = b.caps[slot];
+        if total > cap && cap < shape.max_samples {
+            let rate = shape.rate as f64;
+            b.log.warn(|| {
+                format!(
+                    "the audio of row {} is {:.2} s long, and its `duration` column says about {:.2} s: such clips are \
+                     cut to their `duration`. Correct the column, or leave it out",
+                    b.rows[slot],
+                    total as f64 / rate,
+                    (cap as f64 - rate / 10.0) / 1.02 / rate,
+                )
+            });
+        }
+    };
     loop {
         let mut job = match jobs.lock().unwrap().recv() {
             Ok(j) => j,
@@ -328,7 +344,7 @@ fn decode_worker(
         let b = &job.batch;
         let t0 = std::time::Instant::now();
         let _s = forebay_core::trace::span(c"audio.decode");
-        let n = (|| {
+        let n = forebay_core::caught(|| {
             use forebay_runtime::decoded_pool::HostUse;
             let hold: Option<Arc<Planes>>;
             // A hit whose fill failed (its read, say) decodes its own read, as a miss: the pool
@@ -365,6 +381,7 @@ fn decode_worker(
                     let a = forebay_codec::audio::decode_file(file).map_err(Why::decode)?;
                     let total = clip_samples(&a, shape);
                     if !matches!(shape.window, Some(w) if total > w) {
+                        note_cut(b, job.slot, total);
                         // No window to draw: the clip is resampled straight into its slot, cut to it.
                         let (ch, cap) = (shape.channels as usize, b.caps[job.slot]);
                         let len = total.min(cap);
@@ -403,7 +420,10 @@ fn decode_worker(
                     let s = (draw(shape.seed, job.position) * (total - w + 1) as f64) as usize;
                     (s.min(total - w), w)
                 }
-                _ => (0, total.min(b.caps[job.slot])),
+                _ => {
+                    note_cut(b, job.slot, total);
+                    (0, total.min(b.caps[job.slot]))
+                }
             };
             for c in 0..ch {
                 // SAFETY: slot `job.slot` owns its C planes of caps[slot] floats from offs[slot] in
@@ -419,7 +439,8 @@ fn decode_worker(
                 dst.copy_from_slice(&src[c * total + start..c * total + start + len]);
             }
             Ok(len)
-        })();
+        })
+        .unwrap_or_else(|m| Err(Why::decode(m)));
         match n {
             Ok(n) => {
                 b.lengths.lock().unwrap()[job.slot] = n as u32;
@@ -860,6 +881,8 @@ impl Sizes {
         let full = cfg.batch * ch * slot_samples;
         let budget_floats = cfg.budget.as_ref().map(|b| {
             let secs = b.bucket_seconds.iter().copied().fold(b.seconds, f64::max);
+            // (a clip longer than the budget is a step alone)
+            let secs = durations.iter().copied().fold(secs, f64::max);
             (((secs * rate * 1.02).ceil() as usize + cfg.batch * margin) * ch).min(full)
         });
         let staging_bytes = budget_floats.unwrap_or(full) * 4;

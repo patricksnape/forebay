@@ -1485,7 +1485,7 @@ def commit_spec(
         group_rows=spec.group_rows,
         carry=M.manifest_path(spec.src_uri.rstrip("/") + "/_forebay", spec.endpoint),
         carry_endpoint=spec.endpoint,
-        categories=meta["category_columns"],
+        categories={c: meta["classes"].get(c) for c in meta["category_columns"]},
         texts=meta["text_columns"],
         extra={M.PROVENANCE_FILE: _provenance_table(frames)} if frames else None,
     )

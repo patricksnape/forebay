@@ -71,6 +71,35 @@ def _tiff(path, a):
         f.write(b"II*\0" + struct.pack("<I", 8) + ifd + extra + data)
 
 
+def _planar_tiff(path, a):
+    """An uncompressed RGB TIFF of `a` [H, W, 3] with its channels in three planes, one after
+    another."""
+    h, w, _ = a.shape
+    size = h * w * a.dtype.itemsize
+    data = np.ascontiguousarray(a.transpose(2, 0, 1)).tobytes()
+    at = 8 + len(data)
+    entries = [
+        (256, [w]),
+        (257, [h]),
+        (258, [a.dtype.itemsize * 8] * 3),
+        (259, [1]),
+        (262, [2]),
+        (273, [8 + k * size for k in range(3)]),
+        (277, [3]),
+        (278, [h]),
+        (279, [size] * 3),
+        (284, [2]),
+    ]
+    more = at + 2 + 12 * len(entries) + 4
+    ifd, extra = struct.pack("<H", len(entries)), b""
+    for tag, v in entries:
+        packed = struct.pack(f"<{len(v)}H", *v)
+        if len(v) > 2:
+            extra, packed = extra + packed, struct.pack("<I", more + len(extra))
+        ifd += struct.pack("<HHI", tag, 3, len(v)) + packed.ljust(4, b"\0")
+    path.write_bytes(b"II*\0" + struct.pack("<I", at) + data + ifd + struct.pack("<I", 0) + extra)
+
+
 def _dataset(tmp_path, images, ext, write):
     d = tmp_path / "img" / "a"
     d.mkdir(parents=True)
@@ -316,3 +345,32 @@ def test_gpu_tiff_matches_the_cpu_decoder(tmp_path, bands):
     a, _ = run(forebay.Tiff.CPU, forebay.RandomResizedCrop(32), forebay.HFlip())
     b, _ = run(forebay.Tiff.GPU, forebay.RandomResizedCrop(32), forebay.HFlip())
     assert np.abs(a - b).max() <= 1
+
+
+@pytest.mark.parametrize("device", DEVICES)
+@pytest.mark.parametrize("tiff", [forebay.Tiff.CPU, forebay.Tiff.GPU])
+def test_planar_tiffs_read_as_interleaved_ones(tmp_path, device, tiff):
+    if device == "cpu" and tiff is forebay.Tiff.GPU:
+        pytest.skip("nvTIFF needs a GPU")
+    rng = np.random.default_rng(0)
+    eight = [rng.integers(0, 256, (24, 32, 3), dtype=np.uint8) for _ in range(4)]
+    sixteen = [rng.integers(0, 65536, (24, 32, 3), dtype=np.uint16) for _ in range(4)]
+    u16 = forebay.Pixels(channels=None, dtype=forebay.DType.UINT16)
+    for name, images, pixels in (("u8", eight, None), ("u16", sixteen, u16)):
+        got = {}
+        for kind, write in (("planar", _planar_tiff), ("chunky", _tiff)):
+            root = tmp_path / name / kind
+            root.mkdir(parents=True)
+            ds = _dataset(root, images, "tif", write)
+            ds = ds if isinstance(ds, forebay.Dataset) else forebay.Dataset(ds)
+            plan = forebay.Plan(ds, global_batch_size=4, seed=0, shuffle=forebay.Shuffle.NONE)
+            kw = {} if pixels is None else {"pixels": pixels}
+            image = forebay.Image(tiff=tiff, **kw)
+            pipe = forebay.Pipeline(plan, image).transform(forebay.Resize((24, 32)))
+            it = iter(pipe.to_numpy() if device == "cpu" else pipe.to_torch(device))
+            _, b = next(it)
+            it.close()
+            assert int(b["failures"]) == 0, pipe.failed_samples()
+            v = b["image"]
+            got[kind] = np.asarray(v.cpu() if hasattr(v, "cpu") else v)
+        assert np.array_equal(got["planar"], got["chunky"]), name

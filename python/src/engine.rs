@@ -878,12 +878,10 @@ impl AsRef<[u8]> for FieldValues {
 
 /// A lane's `fields=` argument: per column (name, a C-contiguous uint8 view of the values, the values' dtype
 /// name, and for a list column (a C-contiguous int64 array of offsets, the offsets' key, the lengths' key)).
-pub(crate) type FieldArgs<'py> = Vec<(
-    String,
-    Bound<'py, PyAny>,
-    String,
-    Option<(Bound<'py, PyAny>, String, String)>,
-)>;
+/// A list column's offsets, the keys of the batch's offsets and lengths, one row's shape, and the rows to pad to.
+type FieldListArg<'py> = (Bound<'py, PyAny>, String, String, Vec<i64>, Option<usize>);
+pub(crate) type FieldArgs<'py> =
+    Vec<(String, Bound<'py, PyAny>, String, Option<FieldListArg<'py>>)>;
 
 /// A C-contiguous buffer of `values` (a field's).
 fn field_buffer(name: &str, values: &Bound<'_, PyAny>) -> PyResult<FieldValues> {
@@ -908,17 +906,19 @@ pub(crate) fn field_columns(
                 .map_err(|e| PyValueError::new_err(format!("fields: {name}: {e}")))?;
             let list = match list {
                 None => None,
-                Some((offsets, offsets_key, length_key)) => {
+                Some((offsets, offsets_key, length_key, row, pad)) => {
                     let offsets = field_buffer(&name, &offsets)?;
                     let n = offsets.as_ref().len();
                     let rows = n / 8;
+                    let size = dtype.size() * row.iter().product::<i64>().max(0) as usize;
                     let ok = n.is_multiple_of(8) && rows >= 1 && {
                         let o = |r: usize| {
                             i64::from_le_bytes(offsets.as_ref()[r * 8..r * 8 + 8].try_into().unwrap())
                         };
                         o(0) == 0
                             && (1..rows).all(|r| o(r) >= o(r - 1))
-                            && o(rows - 1) as usize * dtype.size() == values.as_ref().len()
+                            && size > 0
+                            && o(rows - 1) as usize * size == values.as_ref().len()
                     };
                     if !ok {
                         return Err(PyValueError::new_err(format!(
@@ -927,6 +927,8 @@ pub(crate) fn field_columns(
                         )));
                     }
                     Some(forebay_runtime::device::FieldList {
+                        row,
+                        pad,
                         offsets: std::sync::Arc::new(offsets),
                         offsets_key,
                         length_key,
@@ -2266,10 +2268,12 @@ fn video_cfg(
     whole: bool,
     unit_clamp: Option<Vec<(f64, f64)>>,
     blob: &str,
+    clock: Option<String>,
 ) -> PyResult<forebay_video::video::VideoConfig> {
     let mut cfg = VideoConfig::new(uri, batch, frames);
     cfg.unit_clamp = unit_clamp.map(std::sync::Arc::new);
     cfg.blob = blob.into();
+    cfg.clock = clock;
     cfg.cpu_decoders = cpu_decoders;
     cfg.crops = crops.map(|c| {
         if crops_per_unit {
@@ -2470,7 +2474,7 @@ impl VideoPlanner {
         source="manifest", align="random", short="pad", segments=None, table=None, weights=None, last="wrap", draws="per-use", order=None, buckets=None,
         sample_buckets=None, index_cache=true, index_builders=0, cpu_decoders=0, crops=None,
         crops_per_unit=false, crop_jitter=(0.0, 0.0), fit="squash", pad=None, window_reuse=0, window_pool_mb=256, window_block_mb=16,
-        rule="none", rule_policy="carry", groups=None, offsets=None, spread=None, whole=false, tuning=None, gpu_pool_mb=0, unit_clamp=None, blob="media"))]
+        rule="none", rule_policy="carry", groups=None, offsets=None, spread=None, whole=false, tuning=None, gpu_pool_mb=0, unit_clamp=None, blob="media", clock=None))]
     #[allow(clippy::too_many_arguments)]
     #[allow(unused_variables)]
     fn new(
@@ -2531,6 +2535,7 @@ impl VideoPlanner {
         gpu_pool_mb: usize,
         unit_clamp: Option<Vec<(f64, f64)>>,
         blob: &str,
+        clock: Option<String>,
     ) -> PyResult<Self> {
         let weights = weights.map(|v| v.0); // (read through the buffer protocol)
         let groups = groups.map(|v| v.0); // (read through the buffer protocol)
@@ -2589,6 +2594,7 @@ impl VideoPlanner {
             whole,
             unit_clamp,
             blob,
+            clock,
         )?;
         cfg.tuning = tuning_of(tuning.as_ref())?;
         cfg.gpu_pool_bytes = gpu_pool_mb << 20;
@@ -2695,7 +2701,7 @@ impl VideoLane {
         source="manifest", align="random", short="pad", segments=None, table=None, weights=None, last="wrap", draws="per-use", order=None, buckets=None,
         sample_buckets=None, index_cache=true, index_builders=0, cpu_decoders=0, crops=None,
         crops_per_unit=false, crop_jitter=(0.0, 0.0), fit="squash", pad=None, window_reuse=0, window_pool_mb=256, window_block_mb=16,
-        rule="none", rule_policy="carry", groups=None, offsets=None, spread=None, whole=false, tuning=None, gpu_pool_mb=0, unit_clamp=None, blob="media", fields=None, fields_by_unit=false, on_failure="replace",
+        rule="none", rule_policy="carry", groups=None, offsets=None, spread=None, whole=false, tuning=None, gpu_pool_mb=0, unit_clamp=None, blob="media", clock=None, fields=None, fields_by_unit=false, on_failure="replace",
         report_failures=false, failure_log=None, feed=None, media=None))]
     #[allow(clippy::too_many_arguments)]
     fn new(
@@ -2756,6 +2762,7 @@ impl VideoLane {
         gpu_pool_mb: usize,
         unit_clamp: Option<Vec<(f64, f64)>>,
         blob: &str,
+        clock: Option<String>,
         fields: Option<FieldArgs<'_>>,
         fields_by_unit: bool,
         on_failure: &str,
@@ -2850,6 +2857,7 @@ impl VideoLane {
             whole,
             unit_clamp,
             blob,
+            clock,
         )?;
         cfg.fields = field_columns(fields.unwrap_or_default())?;
         cfg.fields_by_unit = fields_by_unit;

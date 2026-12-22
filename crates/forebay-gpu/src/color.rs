@@ -47,6 +47,20 @@ pub struct ColorParams {
     pub gbr: i32,
     /// Crops: -1 = edge pixels outside the frame (clamp), else 0xRRGGBB there (padding).
     pub pad: i32,
+    /// Clockwise quarter turns that bring the stored frame upright (0 to 3).
+    pub turn: i32,
+}
+
+/// How to write an upright output frame from a stored one: the stored orientation's output size and source rectangle,
+/// and the index `at + dx * by_x + dy * by_y` of its pixel (dx, dy) in a plane of the upright output.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Turned {
+    pub dw: i32,
+    pub dh: i32,
+    pub rect: [f32; 4],
+    pub at: i32,
+    pub by_x: i32,
+    pub by_y: i32,
 }
 
 // SAFETY: plain `repr(C)` struct of f32s, passed to the kernel by value.
@@ -71,6 +85,45 @@ impl ColorParams {
             b_cb: 2.0 * (1.0 - kb),
             gbr: (matrix == Matrix::Identity) as i32,
             pad: -1,
+            turn: 0,
+        }
+    }
+
+    /// Turned clockwise by `turn` quarters.
+    pub fn with_turn(mut self, turn: u8) -> Self {
+        self.turn = turn as i32 & 3;
+        self
+    }
+
+    /// The conversion of a stored sw x sh frame into a dw x dh upright one: `rect` (rx, ry, rw, rh; None: the whole
+    /// frame) is in the upright frame's pixels.
+    pub fn turned(
+        &self,
+        (sw, sh): (i32, i32),
+        (dw, dh): (i32, i32),
+        rect: Option<[f32; 4]>,
+    ) -> Turned {
+        let (w, h) = (sw as f32, sh as f32);
+        let odd = self.turn & 1 == 1;
+        let [x, y, rw, rh] = rect.unwrap_or(if odd {
+            [0.0, 0.0, h, w]
+        } else {
+            [0.0, 0.0, w, h]
+        });
+        let (gw, gh) = if odd { (dh, dw) } else { (dw, dh) };
+        let (rect, at, by_x, by_y) = match self.turn {
+            1 => ([y, h - x - rw, rh, rw], dw - 1, dw, -1),
+            2 => ([w - x - rw, h - y - rh, rw, rh], dw * dh - 1, -1, -dw),
+            3 => ([w - y - rh, x, rh, rw], (dh - 1) * dw, -dw, 1),
+            _ => ([x, y, rw, rh], 0, 1, dw),
+        };
+        Turned {
+            dw: gw,
+            dh: gh,
+            rect,
+            at,
+            by_x,
+            by_y,
         }
     }
 
@@ -107,7 +160,8 @@ impl ColorConvert {
     }
 
     /// Convert the `rect` (rx, ry, rw, rh) of an sw x sh frame (None: the whole frame) into a
-    /// dw x dh RGB frame at `out` (planar [3, dh, dw] or packed [dh, dw, 3]) on `stream`.
+    /// dw x dh RGB frame at `out` (planar [3, dh, dw] or packed [dh, dw, 3]) on `stream`. With `cp.turn`, the
+    /// output and `rect` are the upright frame's.
     ///
     /// # Safety
     /// The planes hold the frame at `pitch` (luma sh rows, NV12 chroma (sh + 1) / 2 rows; 4:4:4
@@ -129,7 +183,8 @@ impl ColorConvert {
         rect: Option<[f32; 4]>,
     ) -> Result<(), String> {
         use crate::triton::Arg::{F32, I32, Ptr};
-        let r = rect.unwrap_or([0.0, 0.0, sw as f32, sh as f32]);
+        let t = cp.turned((sw, sh), (dw, dh), rect);
+        let r = t.rect;
         let (a, b, c, mode) = match planes {
             Planes::Nv12 { luma, chroma } => (luma, chroma, chroma, 0),
             Planes::Yuv444 { y, u, v } => (y, u, v, 1),
@@ -148,8 +203,8 @@ impl ColorConvert {
                     I32(sw),
                     I32(sh),
                     Ptr(out),
-                    I32(dw),
-                    I32(dh),
+                    I32(t.dw),
+                    I32(t.dh),
                     I32(planar as i32),
                     F32(cp.y_off),
                     F32(cp.y_scale),
@@ -164,6 +219,9 @@ impl ColorConvert {
                     F32(r[1]),
                     F32(r[2]),
                     F32(r[3]),
+                    I32(t.at),
+                    I32(t.by_x),
+                    I32(t.by_y),
                     I32(mode),
                 ],
             )

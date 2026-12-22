@@ -31,21 +31,44 @@ impl Codec {
         }
     }
 
-    /// Whether the NVDEC of `ctx`'s GPU decodes 8-bit 4:2:0 video of this codec (`cuvidGetDecoderCaps`; binds
-    /// `ctx` to the calling thread).
-    pub fn supported(self, ctx: &Arc<CudaContext>) -> Result<bool, DecodeError> {
+    /// The frame sizes at which the NVDEC of `ctx`'s GPU decodes 8-bit video of this codec, 4:4:4 or 4:2:0
+    /// (`cuvidGetDecoderCaps`; binds `ctx` to the calling thread). None: it does not.
+    pub fn supported(
+        self,
+        ctx: &Arc<CudaContext>,
+        c444: bool,
+    ) -> Result<Option<FrameSizes>, DecodeError> {
         let api = nvcuvid::api().map_err(DecodeError::Load)?;
         ctx.bind_to_thread()?;
         // SAFETY: zero is a valid bit pattern for this plain C struct.
         let mut caps: sys::CUVIDDECODECAPS = unsafe { std::mem::zeroed() };
         caps.eCodecType = self.raw();
-        caps.eChromaFormat = sys::cudaVideoChromaFormat::cudaVideoChromaFormat_420;
+        caps.eChromaFormat = match c444 {
+            true => sys::cudaVideoChromaFormat::cudaVideoChromaFormat_444,
+            false => sys::cudaVideoChromaFormat::cudaVideoChromaFormat_420,
+        };
         caps.nBitDepthMinus8 = 0;
         // SAFETY: `caps` is initialised and outlives the synchronous call; a context is current on this thread.
         check("cuvidGetDecoderCaps", unsafe {
             (api.get_decoder_caps)(&mut caps)
         })?;
-        Ok(caps.bIsSupported != 0)
+        Ok((caps.bIsSupported != 0).then_some(FrameSizes {
+            min: (caps.nMinWidth as u32, caps.nMinHeight as u32),
+            max: (caps.nMaxWidth, caps.nMaxHeight),
+        }))
+    }
+}
+
+/// The smallest and largest (width, height) a decoder takes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FrameSizes {
+    pub min: (u32, u32),
+    pub max: (u32, u32),
+}
+
+impl FrameSizes {
+    pub fn hold(&self, w: u32, h: u32) -> bool {
+        (self.min.0..=self.max.0).contains(&w) && (self.min.1..=self.max.1).contains(&h)
     }
 }
 
@@ -223,6 +246,8 @@ struct Inner {
     /// Only frames with pts in this window are mapped and output (pre-roll is decoded, not copied).
     keep: Option<std::ops::Range<i64>>,
     color: ColorParams,
+    /// Clockwise quarter turns of the frames converted next.
+    turn: u8,
     /// RGB outputs: the conversion kernel (forebay.kernels.color through crate::triton).
     convert: Option<crate::color::ColorConvert>,
     /// The source rectangle (display pixels) to output, when set.
@@ -283,6 +308,7 @@ impl Decoder {
             out_h: 0,
             keep: None,
             color: ColorParams::new(Matrix::Bt601, false).with_pad(cfg.pad),
+            turn: 0,
             convert: match cfg.output {
                 Output::Nv12 | Output::Raw => None,
                 Output::Rgb { .. } => Some(crate::color::ColorConvert::load(&ctx)?),
@@ -359,6 +385,12 @@ impl Decoder {
     /// resized to the output size, instead of the whole frame. `None` = whole frame.
     pub fn set_crop(&mut self, crop: Option<[f32; 4]>) {
         self.inner.crop = crop;
+    }
+
+    /// Clockwise quarter turns that bring the next frames upright; the output and the crop are the upright frame's.
+    pub fn set_turn(&mut self, turn: u8) {
+        self.inner.turn = turn;
+        self.inner.color = self.inner.color.with_turn(turn);
     }
 
     pub fn set_keep(&mut self, keep: Option<std::ops::Range<i64>>) {
@@ -676,7 +708,9 @@ impl Inner {
             .cfg
             .full_range
             .unwrap_or(vsd.video_full_range_flag() != 0);
-        self.color = ColorParams::new(matrix, full).with_pad(self.cfg.pad);
+        self.color = ColorParams::new(matrix, full)
+            .with_pad(self.cfg.pad)
+            .with_turn(self.turn);
     }
 
     /// Map a displayed picture, copy it into a packed NV12 buffer, unmap.

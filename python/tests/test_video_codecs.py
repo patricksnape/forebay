@@ -236,14 +236,18 @@ def test_nvdec_alone_names_the_codec_it_does_not_decode(videos: dict[str, Any]) 
             pass
 
 
-def test_a_codec_forebay_does_not_decode_raises(tmp_path: Path) -> None:
+def test_a_codec_forebay_does_not_decode(videos: dict[str, Any], tmp_path: Path) -> None:
     p = str(tmp_path / "mjpeg.mkv")
     _ffmpeg("-f", "lavfi", "-i", f"testsrc2=duration=1:size={W}x{H}:rate={FPS}", "-c:v", "mjpeg", p)
-    ds = str(tmp_path / "ds")
-    forebay.index.table(ds, {"media": [p]}, file_columns={"media": forebay.index.File()})
     assert _forebay.ingest(p)[1]["video_codec"] == "other"
-    with pytest.raises(
-        RuntimeError, match="row 0 is in a video codec forebay does not decode.*libx264"
-    ):
-        for _ in _pipe(ds, 1).epoch(0):
-            pass
+    files = {"media": forebay.index.File()}
+    with pytest.raises(ValueError, match="none of its 1 videos can be decoded.*a video codec"):
+        forebay.index.table(str(tmp_path / "one"), {"media": [p]}, file_columns=files)
+    good, ds = videos["paths"]["mpeg4"][0], str(tmp_path / "two")
+    with pytest.warns(UserWarning, match="1 of 2 videos.*a video codec other than"):
+        forebay.index.table(ds, {"media": [good, p]}, file_columns=files)
+    pipe = _pipe(ds, 2)
+    with pytest.warns(RuntimeWarning, match="failed"):
+        _, b = next(iter(pipe.epoch(0)))
+    assert int(b["failures"]) == 1
+    assert "convert it (ffmpeg" in str(pipe.failed_samples()[0])

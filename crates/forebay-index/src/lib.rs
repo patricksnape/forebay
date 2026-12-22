@@ -122,12 +122,58 @@ impl VideoCodec {
     }
 }
 
+/// How a video's chroma planes are sampled.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Chroma {
+    Unknown,
+    Yuv420,
+    Yuv422,
+    /// 4:4:4, and RGB stored as such.
+    Yuv444,
+    /// Any other: grey, 4:1:1, 4:4:0, with alpha.
+    Other,
+}
+
+impl VideoTrack {
+    /// The size of the frames as stored, before `turn`.
+    pub fn stored_size(&self) -> (u32, u32) {
+        match self.turn % 2 {
+            1 => (self.height, self.width),
+            _ => (self.width, self.height),
+        }
+    }
+
+    /// Why no decoder of forebay takes the track (None: one may, going by its format).
+    pub fn undecodable(&self) -> Option<String> {
+        if self.codec == VideoCodec::Other {
+            return Some(
+                "a video codec other than H.264, HEVC, AV1, VP9, VP8 and MPEG-4 Part 2".into(),
+            );
+        }
+        if self.bits > 8 {
+            return Some(format!("{}-bit video", self.bits));
+        }
+        match self.chroma {
+            Chroma::Yuv422 => Some("4:2:2 video".into()),
+            Chroma::Other => Some("video of an unusual pixel format".into()),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct VideoTrack {
     pub stream_index: u32,
     pub codec: VideoCodec,
+    /// The size of the upright frame, after `turn`.
     pub width: u32,
     pub height: u32,
+    /// Clockwise quarter turns that bring the stored frames upright (0 to 3): a phone's portrait video is stored on
+    /// its side.
+    pub turn: u8,
+    /// Bits per sample (0: unknown).
+    pub bits: u8,
+    pub chroma: Chroma,
     pub time_base: TimeBase,
     /// Raw codec configuration (avcC / hvcC / ...).
     pub extradata: Vec<u8>,
@@ -311,18 +357,19 @@ pub fn display_order(v: &VideoTrack) -> Vec<usize> {
 pub struct Timeline {
     /// [`display_order`].
     pub order: Vec<usize>,
-    /// Every packet's pts, ascending (a frame's display number is its index here).
+    /// The displayable frames' pts, ascending (a frame's display number is its index here). The hidden frames before
+    /// the cut of a trimmed video are not among them.
     pub pts: Vec<i64>,
     /// The frame period: the median positive pts gap (seconds).
     pub period: f64,
-    /// Keyframe times (seconds from the first pts), ascending.
+    /// The displayable keyframes' times (seconds from the first pts), ascending.
     pub keyframes: Vec<f64>,
 }
 
 impl Timeline {
     pub fn new(v: &VideoTrack) -> Self {
-        let mut pts = v.packets.pts.clone();
-        pts.sort_unstable();
+        let order = display_order(v);
+        let pts: Vec<i64> = order.iter().map(|&i| v.packets.pts[i]).collect();
         let mut gaps: Vec<i64> = pts
             .windows(2)
             .map(|w| w[1] - w[0])
@@ -333,13 +380,13 @@ impl Timeline {
         let period = v.time_base.seconds(g) - v.time_base.seconds(0);
         let first = pts.first().map_or(0.0, |&p| v.time_base.seconds(p));
         let p = &v.packets;
-        let mut keyframes: Vec<f64> = (0..p.pts.len())
-            .filter(|&i| p.key[i])
-            .map(|i| v.time_base.seconds(p.pts[i]) - first)
+        let keyframes: Vec<f64> = order
+            .iter()
+            .filter(|&&i| p.key[i])
+            .map(|&i| v.time_base.seconds(p.pts[i]) - first)
             .collect();
-        keyframes.sort_by(f64::total_cmp);
         Timeline {
-            order: display_order(v),
+            order,
             pts,
             period,
             keyframes,
@@ -443,6 +490,9 @@ mod tests {
                 codec: VideoCodec::H264,
                 width: 2,
                 height: 2,
+                turn: 0,
+                bits: 8,
+                chroma: Chroma::Yuv420,
                 time_base: TimeBase { num: 1, den: 1 },
                 extradata: vec![],
                 nal_length_size: 4,

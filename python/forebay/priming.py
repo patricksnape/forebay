@@ -464,6 +464,13 @@ def _follow_plan(
                 f"prime: {c!r} follows {image!r}, which is resized: it takes its image's resize, "
                 "so give it no transcode of its own"
             )
+        if c not in cols and c in rows_tbl:
+            raise ValueError(
+                f"prime: {c!r} follows {image!r}, which is resized, and is a list column of the "
+                "table: priming resizes followers stored as arrays. Write it as a "
+                "forebay.writer.Tensor(forebay.DType.FLOAT32, (None, ...)) column, or prime "
+                f"{image!r} at its stored size"
+            )
         if c not in cols or image not in cols:
             raise ValueError(f"prime: {c!r} follows {image!r}: copy both columns")
         k = ks.get(c)

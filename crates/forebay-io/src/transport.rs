@@ -22,6 +22,8 @@ pub enum ErrorKind {
     Transient,
     /// A store kept failing past the retry time ([`crate::Retry::timeout`]): it is down, not the object.
     Unavailable,
+    /// A file is not the size it had when it was indexed, so the index's byte ranges are not its.
+    Changed,
     /// Object or range does not exist.
     NotFound,
     /// Anything else (auth, bad request): do not retry.
@@ -719,10 +721,39 @@ pub struct FileTransport {
 struct Files {
     root: std::path::PathBuf,
     direct: bool,
+    /// The sizes files must have when they open.
+    sizes: Option<Sizes>,
     /// Never locked while a file opens or closes, so a slow open holds up no other read.
     open: std::sync::RwLock<OpenFiles>,
     /// The mean time of recent opens, in nanoseconds.
     open_ns: std::sync::atomic::AtomicU64,
+}
+
+/// The sizes of a dataset's files when it was indexed, by [`crate::object_hash`], sorted: loaded when the first file opens.
+pub struct Sizes {
+    load: Box<dyn Fn() -> Vec<(u64, u64)> + Send + Sync>,
+    by_hash: std::sync::OnceLock<Vec<(u64, u64)>>,
+}
+
+impl Sizes {
+    /// `load` returns `(object_hash(object), bytes)` of each file, in any order.
+    pub fn new(load: impl Fn() -> Vec<(u64, u64)> + Send + Sync + 'static) -> Self {
+        Sizes {
+            load: Box::new(load),
+            by_hash: Default::default(),
+        }
+    }
+
+    fn get(&self, object: &str) -> Option<u64> {
+        let all = self.by_hash.get_or_init(|| {
+            let mut v = (self.load)();
+            v.sort_unstable();
+            v
+        });
+        let h = crate::object_hash(object);
+        let i = all.binary_search_by_key(&h, |e| e.0).ok()?;
+        Some(all[i].1)
+    }
 }
 
 /// Open files by object, at most `open_cap()` of them: a folder of a million images would otherwise keep a
@@ -768,6 +799,7 @@ impl FileTransport {
             files: Arc::new(Files {
                 root,
                 direct,
+                sizes: None,
                 open: Default::default(),
                 open_ns: Default::default(),
             }),
@@ -781,6 +813,14 @@ impl FileTransport {
     /// `O_DIRECT` reads where aligned (see the type docs).
     pub fn direct(root: impl Into<std::path::PathBuf>) -> Self {
         Self::with(root.into(), true)
+    }
+
+    /// Refuse a file whose size is not the one in `sizes` ([`ErrorKind::Changed`]).
+    pub fn expecting(mut self, sizes: Sizes) -> Self {
+        Arc::get_mut(&mut self.files)
+            .expect("a new transport's files are its own")
+            .sizes = Some(sizes);
+        self
     }
 
     pub fn stats(&self) -> Arc<FileStats> {
@@ -812,6 +852,18 @@ impl Files {
             Error::new(kind, format!("{object}: {e}"))
         };
         let buffered = std::fs::File::open(&path).map_err(err)?;
+        if let Some(was) = self.sizes.as_ref().and_then(|s| s.get(object)) {
+            let is = buffered.metadata().map_err(err)?.len();
+            if is != was {
+                return Err(Error::new(
+                    ErrorKind::Changed,
+                    format!(
+                        "{} changed since the dataset was indexed: it has {is} bytes and had {was}. Index the dataset again",
+                        path.display()
+                    ),
+                ));
+            }
+        }
         let direct = if self.direct {
             open_direct(&path).map_err(err)?
         } else {
@@ -1542,6 +1594,27 @@ mod open_file_cap_tests {
                 && m.by_object.contains_key(format!("{}.bin", n - 1).as_str())
         );
         drop(m);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_file_of_another_size_is_refused() {
+        let dir = std::env::temp_dir().join(format!("forebay-sizes-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("a.bin"), [0u8; 16]).unwrap();
+        std::fs::write(dir.join("b.bin"), [0u8; 17]).unwrap();
+        std::fs::write(dir.join("c.bin"), [0u8; 3]).unwrap();
+        let sizes = Sizes::new(|| {
+            ["b.bin", "a.bin"]
+                .map(|o| (crate::object_hash(o), 16))
+                .to_vec()
+        });
+        let t = FileTransport::new(&dir).expecting(sizes);
+        let kind = |o: &str| t.files.open(&Arc::from(o)).map(|_| ()).map_err(|e| e.kind);
+        assert_eq!(kind("a.bin"), Ok(()));
+        assert_eq!(kind("b.bin"), Err(ErrorKind::Changed));
+        // A file with no size recorded opens.
+        assert_eq!(kind("c.bin"), Ok(()));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

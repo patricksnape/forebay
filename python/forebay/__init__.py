@@ -26,7 +26,9 @@ import contextlib
 import datetime
 import functools
 import collections
+import math
 import os
+import re
 import warnings
 import weakref
 from collections.abc import Callable, Generator, Iterable, Iterator, Mapping, Sequence
@@ -35,6 +37,7 @@ from dataclasses import dataclass, field, replace
 from typing import (
     TYPE_CHECKING,
     Any,
+    NamedTuple,
     NotRequired,
     Protocol,
     Self,
@@ -98,6 +101,7 @@ from forebay.options import (
     Multi,
     OnError,
     OnFailure,
+    Placement,
     Reads,
     ResizeOn,
     Role,
@@ -355,6 +359,7 @@ __all__ = [
     "Capabilities",
     "Gpu",
     "Pipeline",
+    "Placement",
     "source_rows",
     "row_keys",
     "attributes",
@@ -576,11 +581,13 @@ def _list_fields(pipe: Pipeline) -> dict[str, tuple[NDArray, I64]]:
     """{name: (values, offsets)} of the pipeline's fields that are list columns of the manifest.
 
     Each is every row's list end to end (`values`, in the dtype the lists were written with, widened
-    as `_resolve_fields` widens) and `offsets`, one more than the rows, from 0: row `r`'s list is
-    `values[offsets[r]:offsets[r + 1]]`. A missing list is an empty one.
+    as `_resolve_fields` widens, or as a `forebay.Tensor` of the column reads it) and `offsets`, one
+    more than the rows, from 0: row `r`'s list is `values[offsets[r]:offsets[r + 1]]`. A missing
+    list is an empty one.
 
     Raises:
-        ValueError: A list column's values have a dtype a batch cannot carry."""
+        ValueError: A list column's values have a dtype a batch cannot carry, or a `Tensor` of one
+            reads rows that its lists do not hold, or pads to fewer rows than its longest list."""
     if not pipe._fields:
         return {}
     # Cached as (names looked at, lists): a lane's sub-pipeline shares the state, may deliver fewer.
@@ -613,6 +620,10 @@ def _list_fields(pipe: Pipeline) -> dict[str, tuple[NDArray, I64]]:
             name = _WIDER.get(dt.name, dt.name)
             if name not in _FIELD_DTYPES:
                 raise ValueError(f"fields: {n!r} holds lists of {dt}, which a batch cannot carry")
+            read = next((s for s in pipe._lists if s.column == n), None)
+            if read is not None:
+                name = read.dtype
+                parts = [_rows_of_list(read, r, p) for r, p in enumerate(parts)]
             values = (
                 np.concatenate([p.astype(name, copy=False) for p in parts])
                 if parts
@@ -622,6 +633,26 @@ def _list_fields(pipe: Pipeline) -> dict[str, tuple[NDArray, I64]]:
             np.cumsum([len(p) for p in parts], out=offsets[1:])
             out[n] = (np.ascontiguousarray(values, name), offsets)
     pipe._state["_list_fields"] = (frozenset(pipe._fields), out)
+    return out
+
+
+def _rows_of_list(read: _ListColumn, row: int, values: NDArray) -> NDArray:
+    """Row `row`'s list as the rows `read` asks for.
+
+    Raises:
+        ValueError: The list does not hold whole rows, or more of them than `pad`."""
+    per = math.prod(read.row)
+    if values.size % per:
+        raise ValueError(
+            f"Pipeline: forebay.Tensor({read.column!r}): row {row} of the dataset holds "
+            f"{values.size} numbers, not whole rows of shape {read.row}"
+        )
+    out = values.reshape(-1, *read.row)
+    if read.pad is not None and len(out) > read.pad:
+        raise ValueError(
+            f"Pipeline: forebay.Tensor({read.column!r}, pad={read.pad}): row {row} of the dataset "
+            f"has {len(out)} rows; pad to at least the longest sample's"
+        )
     return out
 
 
@@ -665,6 +696,21 @@ class PipelineStats(TypedDict, total=False):
     wait_ms_mean: float
     wait_ms_p99: float
     io: list[str]
+
+
+#: List fields that look like coordinates in an image.
+_COORDINATES = re.compile(r"(^|_)(bbox|box|point|keypoint|landmark|polygon)(e?s)?($|_)", re.I)
+
+
+class _ListColumn(NamedTuple):
+    """A list column of the manifest read as an array of rows (`forebay.Tensor` of one)."""
+
+    column: str
+    dtype: str
+    #: One row's shape.
+    row: tuple[int, ...]
+    #: Pad each sample to this many rows.
+    pad: int | None
 
 
 class _ViewCommon(TypedDict):
@@ -788,6 +834,7 @@ def _lane_fields(pipe: Pipeline, by_unit: bool = False) -> list[_forebay._FieldA
         (n, v.view(np.uint8), v.dtype.name, None) for n, v in _resolve_fields(pipe).items()
     ]
     lists = _list_fields(pipe)
+    pads = {s.column: s.pad for s in pipe._lists}
     ua = pipe._unit_attributes() if by_unit and lists else None
     for n, (values, offsets) in lists.items():
         if ua is not None:
@@ -795,12 +842,14 @@ def _lane_fields(pipe: Pipeline, by_unit: bool = False) -> list[_forebay._FieldA
         out.append(
             (
                 n,
-                values.view(np.uint8),
+                values.reshape(-1).view(np.uint8),
                 values.dtype.name,
                 (
                     np.ascontiguousarray(offsets, np.int64).view(np.uint8),
                     offsets_of(n),
                     length_of(n),
+                    values.shape[1:],
+                    pads.get(n),
                 ),
             )
         )
@@ -1830,11 +1879,17 @@ def _check_stage_keys(
     """Raise when a user stage removed or replaced a key forebay wrote (its first batch).
 
     Raises:
+        TypeError: The stage returned nothing.
         RuntimeError: The stage's batch lacks one of the keys, or holds another value under it."""
+    name = getattr(f, "__qualname__", type(f).__qualname__)
+    if out is None:
+        raise TypeError(
+            f"forebay: the map stage {name} returned None: return the batch, also when the stage "
+            "changes it in place"
+        )
     if not isinstance(out, dict):
         # A non-dict stage output: nothing to keep.
         return
-    name = getattr(f, "__qualname__", type(f).__qualname__)
     for k, v in before.items():
         if k not in out:
             raise RuntimeError(
@@ -2093,6 +2148,8 @@ class _Video:
     spread: float | None = None
     whole: bool = False
     column: str = "media"
+    #: The camera whose videos the clips' starts are drawn on (`None`: this one).
+    clock: str | None = None
 
 
 @dataclass(frozen=True)
@@ -2257,6 +2314,8 @@ class Pipeline:
     #: The .map stages (batch -> batch): fn, Augment, Geometric, Text, ...
     _maps: tuple[Callable[[Batch], Batch], ...] = ()
     _fields: tuple[str, ...] = ()
+    #: The list columns among `_fields` read as arrays (`forebay.Tensor`).
+    _lists: tuple[_ListColumn, ...] = ()
     #: What a missing value of each field is delivered as (`Fields(missing=)`), where not -1.
     _missing: tuple[tuple[str, int], ...] = ()
     _map_overlap: bool = True
@@ -2635,6 +2694,7 @@ class Pipeline:
 
         specs = ([self._image] if self._image is not None else []) + list(self._more_images)
         sized = [m for m in specs if m.sized]
+        self._warn_still_coordinates(bool(sized))
         if not sized:
             return
         # Later stages' targets count when the lanes read them; a key a .map makes after decoding is
@@ -2667,6 +2727,26 @@ class Pipeline:
             "they were added after the chain that sizes the images; read them as sources (role=, "
             "belongs_to=) so they follow the chain that sizes the images",
         )
+
+    def _warn_still_coordinates(self, sized: bool) -> None:
+        """Warn about list fields named as boxes or points beside transforms that move the image."""
+        from forebay.geometric import Geometric
+
+        moved = sized or any(isinstance(m, Geometric) for m in self._maps)
+        if not moved or "_still_warned" in self._state:
+            return
+        read = {s.column for s in self._lists}
+        still = [n for n in _list_fields(self) if n not in read and _COORDINATES.search(n)]
+        if still:
+            self._state["_still_warned"] = True
+            n = still[0]
+            role = "BOXES" if "box" in n.lower() else "POINTS"
+            warnings.warn(
+                f"forebay.Fields({n!r}) is delivered as stored, and the image it goes with is "
+                "resized, cropped or flipped. To move it with the image, read it as "
+                f"forebay.Tensor({n!r}, role=forebay.Role.{role}, belongs_to=<the image>, pad=n)",
+                stacklevel=2,
+            )
 
     def _stored_size(self, column: str) -> tuple[int, int]:
         """The one `(height, width)` every image of `column` is stored at, from the recorded sizes.
@@ -2820,10 +2900,13 @@ class Pipeline:
                 owned.setdefault(k, what)
         if self._python is not None and self._windowed() is None:
             add(K.SampleKey)
-        for name, (_vals, _offs) in _list_fields(self).items():
-            owned.setdefault(
-                K.offsets_of(name), f"the offsets of list field {name!r} (forebay.keys.offsets_of)"
-            )
+        padded = self._padded_lists()
+        for name in _list_fields(self):
+            if name not in padded:
+                owned.setdefault(
+                    K.offsets_of(name),
+                    f"the offsets of list field {name!r} (forebay.keys.offsets_of)",
+                )
             owned.setdefault(
                 K.length_of(name), f"the lengths of list field {name!r} (forebay.keys.length_of)"
             )
@@ -3676,6 +3759,10 @@ class Pipeline:
             p = replace(p, _python=_Python(FieldsOf(), ()))
         return p
 
+    def _padded_lists(self) -> set[str]:
+        """The list columns delivered padded (`forebay.Tensor(pad=)`): they have no offsets."""
+        return {s.column for s in self._lists if s.pad is not None}
+
     def _attributes(self) -> Attributes:
         """The dataset's columns and annotations, one value per row.
 
@@ -3747,6 +3834,9 @@ class Pipeline:
         try:
             codes_or_none, tags, _ = _groups(a, attr)
         except ValueError as e:
+            if by is None and self.plan.rule is None:
+                # The default attribute of a regression dataset groups nothing.
+                return None
             raise ValueError(f"diversity by {attr!r}: {e}") from e
         if codes_or_none is None or tags is not None:
             raise ValueError(
@@ -4548,7 +4638,7 @@ class Pipeline:
         own = len(route.branches) == 1 and route.engine is _routing.Engine.ROWS
         # Gather list fields of Python-assembled batches natively, overlapping the next batch.
         lists = _list_gather(self) if self._fields else None
-        probe = offsets_of(next(iter(_list_fields(self)))) if lists is not None else ""
+        probe = length_of(next(iter(_list_fields(self)))) if lists is not None else ""
         lib = self._lib
         names = self._names
         renamed: dict[str, str] = {}
@@ -5082,7 +5172,8 @@ class Pipeline:
 
         Raises:
             ValueError: Another rank delivers this position, or the sample could not be read, so
-                another was delivered in its place."""
+                another was delivered in its place.
+            TypeError: The batches are not dicts (a `.map` or `Python` function returns tuples)."""
         import numpy as np
 
         p = self.plan
@@ -5096,6 +5187,12 @@ class Pipeline:
                 )
         step = self._step_of(position)
         batch = self.batch_at(step)
+        if not isinstance(batch, dict):
+            raise TypeError(
+                f"item_at({position}): the pipeline's batches are {type(batch).__name__}s, which "
+                "do not say what position each sample has: return a dict from the function that "
+                f"makes them, or index batch_at({step})"
+            )
         hit = np.flatnonzero(np.asarray(batch.get("position", [])) == position)
         if not len(hit):
             raise ValueError(
@@ -5159,11 +5256,14 @@ class Pipeline:
         for eng in self._engines():
             out.update(eng.declarations())
         lists = _list_fields(self)
+        padded = self._padded_lists()
         for n, (vals, _) in lists.items():
-            out[n] = Output(
-                Slicing.RAGGED, DType(vals.dtype.name), Place.OUTPUT, offsets=K.offsets_of(n)
-            )
-            out[K.offsets_of(n)] = Output(Slicing.OFFSETS, DType.INT64, Place.OUTPUT, of=n)
+            dtype = DType(vals.dtype.name)
+            if n in padded:
+                out[n] = Output(sample, dtype, Place.OUTPUT)
+            else:
+                out[n] = Output(Slicing.RAGGED, dtype, Place.OUTPUT, offsets=K.offsets_of(n))
+                out[K.offsets_of(n)] = Output(Slicing.OFFSETS, DType.INT64, Place.OUTPUT, of=n)
             out[K.length_of(n)] = Output(sample, DType.INT64, Place.OUTPUT)
         if self._fields:
             values = _resolve_fields(self)
@@ -5463,7 +5563,9 @@ class Pipeline:
             else (set(self._reserved()) | {self._engine_key(k) for k, _ in self._named()})
         )
         # (list fields and decoders' ragged outputs: padding items hold empty lists)
-        ragged = {offsets_of(n): n for n in [*_list_fields(self), *self._ragged_decoded()]}
+        padded = self._padded_lists()
+        lists = [n for n in _list_fields(self) if n not in padded]
+        ragged = {offsets_of(n): n for n in [*lists, *self._ragged_decoded()]}
         deliver = self._on_failure is not OnFailure.REPLACE
         # Meta.VALID goes to the output device: the loss is masked there.
         lib = self._lib if deliver else None
@@ -5574,23 +5676,22 @@ class Pipeline:
         except _forebay.StepLost as e:
             message, step = e.args
             self._state["_refused"] = step
-            self._check_outage(step)
+            self._check_stop(step)
             raise StepFailed(message, self._failed(step, step + 1), step) from None
         except _forebay.ReadStopped as e:
             raise ReadFailed(str(e)) from None
 
-    def _check_outage(self, step: int) -> None:
-        """Raise if a store that is down failed a read of `step`: no sample is bad, so none is
-        replaced."""
+    def _check_stop(self, step: int) -> None:
+        """Raise if a read of `step` failed for a reason that is not the sample's fault.
+
+        A store is down, or a file changed since it was indexed: no sample is replaced for it."""
         log: _forebay.FailureLog | None = self._state.get("_failures")
-        out = log.outage() if log is not None else None
-        if out is not None and out[0] <= step:
-            self._state["_refused"] = out[0]
+        stop = log.stop() if log is not None else None
+        if stop is not None and stop[0] <= step:
+            self._state["_refused"] = stop[0]
             raise ReadFailed(
-                f"forebay: reading stopped at step {out[0]}: {out[1]}\nReads of a store are "
-                "sent again for forebay.tuning.Retry(timeout_ms=), and a checkpoint resumes at this "
-                "step.",
-                self._failed(out[0], out[0] + 1),
+                f"forebay: reading stopped at step {stop[0]}: {stop[1]}",
+                self._failed(stop[0], stop[0] + 1),
             )
 
     def _check_failures(
@@ -5609,10 +5710,13 @@ class Pipeline:
             if counted is not None
             else sum(_count(b.get("failures")) for b in bs if isinstance(b, dict))
         )
+        log: _forebay.FailureLog | None = self._state.get("_failures")
+        for source, message in log.take_warnings() if log is not None else ():
+            warnings.warn(f"forebay: {source}: {message}", stacklevel=4)
         if not new:
             return
         step = item[0]
-        self._check_outage(step)
+        self._check_stop(step)
         before = st.get("failures", 0)
         st["failures"] = before + new
         f, n = st["failures"], st["samples"] + samples
@@ -5774,8 +5878,34 @@ class Pipeline:
                     "and forebay.Text sources: pick a GPU with to_torch('cuda')"
                 )
 
+    def _placed(self, steps: _Gen) -> _Gen:
+        """`steps`, its threads started on the cores of `Loader(placement=)`.
+
+        A thread runs where the one that starts it may run, and every engine starts its threads
+        before the first step, so the loop's thread is restricted until then."""
+        from forebay.tuning import loop_cache_cpus
+
+        near = loop_cache_cpus()
+        if near is None:
+            yield from steps
+            return
+        allowed = os.sched_getaffinity(0)
+        try:
+            os.sched_setaffinity(0, near)
+            try:
+                first = next(steps, None)
+            finally:
+                os.sched_setaffinity(0, allowed)
+            if first is not None:
+                yield first
+                yield from steps
+        finally:
+            steps.close()
+
     def __iter__(self) -> _Gen:
         g = self._iterate()
+        if self._tuning is not None and self._tuning.loader.placement is Placement.LOOP_CACHE:
+            g = self._placed(g)
         # Closed at exit: see _close_live_iterators.
         _LIVE_ITERATORS.add(g)
         return g
@@ -6040,6 +6170,10 @@ class Pipeline:
             elif b.engine is E.VIDEO:
                 # A camera: the first reads the clip's audio and tensors too.
                 vd = videos[src.columns[0]]
+                # Every camera shows the moment drawn on the first camera's video.
+                assert self._video is not None
+                if vd.column != self._video.column:
+                    vd = replace(vd, clock=self._video.column)
                 # Every camera at the first camera's bucket of each clip.
                 if vd.buckets is not None:
                     vd = replace(vd, sample_buckets=self._camera_buckets())
@@ -6853,6 +6987,7 @@ class Pipeline:
             fit=vd.fit.value,
             pad=vd.pad,
             blob=vd.column,
+            clock=vd.clock,
             unit_clamp=(
                 list(map(tuple, self._units.clamp))
                 if isinstance(self._units, _UnitTable) and self._units.clamp is not None
@@ -7505,14 +7640,31 @@ class Pipeline:
             epoch: The epoch, counted from 0.
 
         Yields:
-            A `(step, batch)` pair for each step."""
+            A `(step, batch)` pair for each step.
+
+        Raises:
+            ValueError: The epoch holds no whole batch, and the plan drops partial ones
+                (`forebay.Last.DROP`)."""
         a, b = self._epoch_bounds(epoch)
+        if a == b and self.plan.last is Last.DROP:
+            raise ValueError(
+                f"epoch({epoch}) holds no whole batch of {self.plan.global_batch_size} samples: "
+                "lower Plan(global_batch_size=), or keep the short last batch with "
+                "Plan(last=forebay.Last.PARTIAL)"
+            )
         sub = replace(self)
         for k in ("_planner", "_window_plan", "_token_plan", "_order", "_order_errors"):
             if k in self._state:
                 sub._state[k] = self._state[k]
         # load_state_dict's step: the epoch that holds it continues from it.
         resume = self._resume_step
+        if resume is not None and resume >= b:
+            warnings.warn(
+                f"forebay: epoch({epoch}) ends at step {b}, and the loaded state is at step "
+                f"{resume}: this repeats samples the saved run has trained on. Start the loop at "
+                "the epoch that holds the saved step",
+                stacklevel=2,
+            )
         if resume is not None and a <= resume < b:
             start = resume
             object.__setattr__(self, "_resume_step", None)

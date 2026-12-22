@@ -4,7 +4,8 @@
 //! - `rows.arrow`: Arrow IPC file, one row per sample, written batch by batch. For every blob column
 //!   `b` it has `b_object` (u32 index into the object table), `b_offset` (u64) and `b_len` (u32),
 //!   followed by any carried scalar/list columns.
-//! - `objects.arrow`: object table (`path`: utf8), relative to the object store root.
+//! - `objects.arrow`: object table (`path`: utf8), relative to the object store root, and for local files their
+//!   `size` when indexed (u64, optional).
 //! - `fragments.arrow`: (`fragment_id`, `first_row`, `rows`) so Lance row addresses can be derived
 //!   without storing them per row.
 //! - `meta.arrow` (one row) and `columns.arrow` (one row per column): [`Meta`]; meta.arrow is written last.
@@ -1272,6 +1273,19 @@ pub fn write_media(
     Ok((bytes, ranges))
 }
 
+/// Object `o` of a dataset at the store root `old`, now at `new`; None where its name stays.
+fn rebase(o: &str, old: &str, new: &str) -> Option<String> {
+    if old == new {
+        return None;
+    }
+    let rest = o.strip_prefix(old)?;
+    if old.is_empty() {
+        return Some(format!("{new}/{rest}").trim_start_matches('/').to_string());
+    }
+    (rest.is_empty() || rest.starts_with('/'))
+        .then(|| format!("{new}{rest}").trim_start_matches('/').to_string())
+}
+
 impl Manifest {
     /// Open the manifest in `dir`, decompressing into [`default_cache_dir`] (see the module docs).
     pub fn open(dir: impl AsRef<Path>) -> Result<Self, ManifestError> {
@@ -1414,6 +1428,36 @@ impl Manifest {
             .sum()
     }
 
+    /// Each object's `(name at `dataset_uri`, bytes)` when it was indexed, passed to `f`; objects without a recorded
+    /// size (remote ones, directories) are left out. Reads only the object table of the manifest in `dir`.
+    pub fn object_sizes(
+        dir: &Path,
+        dataset_uri: &str,
+        mut f: impl FnMut(&str, u64),
+    ) -> Result<(), ManifestError> {
+        let files = Files::open(&resolve(dir))?;
+        let table = files.small(OBJECTS)?;
+        let Some(sizes) = table.column_by_name("size") else {
+            return Ok(());
+        };
+        let sizes = arrow::compute::cast(sizes, &DataType::UInt64)?;
+        let sizes = sizes.as_primitive::<UInt64Type>();
+        let (old, new) = (
+            store_root(&read_meta_of(&files)?.dataset_uri),
+            store_root(dataset_uri),
+        );
+        let paths = table.column(0).as_string::<i32>();
+        for (path, size) in paths.iter().zip(sizes) {
+            if let (Some(p), Some(n)) = (path, size) {
+                match rebase(p, &old, &new) {
+                    Some(moved) => f(&moved, n),
+                    None => f(p, n),
+                }
+            }
+        }
+        Ok(())
+    }
+
     pub fn objects(&self) -> &[Arc<str>] {
         &self.objects
     }
@@ -1430,17 +1474,7 @@ impl Manifest {
         }
         self.objects
             .iter()
-            .map(|o| match o.strip_prefix(old.as_str()) {
-                Some(rest) if old.is_empty() || rest.is_empty() || rest.starts_with('/') => {
-                    let rest = if old.is_empty() {
-                        format!("/{rest}")
-                    } else {
-                        rest.to_string()
-                    };
-                    Arc::from(format!("{new}{rest}").trim_start_matches('/'))
-                }
-                _ => o.clone(),
-            })
+            .map(|o| rebase(o, &old, &new).map_or_else(|| o.clone(), Arc::from))
             .collect()
     }
     pub fn batches(&self) -> &[RecordBatch] {

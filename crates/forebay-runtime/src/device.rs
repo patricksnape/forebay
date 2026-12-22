@@ -1572,9 +1572,14 @@ pub struct FieldColumn {
 
 /// A list column's layout: row `r`'s list is values `offsets[r]..offsets[r + 1]`. A batch delivers the lists of
 /// its items end to end (the column's name), their offsets from 0 (`B + 1`, `offsets_key`) and lengths
-/// (`length_key`).
+/// (`length_key`). With `pad`, each item's list is padded with zeros to that many rows instead, `[B, pad, ..row]`,
+/// beside its length.
 #[derive(Clone)]
 pub struct FieldList {
+    /// The shape of one row of a list, such as `[4]` for boxes (empty: a number). Offsets count rows.
+    pub row: Vec<i64>,
+    /// No list is longer than this: the caller checks.
+    pub pad: Option<usize>,
     /// int64 little-endian, one more than the rows, from 0 (the caller's memory, kept alive by the Arc).
     pub offsets: Arc<dyn AsRef<[u8]> + Send + Sync>,
     pub offsets_key: String,
@@ -1631,7 +1636,8 @@ impl FieldColumn {
         idx: &[u64],
         valid: usize,
     ) -> (Vec<u8>, Vec<u8>, Vec<u8>) {
-        let (v, k) = ((*self.values).as_ref(), self.dtype.size());
+        let v = (*self.values).as_ref();
+        let k = self.dtype.size() * list.row.iter().product::<i64>() as usize;
         let offs = (*list.offsets).as_ref();
         let at = |r: usize| -> Option<usize> {
             offs.get(r * 8..r * 8 + 8)
@@ -1647,7 +1653,7 @@ impl FieldColumn {
         let pad = idx.len() - valid.min(idx.len());
         let idx = &idx[..idx.len() - pad];
         let total: usize = idx.iter().map(|&i| span(i)).map(|(a, b)| b - a).sum();
-        let mut values = Vec::with_capacity(total * k);
+        let mut values = Vec::with_capacity(list.pad.map_or(total, |p| p * (idx.len() + pad)) * k);
         let mut offsets = Vec::with_capacity((idx.len() + 1) * 8);
         let mut lengths = Vec::with_capacity(idx.len() * 8);
         let mut end = 0i64;
@@ -1655,11 +1661,15 @@ impl FieldColumn {
         for &i in idx {
             let (a, b) = span(i);
             values.extend_from_slice(&v[a * k..b * k]);
+            if let Some(p) = list.pad {
+                values.resize(values.len() + p.saturating_sub(b - a) * k, 0);
+            }
             let n = (b - a) as i64;
             end += n;
             offsets.extend_from_slice(&end.to_le_bytes());
             lengths.extend_from_slice(&n.to_le_bytes());
         }
+        values.resize(values.len() + list.pad.unwrap_or(0) * pad * k, 0);
         for _ in 0..pad {
             offsets.extend_from_slice(&end.to_le_bytes());
             lengths.extend_from_slice(&0i64.to_le_bytes());
@@ -1697,14 +1707,21 @@ pub fn field_tensors(
             None => put(&c.name, c.gather(idx), c.dtype, shape.to_vec())?,
             Some(list) => {
                 let (values, offsets, lengths) = c.gather_lists(list, idx, valid);
-                let total = (values.len() / c.dtype.size()) as i64;
-                put(&c.name, values, c.dtype, vec![total])?;
-                put(
-                    &list.offsets_key,
-                    offsets,
-                    DType::I64,
-                    vec![idx.len() as i64 + 1],
-                )?;
+                let per = list.row.iter().product::<i64>();
+                let mut dims = match list.pad {
+                    Some(p) => [shape, &[p as i64]].concat(),
+                    None => vec![values.len() as i64 / (c.dtype.size() as i64 * per)],
+                };
+                dims.extend(&list.row);
+                put(&c.name, values, c.dtype, dims)?;
+                if list.pad.is_none() {
+                    put(
+                        &list.offsets_key,
+                        offsets,
+                        DType::I64,
+                        vec![idx.len() as i64 + 1],
+                    )?;
+                }
                 put(&list.length_key, lengths, DType::I64, shape.to_vec())?;
             }
         }
@@ -1799,6 +1816,8 @@ mod tests {
             values: Arc::new(values),
             dtype: DType::I64,
             list: Some(FieldList {
+                row: vec![],
+                pad: None,
                 offsets: Arc::new(offsets),
                 offsets_key: "h_offsets".into(),
                 length_key: "h_len".into(),
@@ -1816,6 +1835,37 @@ mod tests {
         assert_eq!(got[0].3, [6]);
         assert_eq!(i64s(&got[1].1), [0, 3, 5, 5, 6, 6]);
         assert_eq!(i64s(&got[2].1), [3, 2, 0, 1, 0]);
+    }
+
+    /// A list of rows (boxes) counts its offsets in rows, and pads to `pad` rows with zeros.
+    #[test]
+    fn list_fields_of_rows_pad() {
+        let bytes = |v: &[i64]| -> Vec<u8> { v.iter().flat_map(|v| v.to_le_bytes()).collect() };
+        let mut col = FieldColumn {
+            name: "b".into(),
+            values: Arc::new(bytes(&[1, 2, 3, 4, 5, 6])),
+            dtype: DType::I64,
+            list: Some(FieldList {
+                row: vec![2],
+                pad: None,
+                offsets: Arc::new(bytes(&[0, 2, 2, 3])),
+                offsets_key: "b_offsets".into(),
+                length_key: "b_len".into(),
+            }),
+        };
+        let got = gather_fields(std::slice::from_ref(&col), &[2, 0], 2).unwrap();
+        assert_eq!(
+            (&got[0].1, &got[0].3),
+            (&bytes(&[5, 6, 1, 2, 3, 4]), &vec![3, 2])
+        );
+        assert_eq!(got[1].1, bytes(&[0, 1, 3]));
+        col.list.as_mut().unwrap().pad = Some(2);
+        let got = gather_fields(std::slice::from_ref(&col), &[2, 1, 0], 2).unwrap();
+        let names: Vec<&str> = got.iter().map(|g| g.0.as_str()).collect();
+        assert_eq!(names, ["b", "b_len"]);
+        assert_eq!(got[0].1, bytes(&[5, 6, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]));
+        assert_eq!(got[0].3, [3, 2, 2]);
+        assert_eq!(got[1].1, bytes(&[1, 0, 0]));
     }
 
     /// A consumer that keeps every batch: each `take` while it waits for its next batch is a new

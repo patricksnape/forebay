@@ -973,6 +973,17 @@ class Draws(Option):
     of the dataset made once would give, without storing one."""
 
 
+class Placement(Option):
+    """Choose the CPU cores a pipeline's threads run on (`forebay.tuning.Loader(placement=)`)."""
+
+    ANYWHERE = "anywhere"
+    """Any core the process may use. The operating system places the threads."""
+    LOOP_CACHE = "loop-cache"
+    """The cores that share a last-level cache with the training loop's thread when the loop
+    starts. Many AMD processors have several such groups of cores, and moving small batches between
+    them costs time."""
+
+
 class CacheStore(Option):
     """Choose where a remote dataset's local cache is kept (`forebay.tuning.IO(cache_store=)`)."""
 

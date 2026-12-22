@@ -16,7 +16,7 @@ pub use scheduler::{
 };
 pub use transport::{
     Cancel, ChunkSink, Error, ErrorKind, Failed, FileStats, FileTransport, Filled, GetResult,
-    StreamDone, StreamFailed, StreamResult, Transport, cancelled_error,
+    Sizes, StreamDone, StreamFailed, StreamResult, Transport, cancelled_error,
 };
 #[cfg(feature = "crt")]
 pub use transport::{CrtStats, CrtTransport};

@@ -85,7 +85,7 @@ def test_an_outage_that_lasts_raises_and_replaces_nothing(
     server.fail = lambda path: 500
     pipe = _pipe(uri, source, on_failure, timeout_ms=300, max_wait_ms=50)
     with pytest.raises(
-        forebay.errors.ReadFailed, match=r"(?s)step 0: the store failed \d+ times.*500.*timeout_ms"
+        forebay.errors.ReadFailed, match=r"(?s)step 0: the store failed \d+ times.*timeout_ms.*500"
     ):
         next(iter(pipe))
     # The refused step is the one a checkpoint resumes at.
