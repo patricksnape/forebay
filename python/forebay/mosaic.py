@@ -20,7 +20,7 @@ Input: the engine's images resized with the long side `s`, top-left on the canva
 from __future__ import annotations
 
 import math
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
@@ -667,6 +667,28 @@ class MosaicStage:
 
         It replaces the image, boxes, class and companion columns."""
         return () if self.kept is None else (self.kept,)
+
+    def _native(
+        self, columns: Mapping[str, tuple[int | None, str | None]], device: int
+    ) -> _forebay.DeliveryStage:
+        """The stage for a delivery thread, of padded boxes and companions.
+
+        `columns` says where each batch column is (`_forebay.DeliveryStage`)."""
+        from forebay import _forebay
+        from forebay.kernel import KernelStage
+        from forebay.keys import length_of
+
+        st = KernelStage(kernels(self.m))
+        # (the order in which the Rust stage passes them)
+        assert [v for _, v in st.inputs] == ["x", "_prm", "_rect", "_lut", "_tabs", "_flip"]
+        ex = st._prepare(("uint8", "float64", "int32", "uint8", "int32", "int32"), device)
+        boxes, *carried = (
+            (c, (columns[c], columns[length_of(c)]))
+            for c in (self.boxes, self.cls, *self.companions)
+        )
+        return _forebay.DeliveryStage.mosaic(
+            ex, _native(self.m), columns[self.image], boxes[1], carried, self.kept
+        )
 
     def __call__(self, batch: Batch) -> Batch:
         """Build the batch's mosaics.

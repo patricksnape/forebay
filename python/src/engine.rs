@@ -1134,7 +1134,8 @@ type Settled = (Vec<(usize, usize)>, Vec<usize>);
 
 /// (step, images, positions, (rows, failures, crops as f32 x, y, w, h per image (bytes), flips as one byte per image
 /// (empty: not drawn), extra, units, epochs, valid items), [(field, tensor)], short-edge (height, width) per item
-/// (empty otherwise), failed examples ([`Settled`]), draw keys (from a delivery thread)); positions, rows, units, epochs,
+/// (empty otherwise), failed examples ([`Settled`]), draw keys (from a delivery thread), where the elements a
+/// stage kept come from as (key, (slot, index) pairs, elements per slot)); positions, rows, units, epochs,
 /// sizes and draw keys as int64 buffers.
 pub(crate) type NextBatch<'py> = (
     u64,
@@ -1154,6 +1155,7 @@ pub(crate) type NextBatch<'py> = (
     Bound<'py, PyByteArray>,
     Settled,
     Option<Bound<'py, PyByteArray>>,
+    Vec<(String, Bound<'py, PyByteArray>, Vec<usize>)>,
 );
 /// A lane batch's tensor as Python receives it: a GpuTensor, or a HostTensor from a CPU lane.
 #[derive(IntoPyObject)]
@@ -1900,13 +1902,14 @@ impl ImageLane {
                     mut parts,
                     draws,
                     made,
+                    kept,
                     ..
                 } = b;
                 let Some(crate::join::Part::Image(mut b)) = parts.pop() else {
                     unreachable!("an image lane delivers images");
                 };
                 b.fields.extend(made);
-                Ok(image_next(py, b, Some(draws)))
+                Ok(image_next(py, b, Some(draws), kept))
             }
             None => {
                 let b = open_lane(py, &self.lane, "image", |l| l.next_batch())?;
@@ -1914,6 +1917,7 @@ impl ImageLane {
                     py,
                     b.map_err(crate::failures::engine_err)?,
                     None,
+                    Vec::new(),
                 ))
             }
         }
@@ -1956,6 +1960,7 @@ pub(crate) fn image_next(
     py: Python<'_>,
     b: forebay_image::image::ImageBatch,
     draws: Option<Vec<u64>>,
+    kept: Vec<crate::delivery::Kept>,
 ) -> NextBatch<'_> {
     // (crops and flips as bytes: one buffer each, not a Python object per value)
     let crops: Vec<u8> = b
@@ -1985,6 +1990,15 @@ pub(crate) fn image_next(
         i64_buffer(py, b.image_sizes.iter().flatten().copied()),
         (b.replaced, b.zeroed),
         draws.map(|d| i64_buffer(py, d.into_iter().map(|k| k as i64))),
+        kept.into_iter()
+            .map(|k| {
+                (
+                    k.key,
+                    i64_buffer(py, k.from.into_iter().flatten()),
+                    k.counts,
+                )
+            })
+            .collect(),
     )
 }
 

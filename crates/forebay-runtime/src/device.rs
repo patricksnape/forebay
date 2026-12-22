@@ -519,21 +519,36 @@ impl DeviceTensor {
     /// `values` as a new int64 tensor of shape `[values.len()]` on this tensor's stream (after its writes), ready
     /// once the copy completes.
     pub fn sibling_i64(&self, values: &[i64]) -> Result<DeviceTensor> {
+        let bytes: Vec<u8> = values.iter().flat_map(|v| v.to_le_bytes()).collect();
+        self.sibling(&bytes, DType::I64, vec![values.len() as i64])
+    }
+
+    /// The little-endian values `bytes` as a new tensor on this tensor's stream (after its writes), ready once the
+    /// copy completes.
+    pub fn sibling(&self, bytes: &[u8], dtype: DType, shape: Vec<i64>) -> Result<DeviceTensor> {
+        if bytes.len() as i64 != shape.iter().product::<i64>() * dtype.size() as i64 {
+            return Err(Error::Other(format!(
+                "sibling: {} bytes for {shape:?} of {}",
+                bytes.len(),
+                dtype.name()
+            )));
+        }
         self.ctx.bind_to_thread()?;
         self.stream.wait(&self.ready)?;
-        let bytes: Vec<u8> = values.iter().flat_map(|v| v.to_le_bytes()).collect();
         // SAFETY: written by the copy below before the ready event.
         let mut buf = unsafe { self.stream.alloc::<u8>(bytes.len().max(8)) }?;
         // (pageable memory: the driver stages it before the call returns)
-        self.stream.memcpy_htod(&bytes, &mut buf)?;
+        if !bytes.is_empty() {
+            self.stream.memcpy_htod(bytes, &mut buf)?;
+        }
         let ready = Arc::new(self.stream.record_event(None)?);
         Ok(DeviceTensor::owned(
             self.ctx.clone(),
             buf,
             self.stream.clone(),
-            vec![values.len() as i64],
+            shape,
             None,
-            DType::I64,
+            dtype,
             ready,
         ))
     }

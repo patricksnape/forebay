@@ -1396,6 +1396,7 @@ _NextBatch: TypeAlias = tuple[
     bytearray,
     _Settled,
     bytearray | None,
+    list[tuple[str, bytearray, list[int]]],
 ]
 #: VideoLane.next: (step, frames, audio, rows, positions, starts, (failures, failed examples
 #: (`_Settled`), bucket, short, frame index, crop rects, units, feature windows and their rows,
@@ -1496,6 +1497,18 @@ class DeliveryStage:
         images: tuple[int | None, str | None],
         label: tuple[int | None, str | None],
         target: str,
+    ) -> DeliveryStage: ...
+    #: boxes, carried: a padded list column's rows and lengths.
+    @staticmethod
+    def mosaic(
+        exec: KernelExec,
+        spec: MosaicSpec,
+        images: tuple[int | None, str | None],
+        boxes: tuple[tuple[int | None, str | None], tuple[int | None, str | None]],
+        carried: list[
+            tuple[str, tuple[tuple[int | None, str | None], tuple[int | None, str | None]]]
+        ],
+        kept: str | None,
     ) -> DeliveryStage: ...
     #: inputs: a column, or a table's (bytes, dtype, shape).
     @staticmethod

@@ -7,7 +7,10 @@ use forebay_augment::kernel_exec::KernelExec;
 use forebay_image::image::{ImageBatch, ImageLane};
 use forebay_pipeline::delivery::{Delivery, Stage, StageTime};
 use forebay_pipeline::join::Joined;
-use forebay_plan::augment::{GeoParams, MixupSpec, Role, crop_params, mixup_params};
+use forebay_plan::augment::{
+    GeoParams, MixupSpec, MosaicSpec, Role, crop_params, mixup_params, mosaic_hsv_tables,
+    mosaic_tables,
+};
 use forebay_plan::kernel::KernelSpec;
 use forebay_plan::{Draws, draw_key};
 use forebay_runtime::decode::ValuePool;
@@ -114,6 +117,16 @@ pub(crate) struct Batch {
     pub draws: Vec<u64>,
     /// The columns the stages have added.
     pub made: Vec<(String, BatchTensor)>,
+    /// Where the elements a stage kept come from.
+    pub kept: Vec<Kept>,
+}
+
+/// Each sample's kept elements, as the (sample, index there) each had before the stage.
+pub(crate) struct Kept {
+    pub key: String,
+    pub from: Vec<[i64; 2]>,
+    /// Elements per sample.
+    pub counts: Vec<usize>,
 }
 
 /// Where a column of a batch is: (its engine's part, None: added by a stage; its name there, None: the images).
@@ -258,6 +271,9 @@ impl Stage<Batch, Error> for Augment {
     }
 }
 
+/// What a decoder drew for its images: their crops and flips, and which of them are zeroed.
+type Drawn<'a> = (Vec<[f32; 4]>, &'a [bool], &'a [usize]);
+
 /// `forebay.geometric.FollowCrops`: columns moved with the crops and flips the decoder drew for the images.
 #[derive(Clone)]
 struct FollowCrops {
@@ -269,12 +285,19 @@ struct FollowCrops {
 }
 
 impl FollowCrops {
-    /// The crops and flips of the images at `at`.
-    fn crops<'a>(b: &'a Batch, at: &At) -> Result<(&'a [[f32; 4]], &'a [bool]), Error> {
-        match at.0.and_then(|i| b.parts.get(i)) {
-            Some(Part::Image(p)) => Ok((&p.crops, &p.flips)),
-            _ => Err(Error::Stage("transform: an image column expected".into())),
+    /// The crops and flips of the images at `at`, sized `(h, w)`, and which are zeroed. A zeroed image that was
+    /// never read has no crop: the whole output, which moves nothing.
+    fn crops<'a>(b: &'a Batch, at: &At, (h, w): (u32, u32)) -> Result<Drawn<'a>, Error> {
+        let Some(Part::Image(p)) = at.0.and_then(|i| b.parts.get(i)) else {
+            return Err(Error::Stage("transform: an image column expected".into()));
+        };
+        let mut crops = p.crops.clone();
+        for &s in &p.zeroed {
+            if let Some(c) = crops.get_mut(s).filter(|c| c.iter().any(|v| v.is_nan())) {
+                *c = [0.0, 0.0, w as f32, h as f32];
+            }
         }
+        Ok((crops, &p.flips, &p.zeroed))
     }
 }
 
@@ -284,7 +307,8 @@ impl Stage<Batch, Error> for FollowCrops {
     }
 
     fn run(&mut self, b: &mut Batch) -> Result<(), Error> {
-        let (crops, flips) = Self::crops(b, &self.images)?;
+        let size = b.size(&self.images)?;
+        let (crops, flips, zeroed) = Self::crops(b, &self.images, size)?;
         if crops.iter().flatten().any(|v| v.is_nan()) {
             return Err(Error::Value(
                 "transform: moving columns with the decoder's crops needs each image's width and height in the \
@@ -293,7 +317,9 @@ impl Stage<Batch, Error> for FollowCrops {
             ));
         }
         for (name, at) in &self.masks {
-            if Self::crops(b, at)?.0 != crops {
+            let drawn = Self::crops(b, at, size)?.0;
+            let differs = |i: usize| drawn.get(i) != Some(&crops[i]) && !zeroed.contains(&i);
+            if (0..crops.len()).any(differs) {
                 return Err(Error::Value(format!(
                     "transform: mask column {name:?} drew other crops than its image: a mask is sized with its \
                      image only when both are stored at the same size"
@@ -305,7 +331,7 @@ impl Stage<Batch, Error> for FollowCrops {
             [] => vec![false; boxes.len()],
             f => f.to_vec(),
         };
-        let params = crop_params(&boxes, &flips, b.size(&self.images)?)?;
+        let params = crop_params(&boxes, &flips, size)?;
         let mut exec = self.exec.lock().unwrap();
         move_columns(b, &mut exec, &self.targets, None, Some(params))
     }
@@ -441,6 +467,215 @@ impl Stage<Batch, Error> for Mixup {
     }
 }
 
+/// A padded list column: (its rows, how many each sample has).
+type Padded = (At, At);
+
+/// `forebay.mosaic.MosaicStage`: each image and its boxes replaced by a mosaic of four.
+#[derive(Clone)]
+struct Mosaic {
+    exec: Arc<Mutex<KernelExec>>,
+    /// `forebay.mosaic.kernels`: reads the images and the tables prm, rect, lut, tabs and flip, in this order.
+    kernels: KernelSpec,
+    spec: MosaicSpec,
+    /// [`mosaic_hsv_tables`]' bytes.
+    tabs: Arc<[u8]>,
+    images: At,
+    boxes: Padded,
+    /// The columns with one element per box, which move with them: (batch key, where).
+    carried: Vec<(String, Padded)>,
+    /// The key of where each kept box comes from.
+    kept: Option<String>,
+}
+
+fn le_bytes<T: Copy, const N: usize>(v: &[T], f: impl Fn(T) -> [u8; N]) -> Vec<u8> {
+    v.iter().flat_map(|&x| f(x)).collect()
+}
+
+/// A padded list column in host memory.
+struct HostRows {
+    data: Vec<u8>,
+    /// Bytes of one row.
+    row: usize,
+    /// Rows per sample, padding included.
+    width: usize,
+    lengths: Vec<usize>,
+}
+
+impl HostRows {
+    /// Copy a column down, once the GPU has made it.
+    fn read(b: &mut Batch, (rows, lengths): &Padded) -> Result<HostRows, Error> {
+        fn down(t: &BatchTensor) -> Result<Vec<u8>, Error> {
+            let BatchTensor::Cuda(t) = t else {
+                return Err(Error::Stage("a batch on the GPU expected".into()));
+            };
+            let mut out = vec![0; t.span_bytes()];
+            t.copy_to_host(&mut out)?;
+            Ok(out)
+        }
+        let lengths = down(b.column(lengths)?)?
+            .as_chunks::<8>()
+            .0
+            .iter()
+            .map(|&v| i64::from_le_bytes(v) as usize)
+            .collect::<Vec<_>>();
+        let t = b.column(rows)?;
+        let &[n, width, ..] = t.shape() else {
+            return Err(Error::Stage(format!(
+                "padded rows expected, not {:?}",
+                t.shape()
+            )));
+        };
+        let data = down(t)?;
+        let slots = (n * width) as usize;
+        let rows = HostRows {
+            row: data.len().checked_div(slots).unwrap_or(0),
+            data,
+            width: width as usize,
+            lengths,
+        };
+        if rows.lengths.len() != n as usize || rows.lengths.iter().any(|&l| l > rows.width) {
+            return Err(Error::Stage(
+                "a padded column's lengths do not fit its rows".into(),
+            ));
+        }
+        Ok(rows)
+    }
+
+    fn at(&self, sample: usize, i: usize) -> &[u8] {
+        let k = (sample * self.width + i) * self.row;
+        &self.data[k..k + self.row]
+    }
+
+    /// Replace column `to` by `rows`, padded with zeros to its width or to the most rows of a sample.
+    fn write<'a>(
+        &self,
+        b: &mut Batch,
+        to: &Padded,
+        counts: &[usize],
+        rows: impl Iterator<Item = &'a [u8]>,
+    ) -> Result<(), Error> {
+        let width = counts.iter().copied().fold(self.width, usize::max);
+        let mut data = vec![0; counts.len() * width * self.row];
+        let slots = counts
+            .iter()
+            .enumerate()
+            .flat_map(|(s, &n)| (0..n).map(move |i| (s * width + i) * self.row));
+        for (k, r) in slots.zip(rows) {
+            data[k..k + self.row].copy_from_slice(r);
+        }
+        let replace = |t: &mut BatchTensor, data: &[u8], width: Option<usize>| {
+            let BatchTensor::Cuda(old) = t else {
+                return Err(Error::Stage("a batch on the GPU expected".into()));
+            };
+            let mut shape = old.shape.clone();
+            if let Some(w) = width {
+                shape[1] = w as i64;
+            }
+            *t = BatchTensor::Cuda(old.sibling(data, old.dtype, shape)?);
+            Ok(())
+        };
+        replace(b.column(&to.0)?, &data, Some(width))?;
+        let lengths = le_bytes(counts, |n| (n as i64).to_le_bytes());
+        replace(b.column(&to.1)?, &lengths, None)
+    }
+}
+
+impl Stage<Batch, Error> for Mosaic {
+    fn name(&self) -> &str {
+        "MosaicStage"
+    }
+
+    fn run(&mut self, b: &mut Batch) -> Result<(), Error> {
+        let Some(Part::Image(p)) = self.images.0.and_then(|i| b.parts.get(i)) else {
+            return Err(Error::Stage("mosaic: an image column expected".into()));
+        };
+        let sizes: Vec<(i64, i64)> = p.image_sizes.iter().map(|&[h, w]| (h, w)).collect();
+        let boxes = HostRows::read(b, &self.boxes)?;
+        let carried = self
+            .carried
+            .iter()
+            .map(|(_, at)| HostRows::read(b, at))
+            .collect::<Result<Vec<_>, _>>()?;
+        for ((key, _), c) in self.carried.iter().zip(&carried) {
+            if c.lengths != boxes.lengths {
+                return Err(Error::Value(format!(
+                    "Mosaic: companion {key:?} does not have one element per box in every image"
+                )));
+            }
+        }
+        // The boxes carry where they come from through the mosaic, and every column is gathered there.
+        let from: Vec<[usize; 2]> = boxes
+            .lengths
+            .iter()
+            .enumerate()
+            .flat_map(|(s, &n)| (0..n).map(move |i| [s, i]))
+            .collect();
+        let mut ids = 0..from.len() as i64;
+        let ids: Vec<Vec<i64>> = boxes
+            .lengths
+            .iter()
+            .map(|&n| ids.by_ref().take(n).collect())
+            .collect();
+        let xyxy: Vec<Vec<f64>> = (0..boxes.lengths.len())
+            .map(|s| {
+                (0..boxes.lengths[s])
+                    .flat_map(|i| boxes.at(s, i).as_chunks::<4>().0)
+                    .map(|&v| f32::from_le_bytes(v).into())
+                    .collect()
+            })
+            .collect();
+        let t = mosaic_tables(&self.spec, &b.draws, &sizes, &xyxy, &ids).map_err(Error::Value)?;
+
+        let n = b.draws.len() as i64;
+        let prm = le_bytes(&t.prm, f64::to_le_bytes);
+        let rect = le_bytes(&t.rect, i32::to_le_bytes);
+        let flip = le_bytes(&t.flip, i32::to_le_bytes);
+        let mut exec = self.exec.lock().unwrap();
+        // SAFETY: the tables live to the end of this function, and `run` copies host inputs before it returns.
+        let [prm, rect, lut, tabs, flip] = unsafe {
+            [
+                Imported::host(&prm, DType::F64, vec![n, 6])?,
+                Imported::host(&rect, DType::I32, vec![n, 28])?,
+                Imported::host(&t.lut, DType::U8, vec![n, 768])?,
+                Imported::host(&self.tabs, DType::I32, vec![512])?,
+                Imported::host(&flip, DType::I32, vec![n])?,
+            ]
+        };
+        let images = b.on_gpu(&self.images, exec.stream())?;
+        let xs = vec![images, prm, rect, lut, tabs, flip];
+        let out = exec.run(&self.kernels, xs, &[], &b.draws)?;
+        let [made] = <[_; 1]>::try_from(out)
+            .map_err(|o| Error::Stage(format!("mosaic: {} outputs, not 1", o.len())))?;
+        *b.column(&self.images)? = BatchTensor::Cuda(made);
+
+        let counts: Vec<usize> = t.cls.iter().map(Vec::len).collect();
+        let kept: Vec<[usize; 2]> = t
+            .cls
+            .iter()
+            .flatten()
+            .map(|&id| from[id as usize])
+            .collect();
+        let moved = le_bytes(&t.boxes.concat(), f32::to_le_bytes);
+        boxes.write(
+            b,
+            &self.boxes,
+            &counts,
+            moved.as_chunks::<16>().0.iter().map(|r| &r[..]),
+        )?;
+        for ((_, at), c) in self.carried.iter().zip(&carried) {
+            c.write(b, at, &counts, kept.iter().map(|&[s, i]| c.at(s, i)))?;
+        }
+        if let Some(key) = &self.kept {
+            b.kept.push(Kept {
+                key: key.clone(),
+                from: kept.iter().map(|k| k.map(|v| v as i64)).collect(),
+                counts,
+            });
+        }
+        Ok(())
+    }
+}
+
 /// A stage for `ImageLane.deliver` or `Join.deliver`.
 #[pyclass(module = "forebay._forebay", frozen)]
 pub struct DeliveryStage(Made);
@@ -451,6 +686,7 @@ enum Made {
     FollowCrops(FollowCrops),
     Kernels(Kernels),
     Mixup(Mixup),
+    Mosaic(Mosaic),
 }
 
 impl DeliveryStage {
@@ -460,6 +696,7 @@ impl DeliveryStage {
             Made::FollowCrops(s) => Box::new(s),
             Made::Kernels(s) => Box::new(s),
             Made::Mixup(s) => Box::new(s),
+            Made::Mosaic(s) => Box::new(s),
         }
     }
 }
@@ -523,6 +760,29 @@ impl DeliveryStage {
             images,
             label,
             target,
+        }))
+    }
+
+    /// Mosaics of `images` and `boxes`, with `exec` on `forebay.mosaic.kernels`. `carried`: the columns with one
+    /// element per box, by batch key; each is (its rows, their lengths). `kept`: the key of the kept boxes' sources.
+    #[staticmethod]
+    fn mosaic(
+        exec: &crate::engine::KernelExec,
+        spec: MosaicSpec,
+        images: At,
+        boxes: Padded,
+        carried: Vec<(String, Padded)>,
+        kept: Option<String>,
+    ) -> Self {
+        DeliveryStage(Made::Mosaic(Mosaic {
+            exec: exec.inner.clone(),
+            kernels: exec.spec.clone(),
+            spec,
+            tabs: le_bytes(&mosaic_hsv_tables(), i32::to_le_bytes).into(),
+            images,
+            boxes,
+            carried,
+            kept,
         }))
     }
 
@@ -616,6 +876,7 @@ impl Thread {
                 joined,
                 draws,
                 made: Vec::new(),
+                kept: Vec::new(),
             }))
         };
         let stages = finish.stages.iter().map(|s| s.boxed()).collect();

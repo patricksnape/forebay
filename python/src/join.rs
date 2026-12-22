@@ -593,7 +593,7 @@ impl Join {
             .into_iter()
             .map(|p| {
                 Ok(match p {
-                    Part::Image(b) => image_next(py, b, None)
+                    Part::Image(b) => image_next(py, b, None, Vec::new())
                         .into_pyobject(py)?
                         .into_any()
                         .unbind(),

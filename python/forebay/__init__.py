@@ -164,6 +164,7 @@ if TYPE_CHECKING:
     from torch.distributed.device_mesh import DeviceMesh
 
     from forebay.heatmap import HeatmapStage
+    from forebay.mosaic import MosaicStage
 
     from forebay._decode import Decoded
     from forebay._forebay import CpuPool
@@ -8364,6 +8365,23 @@ class Pipeline:
                 return None
         return out
 
+    def _native_lists(self) -> dict[str, _Column]:
+        """The padded list columns a delivery thread's stages can read, by batch key.
+
+        Their rows and lengths, which one image engine delivers. The other list columns, with a
+        batch's rows end to end, are cut to its real items in Python."""
+        if self._route().joined:
+            return {}
+        pads = {s.column: s.pad for s in self._lists}
+        out: dict[str, _Column] = {}
+        for c, (values, _) in _list_fields(self).items():
+            pad = pads.get(c)
+            if pad is None or self._key_of(c) != c:
+                continue
+            out[c] = _Column((0, c), values.dtype.name, (pad, *values.shape[1:]))
+            out[length_of(c)] = _Column((0, length_of(c)), "int64", ())
+        return out
+
     def _native_prefix(self) -> int:
         """How many of the first map stages the engines' delivery thread runs.
 
@@ -8374,14 +8392,18 @@ class Pipeline:
         from forebay.heatmap import HeatmapStage
         from forebay.kernel import KernelStage
         from forebay.mixup import MixupStage
+        from forebay.mosaic import MosaicStage
 
         columns = self._native_columns()
         if columns is None:
             return 0
         images = {k: c.dtype for k, c in columns.items() if c.at[1] is None}
-        # The columns a stage can read there; list fields are cut to a batch's real items in Python.
-        lists = {self._key_of(c) for c in _list_fields(self)}
-        known = {*columns, *(self._key_of(c) for c in self._fields)} - lists
+        padded = self._native_lists()
+        ragged = {self._key_of(c) for c in _list_fields(self)} - padded.keys()
+        # (points and boxes move as float32)
+        lists = ragged | {c for c, v in padded.items() if v.dtype != "float32"}
+        # The columns a stage can read there.
+        known = {*columns, *padded, *(self._key_of(c) for c in self._fields)} - ragged
         augmented = False
         # (annotated sizes replay an unread image's crop at the size of its batch, which Python then
         # needs as the decoder made it)
@@ -8403,13 +8425,20 @@ class Pipeline:
                 and self._annotated_sizes() is None
             ):
                 pass
+            elif (
+                isinstance(f, MosaicStage)
+                and not augmented
+                and not ragged
+                and self._mosaics(f, columns, padded)
+            ):
+                pass
             elif isinstance(f, HeatmapStage) and self._heatmap_size(f, columns, known, n):
                 known.add(f.hm.key)
             elif isinstance(f, MixupStage) and self._mixes(f.mx, images, known):
                 known.add(f.mx.key)
             elif (
                 isinstance(f, KernelStage)
-                and not lists
+                and not ragged
                 and known.issuperset(f._col_index)
                 and known.isdisjoint(f._out_index)
                 and all(_renamed(self._names, c) == c for c in f._out_index)
@@ -8451,6 +8480,29 @@ class Pipeline:
                 h, w = made["ch"], made["cw"]
         return None if h % f.hm.stride or w % f.hm.stride else (points.shape[-2], h, w)
 
+    def _mosaics(
+        self, f: MosaicStage, columns: Mapping[str, _Column], padded: Mapping[str, _Column]
+    ) -> bool:
+        """Whether the delivery thread can run `f` on images as their engine made them.
+
+        What the thread cannot run, `MosaicStage` does, or says what is wrong."""
+        image, boxes = columns.get(f.image), padded.get(f.boxes)
+        s = int(f.m.imgsz)
+        return (
+            self._image is not None
+            # (its batches say where each image is on the canvas)
+            and self._image.crop is Crop.SHORT_EDGE
+            and image is not None
+            and image.dtype == "uint8"
+            and image.shape == (s, s)
+            and boxes is not None
+            and boxes.dtype == "float32"
+            and boxes.shape is not None
+            and boxes.shape[1:] == (4,)
+            and {f.cls, *f.companions} <= padded.keys()
+            and all(_renamed(self._names, c) == c for c in f.writes())
+        )
+
     def _mixes(self, mx: Mixup, images: Mapping[str, str], known: set[str]) -> bool:
         """Whether the delivery thread can run `mx` on `images` beside the columns `known`.
 
@@ -8484,6 +8536,7 @@ class Pipeline:
         from forebay.heatmap import HeatmapStage
         from forebay.kernel import KernelStage
         from forebay.mixup import MixupStage
+        from forebay.mosaic import MosaicStage
 
         n, found = self._native_prefix(), self._native_columns()
         if not n or found is None:
@@ -8494,6 +8547,8 @@ class Pipeline:
         # (the first engine delivers the fields)
         for c, v in _resolve_fields(self).items() if self._fields else ():
             columns[self._key_of(c)], dtypes[self._key_of(c)] = (0, c), v.dtype.name
+        for c, at in self._native_lists().items():
+            columns[c], dtypes[c] = at.at, at.dtype
         out: list[_forebay.DeliveryStage] = []
         for i, f in enumerate(self._maps[:n]):
             if isinstance(f, HeatmapStage):
@@ -8501,7 +8556,7 @@ class Pipeline:
                 assert size is not None
                 out.append(f._native(dtypes, columns, size, self._device))
                 columns[f.hm.key] = (None, f.hm.key)
-            elif isinstance(f, FollowCrops):
+            elif isinstance(f, (FollowCrops, MosaicStage)):
                 out.append(f._native(columns, self._device))
             elif isinstance(f, Augment):
                 out.append(f._native(columns, self._device))
@@ -8540,7 +8595,7 @@ class Pipeline:
             todo.stages,
             draws=self.plan.draws.value,
             seed=int(self.plan.seed) & 0xFFFFFFFFFFFFFFFF,
-            trim=not _list_fields(self),
+            trim=2 * len(_list_fields(self)) == len(self._native_lists()),
             depth=todo.depth,
         )
 
@@ -8632,6 +8687,7 @@ class Pipeline:
                 size_b,
                 (_, zeroed),
                 draw_b,
+                kept,
             ) = got
             img = lib.wrap(images)
             rows: NDArray = np.frombuffer(row_b, np.int64)
@@ -8697,6 +8753,9 @@ class Pipeline:
                 batch[ImageKey.IMAGE_SIZE.value] = lib.host(
                     np.frombuffer(size_b, np.int64).reshape(-1, 2)
                 )
+            for key, source_b, counts in kept:
+                sources = np.frombuffer(source_b, np.int64).reshape(-1, 2)
+                batch[key] = np.split(sources, np.cumsum(counts)[:-1])
             if zeroed:
                 batch[_ZEROED] = zeroed
             return step, batch
