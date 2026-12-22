@@ -7,6 +7,7 @@ mod boxes;
 mod cpu_stages;
 mod cuda;
 mod decode;
+mod delivery;
 mod encode;
 mod engine;
 mod failures;

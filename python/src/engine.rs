@@ -1498,8 +1498,10 @@ fn read_plan_dict(
 
 #[pyclass(module = "forebay._forebay")]
 pub struct ImageLane {
+    /// Its delivery thread (`deliver`), which ends before the lane.
+    delivery: Unattached<crate::delivery::ImageDelivery>,
     /// None once closed: `close` frees the engine at once, not when the object is collected.
-    pub(crate) lane: Unattached<Mutex<Option<Lane>>>,
+    pub(crate) lane: Unattached<Arc<Mutex<Option<Lane>>>>,
     /// The lane's stop handle, outside its lock: `close` signals it before it waits for the lock.
     stop: Stop,
     #[pyo3(get)]
@@ -1784,7 +1786,8 @@ impl ImageLane {
         let len = lane.len();
         Ok(ImageLane {
             stop: lane.stop_handle(),
-            lane: Unattached::new(Mutex::new(Some(lane))),
+            delivery: Unattached::new(Default::default()),
+            lane: Unattached::new(Arc::new(Mutex::new(Some(lane)))),
             len,
         })
     }
@@ -1798,6 +1801,7 @@ impl ImageLane {
     /// before it waits for the lock, so a pending `next` returns. A second call does nothing.
     fn close(&self, py: Python<'_>) -> PyResult<()> {
         self.stop.stop();
+        py.detach(|| self.delivery.close());
         close_lane(py, &self.lane)
     }
 
@@ -1882,9 +1886,43 @@ impl ImageLane {
 
     /// Next batch ([`NextBatch`]). The GIL is released while waiting.
     fn next<'py>(&self, py: Python<'py>) -> PyResult<NextBatch<'py>> {
-        let b = open_lane(py, &self.lane, "image", |l| l.next_batch())?
-            .map_err(crate::failures::engine_err)?;
-        Ok(image_next(py, b))
+        let b = match self.delivery.next(py) {
+            Some(b) => b.ok_or_else(|| closed("image"))?,
+            None => open_lane(py, &self.lane, "image", |l| l.next_batch())?,
+        };
+        Ok(image_next(py, b.map_err(crate::failures::engine_err)?))
+    }
+
+    /// Finish the batches on a thread of the lane's own: `next` then returns them after `augment`, with the plan's
+    /// draw keys (`draws`, `seed`), up to `depth` made ahead. Call it once, before the first `next`.
+    #[pyo3(signature = (augment, *, occlude, draws, seed, depth))]
+    fn deliver(
+        &self,
+        augment: &AugmentExec,
+        occlude: bool,
+        draws: &str,
+        seed: u64,
+        depth: usize,
+    ) -> PyResult<()> {
+        let stage = crate::delivery::Augment {
+            exec: augment.inner.clone(),
+            keys: crate::delivery::Keys {
+                draws: parse_draws(draws)?,
+                seed,
+            },
+            occlude,
+        };
+        self.delivery.start(
+            Arc::clone(&self.lane),
+            depth,
+            vec![Box::new(stage)],
+            self.stop.clone(),
+        )
+    }
+
+    /// Each delivery stage's (name, host time in ns, batches) so far.
+    fn stage_times(&self, py: Python<'_>) -> Vec<(String, u64, u64)> {
+        self.delivery.stage_times(py)
     }
 }
 
@@ -4772,7 +4810,7 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
 /// kernels on the caller's stream (the array library's current stream), the GIL released.
 #[pyclass(module = "forebay._forebay")]
 pub struct AugmentExec {
-    inner: Mutex<forebay_augment::augment_exec::AugmentExec>,
+    inner: Arc<Mutex<forebay_augment::augment_exec::AugmentExec>>,
 }
 
 #[pymethods]
@@ -4802,7 +4840,7 @@ impl AugmentExec {
             })
             .map_err(err)?;
         Ok(AugmentExec {
-            inner: Mutex::new(ex),
+            inner: Arc::new(Mutex::new(ex)),
         })
     }
 

@@ -801,10 +801,12 @@ class _LaneSnapshot:
     #: A video lane's facts; other lanes keep none.
     _f: _forebay._VideoFacts
     _io: str
+    _stages: list[tuple[str, int, int]]
 
     def __init__(self, lane: _Lane) -> None:
         if isinstance(lane, _LaneSnapshot):
             self._c, self._f, self._io = lane._c, lane._f, lane._io
+            self._stages = lane._stages
             return
 
         # Returns a counters / facts / io_stats result; None once closed.
@@ -815,6 +817,7 @@ class _LaneSnapshot:
                 return default
 
         self._c, self._f, self._io = get("counters", {}), get("facts", {}), get("io_stats", "")
+        self._stages = get("stage_times", [])
 
     def counters(self) -> dict[str, int]:
         return dict(self._c)
@@ -824,6 +827,9 @@ class _LaneSnapshot:
 
     def io_stats(self) -> str:
         return str(self._io)
+
+    def stage_times(self) -> list[tuple[str, int, int]]:
+        return self._stages
 
     def stop(self) -> None:
         pass
@@ -4457,8 +4463,11 @@ class Pipeline:
 
         `max_batches_out`, and with prefetch what is held ahead: both queues, the map thread's batch
         and its one-ahead launch, and the consumer's."""
-        prefetch = self._prefetch_depth()
-        return self._max_batches_out + (2 * prefetch + 2 if prefetch > 0 else 0)
+        native = self._native_ahead()
+        # The delivery thread's: one per batch ahead, one in the stage and one its kernels read.
+        out = self._max_batches_out + (native + 2 if native else 0)
+        prefetch = 0 if native and len(self._maps) == 1 else self._prefetch_depth()
+        return out + (2 * prefetch + 2 if prefetch > 0 else 0)
 
     def _prefetch_depth(self) -> int:
         """Batches produced (and mapped) ahead on helper threads.
@@ -6093,9 +6102,11 @@ class Pipeline:
             yield from self._timed(gen(), lanes, n_of_devices)
             return
 
+        ran = self
+
         def n_of(item: _Step) -> int:
             b = item[1]
-            if self._maps:
+            if ran._maps:
                 return int(self._state.get("_mapped_n", 0))
             if isinstance(b, dict):
                 return len(b["row"] if "row" in b else b.get("position", []))
@@ -6124,16 +6135,17 @@ class Pipeline:
             from forebay.windows import iter_windows
 
             run = lambda p: iter_windows(p, lanes)
+        elif engine is E.IMAGE:
+            ran, run = self._image_run(lanes)
         else:
             run = {
-                E.IMAGE: lambda p: p._iter_image(lanes),
                 E.TENSOR: lambda p: p._iter_tensors(lanes),
                 E.TOKENS: lambda p: p._iter_tokens(lanes),
                 E.BOXES: lambda p: p._iter_patches(lanes),
                 E.AUDIO: lambda p: p._iter_audio(lanes),
                 E.VIDEO: lambda p: p._iter_video(lanes),
             }[engine]
-        yield from self._timed(self._pipelined(run), lanes, n_of)
+        yield from self._timed(ran._pipelined(run), lanes, n_of)
 
     def _several_lanes(self) -> bool:
         """Whether the pipeline runs several engines over one plan, joined natively."""
@@ -7225,7 +7237,7 @@ class Pipeline:
     def _item_crops(
         self,
         lane: _forebay.ImageLane,
-        img: Array,
+        size: tuple[int, int],
         rows: I64,
         draws: I64,
         lib: Library,
@@ -7254,9 +7266,7 @@ class Pipeline:
             )
         wh = self._state["_wh"]
         if wh is not None:
-            cb, fl = lane.item_crops(
-                (int(img.shape[-2]), int(img.shape[-1])), wh[0][rows], wh[1][rows], draws
-            )
+            cb, fl = lane.item_crops(size, wh[0][rows], wh[1][rows], draws)
             return (
                 lib.host(np.frombuffer(cb, np.float32).reshape(-1, 4).copy()),
                 lib.host(np.frombuffer(fl, np.uint8).astype(bool)),
@@ -8284,9 +8294,66 @@ class Pipeline:
             yield s, batch
             s += 1
 
-    def _iter_image(self, lanes: list[_Lane]) -> _Gen:
-        """The image engine's batches."""
+    def _native_ahead(self) -> int:
+        """The finished batches the image engine's delivery thread keeps ahead.
+
+        0 when it cannot run the first map stage, which then runs on the batches Python receives."""
+        from forebay.augment import Augment
+
+        im, first = self._image, self._maps[0] if self._maps else None
+        if (
+            im is None
+            or self._device is None
+            or not isinstance(first, Augment)
+            or not first._only_moves(self._key_of(im.column))
+            or im.clips is not None
+            or im.buckets
+            or im.crop is Crop.SHORT_EDGE
+            or self._media is not None
+            or self._route().joined
+        ):
+            return 0
+        return 2 if self._prefetch is None else max(1, int(self._prefetch))
+
+    def _native_stage(self) -> _NativeStage | None:
+        """The first map stage as the delivery thread runs it (None: it does not)."""
+        from forebay.augment import Augment
+
+        ahead = self._native_ahead()
+        if not ahead:
+            return None
+        assert self._image is not None and self._device is not None
+        first = cast("Augment", self._maps[0])
+        found = first._exec_for(self._key_of(self._image.column), self._device)
+        return None if found is None else _NativeStage(*found, ahead)
+
+    def _image_run(self, lanes: list[_Lane]) -> tuple[Pipeline, Callable[[Pipeline], _Gen]]:
+        """The image engine's batches, and the pipeline of the stages left to run on them."""
+        import copy
+
+        stage = self._native_stage()
+        if stage is None:
+            return self, lambda p: p._iter_image(lanes)
+        # (a copy that shares this pipeline's state)
+        left = copy.copy(self)
+        object.__setattr__(left, "_maps", self._maps[1:])
+        if not left._maps:
+            # Nothing is left for the helper threads: the delivery thread works ahead.
+            object.__setattr__(left, "_prefetch", 0)
+        object.__setattr__(left, "_max_batches_out", self._max_batches_out + stage.ahead + 2)
+        return left, lambda p: p._iter_image(lanes, stage)
+
+    def _iter_image(self, lanes: list[_Lane], stage: _NativeStage | None = None) -> _Gen:
+        """The image engine's batches, after `stage` when its delivery thread runs one."""
         lane, batch_of = self._image_lane(lanes)
+        if stage is not None:
+            lane.deliver(
+                stage.augment,
+                occlude=stage.occlude,
+                draws=self.plan.draws.value,
+                seed=int(self.plan.seed) & 0xFFFFFFFFFFFFFFFF,
+                depth=stage.ahead,
+            )
         while True:
             step, batch = _trace.next_batch(lane, batch_of)
             self._propose(step + 1)
@@ -8396,7 +8463,11 @@ class Pipeline:
                     np.ascontiguousarray(a.reshape(-1, t)[:, 0]) for a in (positions, epochs, draws)
                 )
             else:
-                crops, flips = self._item_crops(lane, img, rows, draws, lib, drawn, flip_b)
+                # The size the decoder made: a stage may have cropped the batch since.
+                decoded = im.size
+                if decoded is None or im.buckets or im.crop is Crop.SHORT_EDGE:
+                    decoded = (int(img.shape[-2]), int(img.shape[-1]))
+                crops, flips = self._item_crops(lane, decoded, rows, draws, lib, drawn, flip_b)
             xt: Array | None = None
             if extra is not None:
                 # The clips' extra column was asked for.
@@ -8444,6 +8515,15 @@ _CAMERA_OWN = frozenset(
         VideoKey.SHORT.value,
     }
 )
+
+
+class _NativeStage(NamedTuple):
+    """An `Augment` stage run by the image engine's delivery thread."""
+
+    augment: _forebay.AugmentExec
+    occlude: bool
+    #: Finished batches kept ahead.
+    ahead: int
 
 
 def _batch_part(of: Callable[[Any], tuple[Any, ...]], got: Any) -> Batch:

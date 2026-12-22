@@ -405,6 +405,16 @@ def _map_note(pipe: Pipeline, st: _Stats, verdict: _Verdict, r: Report) -> None:
     wait (RAFT primed: Augment was 3.7 of the 7.4 ms the loop waited per batch). Prefetched, they
     run on a helper thread ahead of the loop, outside its wait: their time is reported, and there is
     no finding to make."""
+    native = [
+        f"{name} {ns / 1e6 / batches:.2f} ms"
+        for lane in st.get("lanes", ())
+        for name, ns, batches in getattr(lane, "stage_times", list)()
+        if batches
+    ]
+    if native:
+        r.summary.append(
+            f"stages on the engine's thread, ahead of the loop: {', '.join(native)} per batch"
+        )
     m = st.get("map_ns") or {}
     if not m:
         return

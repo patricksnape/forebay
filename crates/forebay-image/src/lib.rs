@@ -23,4 +23,11 @@ pub enum Error {
     Runtime(#[from] forebay_runtime::Error),
 }
 
+/// (a message: a pipeline stage's error, or a delivery thread's panic)
+impl From<String> for Error {
+    fn from(m: String) -> Self {
+        Error::Other(m)
+    }
+}
+
 pub type Result<T> = std::result::Result<T, Error>;

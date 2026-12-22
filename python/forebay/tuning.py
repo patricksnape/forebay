@@ -52,7 +52,8 @@ class Loader:
         prefetch: How many batches to collect, and pass through `.map` functions, ahead of the loop
             on helper threads. The default is 2, or 0 when the pipeline has Python functions that
             hold the GIL, which then run in the loop's thread. Each prefetched batch needs two more
-            output buffers.
+            output buffers (one, when `.transform` on a single image column is the only stage: the
+            engine's own thread then finishes the batches).
         placement: The CPU cores the pipeline's threads run on (default `Placement.ANYWHERE`).
             `Placement.LOOP_CACHE` keeps them on the cores that share a cache with the training
             loop, which helps small batches of tokens and tensors on processors with several such

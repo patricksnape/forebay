@@ -23,7 +23,7 @@ pub fn caught<T>(f: impl FnOnce() -> T) -> Result<T, String> {
             .map(String::as_str)
             .or_else(|| e.downcast_ref::<&str>().copied())
             .unwrap_or("no message");
-        format!("the decoder panicked, which is a bug in it: {m}")
+        format!("the decoder or a stage panicked, which is a bug in it: {m}")
     })
 }
 

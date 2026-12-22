@@ -53,7 +53,15 @@ import numpy.typing as npt
 from forebay._once import once
 from forebay._typing import F64, Array, Batch, NDArray
 from forebay.options import DTypeArg, Dist, EraseMode, Role
-from forebay.geometric import Geometric, HFlip, Params, RandomAffine, RandomScaleCrop, VFlip
+from forebay.geometric import (
+    Geometric,
+    HFlip,
+    Params,
+    RandomAffine,
+    RandomScaleCrop,
+    VFlip,
+    _targets_of,
+)
 from forebay.random import batch_draws, uniform
 from forebay.geometric import params_reference as _geometric_params_reference
 
@@ -1063,6 +1071,20 @@ class Augment:
         self._geo = tuple(o for o in self.ops if isinstance(o, _GEOMETRIC))
         # (one for the stage's life: it resolves the batch's spatial targets once)
         self._geometric = Geometric(self._geo, targets)
+
+    def _only_moves(self, column: str) -> bool:
+        """Whether the stage's whole work is on `column`: no other column or target moves."""
+        moved = self._geo and any(
+            c != column and r is not Role.NONE for c, r in _targets_of(self.targets or {}).items()
+        )
+        return self.columns == (column,) and not moved
+
+    def _exec_for(self, column: str, device: int) -> tuple[_forebay.AugmentExec, bool] | None:
+        """The executor of the stage on `column`, and whether it applies `Occlude`."""
+        ex = _exec(self.ops, self.dtype, device)
+        oc = _one(self.ops, Occlude)
+        occlude = oc is not None and (oc.columns is None or column in oc.columns)
+        return None if ex is None else (ex, occlude)
 
     def _others(self, batch: Batch) -> dict[str, Role]:
         if self.targets is None:

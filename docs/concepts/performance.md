@@ -62,7 +62,7 @@ Work in a loop: measure, change the one thing that binds, and measure again. Thr
 
     Reading it (output from the desktop): the loop waited for batches 51% of the time, so the verdict is
     loader-bound. The 12 decode threads were 97% busy, so JPEG decode is the limit, and the first finding
-    says what reduces it. The `.transform` stage runs on a helper thread, 2 batches ahead, so its time is
+    says what reduces it. The `.transform` stage runs on the engine's thread, 2 batches ahead, so its time is
     not part of the wait. The second finding is to measure this machine's IO knobs, and its `do` line is
     the code that does it.
 

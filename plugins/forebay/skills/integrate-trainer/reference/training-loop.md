@@ -194,7 +194,7 @@ forebay explain
 delivered: 640 images in 2.3 s = 282.3/s; the training loop waited 0% of the time for batches
 decode: 1056 images (0 PNG, 0 FBZC, 1056 JPEG), 0.01 MB each; 12 decode threads 1% busy
 verdict: training-bound: the loader keeps up
-map stages on a helper thread, 2 batches ahead: Augment 0.65 ms per batch
+stages on the engine's thread, ahead of the loop: Augment 0.65 ms per batch
 ceiling: not measured; pipe.ceiling(train_step) measures the IO-free limit (one cached batch repeated), so speedups can be capped where they stop paying
 tuning: Tuning(defaults) (engine defaults)
 first batch after 0.1 s (planning, engine start-up; excluded above)
