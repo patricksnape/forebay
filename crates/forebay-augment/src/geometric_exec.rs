@@ -10,7 +10,7 @@
 //! boxes enclose their mapped corners); Intrinsics follow the image (K' = T(-1/2) F T(1/2) K).
 use std::sync::Arc;
 
-use cudarc::driver::CudaContext;
+use cudarc::driver::{CudaContext, CudaStream};
 use forebay_gpu::triton;
 use forebay_plan::augment::{GeoOp, GeoParams, M3, Role, WarpFlag, geometric_params, inv3, matmul};
 use forebay_plan::kernel::{Binding, KernelSpec, Launch, OutputSpec, Tables};
@@ -156,7 +156,7 @@ fn check(cond: bool, what: impl FnOnce() -> String) -> Result<()> {
 
 impl GeometricExec {
     /// The executor's CUDA stream (imports are ordered before it: DLPack's stream argument).
-    pub fn stream(&self) -> u64 {
+    pub fn stream(&self) -> &Arc<CudaStream> {
         self.kx.stream()
     }
 

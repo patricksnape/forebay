@@ -9,7 +9,7 @@
 //! float32 buffer when blurring, then two blur passes and augment_post).
 use std::sync::Arc;
 
-use cudarc::driver::CudaContext;
+use cudarc::driver::{CudaContext, CudaStream};
 use forebay_gpu::triton;
 use forebay_plan::augment::{
     AugFlag, AugSpec, GeoOp, RaKind, RaSpec, augment_params, geometric_params, ra_geo_matrix,
@@ -67,7 +67,7 @@ pub struct AugmentExec {
 
 impl AugmentExec {
     /// The executor's CUDA stream (imports are ordered before it: DLPack's stream argument).
-    pub fn stream(&self) -> u64 {
+    pub fn stream(&self) -> &Arc<CudaStream> {
         self.kx.stream()
     }
 

@@ -6,7 +6,7 @@
 //! built-in executor computes its per-batch draws as host tables and hands them over.
 use std::sync::Arc;
 
-use cudarc::driver::{CudaContext, CudaSlice, DevicePtr, sys};
+use cudarc::driver::{CudaContext, CudaSlice, CudaStream, DevicePtr, sys};
 use forebay_gpu::triton::{self, Arg};
 use forebay_plan::kernel::{BindKind, KernelSpec, eval, shape};
 
@@ -65,8 +65,8 @@ impl KernelExec {
     }
 
     /// The executor's CUDA stream (imports are ordered before it: DLPack's stream argument).
-    pub fn stream(&self) -> u64 {
-        self.es.raw() as u64
+    pub fn stream(&self) -> &Arc<CudaStream> {
+        self.es.stream()
     }
 
     /// Run `spec`'s launches on `inputs` (GPU arrays on this executor's device or host arrays),

@@ -329,6 +329,8 @@ pub struct DeviceTensor {
     pub ready: Arc<CudaEvent>,
     pub device: i32,
     consumer: Option<sys::CUstream>,
+    /// Keeps `consumer` alive when it is one of forebay's own streams: a batch may outlive the stage that read it.
+    reader: Option<Arc<CudaStream>>,
     /// Exported with no consumer stream (DLPack `stream=None` / `-1`): the consumer's work on the
     /// buffer is on a stream forebay does not know, so the buffer is reused only after the context
     /// synchronises.
@@ -361,6 +363,7 @@ impl DeviceTensor {
             ready,
             device,
             consumer: None,
+            reader: None,
             unordered: false,
         }
     }
@@ -388,6 +391,7 @@ impl DeviceTensor {
             dtype,
             ready,
             consumer: None,
+            reader: None,
             unordered: false,
         }
     }
@@ -583,7 +587,10 @@ impl DeviceTensor {
             }
         }
         match consumer {
-            Some(_) => self.consumer = consumer,
+            Some(_) => {
+                self.consumer = consumer;
+                self.reader = None;
+            }
             // (an earlier consumer's ordering is kept)
             None => self.unordered = true,
         }
@@ -1274,8 +1281,10 @@ impl Imported {
 impl Imported {
     /// A forebay tensor read in place, not consumed: `stream` waits for it to be ready and becomes its consumer, so
     /// its buffer is freed (or pooled again) only after the work queued on `stream` so far, whenever it is dropped.
-    pub fn borrow(t: &mut DeviceTensor, stream: sys::CUstream) -> Result<Imported> {
-        t.export_to(Some(stream))?;
+    /// The tensor keeps `stream` alive until then.
+    pub fn borrow(t: &mut DeviceTensor, stream: &Arc<CudaStream>) -> Result<Imported> {
+        t.export_to(Some(stream.cu_stream()))?;
+        t.reader = Some(stream.clone());
         Ok(Imported {
             mt: std::ptr::null_mut(),
             view: View {
@@ -1840,6 +1849,41 @@ impl FieldOut {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A batch may outlive the stage that read it: releasing it records an event on that stage's stream.
+    #[test]
+    fn a_tensor_keeps_the_stream_that_read_it() -> Result<()> {
+        if std::env::var_os("FOREBAY_GPU_TESTS").is_none() {
+            return Ok(());
+        }
+        let ctx = CudaContext::new(0)?;
+        let (own, reader, last) = (ctx.new_stream()?, ctx.new_stream()?, ctx.new_stream()?);
+        let make = || -> Result<DeviceTensor> {
+            let buf = own.alloc_zeros::<u8>(8)?;
+            let ready = Arc::new(own.record_event(None)?);
+            let ctx = ctx.clone();
+            Ok(DeviceTensor::owned(
+                ctx,
+                buf,
+                own.clone(),
+                vec![8],
+                None,
+                DType::U8,
+                ready,
+            ))
+        };
+        let (mut held, mut handed) = (make()?, make()?);
+        drop(Imported::borrow(&mut held, &reader)?);
+        drop(Imported::borrow(&mut handed, &reader)?);
+        let alive = Arc::downgrade(&reader);
+        drop(reader);
+        // Given to another consumer, which waits for the reader's work: that stream is not needed any more.
+        handed.export_to(Some(last.cu_stream()))?;
+        assert_eq!(alive.strong_count(), 1);
+        drop(held);
+        assert_eq!(alive.strong_count(), 0);
+        Ok(())
+    }
 
     /// A list column gathers its items' lists end to end, with offsets from 0 and lengths; a row past the
     /// column, and the items from `valid` on, hold empty lists.

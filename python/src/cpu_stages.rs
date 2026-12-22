@@ -41,7 +41,7 @@ unsafe impl Sync for HostArray {}
 impl HostArray {
     /// Import `obj` (a host DLPack array: NumPy, CPU PyTorch, HostTensor).
     fn import(obj: &Bound<'_, PyAny>, what: &str) -> PyResult<Self> {
-        let imp = import_array(obj, 0)?;
+        let imp = import_array(obj, None)?;
         let v = &imp.view;
         if v.memory != Memory::Host {
             return Err(value_err(format!(

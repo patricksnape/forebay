@@ -493,12 +493,14 @@ impl HostTensor {
     }
 }
 
+const NO_STREAM: &str = "a GPU array given to a CPU stage: pass one in host memory";
+
 /// Import `obj` (any DLPack producer: PyTorch, JAX, CuPy, NumPy) for work on CUDA stream `stream`:
 /// the producer orders its pending writes before that stream (DLPack's stream argument; host
-/// arrays take none). The returned value owns the producer's tensor until it drops.
+/// arrays take none; `None` takes host arrays only). The returned value owns the producer's tensor until it drops.
 pub(crate) fn import_array(
     obj: &Bound<'_, PyAny>,
-    stream: u64,
+    stream: Option<&Arc<cudarc::driver::CudaStream>>,
 ) -> PyResult<forebay_runtime::device::Imported> {
     // forebay's own GPU tensors are read in place, not consumed: a stage reading a batch's labels or fields leaves
     // them in the batch.
@@ -508,8 +510,8 @@ pub(crate) fn import_array(
         let t = inner
             .as_mut()
             .ok_or_else(|| PyRuntimeError::new_err("tensor already exported"))?;
-        return forebay_runtime::device::Imported::borrow(t, consumer_stream(stream as isize)?)
-            .map_err(err);
+        let stream = stream.ok_or_else(|| PyValueError::new_err(NO_STREAM))?;
+        return forebay_runtime::device::Imported::borrow(t, stream).map_err(err);
     }
     // forebay's host tensors too: through a NumPy view of their buffer (the view holds the tensor, whose open
     // views keep it from being handed over).
@@ -523,7 +525,8 @@ pub(crate) fn import_array(
     let (dev, _id): (i32, i32) = obj.call_method0("__dlpack_device__")?.extract()?;
     let kw = pyo3::types::PyDict::new(obj.py());
     if dev == 2 {
-        kw.set_item("stream", stream as isize)?;
+        let stream = stream.ok_or_else(|| PyValueError::new_err(NO_STREAM))?;
+        kw.set_item("stream", stream.cu_stream() as isize)?;
     }
     let cap = obj.call_method("__dlpack__", (), Some(&kw))?;
     let name = c"dltensor";
@@ -4891,7 +4894,7 @@ impl AugmentExec {
         occlude: bool,
     ) -> PyResult<GpuTensor> {
         let Values(draws) = draws;
-        let x = import_array(x, locked(py, &self.inner, |e| e.stream()))?;
+        let x = import_array(x, Some(&locked(py, &self.inner, |e| e.stream().clone())))?;
         let keys: Vec<u64> = draws.iter().map(|&d| d as u64).collect();
         let t = locked(py, &self.inner, |e| {
             e.run(x, frames, &keys, column, occlude)
@@ -5017,10 +5020,10 @@ impl GeometricExec {
     ) -> PyResult<Vec<GpuTensor>> {
         let Values(draws) = draws;
         let params = crop_maps(crops.as_ref(), flips.as_ref(), out)?;
-        let stream = locked(py, &self.inner, |e| e.stream());
+        let stream = locked(py, &self.inner, |e| e.stream().clone());
         let tg = targets
             .iter()
-            .map(|(r, a)| Ok((*r, import_array(a, stream)?)))
+            .map(|(r, a)| Ok((*r, import_array(a, Some(&stream))?)))
             .collect::<PyResult<Vec<_>>>()?;
         let keys: Vec<u64> = draws.iter().map(|&d| d as u64).collect();
         let outs = py
@@ -5066,7 +5069,7 @@ impl KernelExec {
 
     /// The executor's CUDA stream.
     fn stream(&self, py: Python<'_>) -> u64 {
-        locked(py, &self.inner, |e| e.stream())
+        locked(py, &self.inner, |e| e.stream().cu_stream() as u64)
     }
 
     /// Run the launches on `inputs` (DLPack arrays: on this executor's GPU, or host arrays) for the
@@ -5078,10 +5081,10 @@ impl KernelExec {
         draws: Values<i64>,
     ) -> PyResult<Vec<GpuTensor>> {
         let Values(draws) = draws;
-        let stream = locked(py, &self.inner, |e| e.stream());
+        let stream = locked(py, &self.inner, |e| e.stream().clone());
         let imports = inputs
             .iter()
-            .map(|x| import_array(x, stream))
+            .map(|x| import_array(x, Some(&stream)))
             .collect::<PyResult<Vec<_>>>()?;
         let keys: Vec<u64> = draws.iter().map(|&d| d as u64).collect();
         let out =

@@ -285,6 +285,10 @@ impl ExecStream {
         })
     }
 
+    pub(crate) fn stream(&self) -> &Arc<CudaStream> {
+        &self.stream
+    }
+
     pub(crate) fn raw(&self) -> sys::CUstream {
         self.stream.cu_stream()
     }

@@ -1,5 +1,6 @@
 //! The delivery thread's batches and stages: `forebay_pipeline::delivery` runs them over one engine or a join of
 //! several, so Python receives finished batches.
+use cudarc::driver::CudaStream;
 use forebay_augment::augment_exec::AugmentExec;
 use forebay_augment::geometric_exec::GeometricExec;
 use forebay_augment::kernel_exec::KernelExec;
@@ -146,9 +147,9 @@ impl Batch {
     }
 
     /// Column `at`, for work on `stream`.
-    fn on_gpu(&mut self, at: &At, stream: u64) -> Result<Imported, Error> {
+    fn on_gpu(&mut self, at: &At, stream: &Arc<CudaStream>) -> Result<Imported, Error> {
         match self.column(at)? {
-            BatchTensor::Cuda(t) => Ok(Imported::borrow(t, stream as _)?),
+            BatchTensor::Cuda(t) => Ok(Imported::borrow(t, stream)?),
             BatchTensor::Host(_) => Err(Error::Stage("a batch on the GPU expected".into())),
         }
     }
@@ -318,10 +319,10 @@ fn move_columns(
     size: Option<(u32, u32)>,
     params: Option<GeoParams>,
 ) -> Result<(), Error> {
-    let stream = exec.stream();
+    let stream = exec.stream().clone();
     let xs = targets
         .iter()
-        .map(|(role, at)| Ok((*role, b.on_gpu(at, stream)?)))
+        .map(|(role, at)| Ok((*role, b.on_gpu(at, &stream)?)))
         .collect::<Result<_, Error>>()?;
     let moved = exec.run(xs, &b.draws, size, params)?;
     for ((_, at), t) in targets.iter().zip(moved) {
@@ -356,12 +357,12 @@ impl Stage<Batch, Error> for Kernels {
 
     fn run(&mut self, b: &mut Batch) -> Result<(), Error> {
         let mut exec = self.exec.lock().unwrap();
-        let stream = exec.stream();
+        let stream = exec.stream().clone();
         let xs = self
             .inputs
             .iter()
             .map(|i| match i {
-                Input::Column(at) => b.on_gpu(at, stream),
+                Input::Column(at) => b.on_gpu(at, &stream),
                 Input::Table(data, dtype, shape) => {
                     // SAFETY: the stage holds the table for its life, and `run` copies host inputs before it returns.
                     let table = unsafe { Imported::host(data, *dtype, shape.clone()) };
@@ -414,7 +415,7 @@ impl Stage<Batch, Error> for Mixup {
             .flat_map(|v| v.to_le_bytes())
             .collect();
         let mut exec = self.exec.lock().unwrap();
-        let stream = exec.stream();
+        let stream = exec.stream().clone();
         // SAFETY: the tables live to the end of this function, and `run` copies host inputs before it returns.
         let [lam, cut, boxes] = unsafe {
             [
@@ -424,11 +425,11 @@ impl Stage<Batch, Error> for Mixup {
             ]
         };
         let xs = vec![
-            b.on_gpu(&self.images, stream)?,
+            b.on_gpu(&self.images, &stream)?,
             lam,
             cut,
             boxes,
-            b.on_gpu(&self.label, stream)?,
+            b.on_gpu(&self.label, &stream)?,
         ];
         let out = exec.run(&self.kernels, xs, &[], &b.draws)?;
         let [mixed, target] = <[_; 2]>::try_from(out)
