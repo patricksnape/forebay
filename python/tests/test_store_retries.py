@@ -65,15 +65,15 @@ def test_an_outage_that_ends_costs_no_sample(
     store: tuple[Server, str], source: str, status: int
 ) -> None:
     server, uri = store
-    down_until = time.monotonic() + 1.0
-    server.fail = lambda path: status if time.monotonic() < down_until else None
+    refusals = iter([status] * 8)
+    server.fail = lambda path: next(refusals, None)
     pipe = _pipe(uri, source, overload_first_wait_ms=50, overload_max_wait_ms=200)
     rows: list[int] = []
     for _, b in pipe.epoch(0):
         assert b["failures"] == 0 and _value(b, source) == b["row"].tolist()
         rows += b["row"].tolist()
     assert rows == list(range(N))
-    assert "were sent again" in pipe.explain(print_report=False).text()
+    assert "store: 8 reads failed and were sent again" in pipe.explain(print_report=False).text()
 
 
 @pytest.mark.parametrize("source", ["image", "t"])
