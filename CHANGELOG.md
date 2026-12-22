@@ -106,6 +106,8 @@ All notable changes to forebay are recorded here. The format follows
 
 ### Fixed
 
+- A `forebay.Python(on_error=forebay.OnError.REPLACE)` function that failed while the loop stopped could keep its sample in
+  memory until Python's garbage collector ran.
 - `forebay.Image(jpeg2000=forebay.Jpeg2000.GPU)` could deliver wrong pixels: a decode thread started an image on the GPU
   before the last one was done. In a test of small lossless images, 6 batches in 10 had wrong ones. Batches decoded this
   way with 0.1.0rc4 are suspect; the default, `Jpeg2000.CPU`, was not affected.

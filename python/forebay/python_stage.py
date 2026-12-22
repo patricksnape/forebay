@@ -395,9 +395,11 @@ def iter_python(pipe: Pipeline, engines: list[_Lane]) -> Generator[tuple[int, An
                     "(Python(on_error=forebay.OnError.REPLACE) replaces such samples)"
                 )
                 raise
-            # (a loop that has stopped collects no more)
-            if not stop.is_set():
-                errors[at] = e
+            errors[at] = e
+            # A loop that has stopped collects no more. Checked after storing: the loop sets `stop`
+            # and then clears `errors`, so one of the two drops this error.
+            if stop.is_set():
+                errors.pop(at, None)
             return None
         finally:
             add_time("fn_s", t)
