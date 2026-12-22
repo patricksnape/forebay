@@ -106,6 +106,9 @@ All notable changes to forebay are recorded here. The format follows
 
 ### Fixed
 
+- `forebay.Image(jpeg2000=forebay.Jpeg2000.GPU)` could deliver wrong pixels: a decode thread started an image on the GPU
+  before the last one was done. In a test of small lossless images, 6 batches in 10 had wrong ones. Batches decoded this
+  way with 0.1.0rc4 are suspect; the default, `Jpeg2000.CPU`, was not affected.
 - `pipe.view(shuffle=)`, `tradeoffs()` and the plan report ignored `shuffle=` for pipelines whose source is not
   `forebay.Image`.
 - `forebay.index.files` and `forebay.index.table` keep going at a file that does not exist: they warn with the count and the

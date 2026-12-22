@@ -1,14 +1,15 @@
 //! GPU JPEG 2000 decoding with NVIDIA nvJPEG2000, loaded at run time.
 //!
 //! nvJPEG2000 is not linked: it comes from the `nvidia-nvjpeg2k-cu13` wheel (whose path the caller passes) or the
-//! loader's path. One [`Nvjpeg2k`] (library + handle) is shared; every decoding thread owns a [`J2kDecoder`] (a
-//! decode state, a parsed stream and decode params). A decode parses the codestream on the calling thread, asks
+//! loader's path. One [`Nvjpeg2k`] (library + handle) is shared; every decoding thread owns a [`J2kDecoder`] (two
+//! decode states, each with its parsed stream, and decode params). A state is reused only after its previous image's
+//! decode completed on the GPU: nvJPEG2000 gives wrong pixels otherwise. A decode parses the codestream on the calling thread, asks
 //! the caller where the image goes, and queues the decode on the caller's stream, writing interleaved samples
 //! (`NVJPEG2K_FORMAT_INTERLEAVED`) of the stored precision: uint8 up to 8 bits, uint16 up to 16, values as stored.
 use std::ffi::c_void;
 use std::sync::Arc;
 
-use cudarc::driver::CudaStream;
+use cudarc::driver::{CudaEvent, CudaStream};
 
 type Status = i32;
 type Handle = *mut c_void;
@@ -163,14 +164,23 @@ pub struct J2kInfo {
     pub interleavable: bool,
 }
 
+/// How many decode states a [`J2kDecoder`] rotates through: one image is parsed while the one before it decodes.
+const STATES: usize = 2;
+
+/// One decode state with its parsed stream, and the event after its last device work.
+struct State {
+    state: Handle,
+    stream: Handle,
+    done: Option<CudaEvent>,
+}
+
 /// A thread's JPEG 2000 decoder (not shared between threads).
 pub struct J2kDecoder {
     lib: Arc<Nvjpeg2k>,
-    state: Handle,
-    stream: Handle,
+    states: Vec<State>,
+    /// The state the next image takes.
+    next: usize,
     params: Handle,
-    /// The CUDA stream of the last decode, waited on before the state is destroyed.
-    last: Option<Arc<CudaStream>>,
 }
 
 // SAFETY: a J2kDecoder is used by one thread at a time (moved, not shared).
@@ -180,18 +190,25 @@ impl J2kDecoder {
     pub fn new(lib: Arc<Nvjpeg2k>) -> Result<Self, String> {
         let mut d = J2kDecoder {
             lib: lib.clone(),
-            state: std::ptr::null_mut(),
-            stream: std::ptr::null_mut(),
+            states: Vec::with_capacity(STATES),
+            next: 0,
             params: std::ptr::null_mut(),
-            last: None,
         };
         // SAFETY: out-pointers are valid; every created object is destroyed in Drop (null ones are skipped).
         unsafe {
-            ok(
-                (lib.state_create)(lib.handle, &mut d.state),
-                "nvjpeg2kDecodeStateCreate",
-            )?;
-            ok((lib.stream_create)(&mut d.stream), "nvjpeg2kStreamCreate")?;
+            for _ in 0..STATES {
+                d.states.push(State {
+                    state: std::ptr::null_mut(),
+                    stream: std::ptr::null_mut(),
+                    done: None,
+                });
+                let s = d.states.last_mut().unwrap();
+                ok(
+                    (lib.state_create)(lib.handle, &mut s.state),
+                    "nvjpeg2kDecodeStateCreate",
+                )?;
+                ok((lib.stream_create)(&mut s.stream), "nvjpeg2kStreamCreate")?;
+            }
             ok(
                 (lib.params_create)(&mut d.params),
                 "nvjpeg2kDecodeParamsCreate",
@@ -220,24 +237,28 @@ impl J2kDecoder {
         place: impl FnOnce(&J2kInfo) -> Option<(u64, usize, Option<[u32; 4]>)>,
     ) -> Result<Option<J2kInfo>, String> {
         let lib = self.lib.clone();
+        let s = &mut self.states[self.next];
+        if let Some(ev) = s.done.take() {
+            ev.synchronize().map_err(|e| e.to_string())?;
+        }
         let mut ii = ImageInfo::default();
         // SAFETY: the stream object and params are live; `data` outlives the decode call below (parsed without
         // saving the stream: nvJPEG2000 reads `data` during the parse and the decode call).
         unsafe {
             ok(
-                (lib.stream_parse)(lib.handle, data.as_ptr(), data.len(), 0, 0, self.stream),
+                (lib.stream_parse)(lib.handle, data.as_ptr(), data.len(), 0, 0, s.stream),
                 "nvjpeg2kStreamParse",
             )?;
             ok(
-                (lib.get_info)(self.stream, &mut ii),
+                (lib.get_info)(s.stream, &mut ii),
                 "nvjpeg2kStreamGetImageInfo",
             )?;
         }
         let mut comps = vec![ComponentInfo::default(); ii.num_components as usize];
         for (k, c) in comps.iter_mut().enumerate() {
             // SAFETY: k < num_components of the parsed stream.
-            let s = unsafe { (lib.get_comp)(self.stream, c, k as u32) };
-            ok(s, "nvjpeg2kStreamGetImageComponentInfo")?;
+            let got = unsafe { (lib.get_comp)(s.stream, c, k as u32) };
+            ok(got, "nvjpeg2kStreamGetImageComponentInfo")?;
         }
         let prec = comps.iter().map(|c| c.precision).max().unwrap_or(8);
         let info = J2kInfo {
@@ -273,44 +294,56 @@ impl J2kDecoder {
         };
         // SAFETY: the state, stream and params are live; `out` points at the caller's device buffer of at least
         // pitch x rows bytes, alive until the stream's work completes (the caller's promise).
-        unsafe {
+        let made = unsafe {
             ok(
                 (lib.set_area)(self.params, x, x + w, y, y + h),
                 "nvjpeg2kDecodeParamsSetDecodeArea",
-            )?;
-            ok(
-                (lib.decode)(
-                    lib.handle,
-                    self.state,
-                    self.stream,
-                    self.params,
-                    &mut out,
-                    stream.cu_stream() as *mut c_void,
-                ),
-                "nvjpeg2kDecodeImage",
-            )?;
+            )
+            .and_then(|()| {
+                ok(
+                    (lib.decode)(
+                        lib.handle,
+                        s.state,
+                        s.stream,
+                        self.params,
+                        &mut out,
+                        stream.cu_stream() as *mut c_void,
+                    ),
+                    "nvjpeg2kDecodeImage",
+                )
+            })
+        };
+        // (after a failed decode too: it may have queued work that uses the state)
+        match stream.record_event(None) {
+            Ok(ev) => s.done = Some(ev),
+            Err(_) => stream.synchronize().map_err(|e| e.to_string())?,
         }
-        self.last = Some(stream.clone());
+        made?;
+        self.next = (self.next + 1) % STATES;
         Ok(Some(info))
     }
 }
 
 impl Drop for J2kDecoder {
     fn drop(&mut self) {
-        if let Some(s) = &self.last {
-            let _ = s.synchronize();
+        for s in &self.states {
+            if let Some(ev) = &s.done {
+                let _ = ev.synchronize();
+            }
         }
         let l = &self.lib;
-        // SAFETY: created in new(); the last decode's work completed (above).
+        // SAFETY: created in new(); every state's last decode completed (above).
         unsafe {
             if !self.params.is_null() {
                 (l.params_destroy)(self.params);
             }
-            if !self.stream.is_null() {
-                (l.stream_destroy)(self.stream);
-            }
-            if !self.state.is_null() {
-                (l.state_destroy)(self.state);
+            for s in &self.states {
+                if !s.stream.is_null() {
+                    (l.stream_destroy)(s.stream);
+                }
+                if !s.state.is_null() {
+                    (l.state_destroy)(s.state);
+                }
             }
         }
     }

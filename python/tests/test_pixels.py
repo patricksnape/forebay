@@ -299,6 +299,28 @@ def test_gpu_jpeg2000_matches_the_cpu_decoder(tmp_path, kind):
 
 
 @pytest.mark.skipif(not GPU, reason="GPU test")
+def test_gpu_jpeg2000_gives_every_image_of_a_run_its_own_pixels(tmp_path):
+    """One thread decodes image after image: each waits for the decode state it takes."""
+    pytest.importorskip("nvidia.nvjpeg2k")
+    pytest.importorskip("torch")
+    images = [RNG.integers(0, 65536, (60, 80), dtype=np.uint16) for _ in range(24)]
+    root = _dataset(tmp_path, images, "jp2", _jp2)
+    want = np.stack(images)[:, None]
+    px = forebay.Pixels(channels=None, dtype=forebay.DType.UINT16)
+    pipe = (
+        forebay.Pipeline(
+            forebay.Plan(forebay.Dataset(root), global_batch_size=6, seed=0),
+            forebay.Image(pixels=px, jpeg2000=forebay.Jpeg2000.GPU),
+        )
+        .transform(forebay.Resize((60, 80)))
+        .to_torch("cuda:0")
+    )
+    for _, (step, b) in zip(range(48), pipe):
+        wrong = (b["image"].cpu().numpy() != want[b["row"]]).any((1, 2, 3))
+        assert not wrong.any(), f"step {step}: rows {b['row'][wrong]}"
+
+
+@pytest.mark.skipif(not GPU, reason="GPU test")
 def test_gpu_jpeg2000_leaves_other_layouts_to_the_cpu(tmp_path):
     pytest.importorskip("nvidia.nvjpeg2k")
     pytest.importorskip("torch")
