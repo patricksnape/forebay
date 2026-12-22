@@ -7,6 +7,7 @@ from typing import Any
 
 import numpy as np
 import pytest
+from native_path import batches, both
 from PIL import Image
 
 import forebay
@@ -82,32 +83,10 @@ def pipe(ds: str, *sources: Any, ops: Any = OPS, zero: bool = False, **plan: Any
     return p.transform(*ops, columns=["image", *images]).to_torch("cuda:0", **failures)
 
 
-def both(p: Any, stages: int = 2) -> list[Any]:
-    """The batches of two epochs, checked against those of the stages run from Python."""
-    import copy
-
-    import torch
-
-    assert p._native_prefix() == stages == len(p._maps)
-    q = copy.copy(p)
-    object.__setattr__(q, "_state", dict(p._state))
-    object.__setattr__(q, "_native_prefix", lambda: 0)
-    got, want = ([b for e in (0, 1) for _, b in x.epoch(e)] for x in (p, q))
-    assert len(got) == len(want) > 0
-    for g, w in zip(got, want):
-        assert g.keys() == w.keys()
-        for k in g:
-            if isinstance(g[k], torch.Tensor):
-                assert g[k].dtype == w[k].dtype and torch.equal(g[k], w[k]), k
-            else:
-                np.testing.assert_array_equal(g[k], w[k], err_msg=k)
-    return got
-
-
 @pytest.mark.parametrize("zero", [False, True], ids=["replace", "zero"])
 @pytest.mark.parametrize("last", [forebay.Last.WRAP, forebay.Last.PARTIAL])
 def test_followers_move_with_the_image(dataset_dir: str, last: forebay.Last, zero: bool) -> None:
-    got = both(pipe(dataset_dir, MASK, DEPTH, POINTS, last=last, zero=zero))
+    got = both(pipe(dataset_dir, MASK, DEPTH, POINTS, last=last, zero=zero), stages=2)
     assert got[0]["mask"].shape[1:] == got[0]["image"].shape[2:] == (48, 48)
     assert sum(b["failures"] for b in got) >= 2
     if last is forebay.Last.PARTIAL:
@@ -115,7 +94,7 @@ def test_followers_move_with_the_image(dataset_dir: str, last: forebay.Last, zer
 
 
 def test_two_images_share_their_draws(dataset_dir: str) -> None:
-    got = both(pipe(dataset_dir, forebay.Image("right"), MASK))
+    got = both(pipe(dataset_dir, forebay.Image("right"), MASK), stages=2)
     assert got[0]["right"].dtype.is_floating_point
 
 
@@ -136,6 +115,7 @@ def test_heatmaps_follow_the_moved_points(dataset_dir: str, ops: Any) -> None:
     got = both(p, stages=len(p._maps))
     assert got[0]["heatmap"].shape == (6, 5, side // 4, side // 4)
     assert got[0]["heatmap"].amax() > 0.5
+    batches(p, (0,))
     names = [n for n, _, _ in p._state["stats"]["join"].stage_times()]
     assert names[-1] == "HeatmapStage"
 
@@ -197,11 +177,8 @@ def test_mixup_and_heatmaps_of_short_edge_canvases(
     sizes_dir: str, window: forebay.StorageWindow | None
 ) -> None:
     plan = {"global_batch_size": 2, "window": window}
-    both(
-        pipe(sizes_dir, ops=(SHORT, NORM), **plan).mixup(
-            forebay.Mixup(num_classes=4, cutmix_alpha=1.0)
-        )
-    )
+    mixed = pipe(sizes_dir, ops=(SHORT, NORM), **plan)
+    both(mixed.mixup(forebay.Mixup(num_classes=4, cutmix_alpha=1.0)), stages=2)
     p = pipe(sizes_dir, POINTS, ops=(SHORT, NORM), **plan).heatmaps(forebay.Heatmaps(stride=4))
     # (heatmaps need the canvas before the loop starts)
     assert p._native_prefix() == len(p._maps) - (window is not None)
@@ -211,7 +188,7 @@ def test_mixup_and_heatmaps_of_short_edge_canvases(
 
 def test_ranks_get_their_own_batches(dataset_dir: str) -> None:
     for rank in (0, 1):
-        both(pipe(dataset_dir, MASK, world_size=2, rank=rank))
+        both(pipe(dataset_dir, MASK, world_size=2, rank=rank), stages=2)
 
 
 def test_leaving_a_loop_early_ends_the_thread(dataset_dir: str) -> None:

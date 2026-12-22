@@ -4,6 +4,7 @@ import os
 
 import numpy as np
 import pytest
+from native_path import assert_same, batches, path
 
 import forebay
 from forebay.augment import Augment
@@ -41,32 +42,14 @@ def dataset_dir(tmp_path_factory):
     return str(root / "ds")
 
 
-def pipe(dataset_dir, *ops, native=True, zero=False, maps=(), **plan):
+def pipe(dataset_dir, *ops, zero=False, maps=(), **plan):
     plan = {"global_batch_size": 8, "seed": 3, **plan}
     p = forebay.Pipeline(forebay.Plan(forebay.Dataset(dataset_dir), **plan), forebay.Image())
     p = p.transform(*SIZING, *ops)
     for f in maps:
         p = p.map(f)
     failures = {"on_failure": forebay.OnFailure.ZERO} if zero else {}
-    p = p.to_torch("cuda:0", **failures)
-    if not native:
-        object.__setattr__(p, "_native_prefix", lambda: 0)
-    return p
-
-
-def batches(p, epochs=(0, 1)):
-    return [b for e in epochs for _, b in p.epoch(e)]
-
-
-def assert_same(got, want):
-    assert len(got) == len(want) > 0
-    for g, w in zip(got, want):
-        assert g.keys() == w.keys()
-        for k in g:
-            if isinstance(g[k], torch.Tensor):
-                assert g[k].dtype == w[k].dtype and torch.equal(g[k], w[k]), k
-            else:
-                np.testing.assert_array_equal(g[k], w[k], err_msg=k)
+    return p.to_torch("cuda:0", **failures)
 
 
 NORM = forebay.Normalize(MEAN, STD)
@@ -89,7 +72,7 @@ NORM = forebay.Normalize(MEAN, STD)
 def test_the_batches_are_those_of_the_python_path(dataset_dir, ops, plan):
     p = pipe(dataset_dir, *ops, **plan)
     assert isinstance(p._maps[0], Augment) and p._native_prefix() == 1
-    assert_same(batches(p), batches(pipe(dataset_dir, *ops, native=False, **plan)))
+    assert_same(batches(p), batches(p, native=False))
 
 
 def kernels():
@@ -132,21 +115,15 @@ def test_kernels_run_there_and_never_see_padding(dataset_dir, ops, last):
     first, second = kernels()
     plan = {"global_batch_size": 12, "last": last}
 
-    def make(native):
-        p = forebay.Pipeline(
-            forebay.Plan(forebay.Dataset(dataset_dir), seed=3, **plan),
-            forebay.Image(),
-            forebay.Fields("label"),
-        )
-        p = p.transform(*SIZING, *ops).kernel(first).kernel(second).to_torch("cuda:0")
-        if native:
-            assert p._native_prefix() == len(p._maps) == 2 + bool(ops)
-        else:
-            object.__setattr__(p, "_native_prefix", lambda: 0)
-        return p
-
-    got = batches(make(True))
-    assert_same(got, batches(make(False)))
+    p = forebay.Pipeline(
+        forebay.Plan(forebay.Dataset(dataset_dir), seed=3, **plan),
+        forebay.Image(),
+        forebay.Fields("label"),
+    )
+    p = p.transform(*SIZING, *ops).kernel(first).kernel(second).to_torch("cuda:0")
+    assert p._native_prefix() == len(p._maps) == 2 + bool(ops)
+    got = batches(p)
+    assert_same(got, batches(p, native=False))
     assert "seen" not in got[0] and got[0]["scaled"].shape == got[0]["image"].shape
     # (a reduction over the batch: padding would change it)
     for b in got:
@@ -157,25 +134,22 @@ def test_kernels_run_there_and_never_see_padding(dataset_dir, ops, last):
 
 @pytest.mark.parametrize("mode", list(forebay.MixupMode))
 def test_mixup_runs_there(dataset_dir, mode):
-    def make(native, last=forebay.Last.WRAP):
+    def make(last=forebay.Last.WRAP):
         p = forebay.Pipeline(
             forebay.Plan(forebay.Dataset(dataset_dir), global_batch_size=12, seed=3, last=last),
             forebay.Image(),
             forebay.Fields("label"),
         )
         mx = forebay.Mixup(num_classes=4, mixup_alpha=0.8, cutmix_alpha=1.0, mode=mode)
-        p = p.transform(*SIZING, NORM).mixup(mx).to_torch("cuda:0")
-        if not native:
-            object.__setattr__(p, "_native_prefix", lambda: 0)
-        return p
+        return p.transform(*SIZING, NORM).mixup(mx).to_torch("cuda:0")
 
-    p = make(True)
+    p = make()
     assert p._native_prefix() == 2
     got = batches(p)
-    assert_same(got, batches(make(False)))
+    assert_same(got, batches(p, native=False))
     assert got[0]["target"].shape == (12, 4)
     # (a partial batch may be odd, which Python reports)
-    assert make(True, forebay.Last.PARTIAL)._native_prefix() == 1
+    assert make(forebay.Last.PARTIAL)._native_prefix() == 1
 
 
 def test_a_stage_python_must_run_ends_the_native_ones(dataset_dir):
@@ -196,8 +170,9 @@ def test_a_map_after_the_stage_gets_its_output(dataset_dir):
     def half(b):
         return {**b, "half": b["image"] / 2}
 
-    got = batches(pipe(dataset_dir, NORM, maps=[half]))
-    assert_same(got, batches(pipe(dataset_dir, NORM, maps=[half], native=False)))
+    p = pipe(dataset_dir, NORM, maps=[half])
+    got = batches(p)
+    assert_same(got, batches(p, native=False))
     assert got[0]["image"].dtype == torch.float32
 
 
@@ -250,7 +225,7 @@ def test_closing_early_and_often_ends_the_thread(dataset_dir):
 def test_a_python_order_and_the_thread_do_not_wait_for_each_other(dataset_dir):
     order = forebay.Order(lambda epoch, rng, attrs: rng.permutation(40))
     a = batches(pipe(dataset_dir, NORM, order=order), range(6))
-    b = batches(pipe(dataset_dir, NORM, order=order, native=False), range(6))
+    b = batches(pipe(dataset_dir, NORM, order=order), range(6), native=False)
     assert_same(a, b)
 
 
@@ -263,9 +238,8 @@ def test_a_failed_step_raises_its_own_error(dataset_dir, tmp_path):
     index(tmp_path)
     errors = []
     for native in (True, False):
-        p = pipe(str(tmp_path / "ds"), NORM, native=native)
-        with pytest.raises(Exception) as e:
-            next(iter(p))
+        with path(native), pytest.raises(Exception) as e:
+            next(iter(pipe(str(tmp_path / "ds"), NORM)))
         errors.append((type(e.value), str(e.value)))
     assert errors[0] == errors[1]
 
@@ -285,9 +259,7 @@ def test_crops_of_unread_images_are_drawn_for_the_size_the_decoder_makes(
     ops = (forebay.RandomScaleCrop((32, 48)), NORM)
     out = []
     for native in (True, False):
-        p = pipe(str(tmp_path / "ds"), *ops, native=native, zero=True)
-        assert p._native_prefix() == int(native)
-        out.append(batches(p, (0,)))
+        out.append(batches(pipe(str(tmp_path / "ds"), *ops, zero=True), (0,), native))
     assert_same(*out)
     assert out[0][0]["image"].shape[-2:] == (32, 48)
     crops = np.concatenate([np.asarray(b["crop"].cpu()) for b in out[0]])
