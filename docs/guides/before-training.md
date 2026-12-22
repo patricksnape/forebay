@@ -9,6 +9,7 @@ manifest and media indexes, except `item_at` and `batch_at`, which make the one 
 | question | call | what it reads |
 |---|---|---|
 | Can the data meet the plan? | [`Pipeline.check`][forebay.Pipeline.check] | the manifest |
+| Is the order as good as a true shuffle? | [`Plan.quality`][forebay.Plan.quality] ([guide](plan-quality.md)) | the manifest |
 | What will each step read: labels, repeats, requests, bytes? | [`Plan.view`][forebay.Plan.view] | the manifest (video: and the media indexes) |
 | What would another shuffle or window cost? | [`Pipeline.tradeoffs`][forebay.Pipeline.tradeoffs] | the manifest |
 | How much host, pinned and GPU memory will it hold, and is that more than the machine has? | [`Pipeline.resources`][forebay.Pipeline.resources] | the manifest |

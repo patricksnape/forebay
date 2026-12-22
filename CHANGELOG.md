@@ -9,6 +9,14 @@ All notable changes to forebay are recorded here. The format follows
 
 ### Added
 
+- `plan.quality()` measures how close a plan's order comes to a true shuffle: coverage, ranks, epochs, storage order and
+  how evenly each batch holds the classes. It reads no data, and `quality.ok` suits a test.
+- `pipe.check()` reports batches that mix their classes badly, missing labels, local files that are gone and a batch larger
+  than an epoch.
+- `Plan(where="label != None")` keeps the rows that have a value, and `where="label == None"` those that do not.
+- `forebay.index.files` warns when a pattern such as `**/*.jpg` leaves out files of the same format named `.JPEG`.
+- `pipe.diversity()` and `pipe.tradeoffs()` report the spread of the label counts between batches. Distinct labels alone
+  scored a large batch near 1 however unevenly it held them.
 - `forebay.errors`: a loop raises `StepFailed` (every sample of a step failed), `TooManyFailures` (`max_failures`,
   `max_failure_rate`) or `ReadFailed` (reads keep failing). Each is a `RuntimeError` with a `samples` list, and its message
   names each sample's row, file and reason.
@@ -85,6 +93,14 @@ All notable changes to forebay are recorded here. The format follows
 
 ### Fixed
 
+- `pipe.view(shuffle=)`, `tradeoffs()` and the plan report ignored `shuffle=` for pipelines whose source is not
+  `forebay.Image`.
+- The HTML plan report (`forebay.tools.plan_report`) called the pipeline's own plan "global shuffle" whatever its order was.
+  It is now "your plan", beside a real global shuffle and the plan's quality.
+- `where="label != -1"` keeps the labelled rows, as the code of a missing value is -1. It kept every row.
+- `pipe.explain()` and the plan report took a dataset of few classes stored sorted by class for one in random order, and
+  suggested runs or blocks for it.
+- The message for a missing nvJPEG names the current package, `nvidia-nvjpeg`.
 - `VideoDecode.HYBRID` and `AUTO` send to the CPU the videos the GPU's NVDEC does not take for their frame size or chroma
   (HEVC under 144 pixels, H.264 4:4:4 on many GPUs). They failed when NVDEC got them, a different set in each run.
 - An audio clip longer than its plan's `Budget(seconds=)` is a step of its own, as documented; it ended the loop with

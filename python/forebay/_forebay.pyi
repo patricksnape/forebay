@@ -2511,10 +2511,9 @@ class RowSource:
     #: A step's uses as int64 [5, n] (rows, positions, epochs, copies, draw keys), packed: no tuple
     #: per use.
     def step_columns(self, step: int) -> bytes: ...
-    #: The same uses as `steps`, without advancing the disk cache (previews).
-    def preview_steps(
-        self, start: int, count: int
-    ) -> list[list[tuple[int, int, int, int, int]]]: ...
+    #: The uses of some steps as int64: how many each step has, and [5, n] as `step_columns`. A
+    #: preview: the disk cache does not advance.
+    def preview_columns(self, start: int, count: int) -> tuple[bytes, bytes]: ...
     #: Per row, per column: a Blob (bytes with copy=True), None when unreadable.
     def read(
         self,

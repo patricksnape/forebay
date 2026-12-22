@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import math
 from typing import TYPE_CHECKING, TypedDict
 
 import numpy as np
 
 from forebay._typing import NDArray
+from forebay.quality import spread
 
 if TYPE_CHECKING:
     from forebay import Pipeline
@@ -27,6 +29,8 @@ class Diversity(TypedDict):
     distinct_iid: float
     #: distinct labels per batch / the i.i.d. expectation.
     diversity: float
+    #: How much label counts vary between batches, as a multiple of i.i.d. draws' (None: one label).
+    spread: float | None
     #: "plan" (the plan's intended label distribution) or "window" (the viewed labels, when none is
     #: known: a window that misses labels still scores high).
     baseline: str
@@ -56,6 +60,8 @@ def diversity(
     Returns scalar metrics plus per-step arrays ("distinct_per_step", "step")."""
     sm = view.samples
     steps = np.asarray(sm["step"])
+    if groups is None and "label" not in sm:
+        raise ValueError("diversity: the dataset has no labels; name a column with by=")
     labels = np.asarray(sm["label"] if groups is None else groups)
     rows = np.asarray(sm["row"])
     epochs = np.asarray(sm["epoch"])
@@ -72,6 +78,9 @@ def diversity(
         missing = int(np.setdiff1d(np.nonzero(want > 0)[0], seen).size)
     else:
         freq = np.unique(labels, return_counts=True)[1].astype(np.float64)
+        want = freq
+    codes = labels if missing is not None else np.unique(labels, return_inverse=True)[1]
+    ratio = spread(np.asarray(codes, np.int64), np.asarray(steps, np.int64), want)[0]
     batch = int(np.median(np.diff(np.asarray(bounds))))
     exp = expected_distinct(freq.astype(float), batch)
     distinct = np.empty(len(uniq_steps))
@@ -133,6 +142,7 @@ def diversity(
         "distinct_mean": float(distinct.mean()),
         "distinct_iid": float(exp),
         "diversity": float(distinct.mean() / exp),
+        "spread": None if math.isnan(ratio) else math.sqrt(max(ratio, 0)),
         "baseline": "window" if missing is None else "plan",
         "missing_labels": missing,
         "top_share_p95": float(np.percentile(top_share, 95)),
@@ -152,6 +162,7 @@ class Window(TypedDict):
     rank: int
     start: int
     diversity: float
+    spread: float | None
     missing: int | None
 
 
@@ -163,6 +174,9 @@ class Across(TypedDict):
     windows: list[Window]
     diversity_min: float
     diversity_median: float
+    #: The largest and the median spread of a window (None: one group).
+    spread_max: float | None
+    spread_median: float | None
     #: The most intended groups any one window held none of (None with the "window" baseline).
     missing_max: int | None
     #: Steps between consecutive uses of one row within a window (None when no row repeats).
@@ -183,7 +197,7 @@ def diversity_across(
     attribute the plan's batch rule groups by, else the label.
 
     Raises:
-        ValueError: `by` is not a category attribute of the dataset."""
+        ValueError: `by` is not a category attribute of the dataset, or there are no labels."""
     from dataclasses import replace
 
     dist = pipe._distribution(by)
@@ -219,6 +233,7 @@ def diversity_across(
                 "rank": rank,
                 "start": int(s0),
                 "diversity": d["diversity"],
+                "spread": d["spread"],
                 "missing": d["missing_labels"],
             }
         )
@@ -228,6 +243,7 @@ def diversity_across(
         same = r[1:] == r[:-1]
         gaps += (t[1:] - t[:-1])[same].tolist()
     divs = [w["diversity"] for w in out]
+    spreads = [w["spread"] for w in out if w["spread"] is not None]
     missing = [w["missing"] for w in out if w["missing"] is not None]
     attr = (
         by
@@ -244,6 +260,8 @@ def diversity_across(
         "windows": out,
         "diversity_min": float(min(divs)) if divs else float("nan"),
         "diversity_median": float(np.median(divs)) if divs else float("nan"),
+        "spread_max": max(spreads) if spreads else None,
+        "spread_median": float(np.median(spreads)) if spreads else None,
         "missing_max": max(missing) if missing else None,
         "repeat_steps_min": min(gaps) if gaps else None,
         "repeat_steps_median": float(np.median(gaps)) if gaps else None,

@@ -163,7 +163,9 @@ names.
 measures only the steps it covers, though: a plan can mix well at its start and cluster later, or on another
 rank. [`pipe.diversity()`][forebay.Pipeline.diversity] plans windows spread through the first epochs, one
 across each epoch boundary, taking the ranks in turn, and compares each window's batches with the plan's
-intended distribution after `where`, `rows` and the weights. A diversity of 1 is as varied as i.i.d. draws.
+intended distribution after `where`, `rows` and the weights. A diversity of 1 means as many distinct
+labels per batch as i.i.d. draws. A large batch can hold every label and still be uneven, so read it with the spread:
+how much the counts of each label vary between batches, as a multiple of i.i.d. draws' (1 is a true shuffle).
 `by=` measures another attribute, such as a camera or a source; by default it is the attribute the plan's
 batch rule groups by, else the label.
 

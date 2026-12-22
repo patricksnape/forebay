@@ -53,7 +53,15 @@ What `batch_schema`, `resources`, `token_budget` and `check` return.
 
 ## The plan
 
-What `Plan.view`, `tradeoffs`, `diversity` and `ceiling` return.
+What `Plan.quality`, `Plan.view`, `tradeoffs`, `diversity` and `ceiling` return.
+
+::: forebay.quality.PlanQuality
+    options:
+      heading_level: 3
+
+::: forebay.quality.Measure
+    options:
+      heading_level: 3
 
 ::: forebay.plan_view.PlanView
     options:

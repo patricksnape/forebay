@@ -591,6 +591,10 @@ def _iter_fields(pipe: Pipeline, src: _forebay.RowSource) -> Generator[tuple[int
         pool.shutdown(wait=False, cancel_futures=True)
 
 
+#: The rows of `RowSource.preview_columns`.
+_USE = ("row", "position", "epoch", "copy", "draw")
+
+
 def plan_view_python(pipe: Pipeline, steps: int, start: int | None) -> PlanView:
     """Return a python-stage pipeline's `PlanView`: each use's row, epoch, copy, draw key and bytes.
 
@@ -604,34 +608,30 @@ def plan_view_python(pipe: Pipeline, steps: int, start: int | None) -> PlanView:
     spec = pipe._python
     src = row_source(pipe, read_blobs=False)
     s0 = pipe._start_step if start is None else start
-    per = src.preview_steps(s0, steps)
-    sm: dict[str, list[int]] = {
-        k: [] for k in ("step", "slot", "position", "epoch", "row", "copy", "draw", "bytes")
-    }
-    st: dict[str, list[float]] = {k: [] for k in ("step", "samples", "bytes", "gets", "fetched")}
-    for i, uses in enumerate(per):
-        rows = [u[0] for u in uses]
-        # Fields alone read no blob.
-        by = (
-            [0] * len(rows)
-            if spec is not None and isinstance(spec.fn, FieldsOf)
-            else src.row_bytes(rows)
-        )
-        for j, (u, b) in enumerate(zip(uses, by)):
-            for k, v in zip(
-                ("step", "slot", "position", "epoch", "row", "copy", "draw", "bytes"),
-                (s0 + i, j, u[1], u[2], u[0], u[3], u[4], b),
-            ):
-                sm[k].append(v)
-        st["step"].append(s0 + i)
-        st["samples"].append(len(uses))
-        st["bytes"].append(sum(by))
-        # Upper bound: reads before coalescing.
-        st["gets"].append(float(len(uses)))
-        st["fetched"].append(float(sum(by)))
+    counts, columns_of = (np.frombuffer(b, np.int64) for b in src.preview_columns(s0, steps))
+    of = dict(zip(_USE, columns_of.reshape(len(_USE), -1)))
+    step = np.arange(s0, s0 + steps, dtype=np.int64)
+    # Fields alone read no blob.
+    reads = spec is None or not isinstance(spec.fn, FieldsOf)
+    size = np.zeros(len(of["row"]), np.int64)
+    if reads and len(size):
+        rows, at = np.unique(of["row"], return_inverse=True)
+        size = np.asarray(src.row_bytes(rows.tolist()), np.int64)[at]
+    index = np.repeat(np.arange(steps), counts)
+    per_step = np.bincount(index, weights=size, minlength=steps)
     columns: dict[str, Sequence[Any] | NDArray] = {
-        **sm,
-        "draw": np.asarray(sm["draw"], dtype=np.int64),
+        "step": step[index],
+        "slot": np.arange(len(index)) - np.repeat(np.cumsum(counts) - counts, counts),
+        **{k: of[k].copy() for k in ("position", "epoch", "row", "copy", "draw")},
+        "bytes": size,
+    }
+    st: dict[str, Sequence[Any] | NDArray] = {
+        "step": step,
+        "samples": counts.copy(),
+        "bytes": per_step,
+        # Upper bound: reads before coalescing.
+        "gets": counts.astype(np.float64) if reads else np.zeros(steps),
+        "fetched": per_step,
     }
     return PlanView(
         columns,

@@ -90,14 +90,23 @@ def test_rule_share():
 def test_pareto():
     from forebay.tradeoffs import _pareto
 
-    rows = [
-        {"samples_per_s": 100.0, "gets_per_sample": 1.0, "diversity": 1.0},  # most diverse
-        {"samples_per_s": 500.0, "gets_per_sample": 0.1, "diversity": 0.5},  # fastest, cheapest
-        {"samples_per_s": 400.0, "gets_per_sample": 0.2, "diversity": 0.4},  # dominated by row 1
-        {"samples_per_s": 500.0, "gets_per_sample": 0.1, "diversity": None},
-    ]  # dominated by row 1
+    def row(rate, gets, diversity, spread=1.0):
+        return {
+            "samples_per_s": rate,
+            "gets_per_sample": gets,
+            "diversity": diversity,
+            "spread": spread,
+        }
+
+    # The most diverse, the fastest and cheapest, and two that the second dominates.
+    rows = [row(100.0, 1.0, 1.0), row(500.0, 0.1, 0.5), row(400.0, 0.2, 0.4)]
+    rows.append(row(500.0, 0.1, None, None))
     _pareto(rows)
     assert [r["pareto"] for r in rows] == [True, True, False, False]
+    # Unevenness counts, and a plan whose labels are unknown never passes for a well-mixed one.
+    rows = [row(100.0, 1.0, 1.0), row(100.0, 1.0, 1.0, 6.0)]
+    _pareto(rows)
+    assert [r["pareto"] for r in rows] == [True, False]
 
 
 def test_check_raises_on_errors_unless_told_not_to():

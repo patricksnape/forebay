@@ -53,7 +53,7 @@ dataset's own columns and from [annotations](../guides/annotations.md). Each att
 
 | kind | holds | groups by |
 |---|---|---|
-| category | strings or ints, stored as codes with their names (a missing value is code -1) | value |
+| category | strings or ints, stored as codes with their names (a missing value is code -1; `where="label != None"` leaves it out) | value |
 | numeric | numbers, as float64 (a missing value, NaN or a null in an integer column, is NaN) | integer-valued numerics group by value; others can only be used by `Weight` and `where` |
 | tags | several categories per item (a list, or a separated string) | each tag |
 

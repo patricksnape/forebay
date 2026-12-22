@@ -340,11 +340,12 @@ class PlanView:
             out["bytes_per_sample"] = {q: float(np.percentile(sm["bytes"], q)) for q in (5, 50, 95)}
         if "gets" in st and (self.kind is not ViewKind.VIDEO or self.resolved):
             gets, fetched = float(st["gets"].sum()), float(st["fetched"].sum())
+            used = float(st["bytes"].sum())
             out.update(
                 gets_per_step=gets / max(steps, 1),
                 gets_per_sample=gets / max(n, 1),
                 mb_per_get=fetched / max(gets, 1) / 1e6,
-                over_read=fetched / max(float(st["bytes"].sum()), 1) - 1,
+                over_read=fetched / used - 1 if used else 0.0,
             )
         return out
 

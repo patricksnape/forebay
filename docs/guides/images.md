@@ -99,7 +99,7 @@ small amount.
 | | `AREA` | OpenCV's `INTER_AREA`: each output pixel averages the source pixels under it, weighted by overlap. It is how `forebay.prime` downscales, and the downscale of albumentations and many OpenCV pipelines |
 
 The `GPU` and `HARDWARE` JPEG decoders need `resize_on=forebay.ResizeOn.GPU` and libnvjpeg, which comes with
-the CUDA toolkit or from `pip install nvidia-nvjpeg-cu13`. The hardware share is part of the data spec, not
+the CUDA toolkit or from `pip install nvidia-nvjpeg`. The hardware share is part of the data spec, not
 a tuned knob, because it decides which decoder an image always gets and so its pixels (within IDCT
 rounding). [`forebay.tune`][forebay.tune] sweeps the hardware decoder's batch size and worker count in
 `forebay.tuning.Image(hw_jpeg_batch=, hw_jpeg_workers=)`, but never the share. With `GPU`, it sweeps

@@ -16,6 +16,7 @@ the report shows the batches training will actually see.
 
 Metrics (per strategy):
 - diversity: distinct labels per batch / the expectation for i.i.d. draws (1.0 = a true shuffle).
+- spread: how much the counts of each label vary between batches, as a multiple of i.i.d. draws'.
 - largest class share: the p95 over batches of the most frequent label's share of a batch.
 - pair recurrence: of row pairs that share a batch in one epoch, the share that share one again
   next epoch, relative to the global shuffle (pattern reuse across epochs).
@@ -35,7 +36,8 @@ from typing import TYPE_CHECKING, Any, TypeAlias, TypedDict
 import numpy as np
 
 from forebay import StorageWindow
-from forebay.options import Blocks, Runs
+from forebay.options import Blocks, Runs, Shuffle, Verdict
+from forebay.quality import PlanQuality, quality
 from forebay.spec import Distinct
 from forebay.tools.plan_metrics import diversity
 
@@ -57,9 +59,12 @@ class StorageModel(TypedDict, total=False):
     concurrency: int | None
 
 
+#: The name of the pipeline's own plan in a report.
+YOURS = "your plan"
+
 #: Plan field overrides per strategy name.
 DEFAULT_STRATEGIES: dict[str, dict[str, Any]] = {
-    "global shuffle": {},
+    "global shuffle": {"shuffle": Shuffle.GLOBAL, "window": None},
     "runs:16": {"shuffle": Runs(16)},
     "runs:64": {"shuffle": Runs(64)},
     "block:64,16": {"shuffle": Blocks(64, 16)},
@@ -131,6 +136,10 @@ th, td { text-align:right; padding:6px 8px; border-bottom:1px solid var(--grid);
 font-variant-numeric:tabular-nums; }
 th { color:var(--text-secondary); font-weight:600; } th:first-child, td:first-child { \
 text-align:left; }
+table.words { font-size:14px; } \
+table.words td:nth-child(2) { white-space:nowrap; } \
+table.words th, table.words td { text-align:left; \
+vertical-align:top; }
 #tip { position:fixed; pointer-events:none; background:var(--surface-1); border:1px solid \
 var(--border);
   border-radius:6px; padding:6px 8px; font-size:12px; color:var(--text-primary); box-shadow:0 2px \
@@ -181,7 +190,7 @@ def _fmt(x: int | float | None, d: int = 2) -> str:
 
 def _ticks(lo: float, hi: float, n: int = 5) -> list[float]:
     span = hi - lo
-    if span <= 0:
+    if span <= 0 or not math.isfinite(span):
         return [lo]
     raw = span / n
     mag = 10 ** math.floor(math.log10(raw))
@@ -201,6 +210,8 @@ def _scatter(rows: Sequence[_Row]) -> str:
     series hue, dominated strategies in gray."""
     W, H, L, R, T, B = 1060, 420, 64, 210, 16, 44
     xs: list[float] = [r["sps"] for r in rows]
+    if not all(map(math.isfinite, xs)):
+        return "<p>These plans read no files, so there is no speed to compare.</p>"
     ys: list[float] = [r["div"]["diversity"] for r in rows]
     xmax: float = max(xs) * 1.12
     ymax: float = max(1.15, max(ys) * 1.08)
@@ -411,7 +422,7 @@ def _heatmaps(
     cards: list[str] = []
     for r in sel:
         steps = np.asarray(r["view"].samples["step"])
-        labels = np.asarray(r["view"].samples["label"])
+        labels = r["groups"]
         s0, s1 = steps.min(), steps.max() + 1
         lmin, lmax = labels.min(), labels.max() + 1
         sb = ((steps - s0) * step_bins // max(s1 - s0, 1)).clip(0, step_bins - 1)
@@ -487,6 +498,7 @@ def _table(rows: Sequence[_Row], base: float | None) -> str:
         "Requests per 1,000 images",
         "MB per request",
         "Diversity",
+        "Spread",
         "Largest class p95",
         "Pair recurrence",
         "Well-formed",
@@ -505,6 +517,7 @@ def _table(rows: Sequence[_Row], base: float | None) -> str:
             _fmt(r["gets_k"], 1),
             _fmt(r["mb_get"], 2),
             f"{d['diversity']:.3f}",
+            _fmt(d["spread"], 1) + ("x" if d["spread"] is not None else ""),
             f"{100 * d['top_share_p95']:.1f}%",
             _fmt(rec, 1) + ("x" if rec else ""),
             f"{100 * r['well_formed']:.1f}%",
@@ -513,6 +526,22 @@ def _table(rows: Sequence[_Row], base: float | None) -> str:
         out.append("<tr>" + "".join(f"<td>{_e(c)}</td>" for c in cells) + "</tr>")
     out.append("</tbody></table>")
     return "".join(out)
+
+
+def _quality_table(q: PlanQuality) -> str:
+    words = {
+        Verdict.OK: "&#10003; good",
+        Verdict.NOTE: "&#8226; note",
+        Verdict.POOR: "&#10007; poor",
+    }
+    out = ['<table class="words"><thead><tr><th>Property</th><th>Result</th><th>What it means</th>']
+    out.append("</tr></thead><tbody>")
+    for m in q:
+        fix = f"<br><strong>Fix:</strong> {_e(m.fix)}" if m.fix else ""
+        out.append(
+            f"<tr><td>{_e(m.name)}</td><td>{words[m.verdict]}</td><td>{_e(m.detail)}{fix}</td></tr>"
+        )
+    return "".join([*out, "</tbody></table>"])
 
 
 def _apply(pipe: "Pipeline", overrides: Mapping[str, Any]) -> "Pipeline":
@@ -532,14 +561,17 @@ def compare(
     title: str | None = None,
     theme_toggle: bool = True,
 ) -> dict[str, dict[str, Any]]:
-    """Write an HTML report comparing read strategies for an image pipeline over `epochs` epochs.
+    """Write an HTML report on a pipeline's plan, and other ways to read its data.
+
+    It starts with the plan's quality ([`Plan.quality`][forebay.Plan.quality]), then compares the
+    plan with the other strategies over `epochs` epochs.
 
     Args:
-        pipe: The image pipeline.
-        strategies: Each strategy's name mapped to its `Plan` overrides, such as
+        pipe: The pipeline. Its own plan is the strategy named "your plan".
+        strategies: Each other strategy's name mapped to its `Plan` overrides, such as
             `{"shuffle": forebay.Runs(64)}` or
             `{"window": forebay.StorageWindow(reuse=4), "rule": forebay.Distinct()}`. `None` uses
-            `DEFAULT_STRATEGIES`.
+            `DEFAULT_STRATEGIES`, without those that cannot hold the plan's batch rule.
         epochs: The epochs to plan.
         html_path: The path of the HTML report.
         storage: The storage model for `PlanView.estimate`. `None` uses the defaults for the source.
@@ -553,7 +585,14 @@ def compare(
 
     Returns:
         The metrics of each strategy, by name."""
-    strategies = strategies or DEFAULT_STRATEGIES
+    if strategies is None:
+        # A batch rule is chosen from a window's pool.
+        strategies = {
+            k: v
+            for k, v in DEFAULT_STRATEGIES.items()
+            if pipe.plan.rule is None or v.get("window") is not None
+        }
+    strategies = {YOURS: {}, **{k: v for k, v in strategies.items() if k != YOURS}}
     storage = storage or {}
     first = pipe._view(steps=1)
     n = first.epoch_samples
@@ -564,7 +603,11 @@ def compare(
     for name, ov in strategies.items():
         p = _apply(pipe, ov)
         v = p._view(steps=steps)
-        d = diversity(v, p._label_distribution())
+        dist = p._distribution()
+        rows_of = np.asarray(v.samples["row"], np.int64)
+        # Without labels every sample is of one group.
+        groups = np.zeros(len(rows_of), np.int64) if dist is None else dist[0][rows_of]
+        d = diversity(v, None if dist is None else dist[1], groups)
         s = v.summary()
         e = v.estimate(
             decode_ms_per_sample=decode_ms_per_sample, decode_threads=decode_threads, **storage
@@ -576,6 +619,7 @@ def compare(
             {
                 "name": name,
                 "view": v,
+                "groups": groups,
                 "div": d,
                 "sps": e["samples_per_s"],
                 "binding": e["binding"],
@@ -586,14 +630,12 @@ def compare(
             }
         )
     base = (
-        next((r["div"]["pair_recurrence"] for r in rows if not strategies[r["name"]]), None)
+        next((r["div"]["pair_recurrence"] for r in rows if r["name"] == "global shuffle"), None)
         or rows[0]["div"]["pair_recurrence"]
     )
     for r in rows:
         r["recur_x"] = (r["div"]["pair_recurrence"] / base) if base else 0.0
-    labels = (
-        np.asarray(rows[0]["view"].samples["label"]) if "label" in rows[0]["view"].samples else None
-    )
+    labels = None if pipe._distribution() is None else rows[0]["groups"]
     same: tuple[float, float] | None = None
     try:
         args, kw = pipe._image_args(gpu=False)
@@ -615,18 +657,19 @@ def compare(
     epoch_steps = [spe] * epochs
     model = rows[0]["model"]
     src = pipe.plan.dataset._root
-    best = max(rows, key=lambda r: r["sps"] if r["div"]["diversity"] >= 0.95 else -1)
+    mixed = [r for r in rows if r["div"]["diversity"] >= 0.95 and (r["div"]["spread"] or 0) < 1.5]
+    best = max(mixed, key=lambda r: r["sps"]) if mixed else None
     title = title or f"Sampling strategies for {src.rstrip('/').split('/')[-1]}"
     tiles = [
         ("Images", f"{n:,}"),
         ("Labels", f"{len(np.unique(labels)) if labels is not None else 'n/a'}"),
         ("Batch size", f"{batch}"),
         ("Epochs shown", f"{epochs} ({steps:,} steps)"),
-        ("Fastest with full diversity", f"{best['name']}"),
+        ("Fastest that mixes well", best["name"] if best else "none"),
     ]
     order_html = ""
     if same:
-        if same[0] > max(5 * same[1], same[1] + 10):
+        if same[0] > same[1] + 10:
             order_html = (
                 "<h3>This dataset is stored sorted by label</h3>"
                 f"<p>{same[0]:.0f}% of neighbouring images share a label. "
@@ -637,7 +680,7 @@ def compare(
         else:
             order_html = (
                 "<h3>This dataset is stored in random order</h3>"
-                f"<p>Only {same[0]:.1f}% of neighbouring images share a label, "
+                f"<p>{same[0]:.1f}% of neighbouring images share a label, "
                 f"about what chance gives ({same[1]:.1f}%).</p>"
                 "<p>Reading neighbouring images together therefore still mixes labels well. "
                 "The cost shows up elsewhere: the same images end up in a batch together again "
@@ -673,6 +716,10 @@ in advance exactly which images go into each batch.</p>
             for a, b in tiles
         )
     }</div>
+<h2>Is your plan well shuffled?</h2>
+<p class="sub">Each property of your plan ({_e(repr(pipe.plan.shuffle))}), compared with a true \
+shuffle.</p>
+<div class="card">{_quality_table(quality(pipe, min(epochs, 2)))}</div>
 {f'<div class="callout">{order_html}</div>' if order_html else ""}
 <h2>Speed against label diversity</h2>
 <p class="sub">Each dot is one strategy. Further right is faster. Higher up means more different \
@@ -722,6 +769,9 @@ much more often than usual during that stretch.</p>
 <dl class="defs">
 <dt>Diversity</dt><dd>The average number of different labels in a batch, divided by what a true \
 shuffle gives. 1.0 matches a true shuffle.</dd>
+<dt>Spread</dt><dd>How much the number of images of each label varies from batch to batch, \
+compared with a true shuffle (1.0x). Large batches can hold every label and still be uneven: the \
+spread shows it.</dd>
 <dt>Largest class p95</dt><dd>How much of a batch its most common label takes up. This is the 95th \
 percentile across batches.</dd>
 <dt>Pair recurrence</dt><dd>How often two images that share a batch in one epoch share one again \

@@ -28,7 +28,7 @@ GPU JPEG decode (`forebay.Jpeg.GPU` and `forebay.Jpeg.HARDWARE`) and GPU decompr
 the pip package to install.
 
 ```text
-nvJPEG not found (...): install the CUDA toolkit or pip install nvidia-nvjpeg-cu13
+nvJPEG not found (...): install the CUDA toolkit or pip install nvidia-nvjpeg
 decompress=forebay.Decompress.GPU needs nvCOMP: pip install nvidia-libnvcomp-cu13 (CUDA 13) or -cu12
 ```
 

@@ -4,7 +4,7 @@
 //! GPU-assisted batched decode).
 //!
 //! nvJPEG is not linked: it comes from the CUDA toolkit (`libnvjpeg.so.13` / `.12` on the loader's
-//! path) or the `nvidia-nvjpeg-cu13` wheel, whose path the caller passes. One [`Nvjpeg`] (library +
+//! path) or the `nvidia-nvjpeg` wheel, whose path the caller passes. One [`Nvjpeg`] (library +
 //! handle) is shared; every decoding thread owns a [`JpegDecoder`] (decoder, two states with their
 //! pinned / device buffers, parsed streams, decode params): `nvjpegDecodeJpeg` runs the Huffman
 //! decode on the calling thread and queues the IDCT on the given stream, so many CPU threads feed
@@ -203,7 +203,7 @@ impl Nvjpeg {
                     .ok()
             })
             .ok_or_else(|| {
-                format!("nvJPEG not found ({last}): install the CUDA toolkit or pip install nvidia-nvjpeg-cu13")
+                format!("nvJPEG not found ({last}): install the CUDA toolkit or pip install nvidia-nvjpeg")
             })?;
         // SAFETY: the symbols have the C signatures declared above (nvjpeg.h, CUDA 12-13).
         unsafe {

@@ -168,6 +168,7 @@ The table above is the primed toy set, modelled as object storage at 25 ms per G
 | `GET/smp`, `MB/smp`, `$/epoch` | requests and bytes per sample, and the GET cost of an epoch at S3 prices |
 | `read/use` | fetched bytes over the bytes the samples use: below 1 means reuse, above 1 means over-read |
 | `divers.`, `div.min` | distinct labels per batch against i.i.d. sampling from the plan's label distribution (after `where`, `rows` and the weights), where 1 is as random as i.i.d.: the median and the lowest over windows spread through the first two epochs and the ranks |
+| `spread` | how much the counts of each label vary between batches, as a multiple of i.i.d. sampling's, in the worst window: 1 is a true shuffle |
 | `missing` | the most labels the plan uses that one window held none of |
 | `rule ok` | the share of batches that meet the plan's rule |
 | `pool` | the share of decode work that a decoded pool serves |

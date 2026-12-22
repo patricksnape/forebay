@@ -61,6 +61,8 @@ class TradeoffRow(TypedDict):
             through the first epochs and the ranks
             (`forebay.tools.plan_metrics.diversity_across`). `None` when there are no labels.
         diversity_min: The lowest window's diversity: where the plan mixes worst.
+        spread: How much the counts of each label vary between batches in the worst window, as a
+            multiple of a true shuffle's: 1 is a true shuffle. `None` when there are no labels.
         missing: The most labels the plan uses that one window held none of.
         well_formed: The share of batches that meet the plan's rule. `None` when there is no rule.
         distinct_units: The number of distinct units in the planned steps.
@@ -79,6 +81,7 @@ class TradeoffRow(TypedDict):
     usd_per_epoch: float
     diversity: float | None
     diversity_min: float | None
+    spread: float | None
     missing: int | None
     well_formed: float | None
     distinct_units: int | None
@@ -121,13 +124,15 @@ def _label(c: Candidate) -> str:
 
 
 def _pareto(rows: list[TradeoffRow]) -> None:
-    """Mark rows not dominated on (samples_per_s up, gets_per_sample down, diversity up)."""
+    """Mark rows not dominated on samples_per_s, gets_per_sample, diversity and spread."""
 
-    def key(r: TradeoffRow) -> tuple[float, float, float]:
+    def key(r: TradeoffRow) -> tuple[float, float, float, float]:
         div = r.get("diversity")
         # A plan is as good as its worst window.
         div = r.get("diversity_min", div)
-        return (r["samples_per_s"], -r["gets_per_sample"], div if div is not None else 0.0)
+        # Below 1.2 a spread is as good as a true shuffle's.
+        spread = max(r["spread"] or 0.0, 1.2)
+        return (r["samples_per_s"], -r["gets_per_sample"], div if div is not None else 0.0, -spread)
 
     ks = [key(r) for r in rows]
     for i, r in enumerate(rows):
@@ -149,7 +154,8 @@ class Tradeoffs(list[TradeoffRow]):
         head = (
             f"{'plan':<58} {'samples/s':>10} {'bound':>7} {'GET/smp':>8} {'MB/smp':>7} "
             f"{'read/use':>8} "
-            f"{'$/epoch':>8} {'divers.':>7} {'div.min':>7} {'missing':>7} {'rule ok':>7} "
+            f"{'$/epoch':>8} {'divers.':>7} {'div.min':>7} {'spread':>6} {'missing':>7} "
+            f"{'rule ok':>7} "
             f"{'pool':>6}"
         )
         lines = [head]
@@ -169,7 +175,8 @@ class Tradeoffs(list[TradeoffRow]):
                 f"{f(r['mb_per_sample'], '7.3f')} "
                 f"{f(r['read_per_use'], '8.2f')} {f(r['usd_per_epoch'], '8.4f')} "
                 f"{f(r['diversity'], '7.2f')} "
-                f"{f(r.get('diversity_min'), '7.2f')} {f(r.get('missing'), '7d')} "
+                f"{f(r.get('diversity_min'), '7.2f')} {f(r['spread'], '6.1f')} "
+                f"{f(r.get('missing'), '7d')} "
                 f"{f(r['well_formed'], '7.1%')} {f(r.get('pool_hits'), '6.0%')}"
             )
         lines.append(
@@ -234,16 +241,14 @@ def tradeoffs(
         )
         gets = float(st["gets"].sum()) if "gets" in st else math.nan
         epoch_uses = view.epoch_samples
-        div = div_min = missing = None
-        if (
-            "label" in sm
-            and (np.asarray(sm["label"]) >= 0).any()
-            and len(np.unique(sm["label"])) > 1
-        ):
+        div = div_min = spread = missing = None
+        dist = p._distribution()
+        if dist is not None and np.count_nonzero(dist[1] > 0) > 1:
             across = diversity_across(p, steps=min(steps, 50))
-            div, div_min, missing = (
+            div, div_min, spread, missing = (
                 across["diversity_median"],
                 across["diversity_min"],
+                across["spread_max"],
                 across["missing_max"],
             )
         _, rule, groups = _units_and_groups(p)
@@ -267,6 +272,7 @@ def tradeoffs(
                 "usd_per_epoch": gets / n * epoch_uses / 1000 * USD_PER_1000_GET,
                 "diversity": div,
                 "diversity_min": div_min,
+                "spread": spread,
                 "missing": missing,
                 "well_formed": wf,
                 "distinct_units": s.get("distinct_units"),

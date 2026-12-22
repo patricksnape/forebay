@@ -236,8 +236,7 @@ follow the batches the budget packs ([Sampling and balance](sampling.md#budget-b
 Iterating yields `(step, batch)`. `batch` is a dict with three kinds of entries:
 
 - **Decoded data**, such as `image`, from the source that reads it.
-- **Columns of the dataset.** `label` comes with images and video. Ask for others with
-  [`forebay.Fields`][forebay.Fields].
+- **Columns of the dataset**, such as `label`, from [`forebay.Fields`][forebay.Fields].
 - **Metadata**, such as `row`, the dataset row of each sample. Use it to look up your own tables.
 
 ```python
@@ -277,9 +276,10 @@ Each source writes:
 
 | source | entries, besides `row`, `position`, `epoch` and `draw` |
 |---|---|
-| `forebay.Image` | `image`, `label`, `crop`, `failures`. Depending on the plan and the transforms: `flip`, `unit`, `bucket`, `image_size` |
-| `forebay.Video` | `video`, `label`, `start`, `frame`, `crop`, `unit`, `bucket`, `short`, `failures`, `replaced`. With `audio=`: `audio`; with a [`forebay.Tensor`](../guides/video.md#features-with-the-clip) beside it: each tensor with its `<name>_len` |
+| `forebay.Image` | `image`, `crop`, `failures`. Depending on the plan and the transforms: `flip`, `unit`, `bucket`, `image_size` |
+| `forebay.Video` | `video`, `start`, `frame`, `crop`, `unit`, `bucket`, `short`, `failures`, `replaced`. With `audio=`: `audio`; with a [`forebay.Tensor`](../guides/video.md#features-with-the-clip) beside it: each tensor with its `<name>_len` |
 | `forebay.Audio` | `audio`, `length`, `bucket`, `failures`, `replaced` |
+| `forebay.Fields` | each column you name, such as `label` |
 | `forebay.Tensor` | each column, `failures`. With `pad=`: `<name>_len`. Under `Boxes`: `class`, `centre`, `start`, `replaced` |
 | `forebay.Python` | what your function returns |
 

@@ -1011,7 +1011,7 @@ def _explain_reads(
             f"; {rate:.0f} GETs/s nears S3's ~{S3_PREFIX_GETS} per prefix per second (503 SlowDown)"
         )
     same, chance = cur["adjacent_same_label_ppm"] / 1e4, cur["chance_same_label_ppm"] / 1e4
-    if alts and same > max(5 * chance, chance + 10):
+    if alts and same > chance + 10:
         mixing = (
             f". The rows are stored sorted by label ({same:.0f}% of neighbouring rows share one; "
             f"random order: {chance:.1f}%), so runs and blocks would be (nearly) single-class: "

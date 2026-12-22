@@ -26,6 +26,7 @@ working example, and then covers the variations and the limits.
 - [Training frameworks](trainers.md): Lightning, Fabric, Accelerate, the Transformers `Trainer`, Keras 3 and JAX with Flax, each sharded by the plan and resumed from its checkpoint.
 - [Before you train](before-training.md): everything known before the first step: whether the data meets the
   plan, what each step reads, the memory it will hold, and any sample or batch exactly as training will see it.
+- [Can you trust the order?](plan-quality.md): how well a plan shuffles, measured against a true shuffle.
 - [Querying the plan](plan-view.md): what a pipeline will read, as SQL, before any IO.
 - [Coding agents](agents.md): the Claude Code skills that convert an existing loader to forebay and make a forebay loader faster, and what to check in their results.
 - [Coming from torch DataLoader](migrate-pytorch.md): how a `Dataset`, a sampler, a `DataLoader` and torchvision, timm or albumentations transforms map to forebay, and what has no counterpart.

@@ -10,7 +10,8 @@ Two levels:
   as planned (an error below the rule's `min_share`), GETs per sample on remote sources, over-reads,
   and patch padding. For packed documents with a loss mask they also count the documents packing
   cuts and those that lose every supervised target to the cut, which reads the document index and
-  the cut documents' loss masks.
+  the cut documents' loss masks. They also cover batches that mix their labels badly, labels that
+  are missing, and local files that are gone (`os.stat`, on up to `FILES_CHECKED` of them).
 
 Every finding carries a measured number and the change that addresses it. `check()` raises
 `CheckFailed` when it finds an error, unless `raise_on=None`.
@@ -19,6 +20,7 @@ Every finding carries a measured number and the change that addresses it. `check
 from __future__ import annotations
 
 import math
+import os
 import sys
 from collections.abc import Mapping
 from dataclasses import dataclass
@@ -35,6 +37,9 @@ if TYPE_CHECKING:
 
 GETS_PER_SAMPLE_MAX = 0.5
 """Remote plans above this many GETs per sample are reported."""
+
+FILES_CHECKED = 10_000
+"""The local files `check()` looks for: all of a smaller dataset's, or this many spread over it."""
 
 
 @dataclass
@@ -179,6 +184,96 @@ def _file_issues(plan: Plan) -> list[Issue]:
             "index the dataset again; if the files were only copied or touched, ignore this",
         )
     ]
+
+
+def _gone_issues(plan: Plan) -> list[Issue]:
+    """Local files of the dataset that no longer exist."""
+    from forebay import Dataset, SourceKind
+    from forebay.tools.union import _objects_at, _read_manifest
+
+    ds = plan.dataset
+    if not isinstance(ds, Dataset) or ds.kind is not SourceKind.MANIFEST or "://" in ds._root:
+        return []
+    root = ds._root.rstrip("/")
+    _, objects, meta = _read_manifest(root)
+    paths = _objects_at(objects, str(meta["dataset_uri"]), root)
+    paths = [os.path.join(os.sep, p) for p in paths if "://" not in p]
+    if len(paths) > FILES_CHECKED:
+        paths = [paths[i] for i in np.linspace(0, len(paths) - 1, FILES_CHECKED).astype(int)]
+    gone = [p for p in paths if not os.path.exists(p)]
+    if not gone:
+        return []
+    of = f"{len(gone):,} of the {len(paths):,} files looked for"
+    return [
+        Issue(
+            Severity.WARNING,
+            "files are missing",
+            f"{of} do not exist, such as {gone[0]}",
+            "restore them or index the dataset again; a sample that cannot be read is replaced by "
+            "another of its batch",
+        )
+    ]
+
+
+def _missing_label_issues(pipe: Pipeline) -> list[Issue]:
+    """Delivered category columns with missing values among the rows the plan keeps."""
+    from forebay.options import AttrKind
+
+    out: list[Issue] = []
+    chosen = dict(pipe._missing)
+    fields = [f for f in pipe._fields if f not in chosen]
+    if not fields or pipe._units is not None:
+        return out
+    a = pipe._attributes()
+    w = pipe._spec()[0]
+    for f in fields:
+        if f not in a or a.kinds.get(f) is not AttrKind.CATEGORY:
+            continue
+        codes = np.asarray(a[f])
+        kept = np.ones(len(codes), bool) if w is None or len(w) != len(codes) else w > 0
+        n = int(np.count_nonzero((codes < 0) & kept))
+        if n:
+            out.append(
+                Issue(
+                    Severity.WARNING,
+                    f"{f!r} has missing values",
+                    f"{n:,} of {np.count_nonzero(kept):,} rows have none and deliver -1, which a "
+                    "loss may reject or count as a class",
+                    f"Plan(where={f + ' != None'!r}) drops them; "
+                    f"forebay.Fields({f!r}, missing=-100) suits a loss that ignores -100",
+                )
+            )
+    return out
+
+
+def _order_issues(pipe: Pipeline) -> list[Issue]:
+    """An order that mixes the labels badly, or a batch that must repeat samples."""
+    from forebay.options import Shuffle, Verdict
+    from forebay.quality import mixing
+
+    plan = pipe.plan
+    out: list[Issue] = []
+    n = pipe._view(steps=1).epoch_samples
+    if 0 < n < plan.global_batch_size:
+        out.append(
+            Issue(
+                Severity.WARNING,
+                "the batch is larger than an epoch",
+                f"batches of {plan.global_batch_size:,} from epochs of {n:,} samples repeat "
+                "samples within a batch",
+                "a smaller Plan(global_batch_size=), or last=forebay.Last.PARTIAL for evaluation",
+            )
+        )
+    m = mixing(pipe)
+    if m is None or m.verdict is not Verdict.POOR:
+        return out
+    stored = plan.shuffle is Shuffle.NONE and plan.window is None
+    detail = f"{m.detail}: plan.quality() has the details"
+    if stored:
+        detail += "; the plan reads in storage order, which suits evaluation but not training"
+    severity = Severity.INFO if stored else Severity.WARNING
+    out.append(Issue(severity, "batches mix badly", detail, m.fix))
+    return out
 
 
 def _spec_checks(pipe: Pipeline) -> list[Issue]:
@@ -534,6 +629,7 @@ def check(
     issues = _spec_checks(pipe)
     if plan and not any(i.severity is Severity.ERROR for i in issues):
         issues += _plan_checks(pipe, steps)
+        issues += _order_issues(pipe) + _missing_label_issues(pipe) + _gone_issues(pipe.plan)
     rep = CheckReport(sorted(issues, key=lambda i: _ORDER[i.severity]))
     if print_report:
         print(rep.text())

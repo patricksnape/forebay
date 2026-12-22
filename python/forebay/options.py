@@ -1114,6 +1114,17 @@ class Severity(Option):
     """Informational."""
 
 
+class Verdict(Option):
+    """How a property measured by [`Plan.quality`][forebay.Plan.quality] compares with a shuffle."""
+
+    OK = "ok"
+    """As good as a true shuffle's."""
+    NOTE = "note"
+    """Different from a true shuffle's, for a reason the plan gives or that only you can judge."""
+    POOR = "poor"
+    """Worse than a true shuffle's."""
+
+
 __all__ = [
     "Option",
     "Shuffle",
@@ -1160,4 +1171,5 @@ __all__ = [
     "ViewKind",
     "FindingKind",
     "Severity",
+    "Verdict",
 ]

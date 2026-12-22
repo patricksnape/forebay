@@ -324,6 +324,15 @@ belong to. Those used most are also available directly under `forebay`.
 
 ## The base class
 
+::: forebay.options.Verdict
+    options:
+      heading_level: 3
+      show_labels: false
+      show_attribute_values: false
+      show_bases: false
+
+## The base class
+
 ::: forebay.options.Option
     options:
       heading_level: 3

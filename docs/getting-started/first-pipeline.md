@@ -65,6 +65,9 @@ crop of each image, resize it to 224 × 224 pixels and can flip it horizontally.
 floating-point values. In the first batch, `images[0]` has shape `(3, 224, 224)`, `labels[0]` is its
 class code, and `batch["row"][0]` identifies the source row.
 
+Before training, [draw a batch](see-your-data.md) to see what the model receives, and
+[measure the order](../guides/plan-quality.md) with `plan.quality()` to see that it is well shuffled.
+
 ## Use the batch in training
 
 `pipe.epoch(0)` yields all four batches in the first epoch. Remove the `break` to see them.

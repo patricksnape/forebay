@@ -368,9 +368,18 @@ def _index_table(
 
 def _paths(files: str | list[str] | tuple[str, ...], endpoint: str | None = None) -> list[str]:
     if isinstance(files, (list, tuple)):
+        for path in map(str, files):
+            if "*" in path and not os.path.exists(path):
+                raise ValueError(
+                    f"file_paths: {path!r} is a pattern inside a list, and a list holds paths. "
+                    "Pass one pattern as a string, or expand each with "
+                    "glob.glob(pattern, recursive=True)"
+                )
         return [str(f) for f in files]
     if any(ch in files for ch in "*?["):
-        return [u for u, _ in M.list_files(files, endpoint)]
+        found = [u for u, _ in M.list_files(files, endpoint)]
+        _warn_unmatched(files, found)
+        return found
     if files.endswith((".txt", ".lst", ".list")):
         with M.open_ranged(files, endpoint) as f:
             listing = f.read().decode()
@@ -383,6 +392,36 @@ def _paths(files: str | list[str] | tuple[str, ...], endpoint: str | None = None
         f"file_paths={files!r}: not a pattern such as 'images/**/*.jpg', a list of paths, or a "
         ".txt, .lst or .list file of them. The arguments are (manifest_dir, file_paths)"
     )
+
+
+#: Spellings of one format's extension.
+_SPELLINGS = ((".jpg", ".jpeg", ".jpe", ".jfif"), (".tif", ".tiff"), (".jp2", ".j2k", ".j2c"))
+
+
+def _warn_unmatched(pattern: str, found: Sequence[str]) -> None:
+    """Warn of local files of the pattern's format that its extension leaves out (`.JPEG`)."""
+    stem, ext = os.path.splitext(pattern)
+    if "://" in pattern or not stem.endswith("*") or any(c in ext for c in "*?["):
+        return
+    same = next((s for s in _SPELLINGS if ext.lower() in s), (ext.lower(),))
+    if same[0] not in IMAGE_EXT and same[0] not in VIDEO_EXT:
+        return
+    matched = set(found)
+    left = [
+        u
+        for u, _ in M.list_files(stem)
+        if u not in matched and os.path.splitext(u)[1].lower() in same
+    ]
+    if left:
+        import warnings
+
+        kinds = ", ".join(sorted({os.path.splitext(u)[1] for u in left}))
+        warnings.warn(
+            f"forebay: {pattern!r} matches {len(found):,} files and leaves out {len(left):,} of "
+            f"the same format, named {kinds}, such as {left[0]}. To index them all, pass a list of "
+            "paths",
+            stacklevel=4,
+        )
 
 
 def index_files(

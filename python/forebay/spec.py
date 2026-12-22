@@ -100,6 +100,8 @@ _ALLOWED = (
     ast.GtE,
     ast.In,
     ast.NotIn,
+    ast.Is,
+    ast.IsNot,
     ast.Name,
     ast.Load,
     ast.Constant,
@@ -123,8 +125,9 @@ def where_mask(expr: str, attrs: AttrsLike) -> NDArray:
     The names in the expression are attributes. A category compares by its name, as in
     `subject == 'S01'`, or by its code. Membership is written `x in ['a', 'b']`, and a tag test
     `'rare' in tags`. The expression may use comparisons, `and`, `or`, `not`, `in`, arithmetic,
-    `abs()` and `isnan()`. A missing number (NaN) fails every comparison except `!=`. The expression
-    is compiled to SQL by `where_sql` and run by DataFusion, Forebay's SQL engine.
+    `abs()` and `isnan()`. `x != None` keeps the rows whose value is present, and `x == None` those
+    where it is missing. A missing number (NaN) fails every other comparison except `!=`. The
+    expression is compiled to SQL by `where_sql` and run by DataFusion, Forebay's SQL engine.
 
     Args:
         expr: The expression.
@@ -170,7 +173,13 @@ def where_sql(expr: str, attrs: AttrsLike) -> tuple[str, list[str]]:
     """
     from forebay.sql import literal
 
-    tree = ast.parse(expr, mode="eval")
+    try:
+        tree = ast.parse(expr, mode="eval")
+    except SyntaxError as e:
+        raise ValueError(
+            f"where: {expr!r} is not a Python expression: write `and`, `or`, `==` and `in [...]`, "
+            "and `x != None` for the rows where x is not missing"
+        ) from e
     for node in ast.walk(tree):
         if not isinstance(node, _ALLOWED):
             raise ValueError(f"where: {type(node).__name__} is not allowed in {expr!r}")
@@ -194,6 +203,9 @@ def where_sql(expr: str, attrs: AttrsLike) -> tuple[str, list[str]]:
             for i, n in enumerate(names):
                 if str(n) == str(v):
                     return i
+            # A code, or -1 for a missing value.
+            if isinstance(v, int) and -1 <= v < len(names):
+                return v
             # Matches nothing.
             return -2
 
@@ -309,8 +321,27 @@ def where_sql(expr: str, attrs: AttrsLike) -> tuple[str, list[str]]:
             return parts[0] if len(parts) == 1 else "(" + " AND ".join(parts) + ")"
         raise ValueError(f"where: cannot evaluate {ast.dump(node)}")
 
+    def is_none(node: ast.AST) -> bool:
+        return isinstance(node, ast.Constant) and node.value is None
+
+    def missing(node: ast.AST) -> str:
+        """Whether `node`'s value is missing: a code below 0, no tags, NaN or null."""
+        x = ev(node)
+        if kind(node) is AttrKind.CATEGORY:
+            return f"COALESCE({x} < 0, TRUE)"
+        if kind(node) is AttrKind.TAGS:
+            return f"(COALESCE(array_length({x}), 0) = 0)"
+        return f"({x} IS NULL OR isnan(CAST({x} AS DOUBLE)))"
+
     def compare(left: ast.AST, op: ast.cmpop, right: ast.AST) -> str:
-        negate = isinstance(op, (ast.NotIn, ast.NotEq))
+        negate = isinstance(op, (ast.NotIn, ast.NotEq, ast.IsNot))
+        if is_none(left) or is_none(right):
+            if not isinstance(op, (ast.Eq, ast.NotEq, ast.Is, ast.IsNot)):
+                raise ValueError(f"where: None only compares with == or != in {expr!r}")
+            r = missing(left if is_none(right) else right)
+            return f"(NOT {r})" if negate else r
+        if isinstance(op, (ast.Is, ast.IsNot)):
+            raise ValueError(f"where: `is` only compares with None in {expr!r}; use ==")
         if isinstance(op, (ast.In, ast.NotIn)):
             # 'rare' in tags: the row has that tag.
             if kind(right) is AttrKind.TAGS:

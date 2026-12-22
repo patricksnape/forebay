@@ -3600,21 +3600,38 @@ impl RowSource {
         Ok(PyBytes::new(py, &bytes))
     }
 
-    /// The same uses as `steps`, for a preview: the disk cache is left as it is.
-    fn preview_steps(&self, py: Python<'_>, start: u64, count: u64) -> PyResult<Vec<Vec<RowUseT>>> {
+    /// The uses of steps [start, start + count) as two buffers of int64: the uses of each step, and `[5, n]` as in
+    /// `step_columns`. A preview: the disk cache is left as it is.
+    fn preview_columns<'py>(
+        &self,
+        py: Python<'py>,
+        start: u64,
+        count: u64,
+    ) -> PyResult<(Bound<'py, PyBytes>, Bound<'py, PyBytes>)> {
         let src = self.src.get()?;
-        Ok(py.detach(|| {
-            (start..start + count)
-                .map(|s| {
-                    src.group(s)
-                        .selection
-                        .uses
-                        .into_iter()
-                        .map(|u| (u.row, u.position, u.epoch, u.copy, u.draw as i64))
-                        .collect()
-                })
-                .collect()
-        }))
+        let (counts, columns) = py.detach(|| {
+            let mut counts = Vec::with_capacity(count as usize);
+            let mut columns: [Vec<i64>; 5] = Default::default();
+            for s in start..start + count {
+                let uses = src.group(s).selection.uses;
+                counts.push(uses.len() as i64);
+                for u in uses {
+                    let values = [
+                        u.row as i64,
+                        u.position as i64,
+                        u.epoch as i64,
+                        u.copy as i64,
+                        u.draw as i64,
+                    ];
+                    for (column, v) in columns.iter_mut().zip(values) {
+                        column.push(v);
+                    }
+                }
+            }
+            let bytes = |v: &[i64]| v.iter().flat_map(|x| x.to_ne_bytes()).collect::<Vec<u8>>();
+            (bytes(&counts), bytes(&columns.concat()))
+        });
+        Ok((PyBytes::new(py, &counts), PyBytes::new(py, &columns)))
     }
 
     /// Bytes of `columns` (names; None: all) of `rows`: per row a list of Blobs (zero-copy views;

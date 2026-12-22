@@ -174,6 +174,7 @@ if TYPE_CHECKING:
     from forebay.check import CheckReport
     from forebay.explain import Report
     from forebay.plan_view import Ceiling, EstimateKw, PlanView
+    from forebay.quality import PlanQuality
     from forebay.python_stage import Sample, Worker, _Python
     from forebay.spec import UnitAttributes
     from forebay.tools.plan_metrics import Across
@@ -1793,6 +1794,42 @@ class Plan:
             ]
             columns = (*columns, *origins)
         return pipe._view(steps, start, shuffle, resolve, media_sample, columns)
+
+    def quality(self, epochs: int = 2, by: str | None = None) -> PlanQuality:
+        """Measure how good the plan's order is, against a true shuffle, without reading data.
+
+        ```python
+        quality = plan.quality()
+        print(quality)
+        assert quality.ok
+        ```
+
+        It plans whole epochs on every rank and reports, one line each:
+
+        - `coverage`: whether each epoch uses every sample as often as the plan says;
+        - `ranks`: whether data-parallel ranks deliver different samples (with several ranks);
+        - `epochs`: whether each epoch has a new order;
+        - `order`: whether the order follows the storage order;
+        - `mixing`: how much the counts of each label vary between batches, as a multiple of what a
+          true shuffle gives. 1 is a true shuffle, and 3 means three times its variation;
+        - `neighbours`: how often rows stored next to each other share a batch.
+
+        A true shuffle is a new uniformly random order each epoch, as `torch.randperm` gives. See
+        [Can you trust the order?](../guides/plan-quality.md).
+
+        Args:
+            epochs: The number of epochs to plan, from the first.
+            by: The column whose values should mix, such as a camera or a source. The default is the
+                column of the plan's batch rule, or else the label.
+
+        Returns:
+            The measured properties. `quality.ok` is False when one is poor.
+
+        Raises:
+            ValueError: `by` is not a column that groups rows, or `epochs` is below 1."""
+        from forebay.quality import quality
+
+        return quality(self._pipeline(), epochs, by)
 
     def attributes(self) -> Attributes | UnitAttributes:
         """Return the attributes of what the plan samples, without reading data.
@@ -3824,8 +3861,7 @@ class Pipeline:
         if attr not in a:
             if by is not None:
                 raise ValueError(
-                    f"diversity by {by!r}: the dataset has no such attribute (have "
-                    f"{sorted(a.keys())})"
+                    f"by={by!r}: the dataset has no such attribute (have {sorted(a.keys())})"
                 )
             return None
         from forebay.spec import _groups
@@ -3837,11 +3873,9 @@ class Pipeline:
             if by is None and self.plan.rule is None:
                 # The default attribute of a regression dataset groups nothing.
                 return None
-            raise ValueError(f"diversity by {attr!r}: {e}") from e
+            raise ValueError(f"by={attr!r}: {e}") from e
         if codes_or_none is None or tags is not None:
-            raise ValueError(
-                f"diversity by {attr!r}: tags give a row several groups; group by a category"
-            )
+            raise ValueError(f"by={attr!r}: tags give a row several groups; group by a category")
         codes = np.asarray(codes_or_none).astype(np.int64)
         import warnings
 
@@ -5809,12 +5843,16 @@ class Pipeline:
                 column of the plan's batch rule, or else the label.
 
         Returns:
-            For each stretch, its diversity (1 means as mixed as independent random sampling) and
-            the groups it missed. Also the lowest and median diversity, and how far apart repeats of
-            a row are.
+            For each stretch, its diversity (the distinct groups in a batch, where 1 means as many
+            as in independent random sampling), its spread (how much the counts of each group vary
+            between batches, as a multiple of independent sampling's) and the groups it missed. Also
+            the lowest and median diversity, the largest and median spread, and how far apart
+            repeats of a row are. Large batches hold every group and reach a diversity of 1 even
+            when they mix badly: the spread shows that.
 
         Raises:
-            ValueError: `by` is not a column that groups rows."""
+            ValueError: `by` is not a column that groups rows, or the dataset has no labels and `by`
+                is not given."""
         from forebay.tools.plan_metrics import diversity_across
 
         return diversity_across(self, windows, steps, epochs, by)
@@ -7946,7 +7984,10 @@ class Pipeline:
         if engine in (E.ROWS, E.DECODE) or (engine is E.BOXES and self._patches is None):
             from forebay.python_stage import plan_view_python
 
-            return plan_view_python(self, steps, start)
+            planned = (
+                self if shuffle is None else replace(self, plan=replace(self.plan, shuffle=shuf))
+            )
+            return plan_view_python(planned, steps, start)
         if engine is E.BOXES:
             patch_args, patch_kw = self._patch_args()
             patch_planner = _forebay.PatchPlanner(*patch_args, **patch_kw)

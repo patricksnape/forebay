@@ -16,6 +16,8 @@ forebay makes the trade explicit: the plan's shuffle setting picks an order, and
 Every order is deterministic. The same seed gives the same steps on any machine and on any number of
 GPUs, and `state_dict()` resumes exactly.
 
+[Can you trust the order?](../guides/plan-quality.md) measures how close a plan comes to a true shuffle.
+
 ## Measure it
 
 The plan view replays the planner without IO and without a GPU. Here the toy images are packed into one

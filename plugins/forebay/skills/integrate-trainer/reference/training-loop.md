@@ -281,7 +281,7 @@ val_plan = forebay.Plan(
     rank=rank,
 )
 train = (
-    forebay.Pipeline(train_plan, forebay.Image())
+    forebay.Pipeline(train_plan, forebay.Image(), forebay.Fields("label"))
     .transform(
         forebay.RandomResizedCrop(SIZE),
         forebay.HFlip(),
@@ -291,7 +291,7 @@ train = (
     .to_torch(local)
 )
 val = (
-    forebay.Pipeline(val_plan, forebay.Image())
+    forebay.Pipeline(val_plan, forebay.Image(), forebay.Fields("label"))
     .transform(
         forebay.Resize(RESIZE),
         forebay.CenterCrop(SIZE),

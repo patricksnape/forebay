@@ -5,9 +5,78 @@ forebay delivered 12 times as many images per second as the fastest standalone t
 was 12% faster than with the best torch configuration for training. On MNIST, tuning the torch worker count
 saved enough time that converting the dataset would have cost more than it saved over 14 epochs.
 
+- [Port a torch recipe](#what-corresponds-to-what), [check the order it delivers](plan-quality.md), [fine-tune a language model](#language-models-and-fine-tuning) or [use a coding agent](agents.md).
 - [Choose a first step](#where-to-start-and-when-to-stop) or [estimate when conversion pays off](#does-a-conversion-pay-for-itself).
 - [Compare throughput and memory](#worker-processes-against-forebay-measured), [random draws](#do-the-batches-depend-on-the-worker-count) and [mid-epoch resume](#resume-in-the-middle-of-an-epoch).
-- [Port a torch recipe](#what-corresponds-to-what), [fine-tune a language model](#language-models-and-fine-tuning) or [use a coding agent](agents.md).
+
+## What corresponds to what
+
+| torch | forebay |
+|---|---|
+| `Dataset` with `__getitem__` over files | [`forebay.index.files`][forebay.index.files] / [`forebay.index.table`][forebay.index.table] (a manifest, nothing copied); per-sample Python: [`forebay.Python`][forebay.Python]; a `Dataset` that cannot be indexed in place: convert it once with [`forebay.index.from_loader`][forebay.index.from_loader] ([Bring your own loader](custom-loaders.md#convert-an-existing-loader)) |
+| `ImageFolder(root)`, classes from folder names | `forebay.index.files(ds, "root/**/*.jpg", fields_from_path=forebay.index.IMAGE_FOLDER)` (the same classes and codes); other layouts, such as class / session / frame: [`forebay.index.Template`](ingest.md#fields-from-paths) |
+| `len(ds)`, `ds.classes`, `ds[i]` | `len(ds)` and `ds.classes` on a [`forebay.Dataset`][forebay.Dataset]; `ds[i]` is the row's record (source, label, attributes), not decoded data |
+| `sampler`, `shuffle=`, `DistributedSampler`, `set_epoch` | [`Plan(shuffle=, rank=, seed=)`][forebay.Plan] |
+| `WeightedRandomSampler`, class re-sampling | `Plan(weights=forebay.Balance(...) / forebay.RepeatFactor(...) / forebay.Weight(...), where=)` ([Sampling](../concepts/sampling.md)) |
+| a `DataLoader` handed to a trainer (`len`, `set_epoch`, iterated once per epoch) | [`forebay.Epochs(pipe)`][forebay.Epochs], with the epoch and position as checkpoint state ([Training frameworks](trainers.md)) |
+| `batch_size`, `collate_fn` | `Plan(global_batch_size=)` (global); the batch is a dict; [`.map`][forebay.Pipeline.map] |
+| `num_workers`, `prefetch_factor`, `pin_memory`, `persistent_workers` | native threads: [`forebay.tuning.Loader(threads=, lookahead=, max_batches_out=, prefetch=)`][forebay.tuning.Loader] in a [`forebay.Tuning`][forebay.Tuning] |
+| `transforms` (torchvision v2, timm, albumentations) | [`.transform`][forebay.Pipeline.transform], one chain in the same order ([table below](#transforms)) |
+| mid-epoch resume | `pipe.state_dict()` / `load_state_dict()` |
+
+## The same recipe twice
+
+The recipe is torchvision's: an `ImageFolder`, `RandomResizedCrop`, a flip, `ColorJitter` and
+`Normalize`. The toy data is the `data/images/<class>/NNN.jpg` folder of
+[your first pipeline](../getting-started/first-pipeline.md), with 4 classes of 64 images. Here is the torch
+version first, with every `DataLoader` knob that a training script usually sets:
+
+```python
+--8<-- "snippets/migrate_pytorch_torch.py"
+```
+
+```text
+256 samples, 4 steps per epoch; ['cat', 'dog', 'fox', 'owl']
+epoch 0 (64, 3, 64, 64) torch.float32 cuda:0 mean 0.06 std 1.18 labels [64, 64, 64, 64]
+epoch 1 (64, 3, 64, 64) torch.float32 cuda:0 mean 0.25 std 1.22 labels [64, 64, 64, 64]
+```
+
+Here is the forebay version. `data/ds` is the same folder, indexed in place by
+`forebay.index.files("data/ds", "data/images/**/*.jpg", fields_from_path=forebay.index.IMAGE_FOLDER)`. This labels samples by their directory
+names, as `ImageFolder` does:
+
+```python
+--8<-- "snippets/migrate_pytorch_forebay.py"
+```
+
+```text
+4 steps per epoch; ['cat', 'dog', 'fox', 'owl']
+epoch 0 (64, 3, 64, 64) torch.float32 cuda:0 mean 0.17 std 1.11 labels [64, 64, 64, 64]
+epoch 1 (64, 3, 64, 64) torch.float32 cuda:0 mean 0.05 std 1.13 labels [64, 64, 64, 64]
+batch keys: ['crop', 'draw', 'epoch', 'failures', 'flip', 'image', 'label', 'position', 'row']
+```
+
+What corresponds to what:
+
+- `.transform` takes the same transforms in the same order. `RandomResizedCrop(64)` and `HFlip()` open the
+  chain, so they run in the decoder, which decodes only the crop's region. `ColorJitter` and `Normalize` are
+  one fused pass on the batch ([Transforms](augment.md)). `ToTensor` is implicit, because the result is
+  `float32` in `[0, 1]` before `Normalize`.
+- The statistics match, but the draws do not. The means and standard deviations are of random
+  augmentations, so they are close rather than equal. torch seeds every worker's RNG separately, while
+  forebay draws each sample's crop and jitter from the seed and the sample's position in the stream. A seed
+  gives the same augmented batches in every run, on any machine and thread count, but not the batches torch
+  would give for that seed.
+- There is no epoch loop. `plan.steps(e)` is the number of steps in epoch `e`, and `pipe.epoch(e)` iterates one
+  epoch's steps. The plan's `last=` setting replaces `drop_last` ([below](#samplers-shuffling-epochs)).
+- A batch is a `dict`, not a tuple. It holds `batch["image"]` and `batch["label"]`, both already on the
+  device and ready on your current CUDA stream. It also holds `row`, the dataset row of each sample, which
+  is the key back to your own data, as well as `position` and the failure counters
+  ([What a batch contains](../concepts/model.md#what-a-batch-contains)). A loop written
+  `for images, labels in loader` becomes `for step, batch in pipe.epoch(e)` with
+  `images, labels = batch["image"], batch["label"]` as its first line.
+- There is no `.cuda(non_blocking=True)`, because the batch is made on the GPU. `pin_memory` has no
+  counterpart because there is no host batch to pin; the sources stage into their own pinned buffers.
 
 ## What can the loader know before this step?
 
@@ -303,75 +372,6 @@ In the image comparison, three choices explain why forebay takes a different rou
 Keep the parts of the existing loader you trust. [Convert deterministic samples once](custom-loaders.md#convert-an-existing-loader)
 or index the original files in place. Run custom work in a `forebay.Python` source or `.map`, then
 [replace one measured bottleneck at a time](#where-to-start-and-when-to-stop).
-
-## What corresponds to what
-
-| torch | forebay |
-|---|---|
-| `Dataset` with `__getitem__` over files | [`forebay.index.files`][forebay.index.files] / [`forebay.index.table`][forebay.index.table] (a manifest, nothing copied); per-sample Python: [`forebay.Python`][forebay.Python]; a `Dataset` that cannot be indexed in place: convert it once with [`forebay.index.from_loader`][forebay.index.from_loader] ([Bring your own loader](custom-loaders.md#convert-an-existing-loader)) |
-| `ImageFolder(root)`, classes from folder names | `forebay.index.files(ds, "root/**/*.jpg", fields_from_path=forebay.index.IMAGE_FOLDER)` (the same classes and codes); other layouts, such as class / session / frame: [`forebay.index.Template`](ingest.md#fields-from-paths) |
-| `len(ds)`, `ds.classes`, `ds[i]` | `len(ds)` and `ds.classes` on a [`forebay.Dataset`][forebay.Dataset]; `ds[i]` is the row's record (source, label, attributes), not decoded data |
-| `sampler`, `shuffle=`, `DistributedSampler`, `set_epoch` | [`Plan(shuffle=, rank=, seed=)`][forebay.Plan] |
-| `WeightedRandomSampler`, class re-sampling | `Plan(weights=forebay.Balance(...) / forebay.RepeatFactor(...) / forebay.Weight(...), where=)` ([Sampling](../concepts/sampling.md)) |
-| a `DataLoader` handed to a trainer (`len`, `set_epoch`, iterated once per epoch) | [`forebay.Epochs(pipe)`][forebay.Epochs], with the epoch and position as checkpoint state ([Training frameworks](trainers.md)) |
-| `batch_size`, `collate_fn` | `Plan(global_batch_size=)` (global); the batch is a dict; [`.map`][forebay.Pipeline.map] |
-| `num_workers`, `prefetch_factor`, `pin_memory`, `persistent_workers` | native threads: [`forebay.tuning.Loader(threads=, lookahead=, max_batches_out=, prefetch=)`][forebay.tuning.Loader] in a [`forebay.Tuning`][forebay.Tuning] |
-| `transforms` (torchvision v2, timm, albumentations) | [`.transform`][forebay.Pipeline.transform], one chain in the same order ([table below](#transforms)) |
-| mid-epoch resume | `pipe.state_dict()` / `load_state_dict()` |
-
-## The same recipe twice
-
-The recipe is torchvision's: an `ImageFolder`, `RandomResizedCrop`, a flip, `ColorJitter` and
-`Normalize`. The toy data is the `data/images/<class>/NNN.jpg` folder of
-[your first pipeline](../getting-started/first-pipeline.md), with 4 classes of 64 images. Here is the torch
-version first, with every `DataLoader` knob that a training script usually sets:
-
-```python
---8<-- "snippets/migrate_pytorch_torch.py"
-```
-
-```text
-256 samples, 4 steps per epoch; ['cat', 'dog', 'fox', 'owl']
-epoch 0 (64, 3, 64, 64) torch.float32 cuda:0 mean 0.06 std 1.18 labels [64, 64, 64, 64]
-epoch 1 (64, 3, 64, 64) torch.float32 cuda:0 mean 0.25 std 1.22 labels [64, 64, 64, 64]
-```
-
-Here is the forebay version. `data/ds` is the same folder, indexed in place by
-`forebay.index.files("data/ds", "data/images/**/*.jpg", fields_from_path=forebay.index.IMAGE_FOLDER)`. This labels samples by their directory
-names, as `ImageFolder` does:
-
-```python
---8<-- "snippets/migrate_pytorch_forebay.py"
-```
-
-```text
-4 steps per epoch; ['cat', 'dog', 'fox', 'owl']
-epoch 0 (64, 3, 64, 64) torch.float32 cuda:0 mean 0.17 std 1.11 labels [64, 64, 64, 64]
-epoch 1 (64, 3, 64, 64) torch.float32 cuda:0 mean 0.05 std 1.13 labels [64, 64, 64, 64]
-batch keys: ['crop', 'draw', 'epoch', 'failures', 'flip', 'image', 'label', 'position', 'row']
-```
-
-What corresponds to what:
-
-- `.transform` takes the same transforms in the same order. `RandomResizedCrop(64)` and `HFlip()` open the
-  chain, so they run in the decoder, which decodes only the crop's region. `ColorJitter` and `Normalize` are
-  one fused pass on the batch ([Transforms](augment.md)). `ToTensor` is implicit, because the result is
-  `float32` in `[0, 1]` before `Normalize`.
-- The statistics match, but the draws do not. The means and standard deviations are of random
-  augmentations, so they are close rather than equal. torch seeds every worker's RNG separately, while
-  forebay draws each sample's crop and jitter from the seed and the sample's position in the stream. A seed
-  gives the same augmented batches in every run, on any machine and thread count, but not the batches torch
-  would give for that seed.
-- There is no epoch loop. `plan.steps(e)` is the number of steps in epoch `e`, and `pipe.epoch(e)` iterates one
-  epoch's steps. The plan's `last=` setting replaces `drop_last` ([below](#samplers-shuffling-epochs)).
-- A batch is a `dict`, not a tuple. It holds `batch["image"]` and `batch["label"]`, both already on the
-  device and ready on your current CUDA stream. It also holds `row`, the dataset row of each sample, which
-  is the key back to your own data, as well as `position` and the failure counters
-  ([What a batch contains](../concepts/model.md#what-a-batch-contains)). A loop written
-  `for images, labels in loader` becomes `for step, batch in pipe.epoch(e)` with
-  `images, labels = batch["image"], batch["label"]` as its first line.
-- There is no `.cuda(non_blocking=True)`, because the batch is made on the GPU. `pin_memory` has no
-  counterpart because there is no host batch to pin; the sources stage into their own pinned buffers.
 
 ## DataLoader arguments
 
