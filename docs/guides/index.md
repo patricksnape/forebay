@@ -1,33 +1,41 @@
 # Guides
 
-Each page covers one modality or feature. It starts from what the feature is for, shows the smallest
-working example, and then covers the variations and the limits.
+If you’re new to Forebay, start by [reading your first batch](../getting-started/first-pipeline.md).
+If you already use a PyTorch `DataLoader`, the [migration guide](migrate-pytorch.md)
+shows how to adapt your code and compare the two loaders.
 
-- [Getting data in](ingest.md): every way to make a source, from index files, tables, shards, TFRecord, Parquet, Lance and packs to unions, folders and S3.
-- [Images](images.md): how `forebay.Image` decodes, how the sizing transforms crop and resize in the decoder, reading FBZC and PNG, letterboxes, buckets by aspect ratio, detection canvases and frame pairs.
-- [Video](video.md): how `forebay.Clips` samples clips and `forebay.Video` decodes them on NVDEC or the CPU, crops them and builds multi-view batches.
-- [Clips](clips.md): reading video stored as JPEG frames as clips, with `forebay.Clips(group=)` and `forebay.Image`.
-- [Tensor columns](tensors.md) covers fixed-size vectors, padded sequences and tensors attached to video clips.
-- [Chunked arrays](arrays.md): windows of a Zarr v3 array (climate, imaging), indexed in place, each chunk read once
-  per step and kept decoded for later steps.
-- [Audio](audio.md): how `forebay.Audio` resamples and forms fixed or budgeted batches.
-- [Text](text.md): how `forebay.Text` tokenizes captions and tags and augments them.
-- [Bring your own loader](custom-loaders.md): data no source reads, or a loader you already have: convert it once with
-  `forebay.ingest.from_loader`, run it per sample with `forebay.Python`, or decode whole batches of `forebay.Bytes` in a `.map`.
-- [Custom formats](custom-formats.md): a decoder in Rust, registered in forebay's build, that
-  turns each row's bytes into fixed, ragged or nullable outputs, with point clouds as the worked example.
-- [Language models](language-models.md): how `forebay.TokenWindows` and `forebay.Tokens` read tokenized corpora (Megatron, NumPy, datatrove)
-  as shuffled, blended windows for pretraining.
-- [Annotations](annotations.md): attributes you sample over, kept beside the dataset, which feed `where=`, weights and rules.
-- [Transforms](augment.md): fused GPU augmentations on whole batches.
-- [Custom kernels and .map](kernels.md): your own Triton or CUDA kernels and Python stages.
-- [Raw pointers and streams](dlpack.md): handing batches to CuPy, your own kernels and CUDA streams.
-- [Multi-GPU](multi-gpu.md): data-parallel ranks, global batches and resume.
-- [Training frameworks](trainers.md): Lightning, Fabric, Accelerate, the Transformers `Trainer`, Keras 3 and JAX with Flax, each sharded by the plan and resumed from its checkpoint.
-- [Before you train](before-training.md): everything known before the first step: whether the data meets the
-  plan, what each step reads, the memory it will hold, and any sample or batch exactly as training will see it.
-- [Can you trust the order?](plan-quality.md): how well a plan shuffles, measured against a true shuffle.
-- [Querying the plan](plan-view.md): what a pipeline will read, as SQL, before any IO.
-- [Logging](logging.md): how much forebay logs, where the log goes, and what is left of it after a crash.
-- [Coding agents](agents.md): the Claude Code skills that convert an existing loader to forebay and make a forebay loader faster, and what to check in their results.
-- [Coming from torch DataLoader](migrate-pytorch.md): how a `Dataset`, a sampler, a `DataLoader` and torchvision, timm or albumentations transforms map to forebay, and what has no counterpart.
+## Prepare a dataset
+
+- [Getting data in](ingest.md) helps you choose between indexing your files in place and writing a new dataset.
+- [Annotations](annotations.md) shows how to filter and sample rows using labels and other attributes.
+- [Bring your own loader](custom-loaders.md) covers reusing an existing loader and decoding data in Python.
+- [Custom formats](custom-formats.md) walks through a point cloud decoder written in Rust.
+
+## Read different types of data
+
+| Data | What you can do |
+|---|---|
+| [Images](images.md) | Crop and resize images, group them by aspect ratio or read image pairs. |
+| [Video](video.md) | Sample clips, choose a decoder and combine views from several cameras. |
+| [Clips stored as images](clips.md) | Group JPEG frames into clips. |
+| [Audio](audio.md) | Resample audio and group clips by duration. |
+| [Text](text.md) | Tokenize captions and vary the tags in each sample. |
+| [Language models](language-models.md) | Sample windows of tokens for pretraining or prepare examples for fine-tuning. |
+| [Tensor columns](tensors.md) | Load vectors, pad sequences and align features with video clips. |
+| [Chunked arrays](arrays.md) | Read windows of a Zarr v3 array and reuse decoded chunks. |
+
+## Check a pipeline
+
+- [Before you train](before-training.md) shows how to inspect a batch, check sampling rules and estimate memory use.
+- [Can you trust the order?](plan-quality.md) compares your sample order with a full shuffle.
+- [Querying the plan](plan-view.md) uses SQL to inspect labels, repeats and read requests.
+- [Logging](logging.md) explains what Forebay records and how to save the log.
+
+## Train a model
+
+- [Transforms](augment.md) covers augmentation and keeping masks, boxes and other targets aligned with images.
+- [Training frameworks](trainers.md) shows how to use Forebay with Lightning, Fabric, Accelerate, the Transformers `Trainer`, Keras or JAX.
+- [Multi-GPU](multi-gpu.md) explains how to split a batch across GPUs and resume training.
+- [Custom kernels and `.map`](kernels.md) shows how to add Triton, CUDA or Python code to a pipeline.
+- [Raw pointers and streams](dlpack.md) explains how to share a GPU buffer with another library.
+- [Coding agents](agents.md) describes the Claude Code plugin and how to check its changes.

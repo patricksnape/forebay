@@ -1,11 +1,15 @@
 # Getting data in
 
-A forebay source is a **manifest**: a few Arrow tables in one file under `<dataset>/_forebay/`. For every row, the
-manifest records where the row's bytes are (object, offset and length) and holds its scalar columns, such
-as labels, sizes and captions. Every source reads those byte ranges directly. The functions of
-`forebay.index` leave the data where it is and write a manifest. The functions of `forebay.ingest` write a new
-dataset, a copy of the data in packed media files. This page covers every way to make a manifest. [Your first pipeline](../getting-started/first-pipeline.md) uses
-the first one.
+If your files are already in a format Forebay can read, start with `forebay.index`.
+It records the location of each sample and leaves the files in place.
+Use `forebay.ingest` to write a new dataset, for example to pack many small files
+together so you can read them from an object store in fewer requests.
+
+Both approaches create a [manifest](../concepts/manifest.md) under `<dataset>/_forebay/`.
+The manifest stores the file, offset and length of each byte range in Arrow tables,
+along with columns such as labels, sizes and captions.
+[Read your first batch](../getting-started/first-pipeline.md) walks through indexing
+a folder of images.
 
 ## Which to use
 
@@ -28,23 +32,25 @@ the first one.
 | A folder of videos, with no indexing step at all | [`SourceKind.FOLDER`](#video-folders-without-ingest) | no |
 | Images for a quick local benchmark of IO shapes | [`build_pack`](#image-packs) | yes |
 
-As a rule of thumb, start with `forebay.index.files` or `table`, which copy nothing and take seconds. Write a
-packed dataset when the files are many small objects on an object store, because one packed object is read with
-far fewer requests, or when you want the ingest to re-encode.
+You can also use [S3 locations](#object-stores). Token files are written locally.
 
-Except for token files, which are written locally, every function on this page accepts an S3 location
-([Object stores](#object-stores)). They return a
-[`forebay.index.Indexed`][forebay.index.Indexed]: the dataset as `.dataset`, ready for
-`forebay.Plan(indexed.dataset, ...)`, and the manifest version they published as `.manifest_path`.
+The [`forebay.index.Indexed`][forebay.index.Indexed] result gives you the dataset
+as `indexed.dataset` and the path to this version of its manifest as
+`indexed.manifest_path`. You can pass `indexed.dataset` directly to `forebay.Plan`.
 
 ## Files and folders
 
-[`forebay.index.files`][forebay.index.files] takes a glob, a `.txt`, `.lst` or `.list` file with one path
-per line, or a Python list. With `fields_from_path=forebay.index.IMAGE_FOLDER` it adds two columns, as torchvision's
-`ImageFolder` does: `class` holds each file's class, the first directory below the glob's fixed part, and
-`label` its position in the sorted names. [Fields from paths](#fields-from-paths) reads other layouts. Local JPEG, PNG
-and AVIF files also get `width` and `height`, read from each file's header. Aspect buckets and short-edge
-canvases plan from them, and a pipeline that keeps the images' stored size checks them for one common size.
+[`forebay.index.files`][forebay.index.files] accepts a glob pattern, a Python list
+of paths or a `.txt`, `.lst` or `.list` file with one path per line.
+
+Use `fields_from_path=forebay.index.IMAGE_FOLDER` for the same layout as torchvision’s
+`ImageFolder`. The `class` column contains the name of the first directory below
+the fixed part of the pattern. The `label` column contains its index in the sorted
+list of class names. For other layouts, see [Fields from paths](#fields-from-paths).
+
+For local JPEG, PNG and AVIF files, Forebay reads `width` and `height` from each
+header. It uses these values to group images by aspect ratio, size the batch
+canvas or check that all images have the same dimensions.
 
 ```python
 --8<-- "snippets/ingest_index_files.py"
@@ -57,8 +63,8 @@ cat <- name of the first row's class
 0 (4, 3, 64, 64) ['crop', 'draw', 'epoch', 'failures', 'flip', 'photo', 'position', 'row']
 ```
 
-The column argument names the blob column. The same name is the batch key, and it is the column that
-`forebay.Image("photo")` reads.
+Here, `column="photo"` names the image column. `forebay.Image("photo")` reads it
+and stores the images in `batch["photo"]`.
 
 !!! note "Relative paths start from the working directory"
     A relative path or pattern passed to `index.files`, `tokens`, `lines`, `tfrecord` or `tokenize`, or a

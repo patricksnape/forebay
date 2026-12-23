@@ -1,5 +1,3 @@
-# A toy ImageFolder at data/images/<class>/<i>.jpg: 4 classes of 64 images each,
-# in varied sizes.
 import os
 
 import numpy as np

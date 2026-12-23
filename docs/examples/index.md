@@ -1,21 +1,24 @@
 # Examples
 
-Start with [A complete training loop](train.md). It is a runnable script on the toy images, on a GPU or the
-CPU, with augmentation, evaluation, mixed precision, a checkpoint in the middle of an epoch, a resume, and
-`explain()`. The entries below are the zoo's canonical loaders.
+Start with [a complete training loop](train.md). The script trains and evaluates
+a model on the [example images](../getting-started/first-pipeline.md), saves a
+checkpoint partway through an epoch and resumes from it. You can run it on the
+CPU or a GPU.
 
-Each example takes a canonical data loader from another framework or paper and puts it next to the forebay
-pipeline that does the same job. A check shows that the two agree: batches match exactly where both are
-deterministic, and distribution tests compare them otherwise. The examples live in the repository's `zoo/`.
-Run one with `python zoo/<entry>/check.py <dataset>`. Each page names the data it needs.
+## Compare loaders
 
-Every page has the same sections: what the canonical loader does, the forebay pipeline, how it is checked,
-throughput, and caveats. Speed-ups are in samples/s against the canonical loader at its best `num_workers`,
-on an A100-SXM4-80GB with 16 CPU cores and the data in the page cache. "As-is" is forebay on the data as it
-is. "Primed + tuned" is forebay after [`prime_for`][forebay.priming.prime_for] and [`tune`][forebay.tune].
-[Performance](../performance/index.md) has the details and the method.
+Each example below pairs a training recipe’s original loader with a Forebay
+pipeline. The examples compare outputs directly when both loaders are deterministic.
+For random transforms, they compare distributions. To run a check from the repository
+root, use `python zoo/<entry>/check.py <dataset>`. Each page lists the data you need.
 
-| example | canonical loader | forebay features it shows | speed-up as-is / primed + tuned |
+The two figures in the last column show how fast Forebay delivers batches relative
+to the original loader, first on the original data and then after
+[priming](../concepts/priming.md) or [tuning](../concepts/tuning.md).
+Unless the table names another machine, the measurements used an A100-SXM4
+with 16 CPU cores. See [Performance](../performance/index.md) for the benchmark method.
+
+| Example | Original loader | Forebay features | Speed-up before / after optimisation |
 |---|---|---|---|
 | [cinic10_lance](cinic10_lance.md) | lance-deeplearning-recipes CINIC-10 | an existing Lance dataset read in place ([`Image`][forebay.Image], [`Fields`][forebay.Fields]) | x4.1 / x4.2 |
 | [flickr8k_clip](flickr8k_clip.md) | lance-deeplearning-recipes CLIP on Flickr8k | an existing Lance dataset in place, [`forebay.text.Longest`][forebay.text.Longest] over a list of captions, [`forebay.text.Tokenizer`][forebay.text.Tokenizer] | x7.4 / x8.6 |
@@ -41,4 +44,7 @@ is. "Primed + tuned" is forebay after [`prime_for`][forebay.priming.prime_for] a
 | [lm_megatron](lm_megatron.md) | Megatron-Core `GPTDataset` | a Megatron shard in place, [`Documents`][forebay.Documents] position ids, the end-of-document loss mask | x3.4 (Ryzen 5 3600) |
 | [sft_trl](sft_trl.md) | TRL `SFTTrainer` packing | [`forebay.ingest.tokenize`][forebay.ingest.tokenize] with completion masks, [`DocumentPacking`][forebay.DocumentPacking] | x3.9 (Ryzen 5 3600) |
 
-The video_multiview as-is figure is below the canonical loader: without the decoded pool, forebay decodes each view's clip. With the pool it is 1.2x faster than decord, and the hybrid path 1.7x.
+In [video_multiview](video_multiview.md), Forebay initially runs more slowly than
+the original loader because it decodes the clip separately for each view. Reusing
+decoded frames makes it 1.2 times as fast as decord. Combining CPU and GPU decoding
+increases that to 1.7 times as fast.

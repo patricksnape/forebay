@@ -9,38 +9,65 @@ hide:
 
 ![forebay](assets/forebay-wordmark.png){ .fb-wordmark }
 
-Forebay is a framework agnostic data loading library that plans every read before training reaches it. Planning upfront fixes your sample distribution, and it lets forebay merge reads, decode ahead of the model and optimize your dataset for throughput.
+Forebay is a Python library for loading training data. It plans which samples go into
+each batch so it can read, decode and transform the next batch while your model trains.
 
 [Install](getting-started/install.md){ .md-button .md-button--primary }
-[First pipeline](getting-started/first-pipeline.md){ .md-button }
+[Read your first batch](getting-started/first-pipeline.md){ .md-button }
 [Design](concepts/design.md){ .md-button }
 
 </div>
 
-Let's take a look at an example that sets up a classic ImageNet training mirroring torchvision's ImageNet recipe:
+## Load images for training
+
+Suppose you have a folder of ImageNet training images, organised by class. Here’s
+how to load them into PyTorch on a GPU. If you’d like to try a smaller example on
+the CPU, [read your first batch](getting-started/first-pipeline.md) with NumPy.
 
 ```python
 --8<-- "snippets/home_imagenet.py"
 ```
 
-After a few hundred steps of real training, [`train.explain()`](concepts/explain.md) says whether training
-waited for data and what to change. To read other formats, or a dataset on S3, see
+```text
+torch.Size([256, 3, 224, 224]) torch.Size([256])
+```
+
+The [dataset](concepts/manifest.md) records where to find each image and its label.
+The [plan](concepts/model.md) chooses 256 images per step. The pipeline crops,
+flips and normalises the images, then returns them with their labels on `cuda:0`.
+For example, `labels[0]` is the class of `images[0]`.
+
+You only need to index the images once. On subsequent runs, open the dataset with
+`forebay.Dataset("data/imagenet-train")`. For other formats and files on S3, see
 [Getting data in](guides/ingest.md).
 
-## Data should never be the bottleneck
+## What can you learn from a plan? { #so-plan-ahead }
 
-A GPU waiting for its next batch is compute you pay for and do not use. Three facts make that wait the
-normal case rather than the exception.
+A seed determines the order of the samples and the random choices for each one.
+You can use this to answer questions about a run before you start it.
 
-1. **Datasets do not fit.** A training set is rarely resident in memory, or even on the training machine.
-   It lives on network storage (S3 or a shared filesystem), and every epoch reads it again.
-2. **Remote storage is priced and limited by requests, not bytes.** An object store answers each request
-   tens of milliseconds after it is made, caps the requests per second, and bills per request. Reading one
-   small file per sample spends that budget on round trips. The bandwidth is there, but the request rate
-   is not.
-3. **The path to the GPU has many stages, each with its own speed.** Storage, network, host memory, CPU
-   decode and the PCIe link all have to keep up, and each needs enough work in flight to cover its
-   latency. The aim is to keep PCIe, the narrowest pipe into the GPU, busy with useful bytes.
+- **Are the classes balanced?** [`plan.view()`](guides/plan-view.md) lets you count
+  labels and repeated samples without decoding any images. Use `train.check()` to
+  find sampling rules the dataset cannot satisfy.
+- **What will the model see?** [`train.batch_at(42)`](guides/before-training.md)
+  gives you the batch for step 42, including the random crops and flips.
+  Use `train.positions_of(row)` to find a particular image and `train.item_at(position)`
+  to inspect it.
+- **Will the pipeline fit in memory?** [`train.resources()`](concepts/memory.md)
+  compares the memory the pipeline needs with what’s available on the host and GPU.
+
+The plan also lets you [resume training](concepts/model.md#exact-resume) at the
+next step. Most plans preserve the global sample order even if you change the number
+of GPUs. Audio batches sized by [`Budget`][forebay.Budget] require the same number
+of data-parallel ranks. See [reproducibility](help/faq.md#is-a-run-reproducible) for details about
+decoders and batch transforms such as Mixup.
+
+## How data reaches the GPU { #data-should-never-be-the-bottleneck }
+
+Reading an image from an object store can take longer than processing it.
+If several images occupy adjacent parts of the same file, Forebay can combine
+those reads into a single request. With GPU decoding, the images stay compressed
+all the way to the GPU, so fewer bytes cross the PCIe link.
 
 <div class="fb-path" markdown="0" role="table" aria-label="The data path from storage to the GPU, with typical figures for each hop">
   <div class="fb-path-grid">
@@ -62,84 +89,51 @@ normal case rather than the exception.
   </div>
 </div>
 
+### Design goals
+
+Forebay uses native threads to prepare batches ahead of time. You don’t need to
+start Python worker processes or copy each batch into your training framework.
+Built-in transforms operate on whole batches. You can also add
+[custom kernels and Python functions](guides/kernels.md).
+
+The [design guide](concepts/design.md) explains how the data layout, shuffle order
+and choice of decoder affect the cost of reading a batch.
 
 ## When planning helps
 
-Planning removes waiting for data when reading or decoding holds training back: many small reads from an object
-store, decoding that keeps every CPU core busy, or batches that cross PCIe larger than they need to be. It cannot
-speed up a step that the GPU limits.
+A faster loader makes the biggest difference when the model spends time waiting
+for data. Compare these two measurements of ResNet-18 training.
 
-How much you gain depends on which case you are in. Two measurements of ResNet-18 training show both:
+| Machine | PyTorch `DataLoader` | Forebay |
+|---|---:|---:|
+| [4 A100s, 32 cores](concepts/performance.md#measured-on-4-a100s) | 14,403 images/s | 39,154 images/s |
+| [RTX 2060 SUPER, Ryzen 5 3600](guides/migrate-pytorch.md#worker-processes-against-forebay-measured) | 1,116 images/s | 1,252 images/s |
 
-| machine | torch `DataLoader` | forebay | what sets the pace with forebay |
-|---|---|---|---|
-| [4 A100s, 32 cores](concepts/performance.md#measured-on-4-a100s) | 14,403 images/s | 39,154 images/s | the GPUs |
-| [RTX 2060 SUPER, Ryzen 5 3600](guides/migrate-pytorch.md#worker-processes-against-forebay-measured) | 1,116 images/s | 1,252 images/s | the GPU |
+On the RTX 2060 SUPER, Forebay could supply augmented images 12 times as fast as
+the `DataLoader`. Training sped up by only 12% because the GPU was already busy
+for most of each step.
 
-On the second machine, forebay delivers the same augmented images 12 times faster than the `DataLoader`, but the GPU cannot
-use them that fast. To find out which case a run is in, call [`pipe.explain()`](concepts/explain.md).
-`pipe.ceiling(train_step)` says how fast training could go if data took no time.
-
-## So plan ahead
-
-The samples a training run reads, their order, their crops and their augmentations all follow from a
-seed. None of them depends on what the model does. forebay makes this explicit. A
-[`Plan`](concepts/model.md) is a pure function from (seed, step, rank) to that step's items, and the rest
-of the design follows from knowing the future.
-
-- **Block reads.** The byte ranges of the next steps are known, so neighbouring ranges merge into one
-  request. Most training does not need every sample to be independently random in every run. Blocks of
-  adjacent rows, mixed within a window, cost one request per block and still give well-mixed batches.
-  `pipe.tradeoffs()` shows the trade-off before training, so it is not discovered afterwards.
-- **Work ahead of the model.** Reads, decode and transfers for the next batches run while the model trains
-  on this one. [`pipe.explain()`](concepts/explain.md) reports whether training still waited for data, and
-  [`forebay.tune`](concepts/tuning.md) sizes how far ahead to run for your machine.
-- **The sampling distribution, up front.** [`plan.view()`](guides/plan-view.md) answers SQL questions about
-  any future step from the manifest and media indexes, without decoding a sample or touching a GPU. It
-  covers class balance, repeats, curriculum, and the requests and bytes of every step. `check()` finds plans that the
-  data cannot satisfy before a training run does.
-- **Any sample, before training reaches it.** `positions_of(row)` says where a row is delivered, and
-  `item_at(position)` shows that sample exactly as training will see it, crop and augmentation included, even in
-  the last epoch. `batch_at(step)` rebuilds the batch a log names, on any machine
-  ([Before you train](guides/before-training.md)).
-- **The memory, before the job starts.** `resources()` lists what every source will hold in host, pinned and GPU
-  memory against what the machine has free, and which setting shrinks each part.
-- **Exact resume and reproducibility.** To resume, ask for step `s`. The plan's global row sequence is the
-  same on 1 or 64 GPUs, so a checkpoint resumes on another number of GPUs, except under an audio
-  [`Budget`][forebay.Budget], whose batches depend on the world size
-  ([resuming](guides/migrate-pytorch.md#resume)). The same seed gives the same rows on
-  any machine. Pixels can differ slightly
-  between CPU and GPU decoders, and batch-level Mixup and Mosaic depend on which samples share a GPU
-  ([determinism and resume](help/faq.md#is-a-run-reproducible)).
+After a few hundred training steps, use [`train.explain()`](concepts/explain.md)
+to see how long your model waited for data. `train.ceiling(train_step)` estimates
+how fast the model could train if each batch were ready immediately.
 
 ## Prime data for repeated runs
 
-If a batch draws 64 images from 64 separate files, forebay can start those reads early, but it still has to
+If a batch draws 64 images from 64 separate files, Forebay can start those reads early, but it still has to
 open each file. Priming writes a separate copy in which the images the pipeline reads together are grouped
 into larger files. It can also resize the images once, so each epoch has fewer pixels to decode.
 
-Start with the original data. If `pipe.explain()` shows that small reads or image decoding are holding up
+Start with the original data. If `train.explain()` shows that small reads or image decoding are holding up
 training, consider priming before a long run. The [Priming guide](concepts/priming.md) shows how.
 
-## Design goals
+## How fast can Forebay load data? { #how-fast }
 
-| goal | how |
-|---|---|
-| **Never block the training stream** | Native threads produce whole batches ahead of time. Your CUDA stream waits on each batch's ready event, never on the host. |
-| **Zero-copy wherever possible** | Bytes land in pinned memory once and move to the GPU by DMA. Batches are exported through DLPack without a copy, and host arrays are views of the pipeline's memory. |
-| **Sampling that permits block reads** | The shuffle modes (`Runs`, `Blocks` and window plans) trade per-sample randomness for fewer, larger reads. The cost of each choice is measured before training. |
-| **Compressed for as long as possible** | JPEG, video and compressed tensors stay compressed across the network, host memory and PCIe. NVDEC, nvJPEG and GPU kernels decode them on the device. A 2-second clip of a 2-hour video costs a byte range from the keyframe before it to its last frame. |
-| **No Python multiprocessing** | There are no worker processes and no pickling. Decode, augmentation and batching run in Rust, CUDA and Triton, and Python runs only where you ask for it, in `.map` and `forebay.Python`. |
-| **Fast augmentation you can extend** | The built-in augmentations are Triton kernels over whole batches, shipped precompiled. [`Pipeline.kernel`][forebay.Pipeline.kernel] runs your own Triton kernels as pipeline stages, scheduled like the built-ins and with no Python per sample ([Custom kernels](guides/kernels.md)). |
-
-## How fast
-
-Each row of the [loader zoo](examples/index.md) pairs a canonical loader from another framework with a
-forebay pipeline that is checked against it: each recipe says which outputs it compares and which pixel or
-audio differences it allows. Both were measured on one machine: an A100-SXM4-80GB with 16 CPU cores and
+The [examples](examples/index.md) compare Forebay with the original data loader
+for each workload. Each example explains how to check that the loaders agree.
+The table shows samples per second on an A100-SXM4-80GB with 16 CPU cores and
 64 GiB of RAM.
 
-| workload | canonical loader | forebay, data as-is | forebay, after optimization |
+| Workload | Original loader | Forebay | Forebay after optimisation |
 |---|---|---|---|
 | ImageNet classification (timm RandAugment + erasing + Mixup) | 2,069/s | 15,102/s (×7.3) | 29,179/s (×14.1), primed and tuned |
 | CLIP pretraining (open_clip webdataset) | 1,578/s | 7,419/s (×4.7) | 23,300/s (×14.8), primed and tuned |
@@ -148,21 +142,15 @@ audio differences it allows. Both were measured on one machine: an A100-SXM4-80G
 | Robot learning (LeRobot pusht, AV1 video) | 828/s | 20,482/s (×24.7) | 24,356/s (×29.4), tuned |
 | Face landmarks (WFLW + 98 heatmaps) | 988/s | 19,107/s (×19.3) | 20,933/s (×21.2), tuned |
 
-[Performance](performance/index.md) has the full table and the methodology.
+See [Performance](performance/index.md) for the full results and benchmark method.
 
 ## Where to start
 
-- [Install](getting-started/install.md), then [your first pipeline](getting-started/first-pipeline.md).
-- Coming from a torch `DataLoader`? [The migration guide](guides/migrate-pytorch.md) gives a first step and a
-  stopping point for each kind of existing loader, and measures both loaders on the same training jobs. Fine-tuning
-  a language model goes straight to [Supervised fine-tuning](guides/language-models.md#supervised-fine-tuning) and
-  the [TRL comparison](examples/sft_trl.md).
-- [Design](concepts/design.md) explains why forebay plans ahead, primes, reads compressed byte ranges and
-  uses Lance.
-- [Concepts](concepts/index.md) introduces Dataset, Plan and Pipeline, and how each shuffling choice costs
-  IO.
-- [Choosing settings](concepts/performance.md) shows how to find the bottleneck with `explain`, then tune
-  and prime.
-- [Guides](guides/index.md) are organised by modality and feature, and [Examples](examples/index.md) by
-  workload.
-- The [API reference](reference/index.md) documents every public name.
+- [Getting started](getting-started/index.md) takes you from installation to a complete training loop.
+- [Coming from PyTorch](guides/migrate-pytorch.md) shows how to replace an existing `DataLoader`.
+  For language models, see [supervised fine-tuning](guides/language-models.md#supervised-fine-tuning)
+  and the [TRL example](examples/sft_trl.md).
+- [Guides](guides/index.md) are organised by task and [examples](examples/index.md) by workload.
+- [Concepts](concepts/index.md) explains how Forebay works. [Choosing settings](concepts/performance.md)
+  shows how to tune a pipeline for your machine.
+- The [API reference](reference/index.md) describes each public class and function.

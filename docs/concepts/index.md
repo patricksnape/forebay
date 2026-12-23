@@ -1,34 +1,23 @@
 # Concepts
 
-These pages explain how forebay works and the choices you make with it. Read [Design](design.md) first for
-the why; the rest cover one topic each.
+Start with [Dataset, Plan, Pipeline](model.md) to see how Forebay turns a dataset
+into batches. For a working example, [read your first batch](../getting-started/first-pipeline.md).
 
-- [Design](design.md) explains why forebay plans every read before training, why that leads to priming, why
-  it reads compressed data in byte ranges, and why it keeps a manifest beside the data. Object-store latency and request costs
-  drive most of these choices.
-- [Dataset, Plan, Pipeline](model.md) describes the three objects and what each one promises. The plan is
-  a pure function of its arguments, which makes resume exact and keeps batches the same on any number of
-  GPUs. The page also covers epochs, what a batch contains, what happens to samples that cannot be read,
-  and how batches reach your CUDA stream.
-- [The manifest](manifest.md) describes the small index forebay keeps beside your data: one row per sample
-  saying where its bytes are. Indexing writes it and copies nothing.
-- [Shuffling and IO cost](shuffle.md) shows how the randomness of the order decides how many reads it
-  costs. It covers the shuffle modes and window plans, and how to compare them without reading anything.
-- [Sampling and balance](sampling.md) covers which rows an epoch holds and how often (`where`, `Balance`,
-  `Mixture`, `RepeatFactor`, `Weight`), what a batch may contain (`Distinct`, `Homogeneous`, `PerBatch`),
-  and batches sized by a budget instead of a count.
-- [Randomness](randomness.md) explains the draw key every random choice comes from, which uses of a row look
-  the same, and how to draw your own random numbers, or seed another library, under the same rule.
-- [Priming](priming.md) rewrites a dataset in the order and at the resolution a pipeline reads it.
-- [Tuning](tuning.md) covers the runtime knobs that depend on the machine, and how to measure them.
-- [Explain and check](explain.md) shows where the time went and what to change.
-- [Choosing settings](performance.md) says what to set for RAM-resident data, NVMe, object stores, several
-  GPUs, several experiments per GPU and CPU-only machines, and what each finding or symptom points to.
-- [Memory and caching](memory.md) covers what a pipeline holds in host RAM, GPU memory and the page cache,
-  the knobs that size it, and how to budget a container.
-- [Reuse and caching](reuse.md) walks through the levels at which a repeated use of a row gets cheaper:
-  oversampling in the plan, windows, decoded pools, the page cache and priming. It shows how to see each one before
-  training.
+## How does Forebay choose samples?
 
-If you are new to the library, start with [your first pipeline](../getting-started/first-pipeline.md). The
-[guides](../guides/index.md) are organised by data type.
+- [The manifest](manifest.md) describes the index that tells Forebay where to find each row.
+- [Sampling and balance](sampling.md) explains how to select rows, mix datasets and set rules for each batch.
+- [Shuffling and IO cost](shuffle.md) compares sample orders by the number of reads they require.
+- [Randomness](randomness.md) explains when repeated samples get the same augmentation and how to reproduce random choices in your own code.
+
+## What affects loading speed?
+
+The [design guide](design.md) explains why Forebay plans reads in advance and
+how the cost of reading from an object store influences its design.
+
+- [Explain and check](explain.md) shows how to check a plan and find out where a pipeline spends its time.
+- [Choosing settings](performance.md) helps you interpret those results for your hardware and storage.
+- [Tuning](tuning.md) shows how to measure the effect of different settings on your machine.
+- [Priming](priming.md) explains when it’s worth writing a copy of your data in the order your pipeline reads it.
+- [Memory and caching](memory.md) covers host memory, GPU memory and the page cache.
+- [Reuse and caching](reuse.md) explains when Forebay can avoid reading or decoding the same sample twice.

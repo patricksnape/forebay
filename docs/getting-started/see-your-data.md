@@ -1,7 +1,16 @@
 # See your data
 
-Look at a batch before you train on it. This script draws six samples of the first training batch: above, each
-source file with the crop that was taken from it, and below, the image the model receives.
+To check the random crops and flips, compare the first six images in a batch
+with the [originals](first-pipeline.md#index-the-images). Each red box in the
+top row marks the crop shown directly below it.
+
+![Six toy images in two rows: the source files with a red crop box, and the crops the model receives](../assets/see_data.png)
+
+## Draw the first batch
+
+Run this script from the directory containing `data/` to create `batch.png`.
+You’ll need Pillow (`python -m pip install Pillow`). This time the crops are
+160 × 160 pixels and `ColorJitter` varies their brightness and contrast.
 
 ```python
 --8<-- "snippets/see_data.py"
@@ -16,17 +25,23 @@ row 114 dog/050.jpg flipped: False
 row  11 cat/011.jpg flipped: False
 ```
 
-![Six toy images in two rows: the source files with a red crop box, and the crops the model receives](../assets/see_data.png)
+Notice how the gradient reverses direction in the fourth column. The corresponding
+line for `dog/027.jpg` ends with `flipped: True`.
 
-- `pipe.batch_at(step)` makes the batch of any step, with the same samples and the same random draws as training.
-  To follow one image instead, `pipe.positions_of(row)` says where a row is delivered and `pipe.item_at(position)`
-  makes that sample.
-- `batch["row"]` is each sample's row of the dataset, and `forebay.row_keys(ds)` maps a row to its file. `ds[row]` is
-  the row's record.
-- `batch["crop"]` is the box `(x, y, width, height)` in source pixels, and `batch["flip"]` says whether the sample was
-  mirrored.
-- `Normalize` leaves values the eye cannot read, so the script undoes it.
+## Trace a sample back to its file
 
-With `to_torch`, call `.cpu().numpy()` on a tensor before drawing it.
+`pipe.batch_at(0)` reproduces step 0 without advancing the training loop.
+Change the step number to inspect another batch.
 
-Next, check that the samples come in a good order: [Can you trust the order?](../guides/plan-quality.md)
+- `batch["row"][i]` identifies the dataset row for image `i`. Use `files[row]` to
+  find the original file or `ds[row]` to read its record.
+- `batch["crop"][i]` gives the crop’s top left corner, width and height in pixels
+  as `(x, y, width, height)`. `batch["flip"][i]` tells you whether the pipeline
+  flipped the crop horizontally.
+
+The script reverses `Normalize` so that Pillow can display the colours. If you use
+PyTorch, call `.cpu().numpy()` on the tensor before drawing it.
+
+To follow a particular image through training, use `pipe.positions_of(row)` to find
+its positions and `pipe.item_at(position)` to inspect each occurrence. To check how
+well the plan shuffles the whole dataset, see [Can you trust the order?](../guides/plan-quality.md).

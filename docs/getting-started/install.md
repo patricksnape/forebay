@@ -1,55 +1,26 @@
 # Install
 
-Install forebay from PyPI with **CPython 3.12 or later**. Choose your platform and the CUDA version
-supported by your NVIDIA driver, or **None** for CPU use. The command includes `--pre` to select
-a release candidate. Omit `--pre` when installing a final release. The base package requires only NumPy.
+You’ll need **CPython 3.12 or later**. Choose your platform below and run the command
+in your terminal. For the [first batch tutorial](first-pipeline.md), select **None**
+under **GPU driver**. If you want GPU image decoding and decompression, select the
+CUDA version your NVIDIA driver supports.
 
 --8<-- "snippets/install_selector.html"
 
-| platform | what runs |
-|---|---|
-| Linux x86_64 (glibc 2.28+: Ubuntu 20.04, RHEL 8 and newer) | everything: GPU decode and augmentation, and every CPU path |
-| Linux aarch64 (glibc 2.28+: Grace Hopper, Grace Blackwell, Arm servers with NVIDIA GPUs) | everything: GPU decode and augmentation, and every CPU path |
-| Windows x86_64 | everything: GPU decode and augmentation, and every CPU path |
-| macOS arm64 | every CPU path, since macOS has no NVIDIA driver |
-
-forebay loads CUDA lazily. The first time a pipeline uses a GPU, it loads the NVIDIA driver for CUDA 12
-or 13, and no CUDA toolkit is needed. Where there is no driver, the same wheel runs every source and stage on pure Rust
-CPU paths that work anywhere, at CPU speed ([Without a GPU](outputs.md#without-a-gpu)). There are no
-separate CUDA 12, CUDA 13 or CPU-only builds to choose between.
-
-Free-threaded CPython (3.14t, 3.15t) has its own wheels, and forebay keeps the GIL off. Per-sample Python in
-[`forebay.Python`][forebay.Python] then runs on all of its threads at once instead of one at a time:
-a pure-Python function ran 5.6x faster and a small-array NumPy function 3x faster at 12 threads than at their
-best with the GIL (RTX 2060 SUPER machine, 12 logical cores). The built-in stages run at the same speed either
-way, because they never hold the GIL.
-
-## GPU requirements
-
-- An NVIDIA GPU of compute capability 7.5 or newer, which means Turing (T4, RTX 20xx) and later. The
-  built-in kernels ship as compute 7.5 PTX. The driver compiles them for newer GPUs on first use and caches
-  the result.
-- An NVIDIA driver for CUDA 12 or 13.
-- Video decode uses the GPU's NVDEC engine. It is part of the driver, so there is nothing to install.
-- GPU JPEG decode (`forebay.Jpeg.GPU` and `forebay.Jpeg.HARDWARE`), GPU JPEG 2000 and TIFF decode
-  (`forebay.Jpeg2000.GPU`, `forebay.Tiff.GPU`) and GPU decompression (`forebay.Decompress.GPU`) use NVIDIA's
-  nvJPEG, nvJPEG2000, nvTIFF and nvCOMP. The `cu12` or `cu13` extra in the command above installs them for
-  your driver. PyTorch or JAX built for CUDA also bring nvJPEG in their NVIDIA wheels.
-- Encoding video on the GPU, when [priming](../concepts/priming.md) or when a `forebay.writer.Writer` writes frame
-  arrays, needs a GPU with the NVENC encoder. You choose it with
-  `forebay.writer.Video(encoder=forebay.options.Encoder.NVENC)`. GeForce and RTX cards, T4, A10, A40, L4 and L40 have
-  NVENC. The A100 and H100 do not, so on those encode with x264, which is the default.
+The `--pre` flag lets pip install a release candidate. You can omit it for a final
+release. The base package depends only on NumPy.
 
 ## Check the install
+
+Run the following in Python to see which devices and decoders Forebay can use.
 
 ```python
 import forebay
 
-# True: an NVIDIA driver and a GPU of compute 7.5 or newer
-forebay.gpu_available()
-# the driver, each GPU and the decode paths that work on it
 print(forebay.capabilities())
 ```
+
+Here’s an example from a machine with an NVIDIA GPU.
 
 ```text
 forebay 0.1.0rc4, 12 CPU cores
@@ -59,39 +30,86 @@ GPU 0: NVIDIA GeForce RTX 2060 SUPER, compute 7.5, 8.2 GB
 optional: torch yes, jax no, pyarrow yes, triton yes, ffmpeg yes
 ```
 
-[`forebay.capabilities()`][forebay.capabilities.capabilities] returns the same information as data. Each
-[`Gpu`][forebay.Gpu] lists the `forebay.Jpeg`, `forebay.Decompress` and `forebay.VideoDecode`
-options that work on it, and `problems` says what is missing and how to install it. `forebay info`
-prints the report. Include it in bug reports.
+If you see `NVIDIA driver: no`, you can still
+[read your first batch](first-pipeline.md) on the CPU. If you expected to see a GPU,
+check the [troubleshooting guide](../help/faq.md#install).
+
+Use `forebay.gpu_available()` to check whether Forebay can use a GPU.
+[`forebay.capabilities()`][forebay.capabilities.capabilities] returns a report
+with an entry for each [GPU][forebay.Gpu]. Check its `problems` field for missing
+libraries and installation instructions. You can also run `forebay info` in a
+terminal. Include the report when filing a bug.
+
+## Supported platforms
+
+| Platform | Architecture | Devices |
+|---|---|---|
+| Linux (glibc 2.28 or later) | x86_64, aarch64 | CPU, NVIDIA GPU |
+| Windows | x86_64 | CPU, NVIDIA GPU |
+| macOS | arm64 | CPU |
+
+On Linux and Windows, one wheel supports both CPU and GPU use. Forebay loads
+the driver the first time you use a GPU. You can run the
+[CPU examples](outputs.md#without-a-gpu) without a driver.
+
+Free-threaded CPython 3.14t and 3.15t have separate wheels. With the GIL disabled,
+[`forebay.Python`][forebay.Python] can run your per-sample functions on several
+threads at once. The built-in stages already run outside the GIL.
+
+On a workstation with an RTX 2060 SUPER and 12 logical CPU cores, a pure Python
+function ran 5.6 times as fast with 12 threads as it did at its best with the
+GIL enabled. A NumPy function working on small arrays ran 3 times as fast.
+
+## GPU requirements
+
+You need an NVIDIA driver that supports CUDA 12 or 13 and a GPU with compute capability
+7.5 or later, such as a T4 or RTX 20 series card. The driver compiles the built-in
+kernels on first use and caches the result. You don’t need the CUDA toolkit.
+
+| Operation | NVIDIA library or hardware |
+|---|---|
+| Decode JPEG, JPEG 2000 or TIFF images | nvJPEG, nvJPEG2000 or nvTIFF, respectively |
+| Decompress data on the GPU | nvCOMP |
+| Decode video | NVDEC and the video libraries included with the driver |
+| Encode video | NVENC on a supported GPU |
+
+The `cu12` and `cu13` extras install the image libraries and nvCOMP. CUDA builds
+of PyTorch and JAX may already provide nvJPEG.
+
+Forebay uses x264 by default when encoding video. To use NVENC when
+[priming](../concepts/priming.md) or writing frames, choose
+`forebay.writer.Video(encoder=forebay.options.Encoder.NVENC)`. Cards such as the
+T4, A10, A40, L4 and L40 support NVENC. On an A100 or H100, use x264.
 
 ## Optional dependencies
 
-forebay imports these only where they are used. Install the Python packages with pip when you need them,
-for example `pip install torch`. `ffmpeg` is a program, and the section below covers it.
+Install these packages with pip as you need them. For example, run
+`python -m pip install torch` to use PyTorch.
 
-| package | for |
+| Package | When you need it |
 |---|---|
-| `forebay[lance]` | indexing an existing Lance dataset with pylance and PyArrow |
-| `torch` | [`Pipeline.to_torch`][forebay.Pipeline.to_torch] |
-| `jax` | [`Pipeline.to_jax`][forebay.Pipeline.to_jax] |
-| `pyarrow` | reading `.parquet` tables with `forebay.index.table(rows_path=...)` or `annotate(...).from_table(...)`, and passing pyarrow tables in. Indexing, annotations and attributes do not need it. |
-| `triton` | compiling your own kernels with [`Pipeline.kernel`][forebay.Pipeline.kernel]. The built-in kernels ship precompiled. |
-| `ffmpeg` (the program) | x264 re-encodes when [priming](../concepts/priming.md) or ingesting, and `--transcode-audio` |
+| `torch` | Return PyTorch tensors with [`to_torch`][forebay.Pipeline.to_torch]. |
+| `jax` | Return JAX arrays with [`to_jax`][forebay.Pipeline.to_jax]. |
+| `forebay[lance]` | Index a Lance dataset using pylance and PyArrow. |
+| `pyarrow` | Read Parquet tables with `forebay.index.table` or `annotate(...).from_table(...)`, or pass in PyArrow tables. |
+| `triton` | Compile your own kernels with [`Pipeline.kernel`][forebay.Pipeline.kernel]. Forebay ships the built-in kernels precompiled. |
 
-forebay uses its bundled FFmpeg libraries to decode video. Builds after 0.1.0rc3 also use them to
-index video. If you use 0.1.0rc3, video indexing needs `ffprobe` on your `PATH`.
+### FFmpeg
 
-For an x264 encode or an audio transcode during ingest, forebay calls the `ffmpeg` program. Install
-`ffmpeg` from your system's package manager (`apt install ffmpeg`, `brew install ffmpeg` or `winget install
-ffmpeg`), or use a static build. forebay looks for `ffmpeg` on your `PATH`. To use another executable, set its path
-with `forebay.writer.Video(ffmpeg=)` or `forebay.ingest.video(ffmpeg=)`.
+Forebay bundles the FFmpeg libraries it needs to index and decode video.
+If you use version 0.1.0rc3, video indexing also requires `ffprobe` on your `PATH`.
+
+For x264 encoding or `--transcode-audio`, install the `ffmpeg` program with your
+system package manager (`apt install ffmpeg`, `brew install ffmpeg` or
+`winget install ffmpeg`). You can also use a static build. Forebay looks for
+`ffmpeg` on your `PATH`. To use a different executable, pass its path as `ffmpeg=`
+to `forebay.writer.Video` or `forebay.ingest.video`.
 
 ## Docker
 
-The container needs the NVIDIA Container Toolkit on the host, and it needs **the `video` driver
-capability** for NVDEC. By default the toolkit mounts only the compute libraries. Without `libnvcuvid` the
-`forebay.Video` sources cannot use the GPU, and `forebay.capabilities()` reports NVDEC as missing. No CUDA base image is
-needed, because the driver comes from the host.
+To use a GPU in Docker, install the NVIDIA Container Toolkit on the host.
+For NVDEC, add `video` to `NVIDIA_DRIVER_CAPABILITIES` so the container can load
+`libnvcuvid`. You can start with a standard Python image.
 
 ```dockerfile
 FROM python:3.12-slim
@@ -99,11 +117,14 @@ RUN python -m pip install --no-cache-dir --pre "forebay[cu12]"
 ENV NVIDIA_DRIVER_CAPABILITIES=compute,utility,video
 ```
 
+After building the image as `my-image`, check that Forebay detects the GPU and
+lists NVDEC under `video`.
+
 ```sh
 docker run --gpus all my-image forebay info
 ```
 
 ## Building from source
 
-[Building from source](../development/building.md) shows how to build the wheel yourself, on any platform
-or in the release workflow's own container.
+To build your own wheel locally or in the release container, see
+[Building from source](../development/building.md).

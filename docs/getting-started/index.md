@@ -1,19 +1,23 @@
 # Getting started
 
-forebay works with datasets whose samples can be indexed before training. It is a good fit when
-decoding media, aligning video with audio or features, or making many small reads is slowing down
-a training loop. A custom Python transform can run inside the pipeline.
+In this tutorial you’ll load a batch of images as NumPy arrays and compare the images
+with their original files. You can get started on the CPU with a script that generates
+the images for you.
 
-For a live stream of unknown length or a sampler that changes after every model step, see the
-[limits of the PyTorch migration](../guides/migrate-pytorch.md#what-has-no-forebay-equivalent).
-If a trainer manages placement or sharding for you, see
-[Training frameworks](../guides/trainers.md): Lightning, Fabric, Accelerate, the Transformers `Trainer`, Keras 3 and
-JAX.
+1. [Install Forebay](install.md) and check your installation.
+2. [Read your first batch](first-pipeline.md) from a folder of JPEGs.
+3. [See your data](see-your-data.md) to check the crops, flips and labels.
+4. [Choose an output](outputs.md) for NumPy, PyTorch, JAX or another library that supports DLPack.
+5. [Train a model](../examples/train.md), evaluate it and resume from a checkpoint.
 
-1. [Install forebay](install.md) for CPython 3.12 or later and check which devices it can use.
-2. [Read your first batch](first-pipeline.md) from a folder of JPEG images. The example runs on the CPU with NumPy and includes a PyTorch variant for CUDA.
-3. [See your data](see-your-data.md): draw a batch beside its source files, and check that it is well shuffled.
-4. [Choose an output](outputs.md) for PyTorch, JAX, NumPy or a DLPack consumer.
-5. [Train a model](../examples/train.md) with separate training and evaluation pipelines, then resume from a checkpoint.
+## If you already have a training loop
 
-To move an existing loader to forebay with a coding agent, see [Coding agents](../guides/agents.md).
+The [PyTorch migration guide](../guides/migrate-pytorch.md) shows how to replace a
+`DataLoader` and where to put your own Python transforms. If a framework such as
+Lightning or the Transformers `Trainer` runs the loop for you, see
+[Training frameworks](../guides/trainers.md). You can also
+[convert a loader with a coding agent](../guides/agents.md).
+
+Forebay needs to know which samples it can draw before an epoch starts. If you read
+a live stream of unknown length or choose samples based on the result of each step,
+check the [limits of the migration](../guides/migrate-pytorch.md#what-has-no-forebay-equivalent).
