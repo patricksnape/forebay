@@ -4,18 +4,20 @@
 
 Imports forebay (with torch and JAX unimportable), checks the build flavour for the platform, indexes a few
 files and plans a pipeline (plan view: no GPU needed); iterates it too where a GPU is present. Writes a Lance
-dataset with a blob column and builds its manifest. Opens a FLAC file and an MPEG-TS video from memory, which need
+dataset with a blob column and builds its manifest. Opens a FLAC file, a WAV file and an MPEG-TS video from memory, which need
 the bundled FFmpeg's demuxers (forebay.writer.Audio opens the FLAC files that it writes this way). Runs the installed
 `forebay` command."""
 from __future__ import annotations
 
 import base64
+import io
 import os
 import shutil
 import subprocess
 import sys
 import sysconfig
 import tempfile
+import wave
 import zlib
 
 sys.modules["torch"] = None  # type: ignore[assignment]  # (NumPy is the only mandatory dependency)
@@ -93,6 +95,12 @@ MPEG_TS = (
 )
 info = _forebay.ingest_bytes(base64.b64decode(FLAC))[1]
 assert (info["format"], info["audio_codec"], info["audio_rate"]) == ("flac", "flac", 8000), info
+with io.BytesIO() as f:
+    with wave.open(f, "wb") as w:
+        w.setparams((1, 2, 8000, 0, "NONE", ""))
+        w.writeframes(bytes(1600))
+    info = _forebay.ingest_bytes(f.getvalue())[1]
+assert (info["format"], info["audio_codec"], info["audio_rate"]) == ("wav", "pcm_s16le", 8000), info
 try:
     _forebay.ingest_bytes(zlib.decompress(base64.b64decode(MPEG_TS)))
 except RuntimeError as e:
