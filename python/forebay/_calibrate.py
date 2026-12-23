@@ -344,11 +344,44 @@ def _nvcomp_gbps() -> float | None:
     return 20 * len(raw) / (time.perf_counter() - t) / 1e9
 
 
+def _ready() -> None:
+    """Check for the GPU, and load the kernel that the decoder's pictures go through.
+
+    Raises:
+        RuntimeError: There is no GPU that works, or no kernel for it."""
+    from forebay import _forebay, kernels
+
+    try:
+        if not getattr(_forebay, "HAS_CUDA", False):
+            raise RuntimeError("this build of forebay has no CUDA")
+        _forebay.cuda_compute_capability(0)
+    except RuntimeError as e:
+        raise RuntimeError(f"calibrate needs an NVIDIA GPU: {e}") from None
+    kernels.ensure_compiled()
+    try:
+        _forebay.triton_kernel_source("color_convert")
+    except RuntimeError:
+        raise RuntimeError(
+            "calibrate has no GPU kernels to convert the decoded pictures with: this build of "
+            "forebay has none prebuilt, and they could not be compiled here. Install Triton, or a "
+            "release wheel"
+        ) from None
+
+
 def calibrate(videos: Sequence[str] = ()) -> JSON:
+    """Measure this machine, as the module describes, and on `videos` too.
+
+    Raises:
+        FileNotFoundError: The ffmpeg program or a video does not exist.
+        RuntimeError: There is no NVIDIA GPU, or no kernels for it."""
     if shutil.which("ffmpeg") is None:
         raise FileNotFoundError(
             "calibrate needs the ffmpeg program on PATH, to make the H.264 test clips"
         )
+    for v in videos:
+        if not os.path.isfile(v):
+            raise FileNotFoundError(f"calibrate: no video file {v!r}")
+    _ready()
     with tempfile.TemporaryDirectory() as d:
         (p1, n1), (p2, n2) = _clip(d, 640, 360), _clip(d, 1280, 720)
         px1, px2 = 640 * 360, 1280 * 720

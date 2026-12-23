@@ -355,6 +355,39 @@ def test_calibrate_writes_what_was_measured(
     assert "pinned H2D 3.0 GB/s" in capsys.readouterr().out
 
 
+def test_calibrate_says_that_it_has_no_kernels(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from forebay import _forebay, kernels
+
+    def missing(name: str) -> str:
+        raise RuntimeError("CUDA_ERROR_NOT_FOUND")
+
+    done: list[int] = []
+    monkeypatch.setattr("shutil.which", lambda name: name)
+    monkeypatch.setattr(_forebay, "HAS_CUDA", True, raising=False)
+    monkeypatch.setattr(_forebay, "cuda_compute_capability", lambda d: (7, 5), raising=False)
+    monkeypatch.setattr(_forebay, "triton_kernel_source", missing, raising=False)
+    monkeypatch.setattr(kernels, "ensure_compiled", lambda: done.append(1) or {})
+    assert _exit(["calibrate"]) == 1
+    assert done == [1] and "Install Triton, or a release wheel" in capsys.readouterr().err
+
+
+def test_calibrate_measures_the_gpu(tmp_path: Path) -> None:
+    torch = pytest.importorskip("torch")
+    if not torch.cuda.is_available() or shutil.which("ffmpeg") is None:
+        pytest.skip("needs a GPU and ffmpeg")
+    path = tmp_path / "c.json"
+    code = "import sys; from forebay._cli import main; sys.exit(main())"
+    done = subprocess.run(
+        [sys.executable, "-c", code, "calibrate", "--json-path", str(path)],
+        capture_output=True,
+        text=True,
+    )
+    assert done.returncode == 0, done.stderr
+    assert json.loads(path.read_text())["nvdec_fps_360p"] > 0
+
+
 def test_video_savings_needs_a_sequence(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:

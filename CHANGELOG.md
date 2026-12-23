@@ -242,6 +242,8 @@ All notable changes to forebay are recorded here. The format follows
 
 ### Fixed
 
+- `forebay calibrate` compiles the GPU kernels it uses, and says so when it cannot or there is no GPU. It failed with a
+  CUDA error on a build without prebuilt kernels.
 - Replacing a dataset wrote over its files before the new manifest was there, so an interrupted replace, or a job reading
   the dataset, got the wrong bytes. The new files have names of their own, and the old ones are deleted after the new
   manifest is published. `Dataset.prune` deletes what a killed write left, once it is a day old.
