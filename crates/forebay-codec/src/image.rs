@@ -255,7 +255,12 @@ impl Decoder {
             )
         };
         self.check(rc)?;
-        for (rgb, cmyk) in out.chunks_exact_mut(3).zip(ink.chunks_exact(4)) {
+        for (rgb, cmyk) in out
+            .as_chunks_mut::<3>()
+            .0
+            .iter_mut()
+            .zip(ink.as_chunks::<4>().0)
+        {
             let k = u32::from(cmyk[3]);
             for (to, &c) in rgb.iter_mut().zip(cmyk) {
                 *to = ((u32::from(c) * k + 127) / 255) as u8;
