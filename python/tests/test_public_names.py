@@ -94,7 +94,7 @@ UNITS = (
     "TokenWindows",
     "Tile",
     "ThreeCrop",
-    "CentreCrop",
+    "CenterView",
     "RowOffsets",
     "Anywhere",
     "Foreground",
@@ -103,6 +103,7 @@ UNITS = (
 BATCHING = ("Buckets", "BucketMetric", "Budget")
 #: Names the plan's units and the sources replace: none of them is reachable as `forebay.X`.
 GONE = (
+    "CentreCrop",
     "Crop",
     "Segments",
     "UnitTable",

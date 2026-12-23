@@ -60,8 +60,8 @@ class ThreeCrop:
 
 
 @dataclass(frozen=True)
-class CentreCrop:
-    """One square view per clip, for `Clips(views=)`: the centre.
+class CenterView:
+    """One square view per clip, for `Clips(views=)`: the center.
 
     It is the size of the short side scaled to `short`.
 
@@ -261,7 +261,7 @@ class Clips:
         crop: A box, as four numeric columns `<crop>_x0` .. `<crop>_y1` in source pixels (of the
             span set with `within=`, else of the dataset): each clip is cropped to it.
         views: Spatial views ([`ThreeCrop`][forebay.ThreeCrop] or
-            [`CentreCrop`][forebay.CentreCrop]): each clip becomes one sample per view.
+            [`CenterView`][forebay.CenterView]): each clip becomes one sample per view.
         jitter: With `crop=`, a random change of each box: `(scale, shift)`, drawn per sample.
         at: A column of each row's time in its video, in seconds: one clip per row, its frames at
             `at + offsets`. Rows of one video are its frames, each naming the shared video
@@ -289,7 +289,7 @@ class Clips:
     tile: Tile | None = None
     cover: bool = False
     crop: str | None = None
-    views: ThreeCrop | CentreCrop | None = None
+    views: ThreeCrop | CenterView | None = None
     jitter: tuple[float, float] = (0.0, 0.0)
     at: str | None = None
     clamp: str | None = None
@@ -306,7 +306,7 @@ class Clips:
         if self.offsets is not None:
             s(self, "offsets", tuple(float(x) for x in self.offsets))
         check_option(self.tile, (Tile, type(None)), "Clips(tile=)")
-        check_option(self.views, (ThreeCrop, CentreCrop, type(None)), "Clips(views=)")
+        check_option(self.views, (ThreeCrop, CenterView, type(None)), "Clips(views=)")
         if min(self.tiers) < 1 or (self.stride is not None and self.stride < 1) or self.per_row < 1:
             raise ValueError(
                 f"Clips(frames={self.frames}, stride={self.stride}, "
@@ -779,7 +779,7 @@ __all__ = [
     "TokenWindows",
     "Tile",
     "ThreeCrop",
-    "CentreCrop",
+    "CenterView",
     "RowOffsets",
     "RowAt",
     "Anywhere",

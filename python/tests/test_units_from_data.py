@@ -203,7 +203,7 @@ def _mmaction(
     return out
 
 
-@pytest.mark.parametrize("views", [forebay.ThreeCrop(32), forebay.CentreCrop(32)])
+@pytest.mark.parametrize("views", [forebay.ThreeCrop(32), forebay.CenterView(32)])
 def test_even_clips_and_views_are_mmaction_test_sampling(videos: str, views: Any) -> None:
     """video_multiview: per_row clips at the centres of equal parts, each cut into views, as
     mmaction2 samples them at test time."""

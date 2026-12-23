@@ -524,7 +524,7 @@ def test_image_and_video_columns_each_record_their_sizes(tmp_path: Path) -> None
     assert np.asarray(v["video"]).shape == (4, 12, 3, 32, 48)
     # The planner's units take the video column's frame size: a centre box of the short side.
     views = forebay.Clips(
-        frames=4, align=forebay.Align.EVEN, views=forebay.CentreCrop(32), column="video"
+        frames=4, align=forebay.Align.EVEN, views=forebay.CenterView(32), column="video"
     )
     pipe = forebay.Pipeline(replace(plan, units=views), forebay.Video("video"))
     assert tuple(pipe._units.box[0]) == (8.0, 0.0, 40.0, 32.0)

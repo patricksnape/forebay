@@ -333,7 +333,7 @@ multiview 36 units; batch rows [0, 0, 0, 0, 0, 0]
 - **`Clips(per_row=K, align=forebay.Align.EVEN, views=forebay.ThreeCrop(short))`** sets up test-time
   multi-view evaluation, as mmaction2's `SampleFrames(test_mode)` with `ThreeCrop` does. It places `K` clips
   at the centres of equal parts of each video, each with three square views: first, last and centre along
-  the long side. `forebay.CentreCrop(short)` gives one central view. Samples run in video order and each
+  the long side. `forebay.CenterView(short)` gives one central view. Samples run in video order and each
   clip is exactly `frames` long, with no slack to draw a start in. A plan with
   `Plan(shuffle=forebay.Shuffle.NONE, global_batch_size=k * K * 3)` therefore puts the views of `k` videos in
   one batch, and `batch["row"]` groups them. Clips past a video's end repeat the last frame, whereas

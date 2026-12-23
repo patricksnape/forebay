@@ -62,6 +62,8 @@ All notable changes to forebay are recorded here. The format follows
 
 ### Changed
 
+- `forebay.CenterView(short)` replaces `forebay.CentreCrop(short)`, the central view of `Clips(views=)`: it differed
+  from the transform `forebay.CenterCrop(size)` by one letter.
 - Every indexer takes where to write first: `forebay.index.shards(manifest_dir, shards_dir)` and
   `forebay.index.lance(manifest_dir, lance_dir)`, which was `forebay.lance.index`. To keep the manifest beside the
   data, pass its directory twice. Their commands take the same two: `python -m forebay.tools.index_shards
