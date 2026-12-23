@@ -79,7 +79,7 @@ from forebay.options import (
     VideoCrop,
     check_option,
 )
-from forebay import _shards, _table, writer
+from forebay import _shards, _table, errors, writer
 from forebay.keys import Meta
 from forebay.offsets import Offsets
 from forebay.tools import _manifest as M
@@ -880,7 +880,7 @@ def prime(
             )
             failed = [c for c, v in rep.verify.items() if not v["ok"]]
             if failed:
-                raise VerifyFailed(rep, failed, staged.dir)
+                raise errors.VerifyFailed(rep, failed, staged.dir)
 
     committed = _shards.commit_spec(spec, src, check=check)
     rep.notes.extend(committed.notes)
@@ -955,25 +955,6 @@ def _provenance_table(frames: Mapping[str, _Frame]) -> bytes:
     return _table.encode(
         cols, metadata={"followers": json.dumps({k: list(f.followers) for k, f in frames.items()})}
     )
-
-
-class VerifyFailed(RuntimeError):
-    """Raised when primed data does not match its source.
-
-    The new version is not published, and the output keeps its previous version. The files that
-    were written stay in `out`, so that you can inspect them.
-
-    Attributes:
-        report: The [`PrimeReport`][forebay.priming.PrimeReport], including the result of the check.
-        columns: The columns that did not match."""
-
-    def __init__(self, report: "PrimeReport", columns: Sequence[str], version_dir: str) -> None:
-        self.report = report
-        self.columns = list(columns)
-        super().__init__(
-            f"prime {report.dataset_dir}: verify failed for {self.columns}; the version in "
-            f"{version_dir} was not published\n{report.text()}"
-        )
 
 
 #: Unique blobs per transcoded image column a dry run transcodes to estimate the output size.
@@ -1972,7 +1953,7 @@ def prime_for(
         raise
     if failed:
         M.withdraw(published, kw.get("endpoint"))
-        raise VerifyFailed(rep, failed, published)
+        raise errors.VerifyFailed(rep, failed, published)
     if rep.pipeline._prime_plan is not None:
         notes.append(describe_prime_plan(rep.pipeline._prime_plan))
     rep.notes = notes

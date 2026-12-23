@@ -6244,7 +6244,7 @@ class Pipeline:
             The issues, most severe first.
 
         Raises:
-            forebay.check.CheckFailed: An issue is at least as severe as `raise_on`."""
+            forebay.errors.CheckFailed: An issue is at least as severe as `raise_on`."""
         from forebay.check import check
 
         return check(self, plan=plan, steps=steps, print_report=print_report, raise_on=raise_on)

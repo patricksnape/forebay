@@ -27,6 +27,7 @@ from dataclasses import asdict, dataclass, field, fields, replace
 from typing import TYPE_CHECKING, Any, cast
 
 from forebay._paths import path_str
+from forebay import errors
 from forebay.host import available_ram_bytes, cores, rss_bytes as _rss_bytes  # noqa: F401
 from forebay.options import CacheStore, Decompress, Jpeg, Option, Placement, VideoDecode
 
@@ -810,12 +811,6 @@ def _nbytes(b: Any, lib: "Library") -> int:
     return 0
 
 
-class OverBudget(RuntimeError):
-    """Raised when a tune trial adds more host RAM than `forebay.tune`'s `ram_budget_gb`.
-
-    The tune then stops early."""
-
-
 class _RamWatch:
     """Watch the peak host RAM a trial adds.
 
@@ -884,7 +879,7 @@ def measure(
             if watch.over.is_set():
                 # `over` is only set past a limit.
                 assert ram_limit is not None
-                raise OverBudget(f"added more than {ram_limit / 1e9:.1f} GB of host RAM")
+                raise errors.OverBudget(f"added more than {ram_limit / 1e9:.1f} GB of host RAM")
             if i == warmup:
                 lib.synchronize()
                 t0, n, nb = time.perf_counter(), 0, 0
@@ -912,7 +907,7 @@ def measure(
             usage["ram_gb"] = ram
     # A short run can finish between samples.
     if ram_limit is not None and ram * 1e9 > ram_limit:
-        raise OverBudget(f"added {ram:.2f} GB of host RAM (budget {ram_limit / 1e9:.1f} GB)")
+        raise errors.OverBudget(f"added {ram:.2f} GB of host RAM (budget {ram_limit / 1e9:.1f} GB)")
     return n / dt, nb / dt / 1e9
 
 
@@ -1009,7 +1004,7 @@ def tune(
             t = cur.with_knob(knob, v)
             try:
                 m, runs, gb, ram = med(t, budget)
-            except OverBudget as e:
+            except errors.OverBudget as e:
                 gc.collect()
                 rep.trials.append(Trial(knob, v, 0.0, (), False, budget / 1e9, f"stopped: {e}"))
                 # Larger values of this knob hold more.

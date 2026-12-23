@@ -172,7 +172,7 @@ differs where it does not. It compares K sampled rows, and each comparison answe
 The loader comparison must be byte-identical for `store=OUTPUT`, and for a lossless codec when the pipeline resizes
 with `AREA`. A JPEG prime must keep 30 dB. Other configurations report their differences without failing.
 
-A failed check raises [`forebay.priming.VerifyFailed`][forebay.priming.VerifyFailed], with the report in its
+A failed check raises [`forebay.errors.VerifyFailed`][forebay.errors.VerifyFailed], with the report in its
 `report`, and training never sees the bad version:
 
 - The byte and pixel checks run before the new version is published, so the output's previous version stays

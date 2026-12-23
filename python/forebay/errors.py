@@ -1,4 +1,4 @@
-"""The exceptions a pipeline raises about its data, and what they say of each failed sample.
+"""The exceptions forebay raises for you to catch.
 
 ```python
 try:
@@ -10,15 +10,20 @@ except forebay.errors.TooManyFailures as e:
     raise
 ```
 
-Every one is a [`DataError`][forebay.errors.DataError], which is a `RuntimeError`."""
+Those a pipeline raises about its data are [`DataError`][forebay.errors.DataError]s, and say what
+happened to each failed sample. All the exceptions here are `RuntimeError`s."""
 
 from __future__ import annotations
 
 from collections.abc import Sequence
 from dataclasses import dataclass
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from forebay.options import Option
+
+if TYPE_CHECKING:
+    from forebay.check import CheckReport
+    from forebay.priming import PrimeReport
 
 #: Failed samples a message lists; the exception's `samples` holds them all.
 LISTED = 5
@@ -130,3 +135,54 @@ class TooManyFailures(DataError):
 
 class ReadFailed(DataError):
     """Raised when the reads keep failing and the loop stops, as when a store is unreachable."""
+
+
+class CheckFailed(RuntimeError):
+    """Raised by `Pipeline.check()` when an issue is as severe as its `raise_on`, or worse.
+
+    Attributes:
+        report: The whole [`CheckReport`][forebay.check.CheckReport], worst issue first."""
+
+    def __init__(self, report: CheckReport) -> None:
+        self.report = report
+        super().__init__("forebay check failed:\n" + report.text())
+
+    def __reduce__(self) -> tuple[Any, ...]:
+        """Pickle by the arguments."""
+        return type(self), (self.report,)
+
+
+class VerifyFailed(RuntimeError):
+    """Raised when primed data does not match its source.
+
+    The new version is not published, and the output keeps its previous version. The files that
+    were written stay in `out`, so that you can inspect them.
+
+    Attributes:
+        report: The [`PrimeReport`][forebay.priming.PrimeReport], including the result of the check.
+        columns: The columns that did not match.
+        version_dir: The directory of the version that was not published."""
+
+    def __init__(self, report: PrimeReport, columns: Sequence[str], version_dir: str) -> None:
+        self.report = report
+        self.columns, self.version_dir = list(columns), version_dir
+        super().__init__(
+            f"prime {report.dataset_dir}: verify failed for {self.columns}; the version in "
+            f"{version_dir} was not published\n{report.text()}"
+        )
+
+    def __reduce__(self) -> tuple[Any, ...]:
+        """Pickle by the arguments."""
+        return type(self), (self.report, self.columns, self.version_dir)
+
+
+class OverBudget(RuntimeError):
+    """Raised when a tune trial adds more host RAM than `forebay.tune`'s `ram_budget_gb`.
+
+    The tune then stops early."""
+
+
+class KernelNotCached(RuntimeError):
+    """Raised when a kernel this GPU needs is not in the kernel cache, and compiling is off.
+
+    `forebay.kernels.cache(cache_dir, compile=False)` turns compiling off."""

@@ -110,7 +110,7 @@ meet fails in seconds rather than hours into a run. It returns a
 Each issue has a severity, a title, a detail with the measured number, and a fix. `.errors` holds the errors
 alone, and `.text()` gives the printed form.
 
-`check()` raises [`forebay.check.CheckFailed`][forebay.check.CheckFailed], which carries the report, when it
+`check()` raises [`forebay.errors.CheckFailed`][forebay.errors.CheckFailed], which carries the report, when it
 finds an error. `raise_on=forebay.options.Severity.WARNING` fails on warnings too, and `raise_on=None` only returns the
 report. A rule counts as unmet when fewer than its `min_share` of planned batches (0.95 by default) meet it;
 lower it, as in `forebay.Distinct(min_share=0.8)`, to accept a plan that sometimes breaks the rule. The spec

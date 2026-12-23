@@ -103,8 +103,8 @@ kernel uses `samples()`.
 
 For clusters without a compiler, `forebay.kernels.bundle` builds a kernel directory offline, and
 `forebay.kernels.cache(dir, compile=False)` makes forebay load kernels only from it. A missing kernel then
-raises `KernelNotCached`. With fallback turned off, forebay also refuses the wheel's embedded PTX for the
-built-in kernels. The [kernel reference](../reference/kernels.md) has every expression and option.
+raises [`forebay.errors.KernelNotCached`][forebay.errors.KernelNotCached]. With fallback turned off, forebay also
+refuses the wheel's embedded PTX for the built-in kernels. The [kernel reference](../reference/kernels.md) has every expression and option.
 
 ## `.map`: your function on the batch
 

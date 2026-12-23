@@ -24,10 +24,6 @@ Start with `prime_for`, which chooses the layout for a pipeline. See [Priming](.
     options:
       heading_level: 3
 
-::: forebay.priming.VerifyFailed
-    options:
-      heading_level: 3
-
 ::: forebay.gop.choose_gop
     options:
       heading_level: 3

@@ -172,7 +172,8 @@ def compile_fn(
     ptx_only), copied from a cache when one holds it."""
     import warnings
 
-    from forebay.kernels import KernelNotCached, cache_dir, compiling, search_dirs
+    from forebay import errors
+    from forebay.kernels import cache_dir, compiling, search_dirs
 
     if into is None:
         for a in _compatible(arch):
@@ -194,7 +195,7 @@ def compile_fn(
                         )
                     return dict(hit, cubin=hit["ptx"].encode() + b"\0", source="ptx")
             if not compiling():
-                raise KernelNotCached(
+                raise errors.KernelNotCached(
                     f"forebay: GPU kernel {label} for sm_{arch} is not in the kernel cache "
                     f"({search_dirs() or 'none'}; "
                     f"key {kernel_key(fn_name, sig, consts, warps, arch, sha)}) "

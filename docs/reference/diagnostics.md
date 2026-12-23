@@ -47,10 +47,6 @@ What `batch_schema`, `resources`, `token_budget` and `check` return.
     options:
       heading_level: 3
 
-::: forebay.check.CheckFailed
-    options:
-      heading_level: 3
-
 ## The plan
 
 What `Plan.quality`, `Plan.view`, `tradeoffs`, `diversity` and `ceiling` return.
@@ -121,7 +117,8 @@ What `explain` and `stats` return, and a timeline of a run.
 
 ## Errors
 
-What a pipeline raises about its data. See [When samples fail](../concepts/model.md#find-out-what-failed).
+The exceptions to catch, all in `forebay.errors`. For those a pipeline raises about its data, see
+[When samples fail](../concepts/model.md#find-out-what-failed).
 
 ::: forebay.errors.StepFailed
     options:
@@ -136,6 +133,22 @@ What a pipeline raises about its data. See [When samples fail](../concepts/model
       heading_level: 3
 
 ::: forebay.errors.DataError
+    options:
+      heading_level: 3
+
+::: forebay.errors.CheckFailed
+    options:
+      heading_level: 3
+
+::: forebay.errors.VerifyFailed
+    options:
+      heading_level: 3
+
+::: forebay.errors.OverBudget
+    options:
+      heading_level: 3
+
+::: forebay.errors.KernelNotCached
     options:
       heading_level: 3
 

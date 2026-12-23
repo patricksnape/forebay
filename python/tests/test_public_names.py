@@ -4,6 +4,7 @@
 import glob
 import inspect
 import os
+import pickle
 import re
 import subprocess
 import sys
@@ -15,7 +16,7 @@ DOCS = os.path.join(os.path.dirname(__file__), "..", "..")
 
 
 def test_import_forebay_reaches_every_submodule():
-    """`forebay.check.CheckFailed` works after `import forebay` alone, in a new process."""
+    """`forebay.errors.CheckFailed` works after `import forebay` alone, in a new process."""
     refs = set()
     for f in glob.glob(os.path.join(DOCS, "docs", "**", "*.md"), recursive=True):
         with open(f, encoding="utf-8") as fh:
@@ -28,7 +29,7 @@ def test_import_forebay_reaches_every_submodule():
         "missing = [n for n in dir(forebay) if not hasattr(forebay, n)]\n"
         f"missing += [m for m in {refs} if not hasattr(forebay, m)]\n"
         "assert not missing, missing\n"
-        "assert issubclass(forebay.check.CheckFailed, Exception)\n"
+        "assert issubclass(forebay.errors.CheckFailed, Exception)\n"
         "assert not hasattr(forebay, 'nonsense')\n"
     )
     r = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True)
@@ -142,3 +143,29 @@ def test_the_documentation_uses_none_of_the_replaced_names():
             for n in set(re.findall(r"\bforebay\.([A-Za-z_]\w*)", fh.read())) & set(GONE):
                 used.setdefault(n, []).append(os.path.relpath(f, DOCS))
     assert not used, f"documented but replaced: {used}"
+
+
+def test_every_exception_lives_in_errors():
+    """One home: no other public module defines or passes on an exception class."""
+    found = []
+    for m in dir(forebay):
+        mod = getattr(forebay, m)
+        if isinstance(mod, types.ModuleType) and m != "errors":
+            found += [
+                f"{m}.{n}"
+                for n, x in vars(mod).items()
+                if isinstance(x, type) and issubclass(x, Exception)
+            ]
+    assert not found, found
+    names = [n for n, x in vars(forebay.errors).items() if isinstance(x, type)]
+    errors = [n for n in names if issubclass(getattr(forebay.errors, n), Exception)]
+    assert {"CheckFailed", "VerifyFailed", "OverBudget", "KernelNotCached"} < set(errors)
+    assert all(issubclass(getattr(forebay.errors, n), RuntimeError) for n in errors)
+
+
+def test_a_failed_check_pickles_with_its_report():
+    from forebay.check import CheckReport, Issue
+
+    report = CheckReport([Issue(forebay.options.Severity.ERROR, "title", "detail", "fix")])
+    e = pickle.loads(pickle.dumps(forebay.errors.CheckFailed(report)))
+    assert e.report == report and "title" in str(e)

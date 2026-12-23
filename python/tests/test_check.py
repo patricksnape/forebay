@@ -118,7 +118,8 @@ def test_pareto():
 
 def test_check_raises_on_errors_unless_told_not_to():
 
-    from forebay.check import CheckFailed, check
+    from forebay.check import check
+    from forebay.errors import CheckFailed
     from forebay.options import Severity
 
     # Batch not divisible: an error.
@@ -140,7 +141,7 @@ def test_rule_min_share(tmp_path):
     from PIL import Image as PI
 
     import forebay
-    from forebay.check import CheckFailed
+    from forebay.errors import CheckFailed
 
     with pytest.raises(ValueError, match="min_share"):
         Distinct(min_share=1.5)

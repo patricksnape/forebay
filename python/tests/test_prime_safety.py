@@ -112,7 +112,7 @@ def test_a_failed_verify_leaves_the_last_version_current(tmp_path, monkeypatch):
         return buf.getvalue(), st
 
     monkeypatch.setattr(priming, "_image_job", off_by_one)
-    with pytest.raises(priming.VerifyFailed) as e:
+    with pytest.raises(forebay.errors.VerifyFailed) as e:
         forebay.prime(ds, out, **{**kw, "group_rows": 4})
     assert e.value.columns == ["image"] and not e.value.report.verify["image"]["ok"]
     assert M.versions(f"{out}/_forebay") == before
@@ -135,7 +135,7 @@ def test_the_loader_check_withdraws_a_drifting_prime(tmp_path, monkeypatch):
     monkeypatch.setattr(priming, "_image_job", drift)
     # Only the loader check can see it.
     monkeypatch.setattr(priming, "_verify_image", lambda *a: (True, []))
-    with pytest.raises(priming.VerifyFailed, match="image"):
+    with pytest.raises(forebay.errors.VerifyFailed, match="image"):
         forebay.priming.prime_for(
             pipe, out, store=forebay.options.PrimeStore.OUTPUT, verify=4, group_rows=4
         )

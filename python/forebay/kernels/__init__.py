@@ -11,6 +11,7 @@ from collections.abc import Iterable
 from typing import TYPE_CHECKING, TypedDict
 
 from forebay._once import once
+from forebay import errors
 
 if TYPE_CHECKING:
     from forebay.kernel import Kernel
@@ -34,12 +35,6 @@ _CACHE: _Cache = {
 PREBUILT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "prebuilt")
 
 
-class KernelNotCached(RuntimeError):
-    """A kernel this GPU needs is not in the kernel cache and compiling is off.
-
-    Set by forebay.kernels.cache(cache_dir, compile=False)."""
-
-
 def cache(
     cache_dir: str | os.PathLike[str] | None, *, compile: bool = True, fallback: bool = True
 ) -> None:
@@ -51,9 +46,10 @@ def cache(
     `cache_dir`: a cubin for this GPU (sm_80's also serves sm_86 / sm_89) or PTX of an older
     architecture (the driver compiles it; slower code, a warning). Build such a directory offline
     with forebay.kernels.bundle (python -m forebay.kernels.aot bundle; ptx=True: one portable
-    bundle) and ship it with the job; a missing kernel raises KernelNotCached. forebay's built-ins
-    load from `cache_dir` too when there, else from the PTX the wheel embeds (with a warning);
-    fallback=False makes that a KernelNotCached as well (native code guaranteed)."""
+    bundle) and ship it with the job; a missing kernel raises `forebay.errors.KernelNotCached`.
+    forebay's built-ins load from `cache_dir` too when there, else from the PTX the wheel embeds
+    (with a warning); fallback=False makes that a KernelNotCached as well (native code
+    guaranteed)."""
     _CACHE["dir"] = None if cache_dir is None else os.fspath(cache_dir)
     _CACHE["compile"] = bool(compile)
     _CACHE["fallback"] = bool(fallback)
@@ -101,8 +97,9 @@ def ensure_compiled(device: int = 0) -> dict[str, str]:
     Once per process and GPU architecture. Called when a pipeline is built. Cached
     kernels (forebay.kernels.cache) load without Triton; the others are compiled. Kernels neither
     cached nor compiled (no Triton, or compile=False) run from the wheel's embedded sm_75 PTX and
-    this warns loudly; with cache(..., fallback=False) that raises KernelNotCached instead. Returns
-    {name: "cached" / "compiled" / "ptx" or why not}."""
+    this warns loudly; with cache(..., fallback=False) that raises
+    `forebay.errors.KernelNotCached` instead. Returns {name: "cached" / "compiled" / "ptx" or why
+    not}."""
     from forebay import _forebay
 
     if not getattr(_forebay, "HAS_CUDA", False):
@@ -129,9 +126,9 @@ def _compile_all(arch: int) -> dict[str, str]:
     for name in KERNELS:
         try:
             k = compile_kernel(name, arch)
-        except KernelNotCached as e:
+        except errors.KernelNotCached as e:
             if not _CACHE["fallback"]:
-                raise KernelNotCached(
+                raise errors.KernelNotCached(
                     f"{e} (forebay.kernels.cache(..., fallback=False): the wheel's embedded PTX is "
                     f"not used)"
                 ) from None

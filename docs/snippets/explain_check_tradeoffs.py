@@ -13,7 +13,7 @@ bad = forebay.Pipeline(
     forebay.Image(),
 ).transform(forebay.RandomResizedCrop(64), forebay.HFlip())
 # raise_on=None returns the report; by default check() raises
-# forebay.check.CheckFailed on an error.
+# forebay.errors.CheckFailed on an error.
 report = bad.check(print_report=False, raise_on=None)
 print(report.text())
 print([i.severity.value for i in report], len(report.errors))

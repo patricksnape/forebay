@@ -62,6 +62,10 @@ All notable changes to forebay are recorded here. The format follows
 
 ### Changed
 
+- Every exception to catch is in `forebay.errors`: `CheckFailed` (was in `forebay.check`), `VerifyFailed` (was in
+  `forebay.priming`), `OverBudget` (was in `forebay.tuning`) and `KernelNotCached` (was in `forebay.kernels`), beside
+  `StepFailed`, `TooManyFailures` and `ReadFailed`. `CheckFailed` is a `RuntimeError`, as the others are, and
+  `CheckFailed` and `VerifyFailed` can be pickled.
 - `forebay.writer.write` and `Writer.finish` return an `Indexed`, as `forebay.index.*` do: `.dataset` goes straight
   into `forebay.Plan`, and `.rows` is the number of rows they returned before.
 - `forebay.CenterView(short)` replaces `forebay.CentreCrop(short)`, the central view of `Clips(views=)`: it differed
@@ -192,8 +196,8 @@ All notable changes to forebay are recorded here. The format follows
 
 ### Fixed
 
-- `import forebay` reaches every documented submodule: `except forebay.check.CheckFailed` raised `AttributeError` until
-  `forebay.check` was imported by itself. `help(forebay.Pipeline)` shows `*sources`, and type checkers refuse a source
+- `import forebay` reaches every documented submodule: `forebay.check` raised `AttributeError` until it was imported by
+  itself. `help(forebay.Pipeline)` shows `*sources`, and type checkers refuse a source
   that is not one. `dir(forebay)` lists `check`, `explain`, `kernels`, `plan_view`, `random`, `sources`, `sql`,
   `tradeoffs` and `units`, and no longer `heatmap`, `mixup`, `mosaic` and `randaugment`, which still work.
 - A video in MPEG-TS, which stores packets in pieces, was delivered with damaged pictures. Indexing names such files

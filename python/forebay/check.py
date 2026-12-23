@@ -28,6 +28,7 @@ from typing import TYPE_CHECKING
 
 import numpy as np
 
+from forebay import errors
 from forebay._typing import F64, I64, NDArray
 from forebay.options import RulePolicy, Severity
 from forebay.spec import Distinct, Homogeneous, PerBatch, Rule
@@ -617,18 +618,6 @@ def _cut_issues(pipe: Pipeline, seq_len: int) -> list[Issue]:
     return []
 
 
-class CheckFailed(Exception):
-    """`Pipeline.check()` found issues at or above its `raise_on` severity (errors, by default).
-
-    Attributes:
-        report: The whole `CheckReport`, worst issue first.
-    """
-
-    def __init__(self, report: CheckReport) -> None:
-        self.report = report
-        super().__init__("forebay check failed:\n" + report.text())
-
-
 def check(
     pipe: Pipeline,
     plan: bool = True,
@@ -666,7 +655,7 @@ def check(
     if raise_on is not None:
         raise_on = Severity.of(raise_on, "check(raise_on=)")
         if any(_ORDER[i.severity] <= _ORDER[raise_on] for i in rep):
-            raise CheckFailed(rep)
+            raise errors.CheckFailed(rep)
     return rep
 
 

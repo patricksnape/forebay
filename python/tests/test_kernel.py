@@ -143,7 +143,7 @@ def test_disk_cache_bundle_and_load_only(tmp_path):
         kernels.cache(ship, compile=False, fallback=False)
         assert set(kernels.ensure_compiled(0).values()) == {"cached"}
         assert torch.allclose(K.run(k, {"x": x})["s"], x.sum(1), rtol=1e-5)
-        with pytest.raises(kernels.KernelNotCached, match="bundle"):
+        with pytest.raises(fb.errors.KernelNotCached, match="bundle"):
             # Not in the bundle: a loud error, no compile.
             K.run(rows(block=32), {"x": x})
         # One portable PTX bundle (sm_75, the oldest target): the driver compiles it for this GPU.
@@ -157,7 +157,7 @@ def test_disk_cache_bundle_and_load_only(tmp_path):
         with pytest.warns(RuntimeWarning, match="baseline PTX"):
             # Built-ins absent: the wheel's PTX serves (fallback=True).
             kernels.ensure_compiled(0)
-        with pytest.raises(kernels.KernelNotCached, match="fallback=False"):
+        with pytest.raises(fb.errors.KernelNotCached, match="fallback=False"):
             kernels.cache(portable, compile=False, fallback=False)
             kernels.ensure_compiled(0)
     finally:
