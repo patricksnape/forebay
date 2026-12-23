@@ -24,7 +24,7 @@ def synth(shape=(40, 50, 37), seed=0):
 @needs_codec
 def test_encode_case_roundtrip():
     from forebay.writer import decode_blob
-    from forebay.tools.ingest_volumes import encode_case
+    from forebay.ingest._volumes import encode_case
 
     img, lab = synth()
     a, b, x = encode_case(img, lab, chunk=16)
@@ -65,7 +65,7 @@ def test_encode_case_roundtrip():
 @needs_codec
 @pytest.mark.skipif(not hasattr(_forebay, "PatchPlanner"), reason="built without the engine")
 def test_patch_planner(tmp_path):
-    from forebay.tools.ingest_volumes import ingest
+    from forebay.ingest._volumes import ingest
 
     vols = [synth(seed=i) for i in range(3)]
     # No foreground, thin.

@@ -13,7 +13,7 @@ from typing import TYPE_CHECKING
 
 from forebay import _forebay
 from forebay.options import Codec, DType
-from forebay.tools import _manifest as M
+from forebay import _manifest as M
 
 if TYPE_CHECKING:
     from forebay.kinds import Kind

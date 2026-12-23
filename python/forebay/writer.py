@@ -35,8 +35,8 @@ from forebay._checks import at_least, fields, not_negative, one_or_more, positiv
 from forebay import _forebay, _table
 from forebay._paths import location, path_str
 from forebay.options import BlobFilter, Codec, DType, Encoder, Gop, Role, X264Preset, check_option
-from forebay.tools import _manifest as M
-from forebay.tools._indexed import Indexed
+from forebay import _manifest as M
+from forebay._indexed import Indexed
 
 if TYPE_CHECKING:
     from forebay import Pipeline
@@ -397,7 +397,7 @@ class Volume:
 
     Volumes are stored in chunks, so that a patch reads only the chunks it touches. Write them with
     [`forebay.index.from_loader`][forebay.index.from_loader], or from files with
-    `forebay.tools.ingest_volumes`.
+    `forebay.ingest._volumes`.
 
     Args:
         label: Whether this column is the label map, with whole numbers from 0 to 255.

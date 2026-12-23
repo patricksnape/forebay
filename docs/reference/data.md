@@ -37,11 +37,11 @@ A dataset is a directory with a manifest, which records where each sample is sto
     options:
       heading_level: 3
 
-::: forebay.tools._template.IMAGE_FOLDER
+::: forebay.index.IMAGE_FOLDER
     options:
       heading_level: 3
 
-::: forebay.tools._template.PARENT
+::: forebay.index.PARENT
     options:
       heading_level: 3
 

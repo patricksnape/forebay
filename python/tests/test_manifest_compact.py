@@ -5,7 +5,7 @@ from PIL import Image
 
 import forebay
 from forebay import _table
-from forebay.tools import _manifest as M
+from forebay import _manifest as M
 
 
 def _images(tmp_path, n=12):

@@ -8,7 +8,7 @@ scale sigma 0.1, shift sigma 0.05) @ GetCropMatrix (the tsv's centre and scale x
 [-1, 1] BGR normalisation; labels: 98 Gaussian heatmaps (sigma 1.5, 64^2) and 9 edge maps (its
 bit-exact fast labels, `OLPCR_FAST_LABELS=1`, one OpenCV thread per worker).
 
-Data: WFLW images ingested as is (`forebay.tools.ingest_images`, 6,551 rows); `prepare.py`
+Data: WFLW images ingested as is (`forebay.ingest._images`, 6,551 rows); `prepare.py`
 turns RwSa's train.tsv into 7,500 faces (image row, crop box, landmarks) and `prepare.py --faces` writes them
 as the dataset's region set `faces` (a new manifest version; the images untouched).
 

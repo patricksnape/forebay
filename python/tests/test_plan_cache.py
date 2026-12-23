@@ -17,7 +17,7 @@ import pytest
 from PIL import Image
 
 import forebay
-from forebay.tools import ingest_video
+from forebay.ingest import _video as ingest_video
 
 EP, BUCKET = os.environ.get("FOREBAY_S3_ENDPOINT"), os.environ.get("FOREBAY_S3_BUCKET")
 pytestmark = pytest.mark.skipif(

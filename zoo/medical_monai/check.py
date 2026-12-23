@@ -14,7 +14,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from _harness import Report, tv  # noqa: E402
 
-from forebay.tools.ingest_volumes import msd_cases  # noqa: E402
+from forebay.ingest._volumes import msd_cases  # noqa: E402
 import forebay_loader  # noqa: E402
 import reference  # noqa: E402
 

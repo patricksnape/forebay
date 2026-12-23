@@ -123,7 +123,7 @@ def _dataset_identity(plan: Plan) -> str:
     from forebay import Dataset, row_keys
     from forebay.annotations import _fingerprint
     from forebay.options import SourceKind
-    from forebay.tools import _manifest as M
+    from forebay import _manifest as M
 
     ds = plan.dataset
     if isinstance(ds, Dataset) and ds.kind is SourceKind.MANIFEST:
@@ -251,7 +251,7 @@ def data_identity(plan: Plan) -> str | None:
     from forebay import Dataset
     from forebay import _forebay
     from forebay.options import SourceKind
-    from forebay.tools import _manifest as M
+    from forebay import _manifest as M
 
     src = plan.dataset
     if not (isinstance(src, Dataset) and src.kind is SourceKind.MANIFEST):

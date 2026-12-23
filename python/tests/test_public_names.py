@@ -4,6 +4,7 @@
 import glob
 import inspect
 import os
+import pathlib
 import pickle
 import re
 import subprocess
@@ -39,7 +40,7 @@ def test_import_forebay_reaches_every_submodule():
 def test_dir_lists_the_submodules_and_the_public_names():
     listed = [n for n in dir(forebay) if n not in forebay.__all__]
     assert "check" in listed and "random" in listed
-    unlisted = {"heatmap", "host", "mixup", "mosaic", "python_stage", "quality", "randaugment"}
+    unlisted = {"heatmap", "host", "mixup", "mosaic", "python_stage", "randaugment"}
     assert not unlisted & set(listed)
 
 
@@ -192,3 +193,26 @@ def test_public_names_have_us_spelling():
                     names |= set(inspect.signature(f).parameters)
     names |= {v.value for v in forebay.keys.PatchKey}
     assert not {n for n in names if british.search(n) and not n.startswith("_")}
+
+
+def test_what_python_code_imports_is_not_in_a_tools_package():
+    root = os.path.dirname(forebay.__file__)
+    assert not os.path.exists(os.path.join(root, "tools"))
+    texts = glob.glob(os.path.join(DOCS, "docs", "**", "*.md"), recursive=True)
+    texts += glob.glob(os.path.join(DOCS, "docs", "snippets", "*.py"))
+    texts += glob.glob(os.path.join(DOCS, "plugins", "**", "*.md"), recursive=True)
+    texts += [os.path.join(DOCS, "README.md"), os.path.join(DOCS, "AGENTS.md")]
+    texts += glob.glob(os.path.join(root, "**", "*.py"), recursive=True)
+    bad = [
+        os.path.relpath(p, DOCS)
+        for p in texts
+        if os.path.basename(p) != "changelog.md"
+        and re.search(r"forebay[./]tools\b", pathlib.Path(p).read_text(encoding="utf-8"))
+    ]
+    assert not bad
+    for m in forebay._SUBMODULES:
+        for name, v in vars(getattr(forebay, m)).items():
+            if not name.startswith("_") and callable(v) and hasattr(v, "__qualname__"):
+                module = str(getattr(v, "__module__", ""))
+                if module.startswith("forebay."):
+                    assert getattr(sys.modules[module], v.__qualname__.split(".")[0], None), name

@@ -33,7 +33,7 @@ BAD = (3, 7)
 
 @pytest.fixture(scope="module")
 def vols(tmp_path_factory: pytest.TempPathFactory) -> str:
-    from forebay.tools.ingest_volumes import encode_case
+    from forebay.ingest._volumes import encode_case
 
     d = str(tmp_path_factory.mktemp("box-joins") / "vols")
     blobs = [

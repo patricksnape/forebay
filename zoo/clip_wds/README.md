@@ -34,7 +34,7 @@ Gaps found:
 - Lance with an image blob column and a caption column: `forebay.Text("caption")` reads the column from
   the Lance table.
 - Parquet with embedded image bytes (Hugging Face datasets, LAION / DataComp-style tables): not
-  readable as byte ranges, so ingest once: `python -m forebay.tools.ingest_parquet DATASET_DIR
+  readable as byte ranges, so ingest once: `python -m forebay.ingest._parquet DATASET_DIR
   'train-*.parquet' --blob image` (bytes verbatim into a blob column, other columns kept;
   test: tests/test_ingest_parquet.py). All three checked on COCO captions: captions match per row.
 

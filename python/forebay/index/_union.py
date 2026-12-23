@@ -26,7 +26,7 @@ one. All datasets live in one store (filesystem / bucket / host)."""
 from __future__ import annotations
 
 import os
-from collections.abc import Iterable, Sequence
+from collections.abc import Sequence
 from typing import TYPE_CHECKING, Any
 
 import numpy as np
@@ -35,36 +35,12 @@ from forebay import _table
 from forebay._paths import location, path_str
 from forebay._table import tolist as _pylist
 from forebay._typing import JSON
-from forebay.tools import _manifest as M
-from forebay.tools._indexed import Indexed
-from forebay.tools._indexed import indexed as _indexed
+from forebay import _manifest as M
+from forebay._indexed import Indexed
+from forebay._indexed import indexed as _indexed
 
 if TYPE_CHECKING:
     from forebay import Dataset
-
-
-def _read_manifest(uri: str, endpoint: str | None = None) -> tuple[_table.Table, list[str], JSON]:
-    """(rows table, objects, meta) of a dataset's manifest (local, s3, http)."""
-    man = M.manifest_path(uri.rstrip("/") + "/_forebay", endpoint)
-    rows = M.read_rows(man, endpoint)
-    objects = list(_table.read(man + "/objects.arrow", endpoint)["path"])
-    meta: JSON = M.read_meta(man, endpoint)
-    return rows, objects, meta
-
-
-def _objects_at(objects: Iterable[str], built_from: str, now: str) -> list[str]:
-    """forebay_manifest::Manifest::objects_at."""
-    old, new = M.store_root(built_from), M.store_root(now)
-    if old == new:
-        return list(objects)
-    out: list[str] = []
-    for o in objects:
-        if o.startswith(old) and (not old or o[len(old) :] == "" or o[len(old) :].startswith("/")):
-            rest = o[len(old) :] if old else "/" + o
-            out.append((new + rest).lstrip("/"))
-        else:
-            out.append(o)
-    return out
 
 
 def _common_dtype(column: str, arrays: Sequence[np.ndarray]) -> np.dtype[Any]:
@@ -156,7 +132,7 @@ def union(
     if len(set(names)) != len(names):
         raise ValueError(f"dataset names must differ: {names}")
     M.check_same_store(out, uris)
-    parts = [_read_manifest(u, endpoint) for u in uris]
+    parts = [M.read_manifest(u, endpoint) for u in uris]
     blob_cols = sorted({c for _, _, m in parts for c in m["blob_columns"]})
     scalar_cols = [
         c
@@ -170,7 +146,7 @@ def union(
     for (rows, objs, meta), u, name in zip(parts, uris, names):
         n = rows.num_rows
         base = len(objects)
-        objects += _objects_at(objs, meta["dataset_uri"], u)
+        objects += M.objects_at(objs, meta["dataset_uri"], u)
         cols = set(rows)
         for c in blob_cols:
             if f"{c}_object" in cols:
@@ -227,7 +203,7 @@ def union(
         blobs,
         scalars,
         objects,
-        "forebay.tools.union",
+        "forebay.index.union",
         None,
         endpoint,
         categories={c: list(orders[c]) if c in orders else None for c in cats},

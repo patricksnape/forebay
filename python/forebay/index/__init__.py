@@ -28,27 +28,27 @@ Choose the function by how the data is stored:
 - several datasets you have indexed, joined into one: [`forebay.index.union`][forebay.index.union]
 
 See [Getting data in](../guides/ingest.md). Some of these also run from the command line, such as
-`python -m forebay.tools.index_files`.
+`python -m forebay.index._files`.
 """
 
 from __future__ import annotations
 
-from forebay.tools._indexed import Indexed
-from forebay.tools._template import IMAGE_FOLDER, PARENT, Template
-from forebay.tools.index_files import File
-from forebay.tools.index_files import index_files as files
-from forebay.tools.index_files import index_table as table
-from forebay.tools.index_lance import index_lance as lance
-from forebay.tools.index_records import Bytes, Float, FloatList, Int, Str
-from forebay.tools.index_records import index_lines as lines
-from forebay.tools.index_records import index_tfrecord as tfrecord
-from forebay.tools.index_shards import index_shards as shards
-from forebay.tools.index_tokens import TokenFormat
-from forebay.tools.index_tokens import index_tokens as tokens
-from forebay.tools.from_loader import from_loader
-from forebay.tools.tokenize_corpus import Chat, Preference, tokenize
-from forebay.tools.union import union
-from forebay.windows import index_zarr as zarr
+from forebay._indexed import Indexed
+from forebay.index._template import IMAGE_FOLDER, PARENT, Template
+from forebay.index._files import File
+from forebay.index._files import index_files as files
+from forebay.index._files import index_table as table
+from forebay.index._lance import index_lance as lance
+from forebay.index._records import Bytes, Float, FloatList, Int, Str
+from forebay.index._records import index_lines as lines
+from forebay.index._records import index_tfrecord as tfrecord
+from forebay.index._shards import index_shards as shards
+from forebay.index._tokens import TokenFormat
+from forebay.index._tokens import index_tokens as tokens
+from forebay.index._from_loader import from_loader
+from forebay.index._tokenize import Chat, Preference, tokenize
+from forebay.index._union import union
+from forebay.index._zarr import index_zarr as zarr
 
 __all__ = [
     "Indexed",

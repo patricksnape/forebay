@@ -20,10 +20,10 @@ from typing import TYPE_CHECKING, Any
 
 import numpy as np
 
-from forebay.tools._indexed import Indexed
+from forebay._indexed import Indexed
 
 if TYPE_CHECKING:
-    from forebay.tools.tokenize_corpus import Chat
+    from forebay.index._tokenize import Chat
 
 #: The processors' bound on a resized image's side.
 _MAX_SIDE = 4096
@@ -197,8 +197,8 @@ def tokenize_vision(
     The table is indexed."""
     from PIL import Image
 
-    from forebay.tools.index_files import File, index_table
-    from forebay.tools.tokenize_corpus import _ChatRenderer, _messages, _rows
+    from forebay.index._files import File, index_table
+    from forebay.index._tokenize import _ChatRenderer, _messages, _rows
 
     assert chat.images is not None
     if chat.max_length is not None and chat.max_length < 1:

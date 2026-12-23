@@ -13,7 +13,7 @@ import lance
 import numpy as np
 import torch
 import forebay as fb
-from forebay.tools.index_records import parse_example
+from forebay.index._records import parse_example
 
 lance_uri, scratch = sys.argv[1], sys.argv[2]
 N, B = 2000, 32

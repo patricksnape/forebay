@@ -34,7 +34,7 @@ def test_prime_for_skips_unread_columns(tmp_path):
     # Noise: under the 30 dB floor.
     rep = forebay.priming.prime_for(pipe, out, codec=forebay.Codec.JPEG, verify=0)
     assert rep.columns == ["image"]
-    from forebay.tools import _manifest as M
+    from forebay import _manifest as M
 
     # A primed manifest is grouped: locations from its index.
     m = M.read_rows(forebay.Dataset(out).manifest_path())

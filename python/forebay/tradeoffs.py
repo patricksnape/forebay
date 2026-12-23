@@ -59,7 +59,7 @@ class TradeoffRow(TypedDict):
         diversity: Distinct labels per batch relative to independent sampling from the plan's label
             distribution, where 1 is as random as independent draws: the median over windows spread
             through the first epochs and the ranks
-            (`forebay.tools.plan_metrics.diversity_across`). `None` when there are no labels.
+            ([`Pipeline.diversity`][forebay.Pipeline.diversity]). `None` when there are no labels.
         diversity_min: The lowest window's diversity: where the plan mixes worst.
         spread: How much the counts of each label vary between batches in the worst window, as a
             multiple of a true shuffle's: 1 is a true shuffle. `None` when there are no labels.
@@ -221,7 +221,7 @@ def tradeoffs(
         A `Tradeoffs` with one row per candidate.
     """
     from forebay.check import _rule_share, _units_and_groups
-    from forebay.tools.plan_metrics import diversity_across
+    from forebay._diversity import diversity_across
 
     rows = Tradeoffs()
     for c in candidates or default_candidates(pipe):

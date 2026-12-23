@@ -3,7 +3,7 @@ r"""Build a forebay tensor dataset from safetensors files.
 E.g. cached VAE latents and text
 embeddings, one file per sample, as musubi-tuner / finetrainers write them).
 
-    python -m forebay.tools.ingest_tensors DATASET_DIR FILE_OR_DIR... [--keys latent,text] \
+    python -m forebay.ingest._tensors DATASET_DIR FILE_OR_DIR... [--keys latent,text] \
         [--seed 0]
 
 Each tensor key becomes a blob column of its raw bytes (little endian, row-major), stored in the
@@ -106,7 +106,7 @@ def main(argv: Sequence[str] | None = None) -> None:
         batches(),
         endpoint=a.endpoint,
         overwrite=True,
-        builder="forebay.tools.ingest_tensors",
+        builder="forebay.ingest.tensors",
         kinds=kinds,
     )
     print(f"{len(files)} samples, tensors {spec} -> {a.dataset_dir}")

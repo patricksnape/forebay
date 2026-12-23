@@ -85,16 +85,14 @@ rows, so a training log can confirm it.
 
 ## A report to share
 
-`forebay.tools.plan_report` writes one HTML page with the quality of your plan and charts that compare it with other
+[`forebay.quality.compare`][forebay.quality.compare] writes one HTML page with the quality of your plan and charts that compare it with other
 ways to read the same data: their speed, their requests and the classes in each batch.
 
 ```python
-from forebay.tools.plan_report import compare
-
-compare(pipe, epochs=3, html_path="plan_report.html")
+forebay.quality.compare(pipe, epochs=3, html_path="plan_report.html")
 ```
 
-`python -m forebay.tools.plan_report data/ds` does the same for an image dataset with the default plan.
+`python -m forebay._plan_report data/ds` does the same for an image dataset with the default plan.
 
 ## When the order is poor
 

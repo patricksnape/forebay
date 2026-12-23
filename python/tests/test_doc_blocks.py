@@ -8,7 +8,6 @@ import re
 import textwrap
 
 import forebay
-import forebay.tools.plan_report
 import pytest
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]

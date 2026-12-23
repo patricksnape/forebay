@@ -1,6 +1,6 @@
 """Build a forebay image dataset from an ImageFolder tree (one directory per class).
 
-    python -m forebay.tools.ingest_images DATASET_DIR IMAGES_DIR [--seed 0] [--endpoint URL]
+    python -m forebay.ingest._images DATASET_DIR IMAGES_DIR [--seed 0] [--endpoint URL]
 
 Each row keeps the original JPEG bytes verbatim in the media files (`image`; never one object per
 image) plus `label` (class index, sorted directory names), `width`, `height` and `source`; the
@@ -104,7 +104,7 @@ def main(argv: Sequence[str] | None = None) -> None:
         batches(items),
         endpoint=a.endpoint,
         overwrite=True,
-        builder="forebay.tools.ingest_images",
+        builder="forebay.ingest.images",
     )
     print(f"{len(items)} images, {len(classes)} classes -> {a.dataset_dir}")
 

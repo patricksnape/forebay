@@ -87,8 +87,8 @@ replace-imports-with-any = ["triton", "triton.**", "jax", "jax.**", "cupy", "cup
 error-on-warning = true
 
 # Docstrings: Google style (rendered by mkdocstrings in the docs site, mkdocs.yml at the repo root). Checked in CI with
-# `ruff check --select D forebay`. Internals (the Triton kernel modules, the CLI tools other than the indexing entry
-# points) need no docstrings; __init__ parameters are documented in the class docstring (Args:), magic methods need none.
+# `ruff check --select D forebay`. Internals (private modules, the Triton kernel
+# modules) need no docstrings; __init__ parameters are documented in the class docstring (Args:), magic methods need none.
 [tool.ruff]
 # `ruff format` keeps code within it; comments, docstrings and strings are wrapped by hand (E501 in CI).
 line-length = 100
@@ -99,7 +99,6 @@ convention = "google"
 [tool.ruff.lint.per-file-ignores]
 "forebay/*" = ["D105", "D107", "D209"]  # (closing quotes stay on the last line: the house style)
 "forebay/kernels/*" = ["D1"]
-"forebay/tools/*" = ["D1"]
 "tests/*" = ["D"]
 
 # Release wheels (cibuildwheel; run from the repository root: `cibuildwheel python --output-dir dist`, the same

@@ -210,7 +210,7 @@ def test_the_size_of_an_image_processor_is_a_mapping_or_a_size_dict() -> None:
     """transformers gives an image processor's sizes as dicts or as its own `SizeDict`."""
     from types import SimpleNamespace
 
-    from forebay.tools.tokenize_vision import _Rule
+    from forebay.index._vision import _Rule
 
     image_utils = pytest.importorskip("transformers.image_utils")
     size_dict = getattr(image_utils, "SizeDict", dict)

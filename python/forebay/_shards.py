@@ -36,7 +36,7 @@ import numpy as np
 from forebay import _forebay, _table
 from forebay._typing import I64, NDArray
 from forebay.options import Codec, Encoder, Role, X264Preset
-from forebay.tools import _manifest as M
+from forebay import _manifest as M
 
 if TYPE_CHECKING:
     from forebay.writer import Video
@@ -843,7 +843,7 @@ def _video_job(
     b: bytes, v: Video, row: int | None, probes: Mapping[tuple[float, int], str], work: str, u: int
 ) -> tuple[bytes, bytes, dict[str, Any]]:
     import forebay._forebay as fbn
-    from forebay.tools.ingest_video import encode_video
+    from forebay.ingest._video import encode_video
 
     from forebay.options import Gop
 
@@ -1337,7 +1337,7 @@ def commit_spec(
     from forebay.options import DType
     from forebay.priming import PrimeReport
     from forebay.writer import Image
-    from forebay.tools.union import _read_manifest
+    from forebay._manifest import read_manifest
 
     done = done_shards(spec)
     missing = [i for i in range(spec.shards) if i not in done]
@@ -1384,7 +1384,7 @@ def commit_spec(
     blobs = {
         c: (u_obj[refs[c]].tolist(), u_off[refs[c]].tolist(), u_len[refs[c]].tolist()) for c in cols
     }
-    rows_tbl, _, meta = _read_manifest(spec.src_uri, spec.endpoint)
+    rows_tbl, _, meta = read_manifest(spec.src_uri, spec.endpoint)
     perm = spec.perm
     scalars: dict[str, Any] = {}
     for c in [c for c in meta["scalar_columns"] if c in rows_tbl]:

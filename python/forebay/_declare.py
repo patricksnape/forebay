@@ -150,7 +150,7 @@ def _row_lengths(ds: Dataset | Pack, column: str) -> np.ndarray:
     from forebay import _table
     from forebay.annotations import _manifest_scalars
     from forebay.kinds import _kinds_of
-    from forebay.tools import _manifest as M
+    from forebay import _manifest as M
 
     table = _manifest_scalars(ds, text=False)
     if column in table:

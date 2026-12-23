@@ -8,7 +8,7 @@ import numpy as np
 from PIL import Image
 
 import forebay
-from forebay.tools import _manifest as M
+from forebay import _manifest as M
 
 NOW = datetime.timedelta(0)
 

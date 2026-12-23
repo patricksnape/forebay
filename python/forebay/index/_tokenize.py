@@ -20,7 +20,7 @@ indexed = forebay.index.tokenize(
 ```
 
 Also a command, with the options `[--column text] [--chat] [--eos ID]`:
-`python -m forebay.tools.tokenize_corpus DATASET_DIR TEXT_PATHS TOKENIZER [OPTIONS]`.
+`python -m forebay.index._tokenize DATASET_DIR TEXT_PATHS TOKENIZER [OPTIONS]`.
 """
 
 from __future__ import annotations
@@ -39,7 +39,7 @@ from typing import IO, Any, ClassVar
 import numpy as np
 
 from forebay._paths import location, path_str
-from forebay.tools._indexed import Indexed, no_match, resolver
+from forebay._indexed import Indexed, no_match, resolver
 
 #: Documents per batch handed to the tokenizer.
 BATCH = 4096
@@ -193,7 +193,7 @@ def _tokenize_preference(
     """Write the preference pairs of `paths` as a table of each side's ids and loss mask.
 
     The table is indexed."""
-    from forebay.tools.index_files import index_table
+    from forebay.index._files import index_table
 
     tok = _chat_tokenizer(tokenizer)
     eos = pref.eos_token if pref.eos_token is not None else getattr(tok, "eos_token", None)
@@ -391,7 +391,7 @@ class _ChatWriter:
     """Renders conversations through a chat template and writes them with their assistant masks."""
 
     def __init__(self, tokenizer: object, chat: Chat, dest: str, shard_mb: int) -> None:
-        from forebay.tools._megatron import ShardWriter
+        from forebay.index._megatron import ShardWriter
 
         self.r = _ChatRenderer(_chat_tokenizer(tokenizer), chat.template)
         dtype = np.uint16 if len(self.r.tok) <= 1 << 16 else np.int32
@@ -469,7 +469,7 @@ def tokenize(
     dataset_dir = path_str(dataset_dir)
     from forebay import _forebay
     from forebay.text import _tokenizer_json
-    from forebay.tools.index_tokens import index_tokens
+    from forebay.index._tokens import index_tokens
 
     if "://" in dataset_dir:
         raise ValueError(
@@ -501,7 +501,7 @@ def tokenize(
                 "marks the turns and ends them"
             )
         if column.images is not None:
-            from forebay.tools.tokenize_vision import tokenize_vision
+            from forebay.index._vision import tokenize_vision
 
             return tokenize_vision(dest, paths, tokenizer, column)
         if column.max_length is not None:
@@ -545,7 +545,7 @@ def tokenize(
 
 
 def main(argv: Sequence[str] | None = None) -> None:
-    """Command line: `python -m forebay.tools.tokenize_corpus DATASET_DIR TEXT_PATHS TOKENIZER`."""
+    """Command line: `python -m forebay.index._tokenize DATASET_DIR TEXT_PATHS TOKENIZER`."""
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("dataset_dir")
     ap.add_argument("text_paths")

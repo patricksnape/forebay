@@ -11,8 +11,8 @@ pa = pytest.importorskip("pyarrow")
 
 import forebay  # noqa: E402
 from forebay import _table  # noqa: E402
-from forebay.tools import _manifest as M  # noqa: E402
-from forebay.tools.index_lance import blob_path  # noqa: E402
+from forebay import _manifest as M  # noqa: E402
+from forebay.index._lance import blob_path  # noqa: E402
 
 
 def _values(uri):

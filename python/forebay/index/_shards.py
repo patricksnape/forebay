@@ -3,7 +3,7 @@ r"""Index WebDataset-style tar shards (and STORED zip archives) as a forebay dat
 Shards may be local, on s3:// (listed by pattern) or http(s):// (pass the shard list);
 indexing reads only headers, with ranged reads.
 
-    python -m forebay.tools.index_shards MANIFEST_DIR SHARDS_DIR [--pattern '*.tar'] \
+    python -m forebay.index._shards MANIFEST_DIR SHARDS_DIR [--pattern '*.tar'] \
         [--image-ext EXTS]
     forebay.index.shards(MANIFEST_DIR, SHARDS_DIR, pattern="*.tar")
 
@@ -37,9 +37,9 @@ from collections.abc import Callable, Collection, Iterator, Sequence
 from pathlib import Path
 from typing import IO, TYPE_CHECKING, Any
 
-from forebay.tools import _manifest as M
-from forebay.tools._indexed import Indexed, written_to
-from forebay.tools._template import Template
+from forebay import _manifest as M
+from forebay._indexed import Indexed, written_to
+from forebay.index._template import Template
 from forebay._paths import location, path_str
 
 if TYPE_CHECKING:
@@ -267,7 +267,7 @@ def index_shards(
         blobs,
         scalars,
         objects,
-        "forebay.tools.index_shards",
+        "forebay.index.shards",
         out,
         endpoint,
         kinds,

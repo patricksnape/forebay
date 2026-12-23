@@ -300,7 +300,7 @@ class Data:
 
     @staticmethod
     def _volumes(d: Path) -> str:
-        from forebay.tools.ingest_volumes import ingest
+        from forebay.ingest._volumes import ingest
 
         rng = np.random.default_rng(0)
         img = rng.integers(-1000, 1000, (20, 20, 20)).astype(np.int16)

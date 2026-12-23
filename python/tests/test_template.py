@@ -8,7 +8,7 @@ import pytest
 from PIL import Image
 
 import forebay
-from forebay.tools._template import common_dir, glob_root
+from forebay.index._template import common_dir, glob_root
 
 
 def _tree(root, rels):

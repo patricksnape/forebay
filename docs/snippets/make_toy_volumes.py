@@ -3,7 +3,7 @@
 # "organ", which is label 1 in its mask.
 import numpy as np
 
-from forebay.tools.ingest_volumes import ingest
+from forebay.ingest._volumes import ingest
 
 rng = np.random.default_rng(0)
 cases = []

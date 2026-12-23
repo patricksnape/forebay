@@ -1,4 +1,4 @@
-"""Patch lane end to end on an ingested MSD task (forebay.tools.ingest_volumes, no preprocess):
+"""Patch lane end to end on an ingested MSD task (forebay.ingest._volumes, no preprocess):
 Plan.view's patches (class at the centre, pos : neg share), lane batches = numpy crops of the
 NIfTI volumes at Plan.view's boxes (padding included), resume, window plans (correctness only; throughput: bench/patch/bench_patches.py).
 python bench/patch/check_patches.py URI MSD_TASK_DIR"""
@@ -7,7 +7,7 @@ import sys
 import nibabel as nib
 import numpy as np
 import forebay as fb
-from forebay.tools.ingest_volumes import _image_dtype, msd_cases
+from forebay.ingest._volumes import _image_dtype, msd_cases
 
 uri, task = sys.argv[1], sys.argv[2]
 kw = dict(endpoint="http://localhost:9000") if uri.startswith("s3") else {}

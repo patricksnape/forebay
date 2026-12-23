@@ -1,4 +1,4 @@
-"""forebay.tools.ingest_parquet: HF-style parquet (image struct {bytes, path} + caption) -> Lance
+"""forebay.ingest._parquet: HF-style parquet (image struct {bytes, path} + caption) -> Lance
 with a blob column; bytes verbatim, other columns kept, captions readable by forebay.text."""
 
 import os
@@ -14,9 +14,9 @@ def test_hf_parquet_roundtrip(tmp_path):
 
     import forebay as fb
     from forebay import _table
-    from forebay.tools.union import _objects_at, _read_manifest
+    from forebay._manifest import objects_at, read_manifest
     from forebay.text import column_strings
-    from forebay.tools.ingest_parquet import ingest
+    from forebay.ingest._parquet import ingest
 
     img_t = pa.struct([("bytes", pa.binary()), ("path", pa.string())])
     blobs = [bytes([i]) * (10 + i) for i in range(6)]
@@ -39,11 +39,11 @@ def test_hf_parquet_roundtrip(tmp_path):
         )
     out = str(tmp_path / "out")
     ingest(out, str(tmp_path / "train-*.parquet"), ["image"])
-    rows, objs, meta = _read_manifest(out)
+    rows, objs, meta = read_manifest(out)
     assert meta["rows"] == 6 and set(meta["scalar_columns"]) >= {"id", "caption", "label"}
     # The bytes where the manifest says they are.
     assert meta["blob_columns"] == ["image"]
-    objs = _objects_at(objs, meta["dataset_uri"], out)
+    objs = objects_at(objs, meta["dataset_uri"], out)
     got = [
         _table.get_range(
             os.path.join(os.sep, objs[int(rows["image_object"][i])]),

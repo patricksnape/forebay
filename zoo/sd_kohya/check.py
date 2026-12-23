@@ -60,7 +60,7 @@ from PIL import Image  # noqa: E402
 
 it = iter(forebay.Pipeline(forebay.Plan(forebay.Dataset(uri), global_batch_size=B, seed=0, batching=forebay.Buckets(sizes=[(h, w) for w, h in L.RESOS], of=kid.tolist())), forebay.Image()).transform(forebay.Resize(None, fit=forebay.Fit.COVER)).to_torch("cuda:0"))
 diffs = []
-paths = __import__("forebay.tools._manifest", fromlist=["read_rows"]).read_rows(os.path.join(uri, "_forebay"), None)
+paths = __import__("forebay._manifest", fromlist=["read_rows"]).read_rows(os.path.join(uri, "_forebay"), None)
 src_col = np.asarray(paths["image_object"]) if "image_object" in paths else None
 import json  # noqa: E402
 

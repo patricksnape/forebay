@@ -209,7 +209,7 @@ def column_array(ds: Dataset | Pack, column: str, cache_dir: str | None = None) 
 
     from forebay import _forebay, _table
     from forebay.annotations import _manifest_scalars
-    from forebay.tools import _manifest as M
+    from forebay import _manifest as M
 
     endpoint = getattr(ds, "endpoint", None)
     src = (

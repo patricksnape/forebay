@@ -119,7 +119,7 @@ def _manifest_scalars(ds: _Ds, text: bool = True) -> _table.Table:
     For datasets that are not Lance, e.g. tar shards indexed by forebay.index.shards. text=False
     leaves out the high-cardinality strings kept in text.arrow (captions, paths).
     """
-    from forebay.tools import _manifest as M
+    from forebay import _manifest as M
 
     return _version_scalars(
         M.manifest_path(ds._root.rstrip("/") + "/_forebay", _endpoint(ds)), _endpoint(ds), text
@@ -128,7 +128,7 @@ def _manifest_scalars(ds: _Ds, text: bool = True) -> _table.Table:
 
 def _version_scalars(version: str, endpoint: str | None, text: bool = True) -> _table.Table:
     """The scalar columns of one manifest version (a penstock), as a table in row order."""
-    from forebay.tools import _manifest as M
+    from forebay import _manifest as M
 
     # rows.arrow may store int64 as int32: keep each column's written dtype
     meta = M.read_meta(version, endpoint)
@@ -144,7 +144,7 @@ def _version_scalars(version: str, endpoint: str | None, text: bool = True) -> _
 
 
 def _manifest_version(ds: _Ds) -> int:
-    from forebay.tools import _manifest as M
+    from forebay import _manifest as M
 
     try:
         return int(
@@ -622,7 +622,7 @@ class Annotator:
 
         Returns:
             Where the version is stored."""
-        from forebay.tools import _manifest as M
+        from forebay import _manifest as M
 
         ep = _endpoint(self.dataset)
         version = max(list_annotations(self.dataset).get(self.name, [0])) + 1
@@ -863,7 +863,7 @@ def _set_versions(ds: _Ds) -> dict[str, dict[int, str]]:
 
     Covers every manifest version."""
     from forebay import _forebay
-    from forebay.tools import _manifest as M
+    from forebay import _manifest as M
 
     base = ds._root.rstrip("/") + "/_forebay"
     ep = _endpoint(ds)
@@ -921,7 +921,7 @@ def carried(version: str, endpoint: str | None, columns: Mapping[str, Any]) -> d
     Returns:
         `{table name: bytes}`, to add to the new version's penstock."""
     from forebay import _forebay
-    from forebay.tools import _manifest as M
+    from forebay import _manifest as M
 
     names = [n for n, _, _, _ in _forebay.penstock_index(version, endpoint)]
     out: dict[str, bytes] = {}
@@ -1110,7 +1110,7 @@ def _manifest_stamp(ds: _Ds) -> tuple[object, ...] | None:
     A local penstock's identity is its size and modification time, a remote one's its name, size and
     identity tag. Every manifest write commits a new version, and a dataset written again at the
     same place has another penstock, so neither is served from the in-process cache."""
-    from forebay.tools import _manifest as M
+    from forebay import _manifest as M
 
     if "://" in ds._root and not ds._root.startswith("file://"):
         root, ep = ds._root.rstrip("/") + "/_forebay", _endpoint(ds)
@@ -1157,7 +1157,7 @@ def builtin_attributes(ds: _Ds) -> _Builtin:
     names: dict[str, list[Any]] = {}
     stored: dict[str, NDArray] = {}
     cols: dict[str, Any]
-    from forebay.tools import _manifest as M
+    from forebay import _manifest as M
 
     # Text columns are never attributes.
     mt = _manifest_scalars(ds, text=False)
@@ -1241,7 +1241,7 @@ def attributes(
         ValueError: A set was built for another version of the dataset and keys are missing, or two
             sets define the same attribute.
     """
-    from forebay.tools import _manifest as M
+    from forebay import _manifest as M
 
     listed = _listed_attributes(check_dataset(dataset, "forebay.attributes"))
     if listed is not None:
@@ -1349,7 +1349,7 @@ def dataset_rows(ds: _Ds) -> int:
     Args:
         ds: The dataset or pack.
     """
-    from forebay.tools import _manifest as M
+    from forebay import _manifest as M
 
     try:
         return int(M.read_meta(ds._root.rstrip("/") + "/_forebay", _endpoint(ds))["rows"])

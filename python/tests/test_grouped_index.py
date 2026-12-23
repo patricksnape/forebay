@@ -8,7 +8,7 @@ import numpy as np
 
 import forebay
 from forebay import _table, writer
-from forebay.tools import _manifest as M
+from forebay import _manifest as M
 
 
 def test_grouped_index_round_trips_with_shared_values(tmp_path, monkeypatch):

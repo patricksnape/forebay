@@ -28,7 +28,7 @@ from forebay import _forebay, _table
 from forebay._typing import JSON, NDArray
 
 if TYPE_CHECKING:
-    from forebay.tools._indexed import Indexed
+    from forebay._indexed import Indexed
     from forebay.kinds import Kind
 
 
@@ -788,6 +788,32 @@ INDEX_FILE = "index.arrow"
 PART_ROWS = 1 << 20
 
 
+def read_manifest(uri: str, endpoint: str | None = None) -> tuple[_table.Table, list[str], JSON]:
+    """(rows table, objects, meta) of a dataset's manifest (local, s3, http)."""
+    man = manifest_path(uri.rstrip("/") + "/_forebay", endpoint)
+    rows = read_rows(man, endpoint)
+    objects = list(_table.read(man + "/objects.arrow", endpoint)["path"])
+    meta: JSON = read_meta(man, endpoint)
+    return rows, objects, meta
+
+
+def objects_at(objects: Iterable[str], built_from: str, now: str) -> list[str]:
+    """`objects` of a dataset indexed at `built_from`, as names in the dataset's place `now`.
+
+    `forebay_manifest::Manifest::objects_at` in Python."""
+    old, new = store_root(built_from), store_root(now)
+    if old == new:
+        return list(objects)
+    out: list[str] = []
+    for o in objects:
+        if o.startswith(old) and (not old or o[len(old) :] == "" or o[len(old) :].startswith("/")):
+            rest = o[len(old) :] if old else "/" + o
+            out.append((new + rest).lstrip("/"))
+        else:
+            out.append(o)
+    return out
+
+
 @dataclass
 class GroupedIndex:
     """`grouped_index`'s tables: per group, and per part (first row, rows, shared rows or None)."""
@@ -1356,7 +1382,7 @@ def write_indexed(
     categories: Categories = (),
 ) -> "Indexed":
     """`write_manifest`, returning an indexer's result: the dataset and the published version."""
-    from forebay.tools._indexed import indexed
+    from forebay._indexed import indexed
 
     path = write_manifest(
         dataset_uri,

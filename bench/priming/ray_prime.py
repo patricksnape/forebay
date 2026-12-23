@@ -18,7 +18,7 @@ import ray
 
 import forebay
 from forebay import _table, priming
-from forebay.tools import _manifest as M
+from forebay import _manifest as M
 
 
 @ray.remote

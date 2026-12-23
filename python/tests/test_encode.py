@@ -53,7 +53,7 @@ def _clip(path, hue=0, seconds=2):
 
 @pytest.mark.parametrize("encoder", ENCODERS)
 def test_encode_video_keyframe_grid(tmp_path, encoder):
-    from forebay.tools.ingest_video import encode_video
+    from forebay.ingest._video import encode_video
 
     src, dst = str(tmp_path / "src.mp4"), str(tmp_path / "out.mp4")
     _clip(src)
@@ -67,7 +67,7 @@ def test_encode_video_keyframe_grid(tmp_path, encoder):
 
 
 def test_encode_video_errors(tmp_path):
-    from forebay.tools.ingest_video import encode_video
+    from forebay.ingest._video import encode_video
 
     src = str(tmp_path / "src.mp4")
     _clip(src, seconds=1)
@@ -84,7 +84,7 @@ def test_encode_video_errors(tmp_path):
 
 @pytest.mark.parametrize("encoder", ENCODERS)
 def test_prime_reencode_verifies(tmp_path, encoder):
-    from forebay.tools import ingest_video
+    from forebay.ingest import _video as ingest_video
 
     os.makedirs(tmp_path / "videos")
     for i in range(3):

@@ -8,7 +8,7 @@ from typing import TYPE_CHECKING, TypedDict
 import numpy as np
 
 from forebay._typing import NDArray
-from forebay.quality import spread
+from forebay.quality import Across, Window, spread
 
 if TYPE_CHECKING:
     from forebay import Pipeline
@@ -22,7 +22,7 @@ def expected_distinct(freq: NDArray, batch: int) -> float:
 
 
 class Diversity(TypedDict):
-    """plan_metrics.diversity(): label diversity of a plan view's batches."""
+    """`diversity()`: label diversity of a plan view's batches."""
 
     batch: int
     distinct_mean: float
@@ -153,35 +153,6 @@ def diversity(
         "distinct_per_step": distinct,
         "step": uniq_steps,
     }
-
-
-class Window(TypedDict):
-    """One window of `diversity_across`."""
-
-    epoch: int
-    rank: int
-    start: int
-    diversity: float
-    spread: float | None
-    missing: int | None
-
-
-class Across(TypedDict):
-    """`diversity_across`: diversity over windows spread through a plan's epochs and ranks."""
-
-    by: str
-    baseline: str
-    windows: list[Window]
-    diversity_min: float
-    diversity_median: float
-    #: The largest and the median spread of a window (None: one group).
-    spread_max: float | None
-    spread_median: float | None
-    #: The most intended groups any one window held none of (None with the "window" baseline).
-    missing_max: int | None
-    #: Steps between consecutive uses of one row within a window (None when no row repeats).
-    repeat_steps_min: int | None
-    repeat_steps_median: float | None
 
 
 def diversity_across(

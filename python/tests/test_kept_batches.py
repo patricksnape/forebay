@@ -235,7 +235,7 @@ def test_video_lane_with_audio(videos: str, device: str) -> None:
 
 @pytest.mark.parametrize("device", DEVICES)
 def test_patch_lane(tmp_path: Any, device: str) -> None:
-    from forebay.tools.ingest_volumes import ingest
+    from forebay.ingest._volumes import ingest
 
     rng = np.random.default_rng(0)
     img = rng.integers(-1000, 1000, (20, 20, 20)).astype(np.int16)

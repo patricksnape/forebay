@@ -1,6 +1,6 @@
 """Index TFRecord (tf.Example, by feature schema) and JSONL / text-line files in place, zero copy.
 
-    from forebay.tools.index_records import (
+    from forebay.index._records import (
         index_tfrecord, index_lines, Bytes, Int, Float, Str, FloatList,
     )
     index_tfrecord("s3://bucket/ds", "s3://bucket/ds/train-*.tfrecord", features={
@@ -27,8 +27,8 @@ from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import KW_ONLY, dataclass
 from typing import IO, Any
 
-from forebay.tools import _manifest as M
-from forebay.tools._indexed import Indexed, resolver, written_to
+from forebay import _manifest as M
+from forebay._indexed import Indexed, resolver, written_to
 
 
 @dataclass(frozen=True)
@@ -222,7 +222,7 @@ def index_tfrecord(
     Raises:
         ValueError: No files match `file_paths`, a file is GZIP-compressed, or a `FloatList` feature
             is not packed or does not have `prod(shape)` values."""
-    from forebay.tools.index_files import _paths
+    from forebay.index._files import _paths
 
     dataset_uri, out = written_to(manifest_dir, root_dir)
     resolve = resolver(manifest_dir, root_dir)
@@ -322,7 +322,7 @@ def index_tfrecord(
         blobs,
         scalars,
         [M.object_name(u) for u in uris],
-        "forebay.tools.index_records",
+        "forebay.index.tfrecord",
         out,
         endpoint,
         kinds,
@@ -361,7 +361,7 @@ def index_lines(
 
     Raises:
         ValueError: No files match `file_paths`."""
-    from forebay.tools.index_files import _paths
+    from forebay.index._files import _paths
 
     dataset_uri, out = written_to(manifest_dir, root_dir)
     resolve = resolver(manifest_dir, root_dir)
@@ -396,7 +396,7 @@ def index_lines(
         blobs,
         scalars,
         [M.object_name(u) for u in uris],
-        "forebay.tools.index_records",
+        "forebay.index.lines",
         out,
         endpoint,
         {"line": Kind(Codec.UTF8)},

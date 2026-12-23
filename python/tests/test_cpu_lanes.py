@@ -553,8 +553,8 @@ def test_tensor_lane_cpu_equals_gpu(tds):
 
 @pytest.fixture(scope="module")
 def vols(tmp_path_factory):
-    """4 int16 volumes (chunks of 16) with two label classes, via forebay.tools.ingest_volumes."""
-    from forebay.tools.ingest_volumes import ingest
+    """4 int16 volumes (chunks of 16) with two label classes, via forebay.ingest._volumes."""
+    from forebay.ingest._volumes import ingest
 
     rng = np.random.default_rng(0)
     cases = []

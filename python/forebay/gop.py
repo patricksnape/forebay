@@ -196,7 +196,7 @@ def _extract(
     tmp: str,
 ) -> list[str]:
     from forebay.priming import _obj_uri
-    from forebay.tools import _manifest as M
+    from forebay import _manifest as M
 
     o = np.asarray(rows_tbl[f"{col}_object"])
     off = np.asarray(rows_tbl[f"{col}_offset"])
@@ -245,7 +245,7 @@ def _write_sample(
 
     import forebay._forebay as fbn
     from forebay import writer
-    from forebay.tools import ingest_video as IL
+    from forebay.ingest import _video as IL
 
     sch = IL.schema()
     sizes: list[int] = []
@@ -332,8 +332,8 @@ def choose_gop(
     import concurrent.futures as cf
 
     from forebay.plan_view import NVDEC_FPS_720P, PICTURE_PX
-    from forebay.tools import ingest_video as IL
-    from forebay.tools.union import _objects_at, _read_manifest
+    from forebay.ingest import _video as IL
+    from forebay._manifest import objects_at, read_manifest
 
     spec = spec or Video()
     if pipe._video is None:
@@ -342,8 +342,8 @@ def choose_gop(
     src = source or pipe.plan.dataset
     src_uri = src._root
     endpoint = endpoint or getattr(src, "endpoint", None)
-    rows_tbl, objs, meta = _read_manifest(src_uri, endpoint)
-    objs = _objects_at(objs, meta["dataset_uri"], src_uri)
+    rows_tbl, objs, meta = read_manifest(src_uri, endpoint)
+    objs = objects_at(objs, meta["dataset_uri"], src_uri)
     col = _video_spec(pipe, column).column
     picked = _pick_rows(rows_tbl.num_rows, spec.sample, rows)
     tmp = tempfile.mkdtemp(prefix="forebay-gop-", dir=temp_dir)
@@ -548,15 +548,15 @@ def choose_per_video(
     import concurrent.futures as cf
 
     from forebay.plan_view import NVDEC_FPS_720P, PICTURE_PX
-    from forebay.tools import ingest_video as IL
-    from forebay.tools.union import _objects_at, _read_manifest
+    from forebay.ingest import _video as IL
+    from forebay._manifest import objects_at, read_manifest
 
     _need_ffmpeg(spec, "per-video GOPs")
     assert pipe._video is not None, "choose_per_video: a video pipeline (forebay.Video)"
     rows = [int(r) for r in rows]
     src_uri, work = source._root, work_dir
-    rows_tbl, objs, meta = _read_manifest(src_uri, endpoint)
-    objs = _objects_at(objs, meta["dataset_uri"], src_uri)
+    rows_tbl, objs, meta = read_manifest(src_uri, endpoint)
+    objs = objects_at(objs, meta["dataset_uri"], src_uri)
     col = _video_spec(pipe, column).column
     cands = sorted(spec.candidates)
     min_starts = spec.min_starts_per_s

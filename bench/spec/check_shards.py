@@ -1,5 +1,5 @@
 """Tar / zip shards and HTTP sources: 2,000 ImageNet val JPEGs packed as WebDataset tar shards
-(key.jpg + key.cls) and a STORED zip, indexed zero-copy (forebay.tools.index_shards); the image lane
+(key.jpg + key.cls) and a STORED zip, indexed zero-copy (forebay.index._shards); the image lane
 over the shards == over the Lance copy (same bytes, same plan); the shards and a Lance dataset served
 by a Range-capable HTTP server == local; the python stage reads shards; deflated zips are refused.
 python bench/spec/check_shards.py LANCE_SORTED_URI SCRATCH_DIR"""
@@ -97,7 +97,7 @@ fb.index.shards(os.path.join(scratch, "httpman"), url3 + "/", shard_paths=[f"{ur
 srv4, url4 = serve(os.path.join(scratch, "httpman"))  # the remote-built manifest, served apart
 import filecmp  # noqa: E402
 
-from forebay.tools._manifest import read_rows  # noqa: E402
+from forebay._manifest import read_rows  # noqa: E402
 
 same = read_rows(os.path.join(scratch, "httpman", "_forebay")).equals(read_rows(os.path.join(root, "_forebay")))
 print(f"http shards indexed remotely: rows.arrow identical to the local index: {same}")

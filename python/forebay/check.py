@@ -169,7 +169,7 @@ def _file_issues(plan: Plan) -> list[Issue]:
 
     The samples of one whose size changed fail."""
     from forebay import Dataset, SourceKind
-    from forebay.tools import _manifest as M
+    from forebay import _manifest as M
 
     ds = plan.dataset
     if not isinstance(ds, Dataset) or ds.kind is not SourceKind.MANIFEST or "://" in ds._root:
@@ -190,14 +190,14 @@ def _file_issues(plan: Plan) -> list[Issue]:
 def _gone_issues(plan: Plan) -> list[Issue]:
     """Local files of the dataset that no longer exist."""
     from forebay import Dataset, SourceKind
-    from forebay.tools.union import _objects_at, _read_manifest
+    from forebay._manifest import objects_at, read_manifest
 
     ds = plan.dataset
     if not isinstance(ds, Dataset) or ds.kind is not SourceKind.MANIFEST or "://" in ds._root:
         return []
     root = ds._root.rstrip("/")
-    _, objects, meta = _read_manifest(root)
-    paths = _objects_at(objects, str(meta["dataset_uri"]), root)
+    _, objects, meta = read_manifest(root)
+    paths = objects_at(objects, str(meta["dataset_uri"]), root)
     paths = [os.path.join(os.sep, p) for p in paths if "://" not in p]
     if len(paths) > FILES_CHECKED:
         paths = [paths[i] for i in np.linspace(0, len(paths) - 1, FILES_CHECKED).astype(int)]

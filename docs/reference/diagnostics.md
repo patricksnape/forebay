@@ -75,11 +75,19 @@ What `Plan.quality`, `Plan.view`, `tradeoffs`, `diversity` and `ceiling` return.
     options:
       heading_level: 3
 
-::: forebay.tools.plan_metrics.Across
+::: forebay.quality.Across
     options:
       heading_level: 3
 
-::: forebay.tools.plan_metrics.Window
+::: forebay.quality.Window
+    options:
+      heading_level: 3
+
+::: forebay.quality.compare
+    options:
+      heading_level: 3
+
+::: forebay.quality.StorageModel
     options:
       heading_level: 3
 

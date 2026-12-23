@@ -5,7 +5,7 @@ import os
 import shutil
 import sys
 
-from forebay.tools.ingest_volumes import ingest, msd_cases
+from forebay.ingest._volumes import ingest, msd_cases
 
 task, out = sys.argv[1:3]
 cases = list(msd_cases(task))[:8]

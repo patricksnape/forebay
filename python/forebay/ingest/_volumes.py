@@ -3,8 +3,8 @@
 3D images with label maps,
 e.g. CT / MRI segmentation (NIfTI via nibabel, or numpy arrays).
 
-    python -m forebay.tools.ingest_volumes DATASET_DIR --msd Task09_Spleen [--chunk 32]
-    forebay.tools.ingest_volumes.ingest(dataset_dir, [(image, label), ...], preprocess=fn)
+    python -m forebay.ingest._volumes DATASET_DIR --msd Task09_Spleen [--chunk 32]
+    forebay.ingest._volumes.ingest(dataset_dir, [(image, label), ...], preprocess=fn)
 
 One row per case. Blob columns:
 - `image`: the volume ([C,] D, H, W) as a grid of chunk^3 chunks (edge chunks their real size),
@@ -250,7 +250,7 @@ def ingest(
         endpoint=endpoint,
         overwrite=True,
         group_rows=1,
-        builder="forebay.tools.ingest_volumes",
+        builder="forebay.ingest.volumes",
         kinds={"image": chunked, "label": chunked},
     )
     _write_codec(out, {"chunk": chunk, "frame_kb": frame_kb, "level": level}, endpoint)
@@ -267,7 +267,7 @@ def _write_codec(out: str, info: Mapping[str, int], endpoint: str | None = None)
 
     from forebay import _table
 
-    from forebay.tools import _manifest as M
+    from forebay import _manifest as M
 
     M.amend(
         out.rstrip("/") + "/_forebay",

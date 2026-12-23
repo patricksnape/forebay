@@ -182,7 +182,7 @@ def _kinds_of(src: "Dataset | Pack") -> dict[str, Kind]:
 
 def _kinds_at(uri: str, endpoint: str | None) -> dict[str, Kind]:
     """`kinds` of the dataset at `uri`: the indexed kinds, then those `set_kinds` recorded."""
-    from forebay.tools import _manifest as M
+    from forebay import _manifest as M
 
     dest = uri.rstrip("/") + "/_forebay"
     try:
@@ -199,7 +199,7 @@ def _overrides(dest: str, endpoint: str | None) -> JSON:
 
     They are the current manifest version's `kinds.arrow`."""
     from forebay import _table
-    from forebay.tools import _manifest as M
+    from forebay import _manifest as M
 
     try:
         return M.decode_kinds(
@@ -224,7 +224,7 @@ def set_kinds(dataset: "Dataset", mapping: Mapping[str, Kind]) -> dict[str, Kind
     Raises:
         TypeError: `dataset` is not a `forebay.Dataset`, or a value is not a `forebay.kinds.Kind`.
         ValueError: The dataset is read-only."""
-    from forebay.tools import _manifest as M
+    from forebay import _manifest as M
 
     from forebay import _table
 

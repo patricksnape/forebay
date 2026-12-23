@@ -10,7 +10,7 @@ from PIL import Image
 
 import forebay
 from forebay import priming
-from forebay.tools import _manifest as M
+from forebay import _manifest as M
 
 
 def _ds(tmp_path, n=16, size=(80, 100)):

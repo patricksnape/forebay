@@ -64,7 +64,7 @@ import pyarrow.ipc as ipc  # noqa: E402
 
 import forebay  # noqa: E402
 from forebay.priming import prime_for  # noqa: E402
-from forebay.tools._manifest import read_rows  # noqa: E402
+from forebay._manifest import read_rows  # noqa: E402
 
 mrows = read_rows(os.path.join(uri, "_forebay"), None)
 objs = ipc.open_file(pa.py_buffer(zipfile.ZipFile(forebay.Dataset(uri).manifest_path()).read("objects.arrow"))).read_all()

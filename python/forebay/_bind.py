@@ -567,7 +567,7 @@ def _is_list(plan: Plan, column: str) -> bool:
     """Whether `column` holds lists of numbers in the manifest's own table, not in files."""
     from forebay import Dataset, SourceKind
     from forebay.annotations import _manifest_scalars
-    from forebay.tools import _manifest as M
+    from forebay import _manifest as M
 
     ds = plan.dataset
     if not isinstance(ds, Dataset) or ds.kind is not SourceKind.MANIFEST:
@@ -942,7 +942,7 @@ def check_derived(p: Pipeline) -> None:
     Raises:
         ValueError: A derived key is a column of the dataset (the message names both)."""
     from forebay import Dataset, SourceKind
-    from forebay.tools import _manifest as M
+    from forebay import _manifest as M
 
     ds = p.plan.dataset
     if not isinstance(ds, Dataset) or ds.kind is not SourceKind.MANIFEST:

@@ -4,7 +4,7 @@ served over HTTP (Range) is indexed by index_shards from its URL with a few smal
 members is read in 1 MiB blocks (not one request per member).
 python bench/spec/check_remote_index.py SCRATCH"""
 import io
-from forebay.tools._manifest import read_rows as _read_rows
+from forebay._manifest import read_rows as _read_rows
 import os
 import shutil
 import sys
@@ -15,7 +15,7 @@ import pyarrow.ipc as ipc
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from _httpserve import serve  # noqa: E402
 
-from forebay.tools import _manifest as M  # noqa: E402
+from forebay import _manifest as M  # noqa: E402
 import forebay as fb  # noqa: E402
 
 scratch = sys.argv[1]

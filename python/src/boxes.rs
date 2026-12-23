@@ -331,7 +331,7 @@ impl BoxLane {
 
 #[pymethods]
 impl BoxLane {
-    /// Boxes of `size` (D, H, W) drawn in each row's volume (`forebay.tools.ingest_volumes`): `samples`, `pos`,
+    /// Boxes of `size` (D, H, W) drawn in each row's volume (`forebay.ingest._volumes`): `samples`, `pos`,
     /// `neg`, `ratios`, `pad_value` and `intensity` (kw) say where and what; `fields`: the dataset fields to deliver;
     /// `feed`: a join's shared feed (with `report_failures`).
     #[staticmethod]

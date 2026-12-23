@@ -1,4 +1,4 @@
-"""forebay.tools.index_shards: tar members grouped by key, manifest offsets point at the bytes."""
+"""forebay.index._shards: tar members grouped by key, manifest offsets point at the bytes."""
 
 import io
 import os
@@ -7,7 +7,7 @@ import tarfile
 
 def test_index_tar(tmp_path):
     from forebay import _table
-    from forebay.tools._manifest import read_rows as _read_rows
+    from forebay._manifest import read_rows as _read_rows
     import forebay as fb
 
     data = {}
@@ -60,7 +60,7 @@ def test_the_same_key_in_two_shards_is_two_samples(tmp_path):
 
     import forebay as fb
     from forebay import _table
-    from forebay.tools._manifest import read_rows as _read_rows
+    from forebay._manifest import read_rows as _read_rows
 
     imgs = {}
     for shard, lab in (("a", 0), ("b", 1)):

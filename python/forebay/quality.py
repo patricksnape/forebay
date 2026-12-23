@@ -6,8 +6,9 @@ A true shuffle is a fresh, uniformly random order each epoch, as `torch.randperm
 from __future__ import annotations
 
 import math
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, TypedDict
 
 import numpy as np
 
@@ -86,6 +87,46 @@ class PlanQuality(list[Measure]):
 
     def __repr__(self) -> str:
         return str(self)
+
+
+class Window(TypedDict):
+    """One window of `diversity_across`."""
+
+    epoch: int
+    rank: int
+    start: int
+    diversity: float
+    spread: float | None
+    missing: int | None
+
+
+class Across(TypedDict):
+    """`diversity_across`: diversity over windows spread through a plan's epochs and ranks."""
+
+    by: str
+    baseline: str
+    windows: list[Window]
+    diversity_min: float
+    diversity_median: float
+    #: The largest and the median spread of a window (None: one group).
+    spread_max: float | None
+    spread_median: float | None
+    #: The most intended groups any one window held none of (None with the "window" baseline).
+    missing_max: int | None
+    #: Steps between consecutive uses of one row within a window (None when no row repeats).
+    repeat_steps_min: int | None
+    repeat_steps_median: float | None
+
+
+class StorageModel(TypedDict, total=False):
+    """The storage model for `compare(storage=)`.
+
+    `PlanView.estimate`'s latency, bandwidth and concurrency. A missing or `None` field takes the
+    source's default."""
+
+    latency_ms: float | None
+    bandwidth_gbps: float | None
+    concurrency: int | None
 
 
 @dataclass
@@ -452,3 +493,57 @@ def quality(pipe: Pipeline, epochs: int = 2, by: str | None = None) -> PlanQuali
     if plan.shuffle is Shuffle.NONE and plan.window is None:
         title += " (storage order: for evaluation)"
     return PlanQuality(out, title)
+
+
+def compare(
+    pipe: Pipeline,
+    strategies: Mapping[str, Mapping[str, Any]] | None = None,
+    *,
+    epochs: int = 3,
+    html_path: str = "plan_report.html",
+    storage: StorageModel | None = None,
+    decode_ms_per_sample: float | None = None,
+    decode_threads: int = 1,
+    heatmaps: Sequence[str] | None = None,
+    title: str | None = None,
+    theme_toggle: bool = True,
+) -> dict[str, dict[str, Any]]:
+    """Write an HTML report on a pipeline's plan, and other ways to read its data.
+
+    It starts with the plan's quality ([`Plan.quality`][forebay.Plan.quality]), then compares the
+    plan with the other strategies over `epochs` epochs.
+
+    Args:
+        pipe: The pipeline. Its own plan is the strategy named "your plan".
+        strategies: Each other strategy's name mapped to its `Plan` overrides, such as
+            `{"shuffle": forebay.Runs(64)}` or
+            `{"window": forebay.StorageWindow(reuse=4), "rule": forebay.Distinct()}`. `None`
+            compares a global shuffle, `Runs`, `Blocks` and storage windows of several sizes,
+            without those that cannot hold the plan's batch rule.
+        epochs: The epochs to plan.
+        html_path: The path of the HTML report.
+        storage: The storage model for `PlanView.estimate`. `None` uses the defaults for the source.
+        decode_ms_per_sample: The decode time per sample, for the estimate. `None` leaves decoding
+            unmodelled.
+        decode_threads: The decode threads that share the per-sample cost.
+        heatmaps: The strategies to draw a heatmap of labels against steps for. `None` draws the
+            first strategy, the least diverse one and up to four window strategies.
+        title: The report's title.
+        theme_toggle: Include a light and dark theme switch.
+
+    Returns:
+        The metrics of each strategy, by name."""
+    from forebay._plan_report import write_report
+
+    return write_report(
+        pipe,
+        strategies,
+        epochs=epochs,
+        html_path=html_path,
+        storage=storage,
+        decode_ms_per_sample=decode_ms_per_sample,
+        decode_threads=decode_threads,
+        heatmaps=heatmaps,
+        title=title,
+        theme_toggle=theme_toggle,
+    )

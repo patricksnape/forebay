@@ -187,7 +187,7 @@ if TYPE_CHECKING:
     from forebay.python_stage import Sample, Worker, _Python
     from forebay.sources import Source
     from forebay.spec import UnitAttributes
-    from forebay.tools.plan_metrics import Across
+    from forebay.quality import Across
     from forebay.tradeoffs import Candidate, Tradeoffs, TradeoffRow
     from forebay.windows import Windowed
 
@@ -480,6 +480,7 @@ _SUBMODULES = (
     "options",
     "plan_view",
     "priming",
+    "quality",
     "random",
     "resources",
     "schema",
@@ -494,7 +495,7 @@ _SUBMODULES = (
     "writer",
 )
 #: Submodules that the documentation names for a type or a function; `dir(forebay)` leaves them out.
-_UNLISTED = ("host", "python_stage", "quality")
+_UNLISTED = ("host", "python_stage")
 
 
 def __dir__() -> list[str]:
@@ -1090,7 +1091,7 @@ def _volume_frame_kb(source: Dataset | Pack) -> int:
     from forebay import _table
 
     try:
-        from forebay.tools import _manifest as M
+        from forebay import _manifest as M
 
         ep = getattr(source, "endpoint", None)
         t = _table.read(
@@ -1112,18 +1113,18 @@ def _stored_pixels(
         ValueError: There is no manifest to read the image from, or its header is not one forebay
             reads."""
     from forebay.priming import _obj_uri, _read
-    from forebay.tools.union import _objects_at, _read_manifest
+    from forebay._manifest import objects_at, read_manifest
 
     if source is None:
         raise ValueError(
             "Pixels(channels=None): the pipeline has no dataset to read the first image from"
         )
-    rows, objs, meta = _read_manifest(source._root, getattr(source, "endpoint", None))
+    rows, objs, meta = read_manifest(source._root, getattr(source, "endpoint", None))
     if f"{column}_object" not in rows or rows.num_rows == 0:
         raise ValueError(
             f"Pixels(channels=None): no images in column {column!r} to read the channels from"
         )
-    objs = _objects_at(objs, meta["dataset_uri"], source._root)
+    objs = objects_at(objs, meta["dataset_uri"], source._root)
     obj, off, ln = (int(np.asarray(rows[f"{column}_{k}"])[0]) for k in ("object", "offset", "len"))
     data = _read(_obj_uri(source._root, objs[obj]), off, ln, getattr(source, "endpoint", None))
     _, _, channels, alpha, depth = _forebay.image_info(data, values)
@@ -1328,7 +1329,7 @@ class Dataset:
         number. A penstock is a ZIP archive of Arrow IPC tables (`rows.arrow`, `objects.arrow`,
         ...), each stored without ZIP compression, so Python's `zipfile` lists and reads them and
         any Arrow reader opens the tables."""
-        from forebay.tools import _manifest as M
+        from forebay import _manifest as M
 
         return M.manifest_path(self.dataset_dir.rstrip("/") + "/_forebay", self.endpoint)
 
@@ -1355,7 +1356,7 @@ class Dataset:
 
         Returns:
             `(uri, bytes)` of each object deleted (or, with `dry_run`, that would be)."""
-        from forebay.tools import _manifest as M
+        from forebay import _manifest as M
 
         return M.prune(self.dataset_dir, keep, min_age.total_seconds(), dry_run, self.endpoint)
 
@@ -1475,11 +1476,11 @@ class _UnitTable:
             ValueError: `frames` is not positive, the manifest has no `frames` or `fps` column, or
                 `where` keeps no video."""
         from forebay.spec import where_mask
-        from forebay.tools.union import _read_manifest
+        from forebay._manifest import read_manifest
 
         if frames < 1:
             raise ValueError(f"UnitTable.chunks(frames={frames}): must be positive")
-        rows, _, _ = _read_manifest(ds._root, getattr(ds, "endpoint", None))
+        rows, _, _ = read_manifest(ds._root, getattr(ds, "endpoint", None))
         if "frames" not in rows or "fps" not in rows:
             raise ValueError(
                 f"{ds._root}: the manifest has no frames / fps columns (index the videos with "
@@ -2200,9 +2201,9 @@ class StorageWindow:
                     "StorageWindow(columns=): windows sized by columns need a forebay.Dataset"
                 )
             return None
-        from forebay.tools.union import _read_manifest
+        from forebay._manifest import read_manifest
 
-        _, _, meta = _read_manifest(dataset._root, getattr(dataset, "endpoint", None))
+        _, _, meta = read_manifest(dataset._root, getattr(dataset, "endpoint", None))
         blobs = [c for c in meta["blob_columns"] if not c.endswith("_index")]
         if self.columns is None:
             return tuple(blobs) or None
@@ -6023,7 +6024,7 @@ class Pipeline:
         src = self.plan.dataset
         if not at or not (isinstance(src, Dataset) and src.kind is SourceKind.MANIFEST):
             return out
-        from forebay.tools import _manifest as M
+        from forebay import _manifest as M
 
         for key in {k for k, _ in at}:
             slots = [i for i, (k, _) in enumerate(at) if k == key]
@@ -6276,7 +6277,7 @@ class Pipeline:
         Raises:
             ValueError: `by` is not a column that groups rows, or the dataset has no labels and `by`
                 is not given."""
-        from forebay.tools.plan_metrics import diversity_across
+        from forebay._diversity import diversity_across
 
         return diversity_across(self, windows, steps, epochs, by)
 
@@ -8110,7 +8111,7 @@ class Pipeline:
             total = None
             if os.path.isdir(man):
                 try:
-                    from forebay.tools._manifest import blob_bytes
+                    from forebay._manifest import blob_bytes
 
                     # The lengths alone, not the manifest's whole table.
                     total = blob_bytes(man, None)
@@ -9414,10 +9415,10 @@ def row_keys(source: Pipeline | Dataset | Pack) -> list[str]:
 
     Raises:
         ValueError: The manifest has neither a `source` nor an `id` column."""
-    from forebay.tools.union import _read_manifest
+    from forebay._manifest import read_manifest
 
     src = _dataset_of(source, "forebay.row_keys")
-    rows, _, _ = _read_manifest(src._root, getattr(src, "endpoint", None))
+    rows, _, _ = read_manifest(src._root, getattr(src, "endpoint", None))
     for c in ("source", "id"):
         if c in rows:
             return [str(k) for k in rows[c]]

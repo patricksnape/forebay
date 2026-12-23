@@ -35,8 +35,8 @@ import numpy as np
 
 from forebay import writer
 from forebay._paths import location, path_str
-from forebay.tools import _manifest as M
-from forebay.tools._indexed import Indexed, indexed
+from forebay import _manifest as M
+from forebay._indexed import Indexed, indexed
 
 #: Samples written per call of the writer.
 _BATCH = 256
@@ -330,7 +330,7 @@ def _write_volumes(
 
     Raises:
         ValueError: The schema is not an image and a label volume (and a key)."""
-    from forebay.tools import ingest_volumes
+    from forebay.ingest import _volumes as ingest_volumes
 
     image, label = schema.get("image"), schema.get("label")
     others = set(schema) - {"image", "label"} - ({key} if key is not None else set())
@@ -380,8 +380,8 @@ def _write_tokens(
     Raises:
         ValueError: The schema is not one tokens column and at most one loss mask, or the output is
             not local."""
-    from forebay.tools._megatron import ShardWriter
-    from forebay.tools.index_tokens import index_tokens
+    from forebay.index._megatron import ShardWriter
+    from forebay.index._tokens import index_tokens
 
     toks = [c for c, t in schema.items() if isinstance(t, writer.Tokens)]
     masks = [c for c, t in schema.items() if isinstance(t, writer.LossMask)]

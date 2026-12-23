@@ -58,7 +58,7 @@ def selection(rows: Any, n: int) -> np.ndarray:
 def _dataset_stamp(ds: Any) -> str | None:
     """The dataset's identity for the cache key; `None` without a manifest to stamp (no caching)."""
     from forebay.annotations import list_annotations
-    from forebay.tools import _manifest as M
+    from forebay import _manifest as M
 
     root = ds._root.rstrip("/") + "/_forebay"
     ep = getattr(ds, "endpoint", None)

@@ -244,7 +244,7 @@ def test_a_join_on_the_gpu_delivers_the_host_joins_batches(rows: str) -> None:
 
 def test_fields_come_with_patches_by_row(tmp_path: Any) -> None:
     """Fields beside patches are each box's row's, gathered by the delivered rows."""
-    from forebay.tools import ingest_volumes
+    from forebay.ingest import _volumes as ingest_volumes
 
     cases = [
         (

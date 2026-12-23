@@ -188,7 +188,7 @@ are therefore fractional, and they sum to the real request count.
 
 Audio steps carry `batch_seconds`, which is T of the `[B, C, T]` batch, along with `audio_seconds` and
 `padded_seconds`. Video steps carry the frames decoded and the decoded pixels. `estimate()` turns these into
-NVDEC time, using this machine's calibration from `python -m forebay.tools.calibrate`, or the RTX 2060 SUPER
+NVDEC time, using this machine's calibration from `python -m forebay._calibrate`, or the RTX 2060 SUPER
 defaults.
 
 ## The ceiling and the estimate
@@ -238,7 +238,7 @@ px and batch 128:
 - **Video** costs the frames decoded times the NVDEC time per frame. The decoder skips non-reference pictures
   that it does not show, and only the media bytes reveal which those are. With `resolve=True`, the view
   therefore reads the media of `media_sample` clips (32 by default) for exact counts (`decoded_exact`) and
-  scales the rest. The time per frame comes from `python -m forebay.tools.calibrate --video <your files>`,
+  scales the rest. The time per frame comes from `python -m forebay._calibrate --video <your files>`,
   which measures NVDEC on your videos. Without it, the time comes from a synthetic 720p reference. On K400
   at 320p on an RTX 2060 SUPER, the prediction calibrated with `--video` is 101 clips/s against 111
   measured with random starts, and 112 against 125 with keyframe-aligned starts. With only the synthetic

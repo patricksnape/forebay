@@ -6,10 +6,9 @@ labels over N epochs (diversity, clustering, pattern reuse) against what it cost
 Everything comes from the deterministic plan (plan_view: no data is read, no GPU is needed), so
 the report shows the batches training will actually see.
 
-    from forebay.tools.plan_report import compare, DEFAULT_STRATEGIES
-    compare(pipe, DEFAULT_STRATEGIES, epochs=3, html_path="plan_report.html")
+    forebay.quality.compare(pipe, epochs=3, html_path="plan_report.html")
 
-    python -m forebay.tools.plan_report DATASET_DIR [--batch 256] [--epochs 3] \
+    python -m forebay._plan_report DATASET_DIR [--batch 256] [--epochs 3] \
         [--html-path plan_report.html] \
         [--endpoint URL] [--latency-ms 25] [--bandwidth-gbps 1] [--concurrency 64] \
         [--decode-ms 0.8 --decode-threads 10]
@@ -31,32 +30,21 @@ import json
 import math
 from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import replace
-from typing import TYPE_CHECKING, Any, TypeAlias, TypedDict
+from typing import TYPE_CHECKING, Any, TypeAlias
 
 import numpy as np
 
 from forebay import StorageWindow
 from forebay.options import Blocks, Runs, Shuffle, Verdict
-from forebay.quality import PlanQuality, quality
+from forebay.quality import PlanQuality, StorageModel, quality
 from forebay.spec import Distinct
-from forebay.tools.plan_metrics import diversity
+from forebay._diversity import diversity
 
 if TYPE_CHECKING:
     from forebay import Pipeline
 
-#: One strategy's results, built in compare().
+#: One strategy's results, built in write_report().
 _Row: TypeAlias = dict[str, Any]
-
-
-class StorageModel(TypedDict, total=False):
-    """The storage model for `compare(storage=)`.
-
-    `PlanView.estimate`'s latency, bandwidth and concurrency. A missing or `None` field takes the
-    source's default."""
-
-    latency_ms: float | None
-    bandwidth_gbps: float | None
-    concurrency: int | None
 
 
 #: The name of the pipeline's own plan in a report.
@@ -548,7 +536,7 @@ def _apply(pipe: "Pipeline", overrides: Mapping[str, Any]) -> "Pipeline":
     return replace(pipe, plan=replace(pipe.plan, **overrides))
 
 
-def compare(
+def write_report(
     pipe: "Pipeline",
     strategies: Mapping[str, Mapping[str, Any]] | None = None,
     *,
@@ -561,30 +549,7 @@ def compare(
     title: str | None = None,
     theme_toggle: bool = True,
 ) -> dict[str, dict[str, Any]]:
-    """Write an HTML report on a pipeline's plan, and other ways to read its data.
-
-    It starts with the plan's quality ([`Plan.quality`][forebay.Plan.quality]), then compares the
-    plan with the other strategies over `epochs` epochs.
-
-    Args:
-        pipe: The pipeline. Its own plan is the strategy named "your plan".
-        strategies: Each other strategy's name mapped to its `Plan` overrides, such as
-            `{"shuffle": forebay.Runs(64)}` or
-            `{"window": forebay.StorageWindow(reuse=4), "rule": forebay.Distinct()}`. `None` uses
-            `DEFAULT_STRATEGIES`, without those that cannot hold the plan's batch rule.
-        epochs: The epochs to plan.
-        html_path: The path of the HTML report.
-        storage: The storage model for `PlanView.estimate`. `None` uses the defaults for the source.
-        decode_ms_per_sample: The decode time per sample, for the estimate. `None` leaves decoding
-            unmodelled.
-        decode_threads: The decode threads that share the per-sample cost.
-        heatmaps: The strategies to draw a heatmap of labels against steps for. `None` draws the
-            first strategy, the least diverse one and up to four window strategies.
-        title: The report's title.
-        theme_toggle: Include a light and dark theme switch.
-
-    Returns:
-        The metrics of each strategy, by name."""
+    """What [`forebay.quality.compare`][forebay.quality.compare] does."""
     if strategies is None:
         # A batch rule is chosen from a window's pool.
         strategies = {
@@ -827,7 +792,7 @@ def main(argv: Sequence[str] | None = None) -> None:
     storage = StorageModel(
         latency_ms=a.latency_ms, bandwidth_gbps=a.bandwidth_gbps, concurrency=a.concurrency
     )
-    res = compare(
+    res = write_report(
         pipe,
         epochs=a.epochs,
         html_path=a.html_path,

@@ -241,7 +241,7 @@ The [log](../guides/logging.md) says what the engine did, and why a sample faile
 - `explain()` reads the sources' own counters and does not profile your training step. Use `trace` or Nsight
   for that.
 - Estimates (`gain`, `tradeoffs`, `pipe.view().estimate()`) are models with stated assumptions. The video
-  estimates use a calibration of NVDEC on this machine (`python -m forebay.tools.calibrate`), or defaults
+  estimates use a calibration of NVDEC on this machine (`python -m forebay._calibrate`), or defaults
   fitted on an RTX 2060 SUPER, and `explain()` says which it used. Treat the order of the findings as
   reliable and their magnitudes as rough.
 - `explain()` covers the image, audio, video, box, tensor and Python sources. It needs a few hundred

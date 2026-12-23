@@ -114,7 +114,7 @@ def no_match(where: str, given: str, pattern: str) -> ValueError:
         where: The function, such as `"forebay.index.files"`.
         given: The pattern as the caller wrote it.
         pattern: The pattern made absolute."""
-    from forebay.tools._template import glob_root
+    from forebay.index._template import glob_root
 
     root = glob_root(pattern.replace(os.sep, "/")).rstrip("/") or "/"
     return ValueError(f"{where}: no files match {given!r}, searched from {root}")

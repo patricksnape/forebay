@@ -13,7 +13,7 @@ Columns of numbers, booleans and strings, and lists of them, become attributes.
 
 From the command line:
 
-    python -m forebay.tools.index_lance MANIFEST_DIR LANCE_DIR [--blob image ...] \
+    python -m forebay.index._lance MANIFEST_DIR LANCE_DIR [--blob image ...] \
         [--column label ...] [--version N] [--endpoint URL]
 
 Needs pylance: `pip install 'forebay[lance]'`.
@@ -30,8 +30,8 @@ from typing import Any
 import numpy as np
 
 from forebay._paths import location, path_str
-from forebay.tools import _manifest as M
-from forebay.tools._indexed import Indexed, written_to
+from forebay import _manifest as M
+from forebay._indexed import Indexed, written_to
 
 #: Lance blob v2 descriptor kinds (lance-core `BlobKind`).
 _INLINE, _PACKED, _DEDICATED, _EXTERNAL = 0, 1, 2, 3

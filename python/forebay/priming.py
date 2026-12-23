@@ -81,7 +81,7 @@ from forebay.options import (
 from forebay import _shards, _table, errors, writer
 from forebay.keys import Meta
 from forebay.offsets import Offsets
-from forebay.tools import _manifest as M
+from forebay import _manifest as M
 from forebay._paths import location, path_str
 
 if TYPE_CHECKING:
@@ -666,12 +666,12 @@ def prime(
     from forebay.gop import choose_gop, choose_per_video
     from forebay.writer import Video
     from forebay.kinds import Kind, _kinds_at
-    from forebay.tools.union import _objects_at, _read_manifest
+    from forebay._manifest import objects_at, read_manifest
 
     src_uri = src._root
     endpoint = endpoint or getattr(src, "endpoint", None)
-    rows_tbl, objs, meta = _read_manifest(src_uri, endpoint)
-    objs = _objects_at(objs, meta["dataset_uri"], src_uri)
+    rows_tbl, objs, meta = read_manifest(src_uri, endpoint)
+    objs = objects_at(objs, meta["dataset_uri"], src_uri)
     n_src = rows_tbl.num_rows
     cols = list(columns or meta["blob_columns"])
     if not meta["blob_columns"]:
@@ -1202,10 +1202,10 @@ def _verify(
 
     See the module doc."""
     from forebay.writer import Video
-    from forebay.tools.union import _objects_at, _read_manifest
+    from forebay._manifest import objects_at, read_manifest
 
-    brows, bobjs, bmeta = _read_manifest(out_uri, endpoint)
-    bobjs = _objects_at(bobjs, bmeta["dataset_uri"], out_uri)
+    brows, bobjs, bmeta = read_manifest(out_uri, endpoint)
+    bobjs = objects_at(bobjs, bmeta["dataset_uri"], out_uri)
     b_uri = [_obj_uri(out_uri, o) for o in bobjs]
     pick = sorted(
         set(np.linspace(0, len(perm) - 1, min(k, len(perm))).round().astype(int).tolist())
@@ -1530,7 +1530,7 @@ def _sniff_codecs(src: "Dataset | Pack", cols: Sequence[str], samples: int = 8) 
 
     JPEG, PNG, WebP, AVIF, TIFF or JPEG 2000 when every sample agrees; absent otherwise (mixed,
     unknown, or unreadable)."""
-    from forebay.tools.union import _objects_at, _read_manifest
+    from forebay._manifest import objects_at, read_manifest
 
     def codec_of(head: bytes) -> Codec | None:
         if head[:3] == b"\xff\xd8\xff":
@@ -1549,11 +1549,11 @@ def _sniff_codecs(src: "Dataset | Pack", cols: Sequence[str], samples: int = 8) 
 
     uri, endpoint = src._root, getattr(src, "endpoint", None)
     try:
-        rows_tbl, objs, meta = _read_manifest(uri, endpoint)
+        rows_tbl, objs, meta = read_manifest(uri, endpoint)
     except Exception:  # noqa: BLE001
         # No manifest to read: nothing is known.
         return {}
-    objs = _objects_at(objs, meta["dataset_uri"], uri)
+    objs = objects_at(objs, meta["dataset_uri"], uri)
     n = rows_tbl.num_rows
     picks = (
         sorted(set(np.linspace(0, n - 1, min(samples, n)).round().astype(int).tolist()))

@@ -228,7 +228,7 @@ def make_data(data: Path, images: Path) -> None:
                             file_columns={"audio": forebay.index.File()})
     if not (data / "volumes" / "_forebay").exists():
         # (32 int16 volumes of 128^3, smooth values and a labelled sphere, in chunks of 32^3; about 130 MB raw)
-        from forebay.tools.ingest_volumes import ingest
+        from forebay.ingest._volumes import ingest
 
         def volumes() -> Iterator[tuple[Any, Any, str]]:
             z, y, x = np.meshgrid(*(np.arange(128),) * 3, indexing="ij")

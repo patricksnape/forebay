@@ -22,9 +22,9 @@ B = 50
 r = Report("clip_wds")
 tok = reference.tokenizer()
 from forebay.text import column_strings  # noqa: E402
-from forebay.tools.union import _read_manifest  # noqa: E402
+from forebay._manifest import read_manifest  # noqa: E402
 
-t, _, _ = _read_manifest(root)
+t, _, _ = read_manifest(root)
 source = list(t["key"])  # tar member key per row (prefix of key.jpg)
 ref = {}
 for k, img, txt in ((k, i, x) for kk, ii, tt in reference.loader(root, B, train=False) for k, i, x in zip(kk, ii, tt)):

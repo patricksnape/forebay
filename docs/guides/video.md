@@ -273,7 +273,7 @@ real numbers depend on the content. `explain` quotes +33% bytes for a 0.5 s GOP 
 choice and the re-encode in one go. `forebay.options.Gop.PER_VIDEO` chooses one GOP per video under the same byte
 budget. [Priming](../concepts/priming.md) covers the rest of `prime`: ordering, resume and verification. To
 re-encode on the way into a packed dataset instead, run
-`python -m forebay.tools.ingest_video DATASET_DIR DIR --gop 0.5` ([Getting data in](ingest.md)).
+`python -m forebay.ingest._video DATASET_DIR DIR --gop 0.5` ([Getting data in](ingest.md)).
 
 ## Folders of videos with no ingest
 

@@ -24,7 +24,7 @@ forebay.index.tokens(
 forebay.index.tokens("data/fw", "data/fw/*.ds", dtype=forebay.DType.UINT16)
 ```
 
-Also a command: `python -m forebay.tools.index_tokens MANIFEST_DIR PATTERN [--dtype uint16]`.
+Also a command: `python -m forebay.index._tokens MANIFEST_DIR PATTERN [--dtype uint16]`.
 """
 
 from __future__ import annotations
@@ -39,10 +39,10 @@ from typing import Any
 import numpy as np
 
 from forebay.options import DType
-from forebay.tools import _manifest as M
-from forebay.tools import _npy
-from forebay.tools._indexed import Indexed, no_match, resolver, written_to
-from forebay.tools._template import Template, canonical, common_dir, glob_root
+from forebay import _manifest as M
+from forebay.index import _npy
+from forebay._indexed import Indexed, no_match, resolver, written_to
+from forebay.index._template import Template, canonical, common_dir, glob_root
 from forebay._paths import location, path_str
 
 
@@ -342,7 +342,7 @@ def index_tokens(
         blobs,
         scalars,
         objects,
-        "forebay.tools.index_tokens",
+        "forebay.index.tokens",
         out,
         endpoint,
         kinds,
@@ -351,7 +351,7 @@ def index_tokens(
 
 
 def main(argv: Sequence[str] | None = None) -> None:
-    """Command line: `python -m forebay.tools.index_tokens MANIFEST_DIR PATTERN`."""
+    """Command line: `python -m forebay.index._tokens MANIFEST_DIR PATTERN`."""
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("manifest_dir")
     ap.add_argument("file_paths")

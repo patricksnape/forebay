@@ -561,7 +561,7 @@ def source_paths(uri, column="image"):
 
     import forebay
     from forebay import _table
-    from forebay.tools._manifest import read_rows
+    from forebay._manifest import read_rows
 
     rows = read_rows(os.path.join(uri, "_forebay"), None)
     keys = _table.tolist(_table.read(os.path.join(forebay.Dataset(uri).manifest_path(), "objects.arrow"))["path"])

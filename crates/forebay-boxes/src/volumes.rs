@@ -1,4 +1,4 @@
-//! Volumes (`forebay.tools.ingest_volumes`): each row is a volume, an image of `C` channels and a uint8 label over
+//! Volumes (`forebay.ingest._volumes`): each row is a volume, an image of `C` channels and a uint8 label over
 //! one 3D chunk grid, each chunk compressed independently (FBZC), plus an index (`patch_index`, "FBVI": shape,
 //! chunk offsets and the sorted voxel indices of every label value).
 //!
@@ -370,7 +370,7 @@ impl Volumes {
             .map(|c| {
                 m.blob(c).ok_or_else(|| {
                     Error::Other(format!(
-                        "manifest has no blob column `{c}` (a volume dataset: forebay.tools.ingest_volumes)"
+                        "manifest has no blob column `{c}` (a volume dataset: forebay.ingest._volumes)"
                     ))
                 })
             })

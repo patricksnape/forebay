@@ -1,7 +1,7 @@
 """A chunked array says so in its kind, and a tensor of it on boxes or windows is cut by the box
 engine.
 
-`forebay.tools.ingest_volumes` records `Codec.VOLUME` for a volume's image and label, and
+`forebay.ingest._volumes` records `Codec.VOLUME` for a volume's image and label, and
 `forebay.index.zarr` records `Codec.ZARR` for the array it indexes. Under `forebay.Boxes`, or over a
 Zarr array's windows, a `forebay.Tensor` of such a column is the box engine's box of it, checked
 against the volume or array cut by hand; a tensor of any other kind is read whole per row by the
@@ -33,7 +33,7 @@ def _volume(r: int) -> tuple[np.ndarray, np.ndarray]:
 
 @pytest.fixture(scope="module")
 def vols(tmp_path_factory: pytest.TempPathFactory) -> str:
-    from forebay.tools.ingest_volumes import ingest
+    from forebay.ingest._volumes import ingest
 
     d = str(tmp_path_factory.mktemp("chunked") / "vols")
     return ingest(d, [_volume(r) for r in range(VOLUMES)], chunk=4)
@@ -78,7 +78,7 @@ def test_volume_tensor_on_boxes_is_the_box(vols: str) -> None:
 def test_row_tensor_beside_boxes_joins(tmp_path: Path) -> None:
     """A per-row tensor beside the boxes is read whole by the tensor engine, joined with the box
     engine, while the chunked label stays the box engine's."""
-    from forebay.tools.ingest_volumes import encode_case
+    from forebay.ingest._volumes import encode_case
 
     d = str(tmp_path / "v")
     blobs = [encode_case(*_volume(r), chunk=4, frame_kb=16) for r in range(VOLUMES)]
@@ -127,7 +127,7 @@ def test_row_tensor_beside_boxes_joins(tmp_path: Path) -> None:
 def test_unmarked_volume_column_is_a_row_tensor(tmp_path: Path) -> None:
     """Without the chunked kind, a tensor of the label column is a per-row tensor (the tensor
     engine's)."""
-    from forebay.tools.ingest_volumes import encode_case
+    from forebay.ingest._volumes import encode_case
 
     d = str(tmp_path / "v")
     blobs = [encode_case(*_volume(r), chunk=4, frame_kb=16) for r in range(VOLUMES)]

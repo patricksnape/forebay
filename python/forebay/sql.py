@@ -24,7 +24,7 @@ from typing import Any
 import numpy as np
 
 from forebay import _forebay, _table
-from forebay.tools import _manifest as M
+from forebay import _manifest as M
 
 #: A value a placeholder takes.
 SqlValue = str | int | float | bool | None
@@ -183,8 +183,8 @@ def write_labels(ds: Any) -> list[str]:
     """Write a dataset's label table (`labels`) as Parquet.
 
     The table goes to `labels/<version>-part-00000.parquet`, named after the current manifest
-    version (or the staged version `forebay.tools._manifest.pinned` names, before it is published),
-    and that version's `labels.arrow` lists it (`forebay.tools._manifest.amend`).
+    version (or the staged version `forebay._manifest.pinned` names, before it is published),
+    and that version's `labels.arrow` lists it (`forebay._manifest.amend`).
 
     Args:
         ds: A `forebay.Dataset`.

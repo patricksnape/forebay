@@ -149,7 +149,7 @@ def set_progress(interval_ms: float | None = 60_000) -> None:
 
     The line is at level info: the samples per second since the last one, the share of the time the
     loop waited for data, and the median and 95th percentile of the wait for a batch.
-    `forebay.tools.ingest_volumes.ingest` logs how many volumes it has encoded as often.
+    `forebay.ingest._volumes.ingest` logs how many volumes it has encoded as often.
 
     Args:
         interval_ms: The time between two lines, in ms (a minute at first), or `None` for none.

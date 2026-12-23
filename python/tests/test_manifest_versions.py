@@ -11,7 +11,7 @@ import pytest
 
 import forebay
 from forebay import _table
-from forebay.tools import _manifest as M
+from forebay import _manifest as M
 
 
 def _index(tmp_path, labels):

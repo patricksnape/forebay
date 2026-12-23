@@ -4,10 +4,10 @@ A table's columns are files / byte ranges.
 
 From the command line:
 
-    python -m forebay.tools.index_files MANIFEST_DIR 'images/**/*.jpg' \
+    python -m forebay.index._files MANIFEST_DIR 'images/**/*.jpg' \
         [--fields-from-path image-folder | '{class}/{_}' --label class]
     # One path / URL per line:
-    python -m forebay.tools.index_files MANIFEST_DIR paths.txt
+    python -m forebay.index._files MANIFEST_DIR paths.txt
 
 From Python:
 
@@ -48,10 +48,10 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import KW_ONLY, dataclass
 from typing import TYPE_CHECKING, Any
 
-from forebay.tools import _manifest as M
-from forebay.tools import _npy
-from forebay.tools._indexed import Indexed, no_match, resolver, written_to
-from forebay.tools._template import IMAGE_FOLDER, PARENT, Template, canonical, common_dir, glob_root
+from forebay import _manifest as M
+from forebay.index import _npy
+from forebay._indexed import Indexed, no_match, resolver, written_to
+from forebay.index._template import IMAGE_FOLDER, PARENT, Template, canonical, common_dir, glob_root
 from forebay._paths import location, path_str
 
 if TYPE_CHECKING:
@@ -202,6 +202,7 @@ def _index_table(
     classes: Mapping[str, Sequence[str]] | None = None,
     *,
     resolvers: Mapping[str, Callable[[str], str]],
+    builder: str = "forebay.index.table",
 ) -> Indexed:
     # `categories`: string columns declared categories, besides the file columns' path templates.
     # `resolvers`: what makes each file column's paths absolute.
@@ -408,7 +409,7 @@ def _index_table(
         blobs,
         sc,
         objects,
-        "forebay.tools.index_files",
+        builder,
         out,
         endpoint,
         kinds,
@@ -572,6 +573,7 @@ def index_files(
         endpoint=endpoint,
         categories=fields_from_path.categories() if fields_from_path is not None else (),
         resolvers={column: resolve},
+        builder="forebay.index.files",
     )
 
 

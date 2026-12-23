@@ -62,6 +62,9 @@ All notable changes to forebay are recorded here. The format follows
 
 ### Changed
 
+- Nothing that Python code imports is in `forebay.tools`, which is gone. The indexers are in the package `forebay.index`
+  under the names they had there. `forebay.tools.plan_report.compare` is `forebay.quality.compare`, and
+  `forebay.tools.plan_metrics.Across` and `Window` are in `forebay.quality`.
 - Numbers are checked where they are given, by an error that names the argument: every probability of a transform or text
   op (`forebay.HFlip(p=50)` raises "HFlip(p=): from 0 to 1, not 50"), every number in a `forebay.Tuning`
   (`forebay.tuning.Loader(threads=0)` raises; settings where 0 means off or none still take it), and the types, shapes and

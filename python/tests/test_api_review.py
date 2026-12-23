@@ -361,7 +361,7 @@ def test_the_prime_order_is_the_global_plans_on_every_rank(ds):
 def test_diversity_is_measured_against_the_plans_label_distribution(tmp_path):
     from PIL import Image
 
-    from forebay.tools.plan_metrics import diversity
+    from forebay._diversity import diversity
 
     paths = []
     for i in range(64):
@@ -387,7 +387,7 @@ def test_diversity_is_measured_against_the_plans_label_distribution(tmp_path):
 
 def test_the_row_key_digest_is_recorded_when_the_manifest_is_written(ds):
     from forebay.annotations import _fingerprint
-    from forebay.tools import _manifest as M
+    from forebay import _manifest as M
 
     meta = M.read_meta(M.manifest_path(ds.dataset_dir + "/_forebay"))
     keys = fb.row_keys(ds)
@@ -396,7 +396,7 @@ def test_the_row_key_digest_is_recorded_when_the_manifest_is_written(ds):
 
 def test_a_plans_identity_is_the_recorded_digest(ds, monkeypatch):
     from forebay import _resume
-    from forebay.tools import _manifest as M
+    from forebay import _manifest as M
 
     def hashed(*_a, **_k):
         raise AssertionError("every row's key was hashed")
@@ -498,7 +498,7 @@ def sorted_ds(tmp_path_factory):
 
 
 def test_diversity_across_windows_epochs_and_attributes(sorted_ds):
-    from forebay.tools.plan_metrics import diversity_across
+    from forebay._diversity import diversity_across
 
     stored = fb.Pipeline(
         fb.Plan(sorted_ds, global_batch_size=8, seed=0, shuffle=fb.Shuffle.NONE), fb.Image()

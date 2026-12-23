@@ -3,7 +3,7 @@
 What `Pipeline.explain()` suggests
 for lossless image sequences such as optical-flow / depth / tracking frames stored as PNG).
 
-    python -m forebay.tools.storage_probe FRAMES_DIR [FRAMES_DIR ...] [--frames 48] [--crf 10]
+    python -m forebay._storage_probe FRAMES_DIR [FRAMES_DIR ...] [--frames 48] [--crf 10]
 
 Each directory is a frame sequence (sorted image files). The first --frames of each are encoded as
 HEVC 4:4:4 at --crf (keyframe every 8 frames: random access to short clips) and, for reference,

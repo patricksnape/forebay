@@ -167,7 +167,8 @@ def test_check_reports_files_that_are_gone(images):
 
 
 def test_other_orders_are_compared_whatever_the_source(by_class, tmp_path):
-    from forebay.tools.plan_report import YOURS, compare
+    from forebay._plan_report import YOURS
+    from forebay.quality import compare
 
     pipe = forebay.Pipeline(_plan(by_class, shuffle=Shuffle.NONE), forebay.Fields("label"))
     own, shuffled = (
@@ -186,7 +187,7 @@ def test_other_orders_are_compared_whatever_the_source(by_class, tmp_path):
 
 
 def test_the_report_says_how_the_files_are_stored(images):
-    from forebay.tools.plan_report import compare
+    from forebay.quality import compare
 
     ds = forebay.index.files(
         str(images / "ds"),

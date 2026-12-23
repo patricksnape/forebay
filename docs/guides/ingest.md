@@ -94,7 +94,7 @@ files exists, which usually means that the paths start from another directory.
 
 ### The command line
 
-Run `python -m forebay.tools.index_files MANIFEST_DIR 'images/**/*.jpg' --fields-from-path image-folder`, or
+Run `python -m forebay.index._files MANIFEST_DIR 'images/**/*.jpg' --fields-from-path image-folder`, or
 `--path '{class}/{session}/{_}' --label class` for a template of your own.
 
 ### Fields from paths
@@ -197,7 +197,7 @@ directory as `manifest_dir`.
 
 Shards may be local, on `s3://` (listed by a pattern), or on `http(s)://` (given as an explicit list).
 Zip members stored uncompressed are read as byte ranges. Deflated members cost one inflate per read, which
-`zip -0` avoids. From the command line, run `python -m forebay.tools.index_shards MANIFEST_DIR SHARDS_DIR --pattern '*.tar'`.
+`zip -0` avoids. From the command line, run `python -m forebay.index._shards MANIFEST_DIR SHARDS_DIR --pattern '*.tar'`.
 [`zoo/clip_wds`](../examples/clip_wds.md) trains from shards this way.
 
 ## TFRecord and lines
@@ -245,7 +245,7 @@ The files are given as a glob (`dir/*.jsonl`), a list, or a `.txt` list of paths
 
 ## Parquet
 
-`python -m forebay.tools.ingest_parquet DATASET_DIR 'data/train-*.parquet' --blob image [--blob audio]` is for
+`python -m forebay.ingest._parquet DATASET_DIR 'data/train-*.parquet' --blob image [--blob audio]` is for
 Hugging Face image and audio datasets and for LAION and DataComp style tables. Parquet stores binary values
 inside compressed pages, so they cannot be read as byte ranges. The ingest therefore copies the bytes of
 each `--blob` column verbatim, without re-encoding, into packed media files. It keeps every other
@@ -257,7 +257,7 @@ Other column types, such as timestamps, structs and lists of strings, are stored
 [`forebay.Text`][forebay.Text] reads captions from the manifest ([Text](text.md)).
 
 ```bash
-python -m forebay.tools.ingest_parquet data/pq_ds 'data/pq/*.parquet' --blob image
+python -m forebay.ingest._parquet data/pq_ds 'data/pq/*.parquet' --blob image
 ```
 
 ```python
@@ -287,8 +287,8 @@ read by byte range beat millions of small objects on S3.
 | `ingest_tensors OUT FILE_OR_DIR...` | `.safetensors` (VAE latents, text embeddings) | one blob column per `--keys` entry, its dtype and shape recorded as the column's kind |
 
 ```bash
-python -m forebay.tools.ingest_images data/img data/images
-python -m forebay.tools.ingest_tensors data/lat data/lat_files --keys latent,text
+python -m forebay.ingest._images data/img data/images
+python -m forebay.ingest._tensors data/lat data/lat_files --keys latent,text
 ```
 
 Each tool writes the manifest too, and `--endpoint` writes to an S3-compatible store. Rows are written in a
@@ -348,7 +348,7 @@ media in the dataset's own files, as `forebay.index` does for a TFRecord, withou
 needs pylance (`pip install 'forebay[lance]'`).
 
 ```bash
-python -m forebay.tools.index_lance data/cinic data/cinic_test.lance --blob image --column label
+python -m forebay.index._lance data/cinic data/cinic_test.lance --blob image --column label
 ```
 
 The media column can be a Lance blob column, or a plain binary column (`pa.binary()`) in a dataset written
@@ -362,9 +362,9 @@ goes into the manifest.
 
 ## Volumes
 
-`forebay.tools.ingest_volumes` writes a dataset for patch training on 3D images with label maps, such
+`forebay.ingest._volumes` writes a dataset for patch training on 3D images with label maps, such
 as the Medical Segmentation Decathlon. From the command line, run
-`python -m forebay.tools.ingest_volumes DATASET_DIR --msd Task09_Spleen --chunk 32`. From Python, call
+`python -m forebay.ingest._volumes DATASET_DIR --msd Task09_Spleen --chunk 32`. From Python, call
 `ingest(dataset_dir, [(image, label), ...], preprocess=fn)` with NIfTI paths (read through `nibabel`) or numpy
 arrays.
 

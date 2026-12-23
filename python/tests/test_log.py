@@ -323,7 +323,7 @@ def test_a_running_loop_logs_its_speed_and_an_epoch_its_summary(tmp_path, monkey
 
 
 def test_ingest_volumes_reports_through_the_log(tmp_path, capfd):
-    from forebay.tools.ingest_volumes import ingest
+    from forebay.ingest._volumes import ingest
 
     vol = np.zeros((8, 8, 8), np.int16)
     cases = [(vol, vol.astype(np.uint8), f"case{i}") for i in range(2)]

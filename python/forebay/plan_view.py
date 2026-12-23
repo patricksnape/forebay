@@ -54,7 +54,7 @@ SqlValue: TypeAlias = int | float | str | bool | None
 """A value as `PlanView.sql` takes and returns it."""
 
 PICTURE_PX = 0.19e6
-"""NVDEC default (RTX 2060 SUPER, 3 sessions; `python -m forebay.tools.calibrate` measures yours):
+"""NVDEC default (RTX 2060 SUPER, 3 sessions; `python -m forebay._calibrate` measures yours):
 fixed per-picture cost in equivalent pixels."""
 NVDEC_FPS_720P = 1227.0
 """NVDEC default (RTX 2060 SUPER, 3 sessions): H.264 frames/s at 720p."""
@@ -484,7 +484,7 @@ def _nvdec() -> tuple[float, float, float, str]:
     videos' rate when calibrated with --video (bitrate matters, not only pixels), else the
     synthetic 720p clips, else the RTX 2060 SUPER defaults."""
     try:
-        from forebay.tools import calibrate
+        from forebay import _calibrate as calibrate
 
         c = calibrate.load()
     except Exception:
@@ -526,7 +526,7 @@ def _column(v: Any) -> Any:
 def _h2d_gbps() -> float:
     """Pinned host -> GPU GB/s: this machine's calibration, else 12 (PCIe 3 x16)."""
     try:
-        from forebay.tools import calibrate
+        from forebay import _calibrate as calibrate
 
         c = calibrate.load()
     except Exception:
