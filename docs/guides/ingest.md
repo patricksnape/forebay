@@ -70,6 +70,12 @@ libraries the wheel bundles (no external program), and stores forebay's media in
 video's extension. A file that cannot be read or decoded is named in a warning. Its row is kept, and its samples fail when a
 loader reads them. Indexing raises when no video of the column can be decoded.
 
+For local audio files (`.wav`, `.flac`, `.mp3`, `.ogg`, `.opus`, `.m4a`, `.aac`), indexing adds a `duration` column
+in seconds, the length forebay's decoder delivers, unless the table has one: spans, duration buckets and budgets plan
+by it ([Audio](audio.md)). A FLAC file states its length (1,500 files in 0.03 s on a Ryzen 5 3600). Other formats are
+decoded without keeping the samples (MP3: about 1,000 files a second). A file that cannot be read gets 0, and its
+samples fail when a loader reads them.
+
 ### Missing and damaged files
 
 One bad file does not stop the indexing. A warning gives the number of files that do not exist or have no readable

@@ -64,6 +64,7 @@ __all__ = [
     "__version__",
     "HAS_CUDA",
     "ingest",
+    "audio_seconds",
     "ingest_bytes",
     "prime_blob_table",
     "mosaic_draws",
@@ -232,6 +233,7 @@ __all__ = [
 # Media indexing (index.rs).
 
 def ingest(path: _Path) -> tuple[bytes, dict[str, _IngestValue]]: ...
+def audio_seconds(path: _Path) -> float: ...
 def ingest_bytes(data: bytes) -> tuple[bytes, dict[str, _IngestValue]]: ...
 
 # ---------------------------------------------------------------------------------------------

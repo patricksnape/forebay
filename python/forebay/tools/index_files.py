@@ -120,8 +120,10 @@ def index_table(
     ```
 
     The files stay where they are. Columns that are not files become attributes, for filters,
-    weights and [`Fields`][forebay.Fields]. Image sizes are read from the headers of local files.
-    For videos, forebay also stores an index of the frames.
+    weights and [`Fields`][forebay.Fields]. Image sizes are read from the headers of local files,
+    and a `duration` column from the decoded length of local audio files (`.wav`, `.flac`, `.mp3`,
+    `.ogg`, `.opus`, `.m4a`, `.aac`) when the table has none. For videos, forebay also stores an
+    index of the frames.
 
     Args:
         manifest_dir: Where to write the manifest: a directory, or an `s3://` prefix. Open the
@@ -250,6 +252,22 @@ def _index_table(
                             else [x if v is None else v for v, x in zip(mine, vv)]
                         )
                     first_video = False
+    # Local audio file columns: each file's duration, which spans, buckets and budgets plan by.
+    if "://" not in dataset_uri and "duration" not in cols:
+        for c in files:
+            vals = [v for v in cols[c] if v is not None]
+            if (
+                vals
+                and all(isinstance(v, str) for v in vals)
+                and all(str(v).lower().endswith(AUDIO_EXT) for v in vals)
+                and files[c].offset == 0
+                and files[c].length is None
+            ):
+                root = files[c].files_dir or dataset_uri
+                cols["duration"] = _durations(
+                    [None if v is None else _resolve(v, root) for v in cols[c]]
+                )
+                break
     # Local image file columns: width / height from headers, for crop reporting and planning.
     if "://" not in dataset_uri and "width" not in cols and "height" not in cols:
         for c in files:
@@ -527,6 +545,7 @@ VIDEO_EXT = (
     *(".mp4", ".mkv", ".mov", ".webm", ".avi", ".m4v"),
     *(".flv", ".mpg", ".mpeg", ".m2ts", ".mts", ".3gp"),
 )
+AUDIO_EXT = (".wav", ".flac", ".mp3", ".ogg", ".opus", ".m4a", ".aac")
 IMAGE_EXT = (".jpg", ".jpeg", ".png", ".avif", ".webp", ".tif", ".tiff", ".jp2", ".j2k", ".j2c")
 
 
@@ -578,6 +597,26 @@ def _image_sizes(paths: Sequence[str]) -> list[tuple[int, int]] | None:
             skip_file_prefixes=_OURS,
         )
     return known if some else None
+
+
+def _durations(paths: Sequence[str | None]) -> list[float]:
+    """Each audio file's duration in seconds, as forebay's decoder decodes it.
+
+    A file that cannot be read gets 0, and its samples fail when read."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    from forebay import _forebay
+
+    def one(p: str | None) -> float:
+        if p is None:
+            return 0.0
+        try:
+            return _forebay.audio_seconds(p)
+        except RuntimeError:
+            return 0.0
+
+    with ThreadPoolExecutor(max_workers=os.cpu_count() or 4) as ex:
+        return list(ex.map(one, paths))
 
 
 def _report_missing(gone: Sequence[str], of: int) -> None:

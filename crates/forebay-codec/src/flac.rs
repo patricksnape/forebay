@@ -405,6 +405,12 @@ fn frame(bytes: &[u8], at: usize, info: &Info, blocks: &mut [Vec<i32>]) -> Optio
     Some((block, end + 2))
 }
 
+/// (sample rate, samples per channel) that the FLAC file `bytes` states, or `None` when it states none.
+pub(crate) fn stated(bytes: &[u8]) -> Option<(u32, u64)> {
+    let (info, _) = header(bytes)?;
+    (info.rate > 0 && info.total > 0).then_some((info.rate, info.total))
+}
+
 /// The samples of the FLAC file `bytes`, or `None` when Symphonia has to decode it (see the module).
 pub(crate) fn decode(bytes: &[u8]) -> Option<Audio> {
     let (info, mut at) = header(bytes)?;

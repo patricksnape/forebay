@@ -56,6 +56,9 @@ All notable changes to forebay are recorded here. The format follows
 
 ### Changed
 
+- `forebay.index.files` and `forebay.index.table` add a `duration` column for local audio files: the length they decode
+  to. A FLAC file states it; other formats are decoded, MP3 at about 1,000 files a second on a Ryzen 5 3600. Spans,
+  duration buckets and budgets plan by it, and audio indexed this way had none.
 - Under `Spans(seconds=)` the plan draws each span's start from the sample's draw key and its row's `duration`, and
   `batch["start"]` delivers it, in samples. A decoder beside the audio is told the same span (`item.span` in Rust),
   and needs the `duration` column. The audio engine drew the start itself, from the decoded length, and delivered

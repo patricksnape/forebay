@@ -196,9 +196,15 @@ def test_spans_start_where_the_plan_draws_them(tmp_path, recorded):
             w.writeframes((np.arange((2 + i) * rate) % 30000).astype("<i2").tobytes())
     paths = [str(tmp_path / f"{i}.wav") for i in range(6)]
     durations = np.arange(6, dtype=np.float64) + 2
-    table = {"audio": paths, **({"duration": durations.tolist()} if recorded else {})}
-    files = {"audio": fb.index.File()}
-    ds = fb.index.table(str(tmp_path / "ds"), table, file_columns=files).dataset
+    if recorded:
+        ds = fb.index.files(str(tmp_path / "ds"), str(tmp_path / "*.wav"), column="audio").dataset
+        np.testing.assert_array_equal(fb.attributes(ds)["duration"], durations)
+    else:
+        # (stored bytes: no duration column)
+        blobs = [open(p, "rb").read() for p in paths]
+        fb.writer.write(str(tmp_path / "ds"), {"audio": fb.writer.Blob()}, [{"audio": blobs}])
+        ds = fb.Dataset(str(tmp_path / "ds"))
+        assert "duration" not in fb.attributes(ds).keys()
 
     def run(draws=fb.Draws.PER_USE, epoch=0):
         plan = fb.Plan(ds, global_batch_size=3, seed=4, units=fb.Spans(seconds=1.0), draws=draws)
@@ -226,3 +232,30 @@ def test_spans_start_where_the_plan_draws_them(tmp_path, recorded):
     _, later = run(fb.Draws.PER_ROW, epoch=1)
     by_row = lambda bs: {int(r): int(s) for b in bs for r, s in zip(b["row"], b["start"])}  # noqa: E731
     assert by_row(first) == by_row(later)
+
+
+def test_indexing_local_audio_records_each_files_duration(tmp_path):
+    """`forebay.index.files` adds a `duration` column for local audio files, from their containers;
+    a file that cannot be read gets 0, and a table's own `duration` column is kept."""
+    if shutil.which("ffmpeg") is None:
+        pytest.skip("needs ffmpeg")
+    paths = []
+    for i, ext in enumerate(["wav", "flac", "mp3", "ogg", "m4a"]):
+        p = str(tmp_path / f"{i}.{ext}")
+        subprocess.run(
+            ["ffmpeg", "-loglevel", "error", "-f", "lavfi", "-i", f"sine=duration={1 + i}", p],
+            check=True,
+        )
+        paths.append(p)
+    (tmp_path / "5.flac").write_bytes(b"not audio")
+    ds = fb.index.files(str(tmp_path / "ds"), str(tmp_path / "*.*"), column="audio").dataset
+    # (rows in path order: 0.wav ... 4.m4a, then the broken 5.flac)
+    got = np.asarray(fb.attributes(ds)["duration"])
+    np.testing.assert_allclose(got[:5], [1, 2, 3, 4, 5], atol=0.05)
+    assert got[5] == 0
+    own = fb.index.table(
+        str(tmp_path / "own"),
+        {"audio": paths, "duration": [9.0] * 5},
+        file_columns={"audio": fb.index.File()},
+    ).dataset
+    assert list(fb.attributes(own)["duration"]) == [9.0] * 5

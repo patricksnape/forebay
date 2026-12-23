@@ -57,8 +57,8 @@ batch's longest clip. `batch["length"]` is an `int64 [B]` array of sample counts
 Under `Spans(seconds=)` the plan draws each span's start from the sample's draw key (`batch["draw"]`) and its row's
 `duration` column. Every source of the sample covers that span, so a decoder beside the audio sees the same span
 ([Custom formats](custom-formats.md)). `Plan(draws=)` applies as for crops: `forebay.Draws.PER_ROW` cuts a row the
-same way every epoch. Without a `duration` column the audio engine draws from the decoded length, and a decoder
-cannot be read beside it. A row whose audio is shorter than its `duration` says starts earlier, with a warning.
+same way every epoch. Without a `duration` column (audio indexed on S3 with none in its table) the audio engine
+draws from the decoded length, and a decoder cannot be read beside it. A row whose audio is shorter than its `duration` says starts earlier, with a warning.
 
 The source says how to decode; the plan says which part of each row is a sample, and how samples are batched:
 
@@ -124,9 +124,9 @@ clips/s tuned (`zoo/README.md`).
 
 - Audio decodes on the CPU only. `forebay.tuning.Loader(threads=)`, and `forebay.tune`, decide how many
   threads decode.
-- Duration buckets need a numeric `duration` column, in integer or float seconds, in the manifest. Audio
-  datasets have no on-the-fly duration probing of the kind
-  [video folders](video.md#folders-of-videos-with-no-ingest) have.
+- Duration buckets need a numeric `duration` column, in integer or float seconds, in the manifest.
+  `forebay.index.files` and `forebay.index.table` add it for local audio files, and `forebay.writer.Audio` records
+  it. Audio on S3 needs the column in the table.
 - With video, the audio is always one window per clip. Variable-length audio next to a fixed clip is not
   available.
 - Codecs forebay cannot decode, such as AC-3, are flagged at ingest. `ingest_video

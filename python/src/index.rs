@@ -21,6 +21,18 @@ fn ingest<'py>(
     summary(py, &ix)
 }
 
+/// The seconds of audio in the file at `path`, as forebay's decoder decodes it (what a loader delivers of it),
+/// without keeping its samples: a dataset's `duration`.
+#[pyfunction]
+fn audio_seconds(py: Python<'_>, path: std::path::PathBuf) -> PyResult<f64> {
+    py.detach(|| {
+        let bytes = std::fs::read(&path)?;
+        forebay_codec::audio::seconds(&bytes)
+            .map_err(|e| std::io::Error::other(format!("{}: {e}", path.display())))
+    })
+    .map_err(|e| PyRuntimeError::new_err(e.to_string()))
+}
+
 /// Index a whole media file held in memory, as `ingest` indexes a file: the index's positions are offsets into
 /// `data`. Returns `(index_bytes, summary)`.
 #[pyfunction]
@@ -124,6 +136,7 @@ fn npy_header(head: &[u8]) -> PyResult<NpyHeaderT> {
 
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(ingest, m)?)?;
+    m.add_function(wrap_pyfunction!(audio_seconds, m)?)?;
     m.add_function(wrap_pyfunction!(npy_header_len, m)?)?;
     m.add_function(wrap_pyfunction!(npy_header, m)?)?;
     m.add_function(wrap_pyfunction!(ingest_bytes, m)?)

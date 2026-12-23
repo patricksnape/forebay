@@ -86,6 +86,17 @@ pub fn decode_file(bytes: &[u8]) -> Result<Audio, AudioError> {
     }
 }
 
+/// The seconds of audio in a file, as [`decode_file`] decodes it, without keeping its samples: what a loader
+/// delivers of it. A FLAC file states its length (and [`decode_file`] checks it).
+pub fn seconds(bytes: &[u8]) -> Result<f64, AudioError> {
+    if let Some((rate, total)) = crate::flac::stated(bytes) {
+        return Ok(total as f64 / f64::from(rate));
+    }
+    crate::framing::check(bytes).map_err(AudioError::Damaged)?;
+    let (a, frames) = decode_symphonia(bytes, false)?;
+    Ok(frames as f64 / f64::from(a.sample_rate.max(1)))
+}
+
 /// Checks that a file's packets follow each other in time, as the samples made of them do.
 #[derive(Default)]
 struct Timeline {
@@ -123,6 +134,11 @@ impl Timeline {
 
 /// [`decode_file`] with Symphonia, whatever the format.
 pub(crate) fn decode_any(bytes: &[u8]) -> Result<Audio, AudioError> {
+    decode_symphonia(bytes, true).map(|(a, _)| a)
+}
+
+/// A file decoded by Symphonia, and its samples per channel; `keep`: the samples too (else none).
+fn decode_symphonia(bytes: &[u8], keep: bool) -> Result<(Audio, usize), AudioError> {
     use symphonia::core::formats::probe::Hint;
     use symphonia::core::formats::{FormatOptions, TrackType};
     use symphonia::core::io::MediaSourceStream;
@@ -160,6 +176,7 @@ pub(crate) fn decode_any(bytes: &[u8]) -> Result<Audio, AudioError> {
         params.channels.as_ref().map_or(0, |c| c.count() as u32),
     );
     let mut samples: Vec<f32> = Vec::new();
+    let mut frames = 0usize;
     let mut timeline = Timeline::default();
     while let Some(pkt) = reader.next_packet()? {
         if pkt.track_id != id {
@@ -176,28 +193,30 @@ pub(crate) fn decode_any(bytes: &[u8]) -> Result<Audio, AudioError> {
             let end = at + pkt.dur.get() as f64 * second;
             timeline.follow(at, end, buf.frames() as f64 / f64::from(rate.max(1)))?;
         }
-        // Each packet straight into the end of the clip's samples (no intermediate buffer).
-        let at = samples.len();
-        samples.resize(at + buf.samples_interleaved(), 0.0);
-        buf.copy_to_slice_interleaved(&mut samples[at..]);
+        frames += buf.frames();
+        if keep {
+            // Each packet straight into the end of the clip's samples (no intermediate buffer).
+            let at = samples.len();
+            samples.resize(at + buf.samples_interleaved(), 0.0);
+            buf.copy_to_slice_interleaved(&mut samples[at..]);
+        }
     }
     let audio = Audio {
         sample_rate: rate,
         channels: channels.max(1),
         samples,
     };
-    let seconds = audio.frames() as f64 / f64::from(rate.max(1));
+    let seconds = frames as f64 / f64::from(rate.max(1));
     if let Some(s) = ends.filter(|s| s - seconds > 0.1) {
         return Err(AudioError::Damaged(format!(
             "it states {s:.2} s of audio and holds {seconds:.2} s"
         )));
     }
     match expected {
-        Some(n) if n > 0 && n != audio.frames() as u64 => Err(AudioError::Damaged(format!(
-            "it states {n} samples and holds {}",
-            audio.frames()
+        Some(n) if n > 0 && n != frames as u64 => Err(AudioError::Damaged(format!(
+            "it states {n} samples and holds {frames}"
         ))),
-        _ => Ok(audio),
+        _ => Ok((audio, frames)),
     }
 }
 

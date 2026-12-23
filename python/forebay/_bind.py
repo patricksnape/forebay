@@ -159,9 +159,9 @@ def check(plan: Plan, sources: Sequence[Any]) -> None:
         if decoded and isinstance(u, Spans) and u.seconds is not None and not _has_durations(plan):
             raise ValueError(
                 f"Pipeline: {_name(s)} beside Spans(seconds=) covers the span the plan draws from "
-                "each row's `duration` column, which this dataset does not have: add it, in "
-                "seconds (forebay.writer.Audio records it; forebay.index.table takes it as a "
-                "column)"
+                "each row's `duration` column, which this dataset does not have: index the audio "
+                "again (forebay.index.files records it for local files), or give it as a column, "
+                "in seconds"
             )
         for c in cols:
             if c in seen and not (decoded and c in by_decoders):
