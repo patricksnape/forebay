@@ -233,7 +233,8 @@ def test_a_dataset_written_to_a_relative_directory_names_its_own_files(
 
     # (an object's name is its path below the root of the file system)
     _, objects, _ = _manifest.read_manifest(ds.dataset_dir)
-    assert objects and all(os.path.isfile("/" + o) for o in objects)
+    assert objects
+    assert all(os.path.isfile(_manifest._object_uri(ds.dataset_dir, o)) for o in objects)
     assert ix.rows == len(ds.sql("SELECT * FROM labels"))
     if write in (_write_tensors, _write_loader):
         assert _values(ds) == [0, 1]

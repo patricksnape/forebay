@@ -486,7 +486,9 @@ def _paths(
     if any(ch in files for ch in "*?["):
         pattern = resolve(files)
         # (a manifest can be beside the files it is of)
-        found = [u for u, _ in M.list_files(pattern, endpoint) if not _OWN.search(u)]
+        found = [
+            u for u, _ in M.list_files(pattern, endpoint) if not _OWN.search(M._slashes_local(u))
+        ]
         _warn_unmatched(files, pattern, found)
         if not found:
             raise no_match(where, files, pattern, dest)

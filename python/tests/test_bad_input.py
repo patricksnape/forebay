@@ -43,6 +43,9 @@ def _example(name: str) -> bytes:
     return struct.pack("<Q", len(body)) + bytes(4) + body + bytes(4)
 
 
+#: (without the time in its header: it is part of a test's name)
+GZIP = gzip.compress(b"{}\n", mtime=0)
+
 #: (what is called with the output directory and the file, the file's name, its bytes, the message)
 FILES: list[tuple[Callable[[Path, Path], object], str, bytes, str]] = [
     (lambda o, f: index.table(o, rows_path=f), "a.csv", b"", "cannot be read as CSV: it is empty"),
@@ -55,7 +58,7 @@ FILES: list[tuple[Callable[[Path, Path], object], str, bytes, str]] = [
     (lambda o, f: index.lines(o, [f], fields=["x"]), "a.jsonl", b'{"x": 1}\nx\n', "line 2: not"),
     (lambda o, f: index.lines(o, [f], fields=["x"]), "a.jsonl", b"[1]\n", "a JSON list, not an ob"),
     (lambda o, f: index.lines(o, [f]), "a.txt", b"\n\n", "no samples"),
-    (lambda o, f: index.lines(o, [f]), "a.jsonl.gz", gzip.compress(b"{}\n"), "a gzip file.*ingest"),
+    (lambda o, f: index.lines(o, [f]), "a.jsonl.gz", GZIP, "a gzip file.*ingest"),
     (lambda o, f: index.lines(o, [f]), "a.zst", b"\x28\xb5\x2f\xfdxx", "a Zstandard file"),
     (lambda o, f: index.lines(o, [f]), "a.parquet", b"PAR1\n", "a Parquet file, not lines"),
     (lambda o, f: index.lines(o, [f]), "a.txt", "a\n".encode("utf-16"), "a binary file or UTF-16"),

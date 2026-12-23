@@ -83,7 +83,9 @@ def _same(cli_dir: Path, python: index.Indexed) -> None:
     x, y = _manifest.read_rows(a), _manifest.read_rows(b)
     assert list(x) == list(y)
     for c in x:
-        assert str(_table.tolist(x[c])) == str(_table.tolist(y[c])), c
+        # (Windows: a path keeps the separators it was given with)
+        v, w = (str(_table.tolist(t[c])).replace("\\\\", "/") for t in (x, y))
+        assert v == w, c
 
 
 def _files(d: Path) -> None:
@@ -304,11 +306,17 @@ def test_every_dataset_command_is_compared_with_python() -> None:
     assert set(CASES) == {" ".join(c) for c in LEAVES if c[0] in ("index", "ingest")}
 
 
+def _needs(command: str) -> None:
+    if command == "ingest video" and shutil.which("ffmpeg") is None:
+        pytest.skip("--transcode-audio needs ffmpeg")
+
+
 @pytest.mark.parametrize("command", CASES)
 def test_the_command_does_what_the_function_does(
     command: str, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     make, argv, python = CASES[command]
+    _needs(command)
     make(tmp_path)
     args = argv.format(out=tmp_path / "cli", d=tmp_path).split()
     assert _exit([*command.split(), *args]) == 0, capsys.readouterr().err
@@ -350,6 +358,7 @@ def test_json_is_all_of_the_output(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     make, argv, _ = CASES[command]
+    _needs(command)
     make(tmp_path)
     monkeypatch.chdir(tmp_path)
     # Relative paths in, absolute ones out.
@@ -496,7 +505,7 @@ def test_video_savings_needs_a_sequence(
     monkeypatch.setattr("shutil.which", lambda name: name)
     assert _exit(["video-savings", str(tmp_path)]) == 1
     got = capsys.readouterr()
-    assert "has 0 images" in got.err and str(tmp_path) in got.err and not got.out
+    assert "has 0 images" in got.err and repr(str(tmp_path)) in got.err and not got.out
 
 
 @pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="needs ffmpeg")

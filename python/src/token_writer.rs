@@ -281,6 +281,12 @@ impl TokenShardWriter {
         self.close_shard(&mut st)?;
         Ok((st.files.clone(), st.documents, st.tokens))
     }
+
+    /// Close the open shard's files as they are, so that they can be deleted (Windows refuses to delete an open
+    /// file). Nothing to do after `close`.
+    fn abort(&self) {
+        self.state.lock().unwrap().shard = None;
+    }
 }
 
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {

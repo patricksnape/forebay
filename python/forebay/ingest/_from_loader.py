@@ -395,12 +395,15 @@ def _write_tokens(
     assert isinstance(t, writer.Tokens)
     with Output("forebay.ingest.from_loader", out, overwrite) as dest:
         w = ShardWriter(dest.path("tokens", ""), np.dtype(t.dtype.value), loss=bool(masks))
-        for i, rec in _layout_samples(loader, mapped, workers, names, schema):
-            try:
-                w.write(rec[toks[0]], rec[masks[0]] if masks else None)
-            except ValueError as e:
-                raise ValueError(f"from_loader: {e} (sample {i})") from None
-        files = w.close()
+        try:
+            for i, rec in _layout_samples(loader, mapped, workers, names, schema):
+                try:
+                    w.write(rec[toks[0]], rec[masks[0]] if masks else None)
+                except ValueError as e:
+                    raise ValueError(f"from_loader: {e} (sample {i})") from None
+            files = w.close()
+        finally:
+            w.abort()
         if not files:
             raise ValueError("from_loader: the loader has no samples")
         return dest.publish(lambda: index_tokens(out, files, overwrite=True))

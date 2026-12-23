@@ -58,12 +58,12 @@ class Progress:
 
     def __init__(self, what: str, dataset_dir: str) -> None:
         self.what, self.dataset_dir = what, dataset_dir
-        self.done, self.logged = 0, time.monotonic()
+        self.done, self.logged = 0, time.perf_counter()
 
     def add(self, rows: int) -> None:
         """Count `rows` more."""
         self.done += rows
-        if (now := time.monotonic()) - self.logged >= log._progress_s:
+        if (now := time.perf_counter()) - self.logged >= log._progress_s:
             self.logged = now
             self._log("read for")
 

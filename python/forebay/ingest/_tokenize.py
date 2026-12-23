@@ -427,18 +427,21 @@ def _tokenize_chat(
 
     Returns the shards' `.bin` paths."""
     w = _ChatWriter(tokenizer, chat, dest, shard_mb)
-    for path in paths:
-        if path.endswith((".txt", ".txt.gz", ".md")):
-            raise ValueError(f"{path}: a text file holds no chat messages")
-        batch: list[list[Any]] = []
-        for (v,) in _rows(path, [chat.column]):
-            batch.append(_messages(path, chat.column, v))
-            if len(batch) == BATCH:
+    try:
+        for path in paths:
+            if path.endswith((".txt", ".txt.gz", ".md")):
+                raise ValueError(f"{path}: a text file holds no chat messages")
+            batch: list[list[Any]] = []
+            for (v,) in _rows(path, [chat.column]):
+                batch.append(_messages(path, chat.column, v))
+                if len(batch) == BATCH:
+                    w.write(path, batch)
+                    batch = []
+            if batch:
                 w.write(path, batch)
-                batch = []
-        if batch:
-            w.write(path, batch)
-    return w.w.close()
+        return w.w.close()
+    finally:
+        w.w.abort()
 
 
 def _tokenize_text(w: TokenShardWriter, paths: Sequence[str], columns: Sequence[str]) -> list[str]:
@@ -454,14 +457,17 @@ def _tokenize_text(w: TokenShardWriter, paths: Sequence[str], columns: Sequence[
             w.write([r[1] for r in batch], prompts=[r[0] for r in batch])
         batch.clear()
 
-    for path in paths:
-        for rec in _records(path, columns):
-            batch.append(rec)
-            if len(batch) == BATCH:
-                flush()
-    if batch:
-        flush()
-    shards, _documents, _tokens = w.close()
+    try:
+        for path in paths:
+            for rec in _records(path, columns):
+                batch.append(rec)
+                if len(batch) == BATCH:
+                    flush()
+        if batch:
+            flush()
+        shards, _documents, _tokens = w.close()
+    finally:
+        w.abort()
     return list(shards)
 
 

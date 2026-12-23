@@ -113,3 +113,12 @@ class ShardWriter:
             The shards' `.bin` paths, in order."""
         self._close()
         return self.files
+
+    def abort(self) -> None:
+        """Close the open shard's files as they are, so that they can be deleted.
+
+        Windows refuses to delete an open file. Nothing to do after `close`."""
+        for f in (self._bin, self._loss):
+            if f is not None:
+                f.close()
+        self._bin = self._loss = None

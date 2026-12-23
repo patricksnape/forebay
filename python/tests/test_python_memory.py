@@ -92,7 +92,10 @@ def test_a_replaced_sample_is_freed_while_the_loop_runs(tmp_path: Path) -> None:
         with pytest.warns(RuntimeWarning, match="bad sample"):
             for _ in range(20):
                 next(it)
-        # (steps made ahead hold theirs)
+            # (steps made ahead hold theirs, and a free-threaded worker lets go of its last later)
+            end = time.monotonic() + 10
+            while any(p() is not None for p in probes[:5]) and time.monotonic() < end:
+                next(it)
         assert len(probes) >= 10 and all(p() is None for p in probes[:5])
     finally:
         it.close()

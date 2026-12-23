@@ -57,7 +57,7 @@ with tempfile.TemporaryDirectory() as d:
             next(iter(forebay.Pipeline(forebay.Plan(forebay.Dataset(os.path.join(d, "ds")), global_batch_size=8),
                                        forebay.Image("blob")).transform(forebay.Resize(32), forebay.CenterCrop(32)).to_numpy(0)))
         except RuntimeError as e:
-            assert "no NVIDIA driver found" in str(e), e
+            assert "no NVIDIA driver" in str(e), e
         else:
             raise AssertionError("a GPU lane ran without a driver")
     # On the GPU where there is one, else on the CPU (every wheel has the engine).
