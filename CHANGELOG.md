@@ -62,6 +62,8 @@ All notable changes to forebay are recorded here. The format follows
 
 ### Changed
 
+- `forebay.writer.write` and `Writer.finish` return an `Indexed`, as `forebay.index.*` do: `.dataset` goes straight
+  into `forebay.Plan`, and `.rows` is the number of rows they returned before.
 - `forebay.CenterView(short)` replaces `forebay.CentreCrop(short)`, the central view of `Clips(views=)`: it differed
   from the transform `forebay.CenterCrop(size)` by one letter.
 - Every indexer takes where to write first: `forebay.index.shards(manifest_dir, shards_dir)` and

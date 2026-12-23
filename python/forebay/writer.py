@@ -35,6 +35,7 @@ from forebay import _forebay, _table
 from forebay._paths import location, path_str
 from forebay.options import BlobFilter, Codec, DType, Encoder, Gop, Role, X264Preset, check_option
 from forebay.tools import _manifest as M
+from forebay.tools._indexed import Indexed
 
 if TYPE_CHECKING:
     from forebay import Pipeline
@@ -853,11 +854,12 @@ class Writer:
             self._objects.append(M.object_name(path))
         self._groups, self._group_rows, self._size = [], [], 0
 
-    def finish(self) -> int:
+    def finish(self) -> Indexed:
         """Write what remains, and the manifest. The dataset can be opened afterwards.
 
         Returns:
-            The number of rows written.
+            An `Indexed`: the dataset as `.dataset`, ready for [`Plan`][forebay.Plan], its `.rows`
+            and `.columns`, and the manifest version written as `.manifest_path`.
 
         Raises:
             ValueError: No rows were written."""
@@ -875,7 +877,7 @@ class Writer:
             )
             for c, v in self._scalars.items()
         }
-        M.write_manifest(
+        path = M.write_manifest(
             self.dataset_dir,
             blobs,
             scalars,
@@ -888,7 +890,14 @@ class Writer:
             categories={c: t.classes for c, t in types.items() if isinstance(t, Category)},
             texts=[c for c, t in types.items() if isinstance(t, Text)],
         )
-        return self.rows
+        from forebay import Dataset
+
+        return Indexed(
+            Dataset(self.dataset_dir, endpoint=self.endpoint),
+            path,
+            self.rows,
+            (*blobs, *scalars),
+        )
 
     def __enter__(self) -> Writer:
         return self
@@ -909,7 +918,7 @@ def write(
     overwrite: bool = False,
     builder: str = "forebay.writer",
     kinds: Mapping[str, Kind] | None = None,
-) -> int:
+) -> Indexed:
     """Write a new dataset from an iterable of batches.
 
     This is a short form of [`Writer`][forebay.writer.Writer], which describes the arguments:
@@ -920,11 +929,13 @@ def write(
         "latent": forebay.writer.Tensor(forebay.DType.FLOAT32, (4, 64, 64)),
         "label": np.int64,
     }
-    rows = forebay.writer.write("data/latents", schema, batches)
+    written = forebay.writer.write("data/latents", schema, batches)
+    plan = forebay.Plan(written.dataset, global_batch_size=256)
     ```
 
     Returns:
-        The number of rows written."""
+        An `Indexed`, as the functions of `forebay.index` return: the dataset as `.dataset`, its
+        `.rows` and `.columns`, and the manifest version written as `.manifest_path`."""
     if isinstance(batches, Mapping):
         raise TypeError("write(batches=): an iterable of batches; for one batch, pass [batch]")
     w = Writer(

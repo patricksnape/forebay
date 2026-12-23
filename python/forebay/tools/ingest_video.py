@@ -292,7 +292,7 @@ def main(argv: Sequence[str] | None = None) -> None:
         import random
 
         random.Random(a.seed).shuffle(paths)
-    rows = writer.write(
+    written = writer.write(
         a.dataset_dir,
         schema(),
         batches(paths, workers=a.workers, labels=labels),
@@ -300,7 +300,7 @@ def main(argv: Sequence[str] | None = None) -> None:
         overwrite=True,
         builder="forebay.tools.ingest_video",
     )
-    print(f"wrote {rows} rows to {a.dataset_dir}")
+    print(f"wrote {written.rows} rows to {a.dataset_dir}")
 
 
 if __name__ == "__main__":

@@ -63,7 +63,7 @@ def test_tokens_lines_and_union(tmp_path: Path) -> None:
 def test_write_prime_and_tuning(tmp_path: Path) -> None:
     batch = {"x": np.zeros((4, 2), np.float32)}
     schema = {"x": forebay.writer.Tensor(np.float32, (2,))}
-    assert forebay.writer.write(tmp_path / "w", schema, [batch]) == 4
+    assert forebay.writer.write(tmp_path / "w", schema, [batch]).rows == 4
     forebay.prime(forebay.Dataset(tmp_path / "w"), tmp_path / "p", temp_dir=tmp_path)
     assert len(forebay.Dataset(tmp_path / "p")) == 4
     tuning = forebay.Tuning(io=forebay.tuning.IO(cache_mb=64, cache_dir=tmp_path / "cache"))

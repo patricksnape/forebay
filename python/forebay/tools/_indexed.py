@@ -1,4 +1,4 @@
-"""What an indexer published.
+"""What an indexer or the writer published.
 
 The indexers are `forebay.index.files`, `table`, `shards`, `tfrecord`, `lines` and
 `forebay.index.lance`."""
@@ -16,15 +16,15 @@ if TYPE_CHECKING:
 
 @dataclass(frozen=True)
 class Indexed:
-    """What an indexer published: the dataset to sample, and the manifest version it wrote.
+    """What `forebay.index` or `forebay.writer` published: the dataset, and its manifest version.
 
-    `forebay.Plan(indexed.dataset, ...)` samples the indexed data.
+    `forebay.Plan(indexed.dataset, ...)` samples the data.
 
     Attributes:
-        dataset: The indexed data as a `forebay.Dataset`. It reads the dataset's current manifest,
+        dataset: The data as a `forebay.Dataset`. It reads the dataset's current manifest,
             so a later index of the same dataset is what it reads then.
         manifest_path: The manifest version this call published (a `.penstock` file).
-        rows: The rows indexed.
+        rows: The number of rows.
         columns: The manifest's columns: the media columns, then the attributes.
     """
 
