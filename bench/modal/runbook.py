@@ -20,6 +20,13 @@ LOCAL = pathlib.Path(ROOT + "/local/scratch")           # container disk (the "N
 S = "/home/psnape/.cache/claude-scratch"         # indexes hold absolute paths under here
 ZOO = "/home/psnape/git/forebay/zoo"
 PY = sys.executable
+LLM_PY = "/opt/llm/bin/python"                   # (app.py: the language-model entries' environment)
+LLM = {"lm_nanogpt", "lm_megatron", "sft_trl"}
+
+
+def entry_python(name):
+    return LLM_PY if name in LLM and os.path.exists(LLM_PY) else PY
+
 
 SMOKE = "preflight,hostcheck,copy,micro,gds,kernels,kernels_cached,nvdec,zoo_small"
 PROBE = "preflight,hostcheck,gds,stage_probe"
@@ -27,18 +34,18 @@ FULL = "preflight,hostcheck,stage_all,micro,gds,kernels,kernels_cached,nvdec,zoo
 ZOO_BOX = int(os.environ.get("RUNBOOK_ZOO_BOX", "420"))   # seconds per zoo entry (and repeat)
 REPEATS = int(os.environ.get("RUNBOOK_REPEATS", "1"))      # each zoo entry runs this many times (noise)
 SWEEP_ROOTS = ["datasets/in500/train/folder", "datasets/zoo/in500-index", "datasets/zoo/in500-cls-primed3",
-               "datasets/zoo/lerobot", "datasets/zoo/pusht-index", "datasets/zoo/coco-wds", "datasets/zoo/coco-wds-baked"]
+               "datasets/zoo/lerobot", "datasets/zoo/pusht-frames", "datasets/zoo/coco-wds", "datasets/zoo/coco-wds-baked"]
 SWEEP_STEPS = "preflight,hostcheck,stage_sweep,kernels_cached,zoo_sweep"
 TRAIN_ROOTS = ["datasets/in500/train/folder", "datasets/zoo/in500-index", "datasets/zoo/in500-cls-primed3"]
 TRAIN_STEPS = "preflight,hostcheck,stage_train,kernels_cached,train"
 A100 = ("preflight,hostcheck,stage_all,micro,gds,kernels,kernels_cached,nvdec,zoo_all,kernels_ptx,zoo_remote,train")
 ZOO_STEPS = "preflight,hostcheck,stage_all,kernels_cached,zoo_full"   # every zoo entry, the full comparison
-SUBSET = ["datasets/zoo/lerobot", "datasets/zoo/pusht-index", "datasets/wflw", "rwsa-local/repo", "wflw-meta",
+SUBSET = ["datasets/zoo/lerobot", "datasets/zoo/pusht-frames", "datasets/wflw", "rwsa-upstream", "wflw-meta",
           "datasets/zoo/coco-wds", "datasets/zoo/coco-wds-baked", "datasets/k400/val320g05",
           "datasets/zoo/k400-g05-index", "datasets/k400/ingested/val320g05"]
 ZOO_SMALL = {
-    "lerobot_pusht": [f"{S}/datasets/zoo/lerobot/pusht", f"{S}/datasets/zoo/pusht-index"],
-    "landmarks_rwsa": [f"{S}/datasets/wflw/lance", f"{S}/datasets/wflw", f"{S}/rwsa-local/repo",
+    "lerobot_pusht": [f"{S}/datasets/zoo/lerobot/pusht", f"{S}/datasets/zoo/pusht-frames"],
+    "landmarks_rwsa": [f"{S}/datasets/wflw/lance", f"{S}/datasets/wflw", f"{S}/rwsa-upstream",
                        f"{S}/wflw-meta/train.tsv", f"{S}/datasets/wflw/root"],
     "clip_wds": [f"{S}/datasets/zoo/coco-wds", f"{S}/datasets/zoo/coco-wds-baked"],
     "video_multiview": [f"{S}/datasets/k400/val320g05", f"{S}/datasets/zoo/k400-g05-index",
@@ -57,7 +64,7 @@ ZOO_REMOTE = {   # read straight from the Volume (no local copy)
     "clip_wds": [f"{V}/datasets/zoo/coco-wds", f"{V}/datasets/zoo/coco-wds-baked"],
     "video_multiview": [f"{V}/datasets/k400/val320g05", f"{V}/datasets/zoo/k400-g05-index", f"{V}/datasets/k400/ingested/val320g05"],
     "asr_lhotse": [f"{V}/datasets/librispeech/lance-train-clean-100", f"{S}/datasets/librispeech"],
-    "lerobot_pusht": [f"{V}/datasets/zoo/lerobot/pusht", f"{V}/datasets/zoo/pusht-index"],
+    "lerobot_pusht": [f"{V}/datasets/zoo/lerobot/pusht", f"{V}/datasets/zoo/pusht-frames"],
 }
 SWEEP = ["image_cls_timm", "lerobot_pusht", "clip_wds"]   # CPU-bound entries: rate vs cores
 # GPU-kernel-heavy entries: shipped baseline PTX (driver JIT) vs native cubins (the zoo_all rows of the same container)
@@ -152,11 +159,13 @@ def step_preflight():
 
 PACKED = ["datasets/wflw", "datasets/k400/val320g05", "datasets/zoo/coco", "datasets/zoo/yolo-lvis",
           "datasets/medical/Task09_Spleen", "datasets/body/w7", "datasets/zoo/av2", "datasets/in500/train/folder",
-          "datasets/flow/sintel", "datasets/librispeech/LibriSpeech/train-clean-100"]
-PLAIN = ["datasets/zoo/lerobot", "datasets/zoo/pusht-index", "rwsa-local/repo", "wflw-meta", "datasets/zoo/coco-wds",
+          "datasets/flow/sintel", "datasets/librispeech/LibriSpeech/train-clean-100", "datasets/zoo/t2v_wan",
+          "mediabatch/kohya-ss_musubi-tuner"]
+PLAIN = ["datasets/zoo/lerobot", "datasets/zoo/pusht-frames", "rwsa-upstream", "wflw-meta", "datasets/zoo/coco-wds",
          "datasets/zoo/coco-wds-baked", "datasets/zoo/k400-g05-index", "datasets/k400/ingested/val320g05",
          "datasets/zoo/in500-index", "datasets/zoo/av2-index", "datasets/zoo/ava256", "datasets/zoo/ava256-index",
-         "datasets/zoo/spleen8-plain", "datasets/zoo/spleen8-thr", "datasets/zoo/lvis", "datasets/zoo/lvis-val2017",
+         "datasets/zoo/spleen-m5", "datasets/zoo/mnist", "datasets/zoo/tinystories-gpt2", "datasets/zoo/tldr",
+         "datasets/zoo/tldr-gpt2", "datasets/zoo/lvis", "datasets/zoo/lvis-val2017",
          "datasets/zoo/kohya-lvis", "roofline-sintel", "datasets/zoo/lvis-val2017-baked", "datasets/zoo/kohya-lvis-baked",
          "datasets/zoo/yolo-lvis-baked", "datasets/zoo/ava256-baked",
          "datasets/librispeech/lance-train-clean-100", "datasets/librispeech/lhotse-manifests",
@@ -378,7 +387,7 @@ def step_zoo(entries, box_s, tag="zoo", extra_env=None):
             if (tag, name, rep) in DONE_ZOO:
                 continue
             log_name = f"{tag}-{name}" + (f"-r{rep}" if REPEATS > 1 else "")
-            rc, dt, tail = sh([PY, "-u", f"{ZOO}/{name}/bench.py", *args], tag, box_s, env=env, log_name=log_name)
+            rc, dt, tail = sh([entry_python(name), "-u", f"{ZOO}/{name}/bench.py", *args], tag, box_s, env=env, log_name=log_name)
             log = (OUT / f"{log_name}.log").read_text(errors="replace")
             prof = [json.loads(l[len("ZOOPROFILE "):]) for l in log.splitlines() if l.startswith("ZOOPROFILE ")]
             keep = [l[:300] for l in tail.splitlines() if l.lstrip().startswith(("profile", "resources", "explain"))][-10:]
@@ -400,7 +409,7 @@ def step_zoo_full(box_s):
             if ("full", name, rep_) in DONE_ZOO:
                 continue
             log_name = f"full-{name}" + (f"-r{rep_}" if REPEATS > 1 else "")
-            rc, dt, tail = sh([PY, "-u", f"{ZOO}/{name}/bench.py", *args], "full", box_s, env=env, log_name=log_name)
+            rc, dt, tail = sh([entry_python(name), "-u", f"{ZOO}/{name}/bench.py", *args], "full", box_s, env=env, log_name=log_name)
             log = (OUT / f"{log_name}.log").read_text(errors="replace")
             bench = [json.loads(l[len("ZOOBENCH "):]) for l in log.splitlines() if l.startswith("ZOOBENCH ")]
             prof = [json.loads(l[len("ZOOPROFILE "):]) for l in log.splitlines() if l.startswith("ZOOPROFILE ")]

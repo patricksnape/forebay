@@ -52,6 +52,14 @@ image = (
     # python files newer than the wheel (python-only edits) overlay the installed package
     .add_local_dir(str(REPO / "python" / "forebay"), "/src/forebay", copy=True, ignore=["**/__pycache__", "*.so"])
     .run_commands('cp -r /src/forebay/. "$(python -c \'import forebay, os; print(os.path.dirname(forebay.__file__))\')/"')
+    # The language-model entries' environment (zoo/requirements-llm.txt: TRL needs transformers 5).
+    .add_local_file(str(REPO / "zoo" / "requirements-llm.txt"), "/src/requirements-llm.txt", copy=True)
+    .run_commands("uv venv --python /usr/local/bin/python /opt/llm",
+                  "uv pip install --python /opt/llm/bin/python torch==2.14.1 nvidia-ml-py "
+                  "--index-url https://download.pytorch.org/whl/cu130 --extra-index-url https://pypi.org/simple",
+                  f"uv pip install --python /opt/llm/bin/python -r /src/requirements-llm.txt /wheels/{WHEEL.name}",
+                  'cp -r /src/forebay/. "$(/opt/llm/bin/python -c \'import forebay, os; '
+                  'print(os.path.dirname(forebay.__file__))\')/"')
     .env({"PYTHONUNBUFFERED": "1"})
     .add_local_dir(str(REPO / "zoo"), "/home/psnape/git/forebay/zoo", ignore=["**/__pycache__"])
     .add_local_dir(str(REPO / "bench" / "loadbench"), "/home/psnape/git/forebay/bench/loadbench",   # (flow_raft)
