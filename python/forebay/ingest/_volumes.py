@@ -70,7 +70,7 @@ def encode_case(
     frame_kb: int = 64,
     image_threshold: float | None = None,
 ) -> tuple[bytes, bytes, bytes]:
-    """Encode one case (image and label volumes) as the three blobs `ingest_volumes` stores.
+    """Encode one case (image and label volumes) as the three blobs `volumes` stores.
 
     Args:
         image: The image volume.

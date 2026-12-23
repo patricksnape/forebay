@@ -1,5 +1,5 @@
 """Deflated zip members, inflated on read: the same samples (PNG images, a 1.2 MB float32 tensor,
-a .cls label) in a stored zip and a deflated zip, indexed with index_shards: image batches equal,
+a .cls label) in a stored zip and a deflated zip, indexed with forebay.index.shards: image batches equal,
 tensors == numpy (the tensor lane reads the member in 1 MiB chunks: the inflate cache), labels
 equal, python-stage bytes == the members. python bench/spec/check_zip_deflate.py SCRATCH"""
 import os

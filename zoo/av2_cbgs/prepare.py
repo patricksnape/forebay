@@ -1,4 +1,4 @@
-"""Argoverse 2 Sensor val logs indexed in place (index_table: the feather / JPEG files untouched):
+"""Argoverse 2 Sensor val logs indexed in place (forebay.index.table: the feather / JPEG files untouched):
 one row per annotated lidar sweep with its 7 ring cameras' nearest frames (by timestamp), the log
 and an annotation set `av2` with the sweep's categories (Tags).
 python zoo/av2_cbgs/prepare.py AV2_VAL_DIR OUT"""

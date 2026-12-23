@@ -1,7 +1,7 @@
 """Throughput, test-time multi-view video (K400 val, 5 clips x 3 crops of 16 frames at stride 4,
 2 videos = 30 views per batch): an mmaction2-style loader (decord VideoReader per video,
 SampleFrames test_mode indices, cv2 Resize(-1, 224), ThreeCrop; a torch DataLoader at its best
-num_workers) vs forebay on the mp4 files in place (index_files: sidecar media indexes) vs forebay on
+num_workers) vs forebay on the mp4 files in place (forebay.index.files: sidecar media indexes) vs forebay on
 the ingested dataset. All deliver uint8 views [30, 16, 3, 224, 224] on the GPU.
 python zoo/video_multiview/bench.py MP4_DIR INDEX_DIR K400_LANCE"""
 import glob

@@ -2,7 +2,7 @@
 
     python bench/roofline/lanes.py WORKLOAD [--batches N] [--threads T] [--batch B] [--h2d GBPS] [--host GBPS]
         tensor   DS    tensor lane, latents (latent + text bf16)          -> % of pinned H2D
-        flow     DIR   tensor lane, Sintel .flo payloads (index_table)    -> % of pinned H2D
+        flow     DIR   tensor lane, Sintel .flo payloads (forebay.index.table)    -> % of pinned H2D
         python   DS    python stage blobs=fb.Blobs.VIEW over latents (host only) -> % of host memcpy
         patches  DS    patches lane (spleen-raw), delivered float32        -> % of pinned H2D (and source GB/s)
         sintel   DIR   img1 + img2 PNG + flow                             -> samples/s (CPU-bound)

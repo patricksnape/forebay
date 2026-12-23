@@ -24,7 +24,7 @@ Check (`python zoo/medical_monai/check.py Task09_Spleen OUT`):
 
 Gaps found:
 - FIXED: background centres ignored the image (MONAI's image_key / image_threshold keeps crops out
-  of air). `ingest_volumes(image_threshold=)` stores the valid background as runs of the linear
+  of air). `forebay.ingest.volumes(image_threshold=)` stores the valid background as runs of the linear
   voxel index in the FBVI index (854 KB per 512x512x51 volume, vs 53 MB as a voxel list); the
   patch sampler draws uniformly over them.
 - OPEN: MONAI pipelines usually resample first (Spacingd, Orientationd); forebay cuts from volumes

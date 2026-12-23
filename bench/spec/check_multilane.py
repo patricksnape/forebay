@@ -1,4 +1,4 @@
-"""Several lanes per pipeline: an index_table of frame pairs (img1 = file i, img2 = file i + 1:
+"""Several lanes per pipeline: a forebay.index.table of frame pairs (img1 = file i, img2 = file i + 1:
 frames shared between rows) plus a 16-float vector per row in one shared .bin; fb.Image("img1"),
 fb.Image("img2"), fb.Tensor("vec"), fb.Fields("label") == each column read alone, on classic and window plans.
 python bench/spec/check_multilane.py FOLDER SCRATCH"""

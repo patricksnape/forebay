@@ -1,6 +1,6 @@
 """Throughput, metric learning P x K batches (ImageNet-500 train JPEG folder, B 256 = 64 classes x
 4): torchvision ImageFolder + pytorch-metric-learning MPerClassSampler + RandomResizedCrop / flip /
-Normalize in a torch DataLoader (best num_workers) vs forebay on the folder as-is (index_files,
+Normalize in a torch DataLoader (best num_workers) vs forebay on the folder as-is (forebay.index.files,
 nothing copied) vs forebay primed for the pipeline + tuned. All deliver normalised float32
 [256, 3, 224, 224] + labels on the GPU.
 python zoo/metric_learning/bench.py IMAGE_FOLDER INDEX_DIR BAKE_DIR"""

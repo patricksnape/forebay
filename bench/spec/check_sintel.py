@@ -1,4 +1,4 @@
-"""Sintel on the column model: index_table pairs (frames shared between pairs, the .flo payload at
+"""Sintel on the column model: forebay.index.table pairs (frames shared between pairs, the .flo payload at
 offset 12 as raw float32), two image lanes + a flow tensor declared a vector field of img1, joint transforms
 (RandomScaleCrop + flips, RAFT semantics). No-aug batches == the files (PNG pixels, .flo floats);
 augmented flow stays consistent with the images (warping img2 by it matches img1 as well as before

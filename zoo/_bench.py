@@ -555,7 +555,7 @@ def profile(entry: str, name: str, pipe, batches: int = 60, warm: int = 8, out_d
 
 
 def source_paths(uri, column="image"):
-    """Each row's source file of an index_table dataset (manifest object keys: relative to the
+    """Each row's source file of a forebay.index.table dataset (manifest object keys: relative to the
     dataset, or to the root), for canonical loaders that read the same files."""
     import numpy as np
 

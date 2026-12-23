@@ -1,6 +1,6 @@
 """Throughput, RAFT Sintel stage (crop 368x768, scale (-0.2, 0.6), batch 6): RAFT's FlowDataset
 fetch (PIL PNG + .flo) + RAFT's own FlowAugmentor (core/utils/augmentor.py) in a torch DataLoader
-(best num_workers) vs forebay on the files as-is (index_table: PNG pairs + .flo payload ranges,
+(best num_workers) vs forebay on the files as-is (forebay.index.table: PNG pairs + .flo payload ranges,
 nothing copied) with the same augmentation on the GPU vs forebay primed for the pipeline + tuned.
 All deliver float32 img1, img2 [6, 3, 368, 768] and flow on the GPU.
 python zoo/flow_raft/bench.py SINTEL_ROOT SINTEL_INDEX BAKE_DIR"""

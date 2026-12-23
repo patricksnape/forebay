@@ -1,6 +1,6 @@
 """kohya-style fine-tuning data from COCO val2017 + LVIS v1 val: per image a tag caption
 ("zoo_style, " + its LVIS category names, most frequent first) and a subset ("focus": image_id % 3
-== 0, num_repeats 3; "base": num_repeats 1), indexed in place (index_table: the JPEGs are not
+== 0, num_repeats 3; "base": num_repeats 1), indexed in place (forebay.index.table: the JPEGs are not
 copied).
 python zoo/sd_kohya/prepare.py COCO_VAL2017_DIR LVIS_V1_VAL_JSON OUT"""
 import collections

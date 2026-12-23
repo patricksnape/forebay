@@ -1,4 +1,4 @@
-"""CLIP on webdataset shards: OpenCLIP's wds pipeline vs forebay (index_shards + image + text).
+"""CLIP on webdataset shards: OpenCLIP's wds pipeline vs forebay (forebay.index.shards + image + text).
 Checks: every key once per epoch in both; for the same keys, identical caption tokens and eval
 images close (forebay bilinear + libjpeg-turbo vs PIL bicubic); captions chosen among a sample's
 alternatives uniformly (forebay.text.Choice) and deterministically; train crops at scale (0.9, 1).

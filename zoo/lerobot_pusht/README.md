@@ -27,14 +27,14 @@ Check (`python zoo/lerobot_pusht/check.py PUSHT INDEX_DIR`, 25,650 frames):
 Gaps found:
 - FIXED: AV1 video (LeRobot v3's default codec): CPU decode via libdav1d (av1C extradata), NVDEC
   mapping for GPUs whose NVDEC decodes AV1.
-- FIXED: videos indexed in place by index_files (sidecar media indexes, planner columns).
+- FIXED: videos indexed in place by forebay.index.files (sidecar media indexes, planner columns).
 - FIXED (gap B): neighbour rows for non-video keys (`forebay.RowOffsets`, in logical episode order,
   clamped to the episode, *_is_pad); offset video frames clamped to the episode (`Clips(clamp=)`: episodes
   inside one video).
 - FIXED (gap C): several video columns per pipeline (`forebay.Video("cam_a", name="cam_a")`,
   `forebay.Video("cam_b", name="cam_b")`, one plan: same clips / starts / draws per camera; batch[name],
   batch[forebay.keys.camera_key(name, "frame")]);
-  index_table indexes every video file column in place (`<column>_index` sidecars).
+  forebay.index.table indexes every video file column in place (`<column>_index` sidecars).
 - GPU AV1 decode needs a GPU whose NVDEC decodes AV1 (not Turing, the A100 or the H100); others decode it on the CPU.
 - Memory (fixed 2026-11-27): the engine added +0.7 GB (+3.9 GB at lookahead 32), which was not the
   read arena: the clips planned at once each parsed their own copy of the video's media index (one

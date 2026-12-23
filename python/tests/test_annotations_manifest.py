@@ -1,5 +1,5 @@
-"""Annotations on datasets that are not Lance (index_files / index_shards manifests): annotate,
-commit, attributes, a plan filtered by them; http datasets refuse to annotate."""
+"""Annotations on indexed datasets (forebay.index.files, forebay.index.shards): annotate, commit,
+attributes, a plan filtered by them; http datasets refuse to annotate."""
 
 import io
 import os

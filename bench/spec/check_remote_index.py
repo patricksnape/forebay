@@ -1,5 +1,5 @@
 """Indexing remote shards reads headers, not the shards: a tar of 20 x 3 MB members (and labels)
-served over HTTP (Range) is indexed by index_shards from its URL with a few small ranged requests
+served over HTTP (Range) is indexed by forebay.index.shards from its URL with a few small ranged requests
 (< 5% of its bytes), and the manifest's offsets point at the members' bytes; a tar of many small
 members is read in 1 MiB blocks (not one request per member).
 python bench/spec/check_remote_index.py SCRATCH"""

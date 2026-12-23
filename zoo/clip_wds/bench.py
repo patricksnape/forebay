@@ -1,6 +1,6 @@
 """Throughput, OpenCLIP training input (COCO val2017 wds shards, batch 256): open_clip's
 webdataset pipeline (resampled shards, torch DataLoader, best num_workers) vs forebay on the same
-tars as-is (index_shards byte ranges) vs forebay primed for the pipeline + tuned. Every loader
+tars as-is (forebay.index.shards byte ranges) vs forebay primed for the pipeline + tuned. Every loader
 delivers normalised float32 images [B, 3, 224, 224] and token ids [B, 77] on the GPU.
 python zoo/clip_wds/bench.py SHARDS_DIR BAKE_DIR"""
 import glob

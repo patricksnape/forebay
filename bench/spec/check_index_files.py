@@ -1,4 +1,4 @@
-"""index_files / index_table: a local glob and a path list over ImageNet val == the Lance copy
+"""forebay.index.files / forebay.index.table: a local glob and a path list over ImageNet val == the Lance copy
 (pixels, labels from parent dirs); an http(s) URL list served by a Range server; an s3:// glob on
 the local rustfs (needs AWS_* env). python bench/spec/check_index_files.py LANCE_SORTED FOLDER SCRATCH"""
 import os
