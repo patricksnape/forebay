@@ -215,6 +215,8 @@ All notable changes to forebay are recorded here. The format follows
 
 ### Fixed
 
+- `forebay.prime` of a dataset without a column of media, tensors or bytes says that there is nothing to prime, and
+  `columns=` names a column it cannot copy, where they failed with `a row outside the source` and a `KeyError`.
 - `import forebay` reaches every documented submodule: `forebay.check` raised `AttributeError` until it was imported by
   itself. `help(forebay.Pipeline)` shows `*sources`, and type checkers refuse a source
   that is not one. `dir(forebay)` lists `check`, `explain`, `kernels`, `plan_view`, `random`, `sources`, `sql`,

@@ -433,7 +433,7 @@ def _paths(
         files = path_str(files)
     if not isinstance(files, str):
         for path in map(path_str, files):
-            if "*" in path and not os.path.exists(path):
+            if "*" in path and not os.path.exists(resolve(path)):
                 raise ValueError(
                     f"file_paths: {path!r} is a pattern inside a list, and a list holds paths. "
                     "Pass one pattern as a string, or expand each with "

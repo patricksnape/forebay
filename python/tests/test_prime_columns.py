@@ -89,3 +89,17 @@ def test_order_by_a_column_puts_null_rows_last():
     for col, want in ((numbers, [4, 0, 2, 1, 3]), (["b", None, "a", None, "c"], [2, 0, 4, 1, 3])):
         got = priming._order({"key": col}, priming.ByColumn("key"), 5)  # type: ignore[arg-type]
         assert got.tolist() == want
+
+
+def test_prime_says_when_there_is_nothing_to_prime(tmp_path):
+    n = 4
+    values = writer.write(tmp_path / "v", {"label": np.int64}, [{"label": np.arange(n)}]).dataset
+    with pytest.raises(ValueError, match="nothing to prime"):
+        forebay.prime(values, tmp_path / "out")
+    schema = {"x": writer.Tensor(np.float32, (2,)), "label": np.int64}
+    ds = writer.write(
+        tmp_path / "ds", schema, [{"x": np.ones((n, 2), np.float32), "label": np.arange(n)}]
+    ).dataset
+    with pytest.raises(ValueError, match=r"\['label'\] are not columns of media"):
+        forebay.prime(ds, tmp_path / "out", columns=["label"])
+    assert not (tmp_path / "out").exists()

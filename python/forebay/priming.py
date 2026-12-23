@@ -616,7 +616,8 @@ def prime(
         order: The order of the rows: a pipeline whose first epoch to follow,
             [`ByColumn`][forebay.priming.ByColumn] to group them by a column, or a list of all row
             numbers. `None` keeps the dataset's order.
-        columns: The columns to copy. `None` copies all of them.
+        columns: The columns of media, tensors and bytes to copy. `None` copies all of them. The
+            other columns, whose values are in the manifest, are always copied.
         transcode: How to re-encode columns, as `{column: forebay.writer.Image(...)}` or
             `forebay.writer.Video(...)`. Other columns are copied unchanged.
         group_rows: How many rows to store together. Match it to how the plan reads: the block size
@@ -649,8 +650,9 @@ def prime(
             version.
         RuntimeError: A source file changed during priming.
         TypeError: An option has the wrong type.
-        ValueError: `order` names no column or is not a complete list of rows, a column cannot be
-            re-encoded as asked, or `dataset_dir` is not writable storage."""
+        ValueError: The dataset has no column of media, tensors or bytes, `columns` names another
+            kind of column, `order` names no column or is not a complete list of rows, a column
+            cannot be re-encoded as asked, or `dataset_dir` is not writable storage."""
     dataset_dir = path_str(dataset_dir)
     temp_dir = None if temp_dir is None else path_str(temp_dir)
     from forebay.annotations import check_dataset
@@ -672,6 +674,16 @@ def prime(
     objs = _objects_at(objs, meta["dataset_uri"], src_uri)
     n_src = rows_tbl.num_rows
     cols = list(columns or meta["blob_columns"])
+    if not meta["blob_columns"]:
+        raise ValueError(
+            f"prime(source=): {src_uri} has no column of media, tensors or bytes, only values that "
+            "its manifest holds, which are read once at the start: there is nothing to prime"
+        )
+    if unknown := [c for c in cols if c not in meta["blob_columns"]]:
+        raise ValueError(
+            f"prime(columns=): {unknown} are not columns of media, tensors or bytes, which are "
+            f"{meta['blob_columns']}; the other columns are always copied"
+        )
     # A video column's media index goes with it, copied or rebuilt.
     for c in list(cols):
         ic = f"{c}_index"
