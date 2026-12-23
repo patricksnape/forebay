@@ -4,13 +4,16 @@
 
 Imports forebay (with torch and JAX unimportable), checks the build flavour for the platform, indexes a few
 files and plans a pipeline (plan view: no GPU needed); iterates it too where a GPU is present. Writes a Lance
-dataset with a blob column and builds its manifest."""
+dataset with a blob column and builds its manifest. Opens a FLAC file and an MPEG-TS video from memory, which need
+the bundled FFmpeg's demuxers (forebay.writer.Audio opens the FLAC files that it writes this way)."""
 from __future__ import annotations
 
+import base64
 import os
 import sys
 import sysconfig
 import tempfile
+import zlib
 
 sys.modules["torch"] = None  # type: ignore[assignment]  # (NumPy is the only mandatory dependency)
 sys.modules["jax"] = None  # type: ignore[assignment]
@@ -72,4 +75,25 @@ with tempfile.TemporaryDirectory() as d:
                                                    columns=["image"])
                                     ).to_numpy(0, tuning=forebay.Tuning(python=forebay.tuning.Python(threads=1))).view(steps=1)
     assert len(written_view.sql("SELECT * FROM samples")) == 3
+# 0.1 s of a 440 Hz tone at 8 kHz, and one 16x16 MPEG-4 frame (zlib).
+FLAC = (
+    "ZkxhQ4AAACIDIAMgAAFZAAFZAfQA8AAAAyAQwjlZxu/PiF5P0MPupVbl//h0CAADH/dOAAAFawoyDcUPtg/NDgUKlOYt4qRuQcfXYJU+0GHN"
+    "fmWAAXcoEQkCIByUiESFgYZCnvhQwk5ECJcKQwoByRLM4SYFJoVCIaEkJMIgWIEEnDAoGhIlNDJISSUKXJgRAwkoaUIJOBhMyXIhyFCFApC7"
+    "lAiEgRAOSkQiQsDDIU98KGEnIgRLhSGFAOSJZnCTApNCoRDQkhJhECxAgk4YFA0JEpoZJCSShS5MCIGElDShBJwMJmS5EOQoQoFIXcoEQkCI"
+    "ByUiESFgYZCnvhQwk5ECJcKQwoByRLM4SYFJoVCIaEkJMIgWIEEnDAoGhIlNDJISSUKXJgRAwkoaUIJOBhMyXIhyFCFApC7lAiEgRAOSkQiQ"
+    "sDDIU98KGEnIgRLhSGFAOSJZnCTApNCoRDQkhJhECxAgk4YFA0JEpoZJCSShS5MCIGElDShBJwMJmS5EOd9/"
+)
+MPEG_TS = (
+    "eNpzdxAUYHD6oMrAeJCB4T/jfwbGPw0iHkKMbG5uuQWp6ZzBqUVlmcmpBoblNc6n/g8u4O7AIMDAsIEX7HYGxg8MWhtZNv0fGsA9AOh2pg1C"
+    "YLc/ZPjAIAAi+p0fHR8CbndkMMgMYGCo5qljoL1twJh9wMDQ0MCqyMB+IxHI28AIJLZ2CgNJULQrMBzp7WDQZWhhEkkGcjf5JJYlmxnrGeoZ"
+    "GhgB+ZsZBNiB1DbBRjeOb/f3AwBwP2aX"
+)
+info = _forebay.ingest_bytes(base64.b64decode(FLAC))[1]
+assert (info["format"], info["audio_codec"], info["audio_rate"]) == ("flac", "flac", 8000), info
+try:
+    _forebay.ingest_bytes(zlib.decompress(base64.b64decode(MPEG_TS)))
+except RuntimeError as e:
+    assert "rewrite it as MP4" in str(e), e  # (recognised, with what to do)
+else:
+    raise AssertionError("an MPEG-TS video was taken, whose packets are not whole in the file")
 print("ok", "(iterated on the GPU)" if gpu else "(iterated on the CPU: no GPU)")

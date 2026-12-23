@@ -226,6 +226,9 @@ All notable changes to forebay are recorded here. The format follows
   versions that hold an image size as a `SizeDict`; it refused them as unsupported.
 - `forebay.text.Tokenizer` and `forebay.index.tokenize` read the `tokenizer.json` that version 1.0 of the `tokenizers`
   library writes (format version 2.0), and still read the earlier format. They refused such files with a parse error.
+- `forebay.writer.Audio(rate)` writes FLAC, its default, with the published wheels: their FFmpeg could not open a FLAC
+  file, and the write failed with "Invalid data found when processing input". An MPEG-TS video is named with how to
+  rewrite it, instead of that error.
 - A video in MPEG-TS, which stores packets in pieces, was delivered with damaged pictures. Indexing names such files
   and leaves them out: rewrite them as MP4 without re-encoding (`ffmpeg -i in.ts -c copy out.mp4`).
 - Closing a video loop while the GPU was behind could free a batch that a decoder was still writing, which stopped the
