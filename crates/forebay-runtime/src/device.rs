@@ -367,12 +367,14 @@ impl Drop for Idle {
     }
 }
 
-/// Free `buf` once the consumer's work on it (up to `released`) is done: cudarc orders the free on
-/// the buffer's own (lane) stream, so that stream waits for the consumer's event first.
-fn free_after(buf: CudaSlice<u8>, released: Option<CudaEvent>) {
-    if let Some(ev) = &released {
+/// Free `buf` once the work on it from other streams (up to each of `used`) is done: cudarc orders the free on
+/// the buffer's own (lane) stream, so that stream waits for the events first.
+pub fn free_after(buf: CudaSlice<u8>, used: impl IntoIterator<Item = CudaEvent>) {
+    // (from any thread: the last holder of a batch)
+    let _ = buf.context().bind_to_thread();
+    for ev in used {
         // (Best effort: a failed wait means the context is already broken.)
-        let _ = buf.stream().wait(ev);
+        let _ = buf.stream().wait(&ev);
     }
     drop(buf);
 }
@@ -2001,6 +2003,35 @@ mod tests {
         assert_eq!(alive.strong_count(), 1);
         drop(held);
         assert_eq!(alive.strong_count(), 0);
+        Ok(())
+    }
+
+    /// A buffer that another stream still writes is freed after that write, not at once.
+    #[test]
+    fn a_free_waits_for_the_writes_of_other_streams() -> Result<()> {
+        if std::env::var_os("FOREBAY_GPU_TESTS").is_none() {
+            return Ok(());
+        }
+        let ctx = CudaContext::new(0)?;
+        let (own, writer) = (ctx.new_stream()?, ctx.new_stream()?);
+        // SAFETY: never read.
+        let buf = unsafe { own.alloc::<u8>(64) }?;
+        own.synchronize()?;
+        unsafe extern "C" fn slow(_: *mut std::ffi::c_void) {
+            std::thread::sleep(Duration::from_millis(500));
+        }
+        // SAFETY: a function that takes nothing, on a live stream.
+        let r =
+            unsafe { sys::cuLaunchHostFunc(writer.cu_stream(), Some(slow), std::ptr::null_mut()) };
+        assert_eq!(r, sys::CUresult::CUDA_SUCCESS);
+        free_after(buf, [writer.record_event(None)?]);
+        let freed = own.record_event(None)?;
+        std::thread::sleep(Duration::from_millis(50));
+        assert!(
+            !freed.is_complete(),
+            "freed while the writer was still running"
+        );
+        freed.synchronize()?;
         Ok(())
     }
 

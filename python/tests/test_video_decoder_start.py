@@ -1,5 +1,5 @@
-"""A video decoder that cannot start (its device memory) stops the lane with the reason, not a bare
-stop or a lane running on fewer decoders. GPU: FOREBAY_GPU_TESTS=1, an NVIDIA GPU and ffmpeg."""
+"""A video batch that does not fit in device memory stops the loop with the reason. GPU:
+FOREBAY_GPU_TESTS=1, an NVIDIA GPU and ffmpeg."""
 
 import os
 import shutil
@@ -18,7 +18,7 @@ pytestmark = pytest.mark.skipif(
 )
 
 
-def test_a_session_without_device_memory_reports_why(tmp_path):
+def test_a_batch_without_device_memory_reports_why(tmp_path):
     v = tmp_path / "0.mp4"
     subprocess.run(
         [
@@ -42,7 +42,7 @@ def test_a_session_without_device_memory_reports_why(tmp_path):
         {"media": [str(v)], "label": [0]},
         file_columns={"media": fb.index.File()},
     )
-    # (a clip of 600 frames at 4096^2: each session's zero clip alone is 28 GiB)
+    # (a clip of 600 frames at 4096^2 takes 28 GiB)
     pipe = fb.Pipeline(
         fb.Plan(
             fb.Dataset(str(tmp_path / "ds")),
@@ -53,6 +53,6 @@ def test_a_session_without_device_memory_reports_why(tmp_path):
         fb.Video(decode=fb.VideoDecode.NVDEC),
     ).transform(fb.Resize((4096, 4096)))
     it = iter(pipe.to_torch("cuda:0"))
-    with pytest.raises(RuntimeError, match="NVDEC thread failed: allocating its .* zero clip"):
+    with pytest.raises(RuntimeError, match="allocating a batch's 28800 MiB of frames"):
         next(it)
     it.close()

@@ -1107,13 +1107,22 @@ struct Batch {
     hits: Mutex<Vec<PoolHit>>,
 }
 
+impl Drop for Batch {
+    /// A batch that was never handed out: its buffer is freed after the decoders' writes to it, which are on streams
+    /// of their own.
+    fn drop(&mut self) {
+        if let Some(BatchOut::Cuda(buf)) = self.out.get_mut().unwrap().take() {
+            forebay_runtime::device::free_after(buf, self.copies.get_mut().unwrap().drain(..));
+        }
+    }
+}
+
 struct Session {
     ctx: Arc<CudaContext>,
     /// Padding colour outside the frame (crops / contain).
     pad: Option<[u8; 3]>,
     /// Decoders by (codec, output height, width): reused across clips.
     decoders: HashMap<(VideoCodec, (u32, u32)), Decoder>,
-    zero: CudaSlice<u8>,
     stats: Arc<LaneStats>,
     /// Decoded pool fills: the conversion kernels (created on first use).
     kernels: Option<Arc<crate::video_pool::Kernels>>,
@@ -1343,10 +1352,9 @@ impl Session {
                 if let Some(ev) = &b.writable {
                     let _ = stream.wait(ev);
                 }
-                let (z, _s) = self.zero.device_ptr(&stream);
-                // SAFETY: `zero` holds >= n zero bytes; the slot is n bytes inside the batch buffer.
+                // SAFETY: the slot is n bytes inside the batch buffer.
                 let _ = unsafe {
-                    sys::cuMemcpyDtoDAsync_v2(b.out_ptr + slot_off as u64, z, n, stream.cu_stream())
+                    sys::cuMemsetD8Async(b.out_ptr + slot_off as u64, 0, n, stream.cu_stream())
                 };
                 if let Ok(ev) = self.ctx.new_event(None) {
                     let _ = ev.record(&stream);
@@ -1494,30 +1502,15 @@ fn session_thread(
     hybrid: bool,
     pad: Option<[u8; 3]>,
     done: SyncSender<Arc<Batch>>,
-    slot_bytes: usize,
     audio: Option<(u32, u32, usize)>,
     stats: Arc<LaneStats>,
 ) -> std::result::Result<(), String> {
     ctx.bind_to_thread()
         .map_err(|e| format!("binding the CUDA context: {e}"))?;
-    // (a stream of the session's own, not the default stream: see Session::fail_slot)
-    let zero = ctx
-        .new_stream()
-        .and_then(|s| {
-            s.alloc_zeros::<u8>(slot_bytes)
-                .and_then(|z| s.synchronize().map(|_| z))
-        })
-        .map_err(|e| {
-            format!(
-                "allocating its {} MiB zero clip (device memory; fewer sessions or a smaller clip): {e}",
-                slot_bytes >> 20
-            )
-        })?;
     let mut s = Session {
         ctx,
         pad,
         decoders: HashMap::new(),
-        zero,
         stats,
         kernels: None,
     };
@@ -2414,8 +2407,7 @@ fn host_outputs(cfg: &VideoConfig) -> usize {
 
 /// The video lane's host and device sizes, from its configuration and its batch shapes.
 struct Sizes {
-    /// One clip's output bytes (the largest shape), and a batch's.
-    slot_bytes: usize,
+    /// A batch's output bytes (the largest shape's).
     out_bytes: usize,
     /// Hybrid decode: output batches beyond max_batches_out for the CPU workers' look-ahead.
     hybrid_extra: usize,
@@ -2480,7 +2472,6 @@ impl Sizes {
             0
         };
         Ok(Sizes {
-            slot_bytes,
             out_bytes,
             hybrid_extra,
             audio_secs,
@@ -2567,15 +2558,6 @@ impl Sizes {
                     "loader.max_batches_out",
                 ));
             }
-        }
-        if gpu && cfg.sessions > 0 {
-            v.push(Use::new(
-                "NVDEC sessions' zero clips",
-                Place::Gpu,
-                (cfg.sessions * self.slot_bytes) as u64,
-                true,
-                "video(sessions=)",
-            ));
         }
         if gpu && cfg.gpu_pool_bytes > 0 {
             v.push(Use::new(
@@ -3502,8 +3484,7 @@ impl VideoLane {
 
         let stream = ctx.as_ref().map(|c| c.new_stream()).transpose()?;
         let sizes = Sizes::of(&cfg, &shapes, bucketed)?;
-        let (slot_bytes, out_bytes, hybrid_extra) =
-            (sizes.slot_bytes, sizes.out_bytes, sizes.hybrid_extra);
+        let (out_bytes, hybrid_extra) = (sizes.out_bytes, sizes.hybrid_extra);
         let waiting = Waiting::default();
         let pool = ctx.as_ref().map(|c| {
             BufferPool::new(
@@ -3622,7 +3603,7 @@ impl VideoLane {
                 .spawn(guard(
                     panicked.clone(),
                     "NVDEC",
-                    Box::new(move || session_thread(c, j, hybrid, pad, d, slot_bytes, aout, st)),
+                    Box::new(move || session_thread(c, j, hybrid, pad, d, aout, st)),
                 ))?;
         }
         // The IO task completes pool hits itself (they never reach a decoder), audio included.
@@ -4025,8 +4006,16 @@ impl VideoLane {
                             Ok((r.as_ptr() as u64, BatchOut::Host(r), None))
                         }
                     });
-                    let Ok((ptr, out, writable)) = got else {
-                        return;
+                    let (ptr, out, writable) = match got {
+                        Ok(x) => x,
+                        // (next_batch reports it: the step has nowhere to decode to)
+                        Err(e) => {
+                            refused_io.lock().unwrap().get_or_insert(format!(
+                                "allocating a batch's {} MiB of frames: {e}",
+                                out_bytes >> 20
+                            ));
+                            return;
+                        }
                     };
                     let audio_buf = match &audio_free2 {
                         Some(rx) => {
