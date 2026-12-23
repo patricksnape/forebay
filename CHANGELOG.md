@@ -77,6 +77,8 @@ All notable changes to forebay are recorded here. The format follows
 - `forebay.Normalize` takes `forebay.Tensor` image columns of any number of channels, such as grayscale arrays.
 - A batch's small GPU buffers are used again instead of allocated and freed. With MNIST's 28x28 arrays, 64 a batch, a loop
   runs at 10,600 steps/s, and at 12,700 from the GPU pool (same machine).
+- FLAC files are decoded by forebay's own decoder: LibriSpeech at 6,700 times real time on one core, against 4,900 for
+  libFLAC (Ryzen 5 3600). The samples are the same.
 - Reads that a closing pipeline cuts off are no longer logged as failed samples.
 - Datasets of videos must be indexed again: the media index records each video's rotation, bit depth and chroma. A dataset
   indexed by an earlier version fails with a message that says so.

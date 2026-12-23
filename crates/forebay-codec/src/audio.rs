@@ -1,6 +1,7 @@
 //! CPU audio decode (bytes -> interleaved f32 samples) and resampling.
 //!
-//! Decoders come from Symphonia (pure Rust, MPL-2.0) through its codec registry; extra codecs are
+//! Whole FLAC files have a decoder here (`flac.rs`). The others, and streams inside containers, come from
+//! Symphonia (pure Rust, MPL-2.0) through its codec registry; extra codecs are
 //! added by registering more decoders (Opus is registered from `symphonia-opus`). Codecs with no
 //! decoder are reported by [`supported`] so ingest can flag or transcode them.
 use std::sync::OnceLock;
@@ -71,6 +72,14 @@ impl Audio {
 /// enabled): its default audio track as interleaved f32. For datasets of short utterances (ASR),
 /// where each sample is one file and no media index is needed.
 pub fn decode_file(bytes: &[u8]) -> Result<Audio, AudioError> {
+    match crate::flac::decode(bytes) {
+        Some(a) => Ok(a),
+        None => decode_any(bytes),
+    }
+}
+
+/// [`decode_file`] with Symphonia, whatever the format.
+pub(crate) fn decode_any(bytes: &[u8]) -> Result<Audio, AudioError> {
     use symphonia::core::formats::probe::Hint;
     use symphonia::core::formats::{FormatOptions, TrackType};
     use symphonia::core::io::MediaSourceStream;

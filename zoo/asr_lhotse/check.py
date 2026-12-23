@@ -3,7 +3,7 @@ train-clean-100 (28,539 utterances), with Lhotse's own duration bins in both. Pe
 batch within the padded budget (clips x longest <= max_duration), each utterance once, batch count,
 batch size distribution, padding overhead, batches per bucket; with and without quadratic_duration;
 the engine delivers exactly the planned batches; ranks get their own batches.
-python zoo/asr_lhotse/check.py LIBRISPEECH_LANCE"""
+python zoo/asr_lhotse/check.py LIBRISPEECH_LANCE [CORPUS] (the folder with LibriSpeech/: also the torch loaders' audio)"""
 import os
 import sys
 
@@ -96,6 +96,25 @@ r1 = fb_epoch(L.pipeline(uri, edges, MAXD, world_size=2, rank=1))
 both = np.concatenate([np.concatenate([np.asarray(b) for b in r0]), np.concatenate([np.asarray(b) for b in r1])])
 r.check("2 ranks: disjoint batches covering the epoch once", len(both) == n and len(np.unique(both)) == n,
         rank0=len(r0), rank1=len(r1))
+
+# The optimized torch loader's audio against Lhotse's collate_audio, on batches of files of mixed lengths.
+if len(sys.argv) > 2:
+    import glob
+
+    from lhotse import CutSet, Recording
+    from lhotse.dataset.collation import collate_audio
+
+    import reference_optimized as O
+
+    flacs = sorted(glob.glob(os.path.join(sys.argv[2], "LibriSpeech", "train-clean-100", "*", "*", "*.flac")))
+    worst, same = 0.0, True
+    for files in np.random.default_rng(0).choice(flacs, (12, 14), replace=False):
+        cuts = CutSet.from_cuts(Recording.from_file(f).to_cut() for f in files)
+        want, want_len = collate_audio(cuts)
+        got, got_len = O.Waves()[cuts]
+        same &= got_len.tolist() == want_len.tolist() and got.shape == want.shape
+        worst = max(worst, float((got.float() / 32768 - want).abs().max()))
+    r.check("optimized torch: audio and lengths == Lhotse's collate_audio", same and worst < 1e-6, max_abs=worst, clips=168)
 r.gap("Lhotse's stopping rule lets a batch overshoot max_duration when its last cut is the longest (up to "
       "~1.1-1.6x here); forebay's budget is a hard ceiling (same size distribution)")
 r.gap("Lhotse picks a random ready bucket from a 20k-cut buffer; forebay emits a bucket's batch when it fills "
