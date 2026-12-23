@@ -40,7 +40,7 @@ the shell expanded work too.
   columns `image` and `label`. The types are `bytes`, `str`, `int` and `float`.
 
 Some arguments have no spelling on a command line, so they need Python: byte ranges and kinds of a table's files
-(`forebay.index.File`), class names in a given order, lists of floats in TFRecords, and Zarr arrays.
+(`forebay.index.File`), the class names of a table's columns, lists of floats in TFRecords, and Zarr arrays.
 
 ## Datasets written from your data { #forebay-ingest }
 
@@ -57,6 +57,8 @@ These copy the data into a new dataset.
 
 - A dataset already in DATASET_DIR is an error. `--overwrite` replaces it, and deletes its files once the new one is
   complete. A directory with other files in it is refused.
+- `--classes` gives the class names in label order, for `images` and `video`, and for `forebay index files` with
+  `--fields-from-path`. Pass a validation split the training split's, and the same class has the same label in both.
 - `--seed none` keeps the order of the input, as `seed=None` does.
 - `forebay ingest tokenize --chat` reads the field as chat messages, as `forebay.ingest.Chat` does. Chat templates of
   your own, images and preference pairs need Python.
@@ -81,5 +83,5 @@ These copy the data into a new dataset.
 ## Errors
 
 An error is one line on the standard error stream. The exit code is 2 when the arguments do not parse, 1 when the command
-failed, and 130 when it was interrupted. An interrupted or failed `forebay ingest` leaves the dataset that was
+failed, 130 when it was interrupted, and 143 when it was terminated (SIGTERM). A `forebay ingest` that does not finish leaves the dataset that was
 there as it was. `--traceback`, before or after the command's name, shows the Python traceback.

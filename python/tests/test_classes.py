@@ -7,6 +7,7 @@ import pytest
 
 import forebay
 from forebay import writer
+from forebay.index import union
 
 NAMES = ["fox", "cat", "dog"]
 
@@ -36,8 +37,6 @@ def test_the_given_order_reaches_written_and_joined_datasets(tmp_path: Path) -> 
     a = forebay.Dataset(str(tmp_path / "w"))
     assert _codes(a) == [2, 0, 0]
     b = _indexed(tmp_path / "b", ["owl", "cat", "ant"], None)
-    from forebay.index import union
-
     union(str(tmp_path / "u"), [a, b], names=["a", "b"])
     both = forebay.attributes(forebay.Dataset(str(tmp_path / "u")))
     assert both.names["species"] == [*NAMES, "ant", "owl"]
@@ -67,3 +66,55 @@ def test_names_outside_the_classes_raise(
         _indexed(tmp_path / "ds", values, classes)
     with pytest.raises(ValueError, match="no column 'kind'"):
         forebay.index.table(str(tmp_path / "e"), {"species": ["a"]}, classes={"kind": ["a"]})
+
+
+def _labeled(d: Path, rows: dict[str, list]) -> forebay.Dataset:
+    return forebay.index.table(str(d), rows).dataset
+
+
+def _labels(ds: forebay.Dataset) -> list[tuple[object, object]]:
+    return [(ds[i].get("label"), ds[i].get("class")) for i in range(len(ds))]
+
+
+def test_a_union_numbers_labels_by_the_joined_names(tmp_path: Path) -> None:
+    a = _labeled(tmp_path / "a", {"label": [1, 0, 1], "class": ["y", "x", "y"]})
+    b = _labeled(tmp_path / "b", {"label": [0, 1, -1], "class": ["y", "z", None]})
+    both = union(tmp_path / "u", [a, b], names=["a", "b"]).dataset
+    assert both.classes == ["x", "y", "z"]
+    assert _labels(both) == [(1, "y"), (0, "x"), (1, "y"), (1, "y"), (2, "z"), (-1, None)]
+    # A union is a dataset like any other.
+    again = union(tmp_path / "v", [b, both], names=["b", "u"]).dataset
+    assert again.classes == ["y", "z", "x"]
+    assert [x for x, _ in _labels(again)] == [0, 1, -1, 0, 2, 0, 0, 1, -1]
+
+
+def test_a_union_keeps_classes_without_samples(tmp_path: Path) -> None:
+    for c in ("ant", "bee", "cow"):
+        (tmp_path / "i" / c).mkdir(parents=True)
+    (tmp_path / "i" / "cow" / "0.bin").write_bytes(b"x")
+    with pytest.warns(UserWarning, match="no samples in 2 class folders"):
+        a = forebay.index.files(
+            tmp_path / "a", tmp_path / "i" / "*" / "*", fields_from_path=forebay.index.IMAGE_FOLDER
+        ).dataset
+    b = _labeled(tmp_path / "b", {"label": [0], "class": ["dog"]})
+    both = union(tmp_path / "u", [a, b], names=["a", "b"]).dataset
+    assert both.classes == ["ant", "bee", "cow", "dog"]
+    assert _labels(both) == [(2, "cow"), (3, "dog")]
+
+
+def test_a_union_of_numbers_keeps_them_and_refuses_a_mix(tmp_path: Path) -> None:
+    a = _labeled(tmp_path / "a", {"label": [1, 0]})
+    b = _labeled(tmp_path / "b", {"label": [1, 5]})
+    named = _labeled(tmp_path / "n", {"label": [0, 1], "class": ["x", "y"]})
+    none = _labeled(tmp_path / "o", {"other": [0]})
+    both = union(tmp_path / "u", [a, b], names=["a", "b"]).dataset
+    assert [x for x, _ in _labels(both)] == [1, 0, 1, 5]
+    with pytest.raises(ValueError, match=r"labels of 'n' have class names and those of 'b' have"):
+        union(tmp_path / "v", [named, b], names=["n", "b"])
+    union(tmp_path / "w", [named, none], names=["n", "o"])
+
+
+def test_classes_says_why_free_text_has_none(tmp_path: Path) -> None:
+    ds = _labeled(tmp_path / "a", {"label": [f"name {i}" for i in range(2000)]})
+    with pytest.raises(ValueError, match="its labels are free text"):
+        _ = ds.classes

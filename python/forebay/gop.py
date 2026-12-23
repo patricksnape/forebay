@@ -247,36 +247,31 @@ def _write_sample(
     from forebay import writer
     from forebay.ingest import _video as IL
 
-    sch = IL.schema()
+    sch = IL.schema([])
     sizes: list[int] = []
     secs: list[float] = []
     keys: list[int] = []
 
-    def one(
-        ip: tuple[int, str],
-    ) -> tuple[
-        int, str, bytes, bytes, dict[str, str | int | float | bool | list[float]], int, None
-    ]:
-        i, p = ip
+    def one(p: str) -> IL._Media:
         index, st = fbn.ingest(p)
         with open(p, "rb") as f:
             media = f.read()
         st["audio_transcoded"] = False
-        return (i, p, media, index, st, -1, None)
+        return p, media, index, st
 
     def batches() -> Iterator[dict[str, Any]]:
         with cf.ThreadPoolExecutor(workers) as ex:
             for c in range(0, len(paths), 32):
-                rows = list(ex.map(one, [(i, paths[i]) for i in range(c, min(c + 32, len(paths)))]))
-                for r in rows:
-                    sizes.append(len(r[2]))
-                    duration = r[4].get("duration_s") or 0.0
+                rows = list(ex.map(one, paths[c : c + 32]))
+                for _, media, _, st in rows:
+                    sizes.append(len(media))
+                    duration = st.get("duration_s") or 0.0
                     assert isinstance(duration, (int, float))
                     secs.append(duration)
-                    kf = r[4].get("keyframe_times") or []
+                    kf = st.get("keyframe_times") or []
                     assert isinstance(kf, list)
                     keys.append(len(kf))
-                yield IL._batch(rows)
+                yield IL._batch(rows, c, dict.fromkeys(paths, (-1, None)))
 
     writer.write(out, sch, batches(), overwrite=True, builder="forebay.gop.choose_gop")
     global _LAST_KEYFRAMES

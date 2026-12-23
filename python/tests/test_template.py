@@ -25,14 +25,15 @@ def _rows(ds):
 
 def test_fields_and_types():
     t = forebay.index.Template("{cam}/{run:d}_{t:f}/{name}.{_}")
-    cols = t.columns(["/d/left/3_0.5/a.jpg", "/d/right/12_1e3/b.png"], "/d/")
+    cols, categories = t.columns(["/d/left/3_0.5/a.jpg", "/d/right/12_1e3/b.png"], "/d/")
     assert cols == {
         "cam": ["left", "right"],
         "run": [3, 12],
         "t": [0.5, 1000.0],
         "name": ["a", "b"],
     }
-    deep = forebay.index.Template("{group:**}/{file}").columns(["/r/a/b/c/x.jpg"], "/r/")
+    assert categories == {"cam": None, "name": None}
+    deep, _ = forebay.index.Template("{group:**}/{file}").columns(["/r/a/b/c/x.jpg"], "/r/")
     assert deep == {"group": ["a/b/c"], "file": ["x.jpg"]}
 
 
@@ -128,14 +129,14 @@ def test_relative_to_dir_matches_whole_directories(tmp_path):
         (tmp_path / d / "a.jpg").write_bytes(b"")
     t = forebay.index.Template("{class}/{_}", label="class", relative_to_dir=str(tmp_path / "root"))
     inside = [(tmp_path / "root" / c / "a.jpg").as_posix() for c in ("ant", "zebra")]
-    assert t.columns(inside, "")["class"] == ["ant", "zebra"]
+    assert t.columns(inside, "")[0]["class"] == ["ant", "zebra"]
     with pytest.raises(ValueError, match="are not in"):
         t.columns(inside + [(tmp_path / "root2" / "zebra" / "a.jpg").as_posix()], "")
     cwd = os.getcwd()
     try:
         os.chdir(tmp_path)
         rel = forebay.index.Template("{class}/{_}", label="class", relative_to_dir="root")
-        assert rel.columns(inside, "")["class"] == ["ant", "zebra"]
+        assert rel.columns(inside, "")[0]["class"] == ["ant", "zebra"]
     finally:
         os.chdir(cwd)
 

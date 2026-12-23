@@ -1285,6 +1285,13 @@ class Dataset:
         r = row % n
         return {c: (v[r].tolist() if hasattr(v[r], "tolist") else v[r]) for c, v in t.items()}
 
+    def _declared_classes(self) -> list[str]:
+        """The names of the column `class` in code order, as the manifest has them, or none."""
+        from forebay import _manifest as M
+
+        meta = M.read_meta(f"{self._root.rstrip('/')}/_forebay", self.endpoint)
+        return list(meta["classes"].get("class", ()))
+
     @property
     def classes(self) -> list[str]:
         """Return the class names in label order: `classes[label]` is the name of label `label`.
@@ -1293,7 +1300,8 @@ class Dataset:
         (`forebay.index.files(fields_from_path=forebay.index.IMAGE_FOLDER)`), as torchvision's
         `ImageFolder.classes`, or from a `label` column of names
         ([`forebay.index.table`][forebay.index.table]). `forebay.attributes(ds).names` has those of
-        every column of names.
+        every column of names. A class without samples has its name too, when the folders or
+        `classes=` gave it.
 
         Raises:
             ValueError: The dataset has no `label` column, or one of numbers without names.
@@ -1310,7 +1318,10 @@ class Dataset:
                 return list(of["label"])
             named = f"; forebay.attributes(ds).names has those of {sorted(of)}" if of else ""
             why = (
-                "its labels are numbers without names"
+                "its labels are free text, as more than half of them differ, so they have no "
+                "numbers: name the classes with forebay.index.table(classes={'label': [...]})"
+                if "label" in t and not isinstance(t["label"], np.ndarray)
+                else "its labels are numbers without names"
                 if "label" in t
                 else "the dataset has no label column"
             )
@@ -1321,7 +1332,11 @@ class Dataset:
             )
         names: dict[int, str] = {}
         for code, name in zip(np.asarray(t["label"], np.int64).tolist(), t["class"]):
-            names.setdefault(code, str(name))
+            if code >= 0:
+                names.setdefault(code, str(name))
+        declared = self._declared_classes()
+        if all(c < len(declared) and declared[c] == n for c, n in names.items()):
+            return declared
         return [names.get(i, "") for i in range(max(names) + 1)] if names else []
 
     def manifest_path(self) -> str:

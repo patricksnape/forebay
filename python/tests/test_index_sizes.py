@@ -4,6 +4,7 @@ report crops."""
 import io
 import os
 import pathlib
+import warnings
 
 import numpy as np
 import pytest
@@ -53,14 +54,29 @@ def test_index_files_records_image_sizes(tmp_path):
         assert 0 <= x and 0 <= y and x + w <= sw + 1e-3 and y + h <= sh + 1e-3
 
 
-def test_unknown_size_leaves_no_partial_columns(tmp_path):
-    # One image whose size the header parser does not read (GIF): no width / height columns at all.
-    _write(str(tmp_path / "img" / "a" / "0.jpg"), 20, 10, "JPEG")
-    _write(str(tmp_path / "img" / "a" / "1.gif"), 20, 10, "GIF")
-    rows = {"image": [str(tmp_path / "img" / "a" / "0.jpg"), str(tmp_path / "img" / "a" / "1.gif")]}
-    forebay.index.table(str(tmp_path / "ds"), rows, file_columns={"image": forebay.index.File()})
-    attrs = forebay.attributes(forebay.Dataset(str(tmp_path / "ds")))
-    assert "width" not in attrs and "height" not in attrs
+def test_a_file_that_is_no_image_leaves_the_others_their_sizes(tmp_path):
+    a = tmp_path / "img" / "a"
+    _write(str(a / "0.jpg"), 20, 10, "JPEG")
+    _write(str(a / "1.gif"), 20, 10, "GIF")
+    (a / "0.txt").write_text("notes")
+    paths = [str(a / f) for f in ("0.txt", "0.jpg", "1.gif")]
+    with pytest.warns(UserWarning, match=r"2 of 3 files.*not images: 1 \.txt; .*read: 1 GIF") as w:
+        ix = forebay.index.files(str(tmp_path / "ds"), paths)
+    assert len(w) == 1
+    attrs = forebay.attributes(ix.dataset)
+    assert attrs["width"].tolist() == [0, 20, 0] and attrs["height"].tolist() == [0, 10, 0]
+    plan = forebay.Plan(ix.dataset, global_batch_size=1, where="width > 0")
+    _, b = next(iter(forebay.Pipeline(plan, forebay.Image()).to_numpy()))
+    assert b["image"].shape == (1, 3, 10, 20)
+
+
+def test_files_that_are_not_images_are_indexed_without_a_warning(tmp_path):
+    for i in range(2):
+        (tmp_path / f"{i}.bin").write_bytes(bytes(9))
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        ix = forebay.index.files(str(tmp_path / "ds"), str(tmp_path / "*.bin"), column="x")
+    assert "width" not in ix.columns
 
 
 def test_given_sizes_are_kept(tmp_path):
@@ -76,7 +92,7 @@ def test_unreadable_header_warns_and_names_the_file(tmp_path):
     _write(str(tmp_path / "img" / "a" / "0.jpg"), 20, 10, "JPEG")
     (tmp_path / "img" / "a" / "1.jpg").write_bytes(b"not a jpeg")
     with pytest.warns(
-        UserWarning, match=r"1 of 2 images have no readable header \(.*1\.jpg\)"
+        UserWarning, match=r"1 of 2 files have no readable image header \(.*1\.jpg\)"
     ) as rec:
         forebay.index.files(
             str(tmp_path / "ds"),
@@ -107,7 +123,9 @@ def messy(tmp_path):
         )
     said = [str(w.message) for w in rec]
     assert any("1 of 12 files do not exist" in m and "3.jpg" in m for m in said), said
-    assert any("1 of 12 images have no readable header" in m and "7.jpg" in m for m in said), said
+    assert any("1 of 12 files have no readable image header" in m and "7.jpg" in m for m in said), (
+        said
+    )
     return ix.dataset
 
 
@@ -153,7 +171,7 @@ def test_a_damaged_file_does_not_hide_that_all_images_are_one_size(tmp_path):
     for i in range(4):
         _write(str(tmp_path / "img" / f"{i}.jpg"), 32, 24, "JPEG")
     (tmp_path / "img" / "2.jpg").write_bytes(b"")
-    with pytest.warns(UserWarning, match="1 of 4 images have no readable header"):
+    with pytest.warns(UserWarning, match="1 of 4 files have no readable image header"):
         ds = forebay.index.files(str(tmp_path / "ds"), str(tmp_path / "img" / "*.jpg")).dataset
     plan = forebay.Plan(ds, global_batch_size=3, seed=0, where="width > 0")
     pipe = forebay.Pipeline(plan, forebay.Image()).to_numpy(max_failures=0)

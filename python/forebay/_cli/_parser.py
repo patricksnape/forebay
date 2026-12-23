@@ -208,7 +208,7 @@ def paths(given: list[str], listing: tuple[str, ...] = ()) -> str | list[str]:
 
 
 def template(args: argparse.Namespace) -> Template | None:
-    """`--fields-from-path`, `--label` and `--relative-to-dir` as the template they describe."""
+    """`--fields-from-path` and the options beside it as the template they describe."""
     from forebay.index import IMAGE_FOLDER, PARENT, Template
 
     pattern: str | None = args.fields_from_path
@@ -218,6 +218,8 @@ def template(args: argparse.Namespace) -> Template | None:
     if pattern is None:
         if args.relative_to_dir is not None:
             args.usage_error("--relative-to-dir is where the paths of --fields-from-path start")
+        if args.classes is not None:
+            args.usage_error("--classes are the names of the --label field of --fields-from-path")
         return None
     if pattern not in presets and "{" not in pattern:
         close = difflib.get_close_matches(pattern.replace("_", "-").lower(), presets, 1)
@@ -226,27 +228,38 @@ def template(args: argparse.Namespace) -> Template | None:
             f"{', '.join(presets)}" + (f" (did you mean {close[0]}?)" if close else "")
         )
     made = presets.get(pattern) or Template(pattern, label=args.label)
+    if args.classes is not None:
+        if made.label is None:
+            args.usage_error("--classes are the names of the pattern's --label field: name it")
+        made = dataclasses.replace(made, classes=args.classes)
     if args.relative_to_dir is None:
         return made
     return dataclasses.replace(made, relative_to_dir=args.relative_to_dir)
 
 
+def classes_option(leaf: Leaf) -> Leaf:
+    """Add `--classes`."""
+    return leaf.several(
+        "classes",
+        "NAME",
+        "the class names in label order, for the labels of another dataset (default: the names "
+        "there are, sorted)",
+    )
+
+
 def template_options(leaf: Leaf) -> Leaf:
-    """Add `--fields-from-path`, `--label` and `--relative-to-dir`."""
-    return (
+    """Add `--fields-from-path`, `--label`, `--classes` and `--relative-to-dir`."""
+    return classes_option(
         leaf.option(
             "fields_from_path",
             "read columns from each path: a pattern such as '{class}/{session}/**', image-folder "
             "(the first directory is the class) or parent (the last one is)",
             metavar="PATTERN",
-        )
-        .option("label", "the field of the pattern that is the label", metavar="FIELD")
-        .option(
-            "relative_to_dir",
-            "where the pattern starts (default: the glob's fixed part, or the paths' common "
-            "directory)",
-            metavar="DIR",
-        )
+        ).option("label", "the field of the pattern that is the label", metavar="FIELD")
+    ).option(
+        "relative_to_dir",
+        "where the pattern starts (default: the glob's fixed part, or the paths' common directory)",
+        metavar="DIR",
     )
 
 

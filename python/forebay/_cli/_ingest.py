@@ -5,7 +5,7 @@ from __future__ import annotations
 import argparse
 import itertools
 
-from forebay._cli._parser import Command, Leaf, member, paths, print_indexed
+from forebay._cli._parser import Command, Leaf, classes_option, member, paths, print_indexed
 from forebay.options import Codec, Encoder
 
 _DATASET_DIR = "where to write the dataset"
@@ -34,7 +34,12 @@ def _images(a: argparse.Namespace) -> None:
     print_indexed(
         a,
         ingest.images(
-            a.dataset_dir, a.images_dir, seed=a.seed, endpoint=a.endpoint, overwrite=a.overwrite
+            a.dataset_dir,
+            a.images_dir,
+            classes=a.classes,
+            seed=a.seed,
+            endpoint=a.endpoint,
+            overwrite=a.overwrite,
         ),
     )
 
@@ -81,6 +86,7 @@ def _video(a: argparse.Namespace) -> None:
         ingest.video(
             a.dataset_dir,
             paths(a.media_paths),
+            classes=a.classes,
             seed=a.seed,
             gop=a.gop,
             short_side=a.short_side,
@@ -150,6 +156,7 @@ def add(commands: Command) -> None:
     )
     p.positional("dataset_dir", _DATASET_DIR)
     p.positional("images_dir", "the directory that holds one directory per class")
+    classes_option(p)
     _seed_option(p).endpoint()
     _overwrite(p).json()
 
@@ -181,7 +188,13 @@ def add(commands: Command) -> None:
     p = g.leaf("video", _video, "video and audio files, as they are or encoded again",
                python="forebay.ingest.video")  # fmt: skip
     p.positional("dataset_dir", _DATASET_DIR)
-    p.positional("media_paths", "files, directories or a quoted glob", many=True)
+    p.positional(
+        "media_paths",
+        "directories, files or a quoted glob. The first folder below a directory is the class of "
+        "the files in it: give the directory that holds the class folders, not the folders",
+        many=True,
+    )
+    classes_option(p)
     p.option("gop", "encode the video again with a keyframe every so many seconds", type=float,
              metavar="SECONDS")  # fmt: skip
     p.option("short_side", "encode the video again with its short side scaled down to this",

@@ -11,14 +11,15 @@ from typing import Any, TypeAlias
 import numpy as np
 
 from forebay._indexed import Indexed
+from forebay._inputs import IMAGE_EXT, OURS, class_list, not_images
 from forebay._output import check_output, is_written, swapped
 from forebay._paths import path_str
-from forebay.index._files import OURS, header_sizes
+from forebay.index._files import header_sizes
 from forebay.ingest._common import Progress, shuffled
 
 
-def schema() -> dict[str, Any]:
-    """The dataset's columns (`forebay.writer` types)."""
+def schema(classes: Sequence[str]) -> dict[str, Any]:
+    """The dataset's columns (`forebay.writer` types), with the class names in label order."""
     from forebay import writer
 
     return {
@@ -26,14 +27,15 @@ def schema() -> dict[str, Any]:
         "source": str,
         "image": writer.Blob(),
         "label": np.int32,
-        "class": writer.Category(),
+        "class": writer.Category(classes),
         "width": np.int32,
         "height": np.int32,
     }
 
 
+_Size: TypeAlias = tuple[int, int]
 #: A row: the file's path, its class's name and position, and the image's width and height.
-_Row: TypeAlias = tuple[str, str, int, tuple[int, int]]
+_Row: TypeAlias = tuple[str, str, int, _Size]
 
 
 def batches(items: Sequence[_Row], rows: int = 1024) -> Iterator[dict[str, Any]]:
@@ -51,52 +53,80 @@ def batches(items: Sequence[_Row], rows: int = 1024) -> Iterator[dict[str, Any]]
         }
 
 
-def _files(images_dir: str) -> list[tuple[str, str]]:
-    """(path, class name) of every file below a class directory, sorted.
+def _raise(e: OSError) -> None:
+    raise e
 
-    Files and directories whose names start with a dot are left out, and so are forebay's own."""
-    out = []
-    for c in os.listdir(images_dir):
+
+def _files(images_dir: str) -> tuple[list[str], list[tuple[str, str]]]:
+    """The class folders of `images_dir`, and (path, class name) of every file in them, sorted.
+
+    Files and folders whose names start with a dot are left out, and so are forebay's own.
+
+    Raises:
+        OSError: A folder cannot be read."""
+    folders, out = [], []
+    for c in sorted(os.listdir(images_dir)):
         top = os.path.join(images_dir, c)
         if c.startswith(".") or not os.path.isdir(top) or is_written(images_dir, c):
             continue
-        for root, dirs, files in os.walk(top, followlinks=True):
+        folders.append(c)
+        for root, dirs, files in os.walk(top, followlinks=True, onerror=_raise):
             dirs[:] = [d for d in dirs if not d.startswith(".") and not is_written(root, d)]
             out += [(os.path.join(root, f), c) for f in files if not f.startswith(".")]
-    return sorted(out, key=lambda x: (x[1], x[0]))
+    return folders, sorted(out, key=lambda x: (x[1], x[0]))
 
 
-def _readable(images_dir: str, files: Sequence[tuple[str, str]]) -> list[_Row]:
-    """The rows of the files that are images. Warns about the others.
+def _readable(images_dir: str, files: Sequence[tuple[str, str]]) -> list[tuple[str, str, _Size]]:
+    """(path, class name, size) of the files that are images. Warns about the others.
 
     Raises:
-        ValueError: None is."""
-    sizes = header_sizes([p for p, _ in files])
-    there = [(p, c, wh) for (p, c), wh in zip(files, sizes) if wh is not None]
-    bad = [p for (p, _), wh in zip(files, sizes) if wh is None]
-    some = ", ".join(os.path.relpath(p, images_dir) for p in bad[:3]) + ", ..." * (len(bad) > 3)
+        OSError: A file cannot be read.
+        ValueError: None is an image."""
+    there: list[tuple[str, str, _Size]] = []
+    bad: dict[str, bytes] = {}
+    for (p, c), size in zip(files, header_sizes([p for p, _ in files])):
+        if isinstance(size, OSError):
+            raise size
+        if isinstance(size, bytes):
+            bad[p] = size
+        else:
+            there.append((p, c, size))
     if not there:
         raise ValueError(
-            f"forebay.ingest.images: none of the {len(files)} files in the class directories of "
-            f"{images_dir!r} is an image that forebay reads ({some})"
+            f"forebay.ingest.images: none of the {len(files)} files in the class folders of "
+            f"{images_dir!r} is an image that forebay reads: {not_images(bad, images_dir)}"
         )
-    names = sorted({c for _, c, _ in there})
     if bad:
-        empty = sorted({c for _, c in files} - set(names))
         warnings.warn(
-            f"forebay.ingest.images: left out {len(bad)} of {len(files)} files, which are not "
-            f"images that forebay reads ({some})"
-            + (f". No class has the name {', '.join(empty[:3])}: no images" if empty else ""),
+            f"forebay.ingest.images: left out {len(bad)} of {len(files)} files: "
+            f"{not_images(bad, images_dir)}",
             skip_file_prefixes=OURS,
         )
-    label = {c: y for y, c in enumerate(names)}
-    return [(p, c, label[c], wh) for p, c, wh in there]
+    return there
+
+
+def _warn_loose(images_dir: str) -> None:
+    """Warn about the images that are directly in `images_dir`, in no class."""
+    loose = [
+        f
+        for f in sorted(os.listdir(images_dir))
+        if f.lower().endswith(IMAGE_EXT)
+        and not f.startswith(".")
+        and os.path.isfile(os.path.join(images_dir, f))
+    ]
+    if loose:
+        warnings.warn(
+            f"forebay.ingest.images: left out {len(loose)} images that are directly in "
+            f"{images_dir!r}, in no class folder (such as {', '.join(loose[:3])})",
+            skip_file_prefixes=OURS,
+        )
 
 
 def images(
     dataset_dir: str | os.PathLike[str],
     images_dir: str | os.PathLike[str],
     *,
+    classes: Sequence[str] | None = None,
     seed: int | None = 0,
     endpoint: str | None = None,
     overwrite: bool = False,
@@ -104,13 +134,14 @@ def images(
     """Write a dataset from an ImageFolder tree: one directory per class, holding its images.
 
     Each row has the image file's bytes, unchanged, as the column `image`, with `class` (the name of
-    the directory), `label` (its position in the sorted names), `width`, `height` and `source`, the
-    file's path. A class's images can be in directories of their own below it. To read the images
-    where they are instead, use [`forebay.index.files`][forebay.index.files].
+    the directory), `label` (its position in the list of classes), `width`, `height` and `source`,
+    the file's path. A class's images can be in directories of their own below it. To read the
+    images where they are instead, use [`forebay.index.files`][forebay.index.files].
 
-    A file is an image when forebay can read a width and height from its header, whatever its name.
-    Other files are left out with a warning, and so are directories without images. Files and
-    directories whose names start with a dot are left out without one.
+    A file is an image when its header has a width and height that forebay can read, whatever its
+    name. Other files are left out with a warning that counts them, and so are images directly in
+    `images_dir`. Files and folders whose names start with a dot are left out without one. A class
+    folder without images keeps its number, with a warning.
 
     ```python
     written = forebay.ingest.images("data/ds", "data/images")
@@ -120,6 +151,9 @@ def images(
     Args:
         dataset_dir: Where to write the dataset: a directory, or an `s3://` prefix.
         images_dir: The directory that holds one directory per class.
+        classes: The class names in label order, for example another split's
+            (`forebay.Dataset(train).classes`), so that the same class has the same label in both.
+            `None` sorts the names of the folders.
         seed: The seed of the random order the rows are written in, so that rows stored next to
             each other mix classes. `None` keeps the order of the sorted directories and files.
         endpoint: The URL of an S3-compatible service. `None` uses AWS.
@@ -132,7 +166,8 @@ def images(
     Raises:
         FileExistsError: `dataset_dir` holds a dataset and `overwrite` is false, or files that are
             not a dataset's.
-        ValueError: No directory in `images_dir` has an image in it."""
+        OSError: A file or folder cannot be read.
+        ValueError: No folder in `images_dir` has an image in it, or one is not in `classes`."""
     from forebay import writer
 
     dataset_dir, images_dir = path_str(dataset_dir), path_str(images_dir)
@@ -140,17 +175,22 @@ def images(
         hint = swapped("forebay.ingest.images", dataset_dir, images_dir)
         raise FileNotFoundError(f"forebay.ingest.images: no directory {images_dir!r}{hint}")
     check_output("forebay.ingest.images", dataset_dir, overwrite, endpoint, [images_dir])
-    files = _files(images_dir)
+    folders, files = _files(images_dir)
     if not files:
         raise ValueError(
             f"forebay.ingest.images: {images_dir!r} has no class directory with files in it: the "
             "images must be in one directory per class"
         )
-    rows = shuffled("forebay.ingest.images", _readable(images_dir, files), seed)
+    _warn_loose(images_dir)
+    there = _readable(images_dir, files)
+    names = class_list("forebay.ingest.images", {c for _, c, _ in there}, folders, classes)
+    label = {c: y for y, c in enumerate(names)}
+    rows = [(p, c, label[c], size) for p, c, size in there]
+    shuffled("forebay.ingest.images", rows, seed)
     progress = Progress("images", dataset_dir)
     written = writer.write(
         dataset_dir,
-        schema(),
+        schema(names),
         progress.counted(batches(rows)),
         endpoint=endpoint,
         overwrite=overwrite,

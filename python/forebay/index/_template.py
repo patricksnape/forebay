@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+import fnmatch
 import os
 import re
 from collections.abc import Sequence
 from dataclasses import KW_ONLY, dataclass, field
 from typing import Any
 
+from forebay._inputs import class_list
 from forebay._paths import path_str
 
 _TOKEN = re.compile(r"\*\*/|\*\*|\{([^{}]*)\}")
@@ -40,7 +42,8 @@ class Template:
             torchvision's `ImageFolder` gives them. Codes follow `classes`, else the sorted names.
         classes: The class names in code order, for example another split's
             (`forebay.Dataset(train).classes`), so a validation split's codes match training's. A
-            name outside them raises an error.
+            name outside them raises an error. `None` sorts the names. With a glob, a class folder
+            directly below its fixed part counts too when no file in it matches.
         relative_to_dir: The directory paths are matched relative to. `None` uses the glob's fixed
             prefix, or the common directory of a list of paths. `""`: the whole path.
     """
@@ -103,20 +106,18 @@ class Template:
         named = [k for k in self._kinds if k != self.label]
         return (["label", "class"] if self.label is not None else []) + named
 
-    def categories(self) -> list[str]:
-        """Return the string columns this template adds (`class` for its label field).
-
-        They are categories of the rows, however many distinct values they have."""
-        return (["class"] if self.label is not None else []) + [
-            k for k, kind in self._kinds.items() if kind == "str" and k != self.label
-        ]
-
     def columns(
-        self, paths: Sequence[str], relative_to_dir: str, keys: bool = False
-    ) -> dict[str, list[Any]]:
-        """Return the fields of `paths` as columns.
+        self,
+        paths: Sequence[str],
+        relative_to_dir: str,
+        keys: bool = False,
+        folders: Sequence[str] = (),
+    ) -> tuple[dict[str, list[Any]], dict[str, list[str] | None]]:
+        """Return the fields of `paths` as columns, and which columns are categories.
 
-        The paths are relative to `relative_to_dir`, or to this template's own.
+        The paths are relative to `relative_to_dir`, or to this template's own. The categories are
+        the string columns, however many distinct values they have, and `class` for the label field,
+        with its names in label order.
 
         Args:
             paths: The files' paths or URLs (local paths are taken absolute, as `canonical` gives
@@ -125,6 +126,7 @@ class Template:
                 directory).
             keys: The paths are keys inside shards, not files: the directory is taken as written,
                 not made absolute.
+            folders: The class folders there are, with files or without (`class_folders`).
 
         Raises:
             ValueError: A path does not match, or a label is outside `classes`."""
@@ -159,18 +161,41 @@ class Template:
                 f"match, for example {bad[:3]}; pass relative_to_dir= if the paths are relative "
                 "to another directory"
             )
+        cats: dict[str, list[str] | None] = {
+            k: None for k, kind in self._kinds.items() if kind == "str" and k != self.label
+        }
         if self.label is None:
-            return values
+            return values, cats
         names = values.pop(self.label)
-        order = list(self.classes) if self.classes is not None else sorted(set(names))
+        order = class_list(f"Template({self.pattern!r})", names, folders, self.classes)
         code = {c: i for i, c in enumerate(order)}
-        unknown = sorted(set(names) - set(code))
-        if unknown:
-            raise ValueError(
-                f"Template({self.pattern!r}): classes {unknown[:5]} are not in classes= "
-                f"({len(order)} names)"
-            )
-        return {"label": [code[c] for c in names], "class": names, **values}
+        return {"label": [code[c] for c in names], "class": names, **values}, {
+            "class": order,
+            **cats,
+        }
+
+    def class_folders(self, root: str, below: str) -> list[str]:
+        """Return the local class folders that a glob covers, when they are the first directories.
+
+        Args:
+            root: The glob's fixed prefix.
+            below: The rest of the glob."""
+        own = self.relative_to_dir
+        if (
+            self.label is None
+            or not self.pattern.startswith(f"{{{self.label}}}/")
+            or "://" in root
+            or (own is not None and canonical(path_str(own)).rstrip("/") != root.rstrip("/"))
+        ):
+            return []
+        first = below.partition("/")[0]
+        return [
+            d.name
+            for d in os.scandir(root)
+            if d.is_dir()
+            and not d.name.startswith((".", "_forebay"))
+            and (first == "**" or fnmatch.fnmatch(d.name, first))
+        ]
 
 
 def canonical(p: str) -> str:

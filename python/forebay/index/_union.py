@@ -26,7 +26,7 @@ one. All datasets live in one store (filesystem / bucket / host)."""
 from __future__ import annotations
 
 import os
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from typing import TYPE_CHECKING, Any
 
 import numpy as np
@@ -71,6 +71,60 @@ def _common_dtype(column: str, arrays: Sequence[np.ndarray]) -> np.dtype[Any]:
     return np.dtype(dt)
 
 
+def _label_names(rows: Mapping[str, Any], declared: Sequence[str] | None) -> list[str] | None:
+    """The class names in label order when `label` holds the numbers of `class`, else `None`.
+
+    A number that no name is known for has the name ""."""
+    label, names = rows.get("label"), rows.get("class")
+    if not isinstance(label, np.ndarray) or label.dtype.kind not in "iu" or names is None:
+        return None
+    of: dict[int, str] = {}
+    for code, name in zip(np.ma.filled(label.astype(np.int64), -1).tolist(), _pylist(names)):
+        if code < 0 and name is None:
+            continue
+        if code < 0 or not isinstance(name, str) or of.setdefault(code, name) != name:
+            return None
+    if len(set(of.values())) != len(of):
+        return None
+    if declared is not None and all(c < len(declared) and declared[c] == n for c, n in of.items()):
+        return list(declared)
+    return [of.get(i, "") for i in range(max(of) + 1)] if of else []
+
+
+def _join_labels(
+    parts: Sequence[tuple[dict[str, Any], Sequence[str] | None]], names: Sequence[str]
+) -> list[str]:
+    """Number the labels of `parts` (rows, class names) by one list of names, and return that.
+
+    The list is empty, and the labels stay, when no part's labels have names.
+
+    Raises:
+        ValueError: Labels of one part have names, and those of another have none."""
+    named = [_label_names(rows, declared) for rows, declared in parts]
+    if not any(named):
+        return []
+    for (rows, _), n, part in zip(parts, named, names):
+        label = rows.get("label")
+        if n is None and label is not None and any(x is not None for x in _pylist(label)):
+            other = next(p for p, m in zip(names, named) if m)
+            raise ValueError(
+                f"forebay.index.union: the labels of {other!r} have class names and those of "
+                f"{part!r} have none, so their classes cannot be matched. Index {part!r} again "
+                "with a column 'class' of the names, or without its labels"
+            )
+    joined = list(dict.fromkeys(c for n in named if n for c in n if c))
+    code = {c: i for i, c in enumerate(joined)}
+    for (rows, _), n in zip(parts, named):
+        if n:
+            old = rows["label"]
+            # (the last entry is what -1, no class, stays)
+            to = np.asarray([*(code.get(c, -1) for c in n), -1], np.int64)
+            new = to[np.ma.filled(old.astype(np.int64), -1)]
+            mask = np.ma.getmaskarray(old)
+            rows["label"] = np.ma.array(new, mask=mask) if mask.any() else new
+    return joined
+
+
 def union(
     manifest_dir: str | os.PathLike[str],
     datasets: Sequence["Dataset"],
@@ -95,8 +149,12 @@ def union(
     ```
 
     The rows are those of every dataset in order, with a `dataset` column that names each row's. A
-    column that some datasets lack is empty or missing in their rows. Integer labels keep their
-    values, so the same number in two datasets is one class; class names are matched by name.
+    column that some datasets lack is empty or missing in their rows.
+
+    Classes are matched by name. Integer labels with class names, as folder names give them, are
+    numbered again by the joined list of names: the first dataset's in their order, then those that
+    only later ones have, so the labels of the first dataset stay. Where no dataset has class names,
+    integer labels keep their values, and the same number in two datasets is one class.
 
     Args:
         manifest_dir: Where to write the manifest, in the same store as the datasets.
@@ -110,8 +168,9 @@ def union(
 
     Raises:
         TypeError: A dataset is not a `forebay.Dataset`.
-        ValueError: The names are not distinct or not one per dataset, or the datasets and
-            `manifest_dir` are not in one store.
+        ValueError: The names are not distinct or not one per dataset, the datasets and
+            `manifest_dir` are not in one store, or some datasets have integer labels with class
+            names and others without, so their classes cannot be matched.
     """
     manifest_dir = path_str(manifest_dir)
     from forebay import Dataset
@@ -140,6 +199,7 @@ def union(
         raise ValueError(f"dataset names must differ: {names}")
     M.check_same_store(out, uris)
     parts = [M.read_manifest(u, endpoint) for u in uris]
+    joined = _join_labels([(rows, m["classes"].get("class")) for rows, _, m in parts], names)
     blob_cols = sorted({c for _, _, m in parts for c in m["blob_columns"]})
     scalar_cols = [
         c
@@ -194,6 +254,8 @@ def union(
     cats = ["dataset", *dict.fromkeys(c for _, _, m in parts for c in m["category_columns"])]
     # Class names: the first dataset's order, then the names only later ones have.
     orders: dict[str, dict[str, None]] = {}
+    if joined:
+        orders["class"] = dict.fromkeys(joined)
     for _, _, m in parts:
         for c, names in m["classes"].items():
             orders.setdefault(c, {}).update(dict.fromkeys(names))

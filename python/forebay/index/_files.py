@@ -38,13 +38,14 @@ import re
 import warnings
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import KW_ONLY, dataclass
+from types import MappingProxyType
 from typing import TYPE_CHECKING, Any
 
 from forebay import _manifest as M
 from forebay.index import _npy
 from forebay._indexed import Indexed, no_match, resolver, written_to
 from forebay.index._template import IMAGE_FOLDER, PARENT, Template, canonical, common_dir, glob_root
-from forebay._inputs import check_names, json_rows, reading
+from forebay._inputs import IMAGE_EXT, OURS, check_names, is_image, json_rows, not_images, reading
 from forebay._output import swapped
 from forebay._paths import location, path_str
 
@@ -121,8 +122,8 @@ def index_table(
     The files stay where they are. Columns that are not files become attributes, for filters,
     weights and [`Fields`][forebay.Fields]. Image sizes are read from the headers of local files,
     and a `duration` column from the decoded length of local audio files (`.wav`, `.flac`, `.mp3`,
-    `.ogg`, `.opus`, `.m4a`, `.aac`) when the table has none. For videos, forebay also stores an
-    index of the frames.
+    `.ogg`, `.oga`, `.opus`, `.m4a`, `.m4b`, `.aac`) when the table has none. For videos, forebay
+    also stores an index of the frames.
 
     Args:
         manifest_dir: Where to write the manifest: a directory, or an `s3://` prefix. Open the
@@ -193,7 +194,7 @@ def _index_table(
     out: str | None = None,
     endpoint: str | None = None,
     key: str | None = None,
-    categories: Sequence[str] = (),
+    categories: Mapping[str, Sequence[str] | None] = MappingProxyType({}),
     classes: Mapping[str, Sequence[str]] | None = None,
     *,
     resolvers: Mapping[str, Callable[[str], str]],
@@ -228,7 +229,9 @@ def _index_table(
     for c, spec in files.items():
         if spec.fields_from_path is not None:
             canon = [canonical(v if isinstance(v, str) else v[0]) for v in cols[c]]
-            for k, v in spec.fields_from_path.columns(canon, common_dir(canon)).items():
+            fields, names = spec.fields_from_path.columns(canon, common_dir(canon))
+            categories = {**categories, **names}
+            for k, v in fields.items():
                 if k in cols:
                     raise ValueError(
                         f"file_columns[{c!r}].fields_from_path: its field {k!r} is already a "
@@ -288,7 +291,7 @@ def _index_table(
             if (
                 vals
                 and all(isinstance(v, str) for v in vals)
-                and all(v.lower().endswith(IMAGE_EXT) for v in vals)
+                and any(v.lower().endswith(IMAGE_EXT) for v in vals)
                 and files[c].offset == 0
                 and files[c].length is None
             ):
@@ -392,22 +395,16 @@ def _index_table(
 
     maybe_kinds: dict[str, Kind | None] = {}
     for c, spec in files.items():
-        first_ref = next((r for r in refs[c] if r is not None), None)
+        spans = [r for r in refs[c] if r is not None]
+        # (a stray file among images does not make the kind)
+        images = (r for r in spans if r[0].lower().endswith(IMAGE_EXT))
+        first_ref = next(images, spans[0] if spans else None)
         maybe_kinds[c] = (
             spec.kind
             if spec.kind is not None
             else npy_kinds.get(c) or (infer(first_ref[0], first_ref[1]) if first_ref else None)
         )
     kinds = {c: k for c, k in maybe_kinds.items() if k is not None}
-    cats = [
-        *categories,
-        *(
-            k
-            for spec in files.values()
-            if spec.fields_from_path is not None
-            for k in spec.fields_from_path.categories()
-        ),
-    ]
     return M.write_indexed(
         dataset_uri,
         blobs,
@@ -417,7 +414,7 @@ def _index_table(
         out,
         endpoint,
         kinds,
-        categories={**dict.fromkeys(cats), **(classes or {})},
+        categories={**categories, **(classes or {})},
     )
 
 
@@ -582,6 +579,7 @@ def index_files(
     resolve = resolver(manifest_dir, root_dir)
     paths = _paths("forebay.index.files", file_paths, resolve, endpoint, manifest_dir)
     rows: dict[str, list[Any]] = {column: paths}
+    categories: Mapping[str, Sequence[str] | None] = {}
     # (Video files: index_table writes their media indexes, under DATASET/_forebay_media/.)
     if fields_from_path is not None:
         canon = [canonical(p) for p in paths]
@@ -594,7 +592,13 @@ def index_files(
             if glob and isinstance(file_paths, str)
             else common_dir(canon)
         )
-        rows.update(fields_from_path.columns(canon, root.rstrip("/") + "/" if root else ""))
+        root = root.rstrip("/") + "/" if root else ""
+        folders: Sequence[str] = ()
+        if glob and "://" not in pattern:
+            below = pattern.replace(os.sep, "/")
+            folders = fields_from_path.class_folders(root, below[len(glob_root(below)) :])
+        fields, categories = fields_from_path.columns(canon, root, folders=folders)
+        rows.update(fields)
     dataset_uri, out = written_to(manifest_dir, root_dir)
     return _index_table(
         dataset_uri,
@@ -602,7 +606,7 @@ def index_files(
         files={column: File()},
         out=out,
         endpoint=endpoint,
-        categories=fields_from_path.categories() if fields_from_path is not None else (),
+        categories=categories,
         resolvers={column: resolve},
         builder="forebay.index.files",
     )
@@ -612,18 +616,14 @@ VIDEO_EXT = (
     *(".mp4", ".mkv", ".mov", ".webm", ".avi", ".m4v"),
     *(".flv", ".mpg", ".mpeg", ".m2ts", ".mts", ".3gp"),
 )
-AUDIO_EXT = (".wav", ".flac", ".mp3", ".ogg", ".opus", ".m4a", ".aac")
-IMAGE_EXT = (".jpg", ".jpeg", ".png", ".avif", ".webp", ".tif", ".tiff", ".jp2", ".j2k", ".j2c")
+AUDIO_EXT = (".wav", ".flac", ".mp3", ".ogg", ".oga", ".opus", ".m4a", ".m4b", ".aac")
 
 
-#: The package's own frames, which warnings skip to name the caller's line.
-OURS = (os.path.dirname(os.path.dirname(os.path.abspath(__file__))),)
+def header_sizes(paths: Sequence[str]) -> list[tuple[int, int] | bytes | OSError]:
+    """(width, height) of each local image from its header.
 
-
-def header_sizes(paths: Sequence[str]) -> list[tuple[int, int] | None]:
-    """(width, height) of each local image from its header, or `None` if that cannot be read.
-
-    A file that does not exist is 0 x 0.
+    A file without a header that forebay reads has its first bytes instead, and one that cannot be
+    read the error.
 
     The first 64 KiB holds the header of almost every file (a JPEG's frame header follows its EXIF
     and ICC segments); a file whose header lies further in is read whole. Threads: the parser
@@ -632,18 +632,23 @@ def header_sizes(paths: Sequence[str]) -> list[tuple[int, int] | None]:
 
     from forebay import _forebay
 
-    def one(p: str) -> tuple[int, int] | None:
+    def one(p: str) -> tuple[int, int] | bytes | OSError:
         try:
             with open(p, "rb") as f:
                 head = f.read(1 << 16)
                 try:
                     return _forebay.image_size(head)
                 except ValueError:
-                    return _forebay.image_size(head + f.read())
-        except FileNotFoundError:
-            return (0, 0)
-        except (OSError, ValueError):
-            return None
+                    pass
+                # A file of another kind can be large, and has no header further in.
+                if is_image(head):
+                    try:
+                        return _forebay.image_size(head + f.read())
+                    except ValueError:
+                        pass
+                return head[:16]
+        except OSError as e:
+            return e
 
     with ThreadPoolExecutor(max_workers=min(32, (os.cpu_count() or 4) * 2)) as ex:
         return list(ex.map(one, paths, chunksize=64))
@@ -652,22 +657,28 @@ def header_sizes(paths: Sequence[str]) -> list[tuple[int, int] | None]:
 def _image_sizes(paths: Sequence[str]) -> list[tuple[int, int]] | None:
     """(width, height) of each local image from its header, or `None` if no header can be read.
 
-    An image whose header cannot be read is 0 x 0. Warns, naming the first few such files; files
-    that do not exist are left to `_report_missing`."""
+    An image whose header cannot be read is 0 x 0. Warns of such files; files that do not exist are
+    left to `_report_missing`."""
     sizes = header_sizes(paths)
-    bad = [p for p, s in zip(paths, sizes) if s is None]
-    known = [s or (0, 0) for s in sizes]
+    known = [s if isinstance(s, tuple) else (0, 0) for s in sizes]
     some = any(w > 0 for w, _ in known)
+    kept = "Their rows are kept, and their samples fail when they are read: " + (
+        "Plan(where='width > 0') leaves them out"
+        if some
+        else "leave the files out, and index again"
+    )
+    bad = {p: s for p, s in zip(paths, sizes) if isinstance(s, bytes)}
     if bad:
-        kept = (
-            "are kept with width and height 0, and their samples fail when they are read: "
-            "Plan(where='width > 0') leaves them out"
-            if some
-            else "are kept without a width and height, and their samples fail when they are read"
-        )
         warnings.warn(
-            f"forebay.index: {len(bad)} of {len(paths)} images have no readable header "
-            f"({', '.join(bad[:3])}{', ...' if len(bad) > 3 else ''}). Their rows {kept}",
+            f"forebay.index: {len(bad)} of {len(paths)} files have no readable image header "
+            f"({not_images(bad)}). {kept}",
+            skip_file_prefixes=OURS,
+        )
+    closed = [e for e in sizes if isinstance(e, OSError) and not isinstance(e, FileNotFoundError)]
+    if closed:
+        warnings.warn(
+            f"forebay.index: {len(closed)} of {len(paths)} images cannot be read ({closed[0]}). "
+            f"{kept}",
             skip_file_prefixes=OURS,
         )
     return known if some else None

@@ -1,8 +1,13 @@
 """`forebay.ingest`: each function writes a dataset, takes a `Path`, returns its `Indexed`."""
 
 import json
+import re
+import shutil
 import struct
+import subprocess
 import sys
+import tempfile
+import warnings
 import wave
 from pathlib import Path
 
@@ -140,19 +145,63 @@ def test_images_leaves_out_what_is_not_an_image(tmp_path: Path, images_dir: Path
     (images_dir / "aa" / "README").write_text("not an image")
     (images_dir / "b" / "empty.jpg").write_bytes(b"")
     (images_dir / "b" / "junk.jpg").write_bytes(b"junk" * 100)
-    with pytest.warns(UserWarning, match=r"left out 3 of 7 files.*README.*No class .* aa") as w:
+    Image.new("RGB", (7, 5)).save(images_dir / "b" / "old.bmp")
+    with pytest.warns(UserWarning) as w:
         ix = ingest.images(tmp_path / "ds", images_dir, seed=None)
-    assert w[0].filename == __file__
-    # The labels and class names are those of the images indexed in place.
-    assert _column(ix, "label") == [0, 0, 1, 1]
-    names = forebay.attributes(ix.dataset).names["class"]
-    (images_dir / "aa").rename(tmp_path / "gone")
-    there = forebay.index.files(
-        tmp_path / "m",
-        [images_dir / "a" / "2.jpg", images_dir / "b" / "0.jpg"],
-        fields_from_path=forebay.index.IMAGE_FOLDER,
+    said = [str(x.message) for x in w]
+    assert len(said) == 2 and w[0].filename == __file__ == w[1].filename
+    assert (
+        "left out 4 of 8 files: not images: 1 without an extension; images of a format" in said[0]
     )
-    assert list(names) == ["a", "b"] == list(forebay.attributes(there.dataset).names["class"])
+    assert "does not read: 1 BMP; damaged images: 2 .jpg" in said[0]
+    # A class all of whose files were left out keeps its number, as in the images read in place.
+    assert re.search("no samples in 1 class folders \\(aa\\)", said[1])
+    assert _column(ix, "label") == [0, 0, 2, 2]
+    assert ix.dataset.classes == ["a", "aa", "b"]
+    assert list(forebay.attributes(ix.dataset).names["class"]) == ["a", "aa", "b"]
+    with pytest.warns(UserWarning, match=r"no samples in 1 class folders \(aa\)"):
+        there = forebay.index.files(
+            tmp_path / "m",
+            images_dir / "**" / "*.jpg",
+            fields_from_path=forebay.index.IMAGE_FOLDER,
+        )
+    assert there.dataset.classes == ["a", "aa", "b"]
+
+
+def test_class_folders_and_given_classes(tmp_path: Path, images_dir: Path) -> None:
+    train = ["b", "a", "z"]
+    ix = ingest.images(tmp_path / "ds", images_dir, seed=None, classes=train)
+    assert ix.dataset.classes == train and _column(ix, "label") == [1, 0, 0]
+    with pytest.raises(ValueError, match=r"classes \['b'\] are not in classes= \(1 names\)"):
+        ingest.images(tmp_path / "no", images_dir, classes=["a"])
+    with pytest.raises(ValueError, match="'a' listed twice"):
+        ingest.images(tmp_path / "no", images_dir, classes=["a", "b", "a"])
+    template = forebay.index.Template("{class}/**", label="class", classes=train)
+    # An empty folder outside the list is a mistake too.
+    (images_dir / "new").mkdir()
+    with pytest.raises(ValueError, match="'new'"):
+        forebay.index.files(tmp_path / "m", images_dir / "*" / "*.jpg", fields_from_path=template)
+    # A folder that the pattern does not cover is no class of it.
+    folder = forebay.index.IMAGE_FOLDER
+    ix = forebay.index.files(tmp_path / "m", images_dir / "[ab]" / "*.jpg", fields_from_path=folder)
+    assert ix.dataset.classes == ["a", "b"]
+
+
+def test_images_directly_in_the_root_are_named(tmp_path: Path, images_dir: Path) -> None:
+    (images_dir / "loose.jpg").write_bytes(_jpeg(8, 8))
+    (images_dir / "notes.txt").write_text("x")
+    with pytest.warns(UserWarning, match=r"left out 1 images that are directly in .*loose\.jpg"):
+        ingest.images(tmp_path / "ds", images_dir)
+
+
+def test_images_that_cannot_be_read_raise(tmp_path: Path, images_dir: Path) -> None:
+    try:
+        (images_dir / "a" / "gone.jpg").symlink_to(tmp_path / "nowhere.jpg")
+    except OSError:
+        pytest.skip("symlinks need a right here")
+    with pytest.raises(FileNotFoundError, match=r"gone\.jpg"):
+        ingest.images(tmp_path / "ds", images_dir)
+    assert not (tmp_path / "ds").exists()
 
 
 def test_images_without_any_image_is_an_error(tmp_path: Path) -> None:
@@ -163,16 +212,118 @@ def test_images_without_any_image_is_an_error(tmp_path: Path) -> None:
     assert not (tmp_path / "o").exists()
 
 
+def _wav(path: Path, seconds: float = 1.0) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with wave.open(str(path), "wb") as f:
+        f.setparams((1, 2, 8000, 0, "NONE", ""))
+        f.writeframes(bytes(int(16000 * seconds)))
+
+
 def test_video_takes_a_directory_of_audio(tmp_path: Path) -> None:
-    (tmp_path / "a" / "dog").mkdir(parents=True)
-    for name in ("0.wav", "._0.wav"):
-        with wave.open(str(tmp_path / "a" / "dog" / name), "wb") as f:
-            f.setparams((1, 2, 8000, 0, "NONE", ""))
-            f.writeframes(bytes(16000))
+    for name in ("dog/0.wav", "dog/._0.wav", ".cache/1.wav"):
+        _wav(tmp_path / "a" / name)
     (tmp_path / "a" / "notes.txt").write_text("x")
     ix = ingest.video(tmp_path / "o", tmp_path / "a")
     assert ix.rows == 1 and _column(ix, "duration_s") == [1.0]
     assert list(forebay.attributes(ix.dataset).names["class"]) == ["dog"]
+
+
+def test_video_classes_are_the_folders(tmp_path: Path) -> None:
+    for name in ("cat/0.wav", "dog/deep/1.wav"):
+        _wav(tmp_path / "a" / name)
+    (tmp_path / "a" / "cow").mkdir()
+    with pytest.warns(UserWarning, match=r"no samples in 1 class folders \(cow\)"):
+        ix = ingest.video(tmp_path / "o", tmp_path / "a", seed=None)
+    assert ix.dataset.classes == ["cat", "cow", "dog"] and _column(ix, "label") == [0, 2]
+    order = ["dog", "cow", "cat"]
+    ix = ingest.video(tmp_path / "p", tmp_path / "a", seed=None, classes=order)
+    assert ix.dataset.classes == order and _column(ix, "label") == [2, 0]
+    with pytest.raises(ValueError, match="'cow'"):
+        ingest.video(tmp_path / "q", tmp_path / "a", classes=["dog", "cat"])
+    _wav(tmp_path / "a" / "loose.wav")
+    with pytest.warns(UserWarning, match=r"1 of 3 files are in no class folder .*loose\.wav"):
+        ingest.video(tmp_path / "q", tmp_path / "a", classes=order)
+
+
+def test_video_warns_when_the_folders_give_no_class(tmp_path: Path) -> None:
+    for name in ("cat/0.wav", "dog/1.wav"):
+        _wav(tmp_path / "a" / name)
+    for k, given in enumerate(
+        (str(tmp_path / "a" / "*"), [tmp_path / "a" / "cat", tmp_path / "a" / "dog"],
+         str(tmp_path / "a" / "*" / "*.wav"))
+    ):  # fmt: skip
+        with pytest.warns(UserWarning, match="pass the parent directory"):
+            ix = ingest.video(tmp_path / f"o{k}", given)
+        assert _column(ix, "label") == [-1, -1]
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        ingest.video(tmp_path / "one", tmp_path / "a" / "cat")
+
+
+def test_video_leaves_out_damaged_files_and_other_formats(tmp_path: Path) -> None:
+    for name in ("cat/0.wav", "cat/2.wav"):
+        _wav(tmp_path / "a" / name)
+    (tmp_path / "a" / "cat" / "1.mp4").write_bytes(b"junk")
+    for name in ("0.flv", "1.FLV", "2.mpg"):
+        (tmp_path / "a" / "cat" / name).write_bytes(b"x")
+    with pytest.warns(UserWarning) as w:
+        ix = ingest.video(tmp_path / "o", tmp_path / "a", seed=None)
+    said = [str(x.message) for x in w]
+    assert len(said) == 2 and w[0].filename == __file__ == w[1].filename
+    assert "left out 3 media files" in said[0] and "2 .flv, 1 .mpg" in said[0]
+    assert "left out 1 of 3 files" in said[1] and "1.mp4" in said[1]
+    assert [ix.dataset[i]["id"] for i in range(ix.rows)] == [0, 1]
+    with pytest.raises(ValueError, match=r"none of the 1 files can be ingested: .*1\.mp4"):
+        ingest.video(tmp_path / "p", tmp_path / "a" / "cat" / "1.mp4")
+    assert not (tmp_path / "p").exists()
+
+
+@pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="needs the ffmpeg program")
+def test_video_containers_and_conversions(tmp_path: Path, monkeypatch) -> None:
+    src = tmp_path / "in"
+    src.mkdir()
+    picture = ["-f", "lavfi", "-i", "testsrc=d=1:s=176x144:r=10"]
+    tone = ["-f", "lavfi", "-i", "sine=d=1:sample_rate=8000"]
+
+    def make(name: str, *args: str) -> None:
+        run = ["ffmpeg", "-loglevel", "error", "-y", *args, str(src / name)]
+        subprocess.run(run, check=True)
+
+    for ext in ("avi", "3gp", "3g2", "f4v", "m4v"):
+        make(f"v.{ext}", *picture, "-c:v", "libx264", "-bf", "0", "-an")
+    # AC-3, which forebay does not decode, in a QuickTime file, which cannot hold FLAC.
+    make("both.mov", *picture, *tone, "-c:v", "libx264", "-c:a", "ac3")
+    make("tone.mka", *tone, "-c:a", "ac3")
+    make("tone.wav", *tone)
+    (tmp_path / "tmp").mkdir()
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path / "tmp"))
+    flac = forebay.Codec.FLAC
+    ix = ingest.video(tmp_path / "o", src, seed=None, gop=0.5, transcode_audio=flac)
+    names = [Path(str(ix.dataset[i]["source"])).name for i in range(ix.rows)]
+    at = {n: ix.dataset[i] for i, n in enumerate(names)}
+    assert len(at) == 8 and not list((tmp_path / "tmp").iterdir())
+    assert at["both.mov"]["audio_codec"] == at["tone.mka"]["audio_codec"] == "flac"
+    assert at["tone.wav"]["audio_codec"] == "pcm_s16le"
+    videos = [n for n in names if not n.startswith("tone")]
+    assert {at[n]["video_codec"] for n in videos} == {"h264"}
+    # As they are, and encoded again.
+    kept = ingest.video(tmp_path / "p", [src / n for n in videos if n != "both.mov"])
+    for ds in (kept.dataset, ix.dataset):
+        plan = forebay.Plan(
+            ds,
+            global_batch_size=5,
+            where="frames > 0",
+            units=forebay.Clips(frames=4),
+        )
+        _, b = next(iter(forebay.Pipeline(plan, forebay.Video("media")).to_numpy()))
+        assert b["failures"] == 0 and b["video"].std() > 0
+
+
+def test_tensors_searches_subfolders(tmp_path: Path) -> None:
+    for i, d in enumerate(("t", "t/deep/er", "t/.hidden")):
+        (tmp_path / d).mkdir(parents=True)
+        _tensor_file(tmp_path / d / f"{i}.safetensors", i)
+    assert ingest.tensors(tmp_path / "ds", tmp_path / "t").rows == 2
 
 
 def test_index_files_of_a_directory_says_which_pattern(tmp_path: Path, images_dir: Path) -> None:

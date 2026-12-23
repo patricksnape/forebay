@@ -201,12 +201,13 @@ T = index.Template
 CASES: dict[str, tuple[Callable[[Path], None], str, Callable[[Path, Path], index.Indexed]]] = {
     "index files": (
         _files,
-        "{out} {d}/in/**/*.jpg --column img --fields-from-path {{k}}/{{n:d}}.jpg --label k",
+        "{out} {d}/in/**/*.jpg --column img --fields-from-path {{k}}/{{n:d}}.jpg --label k "
+        "--classes z a b",
         lambda o, d: index.files(
             o,
             f"{d}/in/**/*.jpg",
             column="img",
-            fields_from_path=T("{k}/{n:d}.jpg", label="k"),
+            fields_from_path=T("{k}/{n:d}.jpg", label="k", classes=["z", "a", "b"]),
         ),
     ),
     "index table": (
@@ -263,8 +264,8 @@ CASES: dict[str, tuple[Callable[[Path], None], str, Callable[[Path, Path], index
     ),
     "ingest images": (
         _files,
-        "{out} {d}/in --seed none",
-        lambda o, d: ingest.images(o, d / "in", seed=None),
+        "{out} {d}/in --seed none --classes b a",
+        lambda o, d: ingest.images(o, d / "in", seed=None, classes=["b", "a"]),
     ),
     "ingest tensors": (
         _latents,
@@ -604,3 +605,29 @@ def test_the_reference_page_names_every_command_and_option() -> None:
 
     walk(_cli.parser())
     assert set(re.findall(r"(?<![\w-])--[a-z][a-z-]*", text)) <= known
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows ends a process without a signal")
+def test_a_terminated_ingest_deletes_what_it_wrote(tmp_path: Path) -> None:
+    (tmp_path / "in" / "a").mkdir(parents=True)
+    (tmp_path / "in" / "a" / "0.jpg").write_bytes(
+        b"\xff\xd8\xff\xc0\x00\x11\x08\x00\x08\x00\x08\x03" + bytes(20)
+    )
+    code = (
+        "import sys, time\n"
+        "from forebay import _cli\n"
+        "from forebay.ingest import _images\n"
+        "real = _images.batches\n"
+        "def slow(items):\n"
+        "    yield from real(items)\n"
+        "    print('written', flush=True)\n"
+        "    time.sleep(60)\n"
+        "_images.batches = slow\n"
+        "sys.exit(_cli.main(sys.argv[1:]))\n"
+    )
+    argv = ["ingest", "images", str(tmp_path / "out"), str(tmp_path / "in")]
+    p = subprocess.Popen([sys.executable, "-c", code, *argv], stdout=subprocess.PIPE, text=True)
+    assert p.stdout is not None and p.stdout.readline() == "written\n"
+    p.terminate()
+    assert p.wait(30) == 143 and not (tmp_path / "out").exists()
+    p.stdout.close()

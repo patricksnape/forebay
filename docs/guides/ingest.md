@@ -42,7 +42,7 @@ Except for token files, which are written locally, every function on this page a
 [`forebay.index.files`][forebay.index.files] takes a glob, a `.txt`, `.lst` or `.list` file with one path
 per line, or a Python list. With `fields_from_path=forebay.index.IMAGE_FOLDER` it adds two columns, as torchvision's
 `ImageFolder` does: `class` holds each file's class, the first directory below the glob's fixed part, and
-`label` its code in the sorted names. [Fields from paths](#fields-from-paths) reads other layouts. Local JPEG, PNG
+`label` its position in the sorted names. [Fields from paths](#fields-from-paths) reads other layouts. Local JPEG, PNG
 and AVIF files also get `width` and `height`, read from each file's header. Aspect buckets and short-edge
 canvases plan from them, and a pipeline that keeps the images' stored size checks them for one common size.
 
@@ -75,7 +75,7 @@ libraries the wheel bundles (no external program), and stores forebay's media in
 video's extension. A file that cannot be read or decoded is named in a warning. Its row is kept, and its samples fail when a
 loader reads them. Indexing raises when no video of the column can be decoded.
 
-For local audio files (`.wav`, `.flac`, `.mp3`, `.ogg`, `.opus`, `.m4a`, `.aac`), indexing adds a `duration` column
+For local audio files (`.wav`, `.flac`, `.mp3`, `.ogg`, `.oga`, `.opus`, `.m4a`, `.m4b`, `.aac`), indexing adds a `duration` column
 in seconds, the length forebay's decoder delivers, unless the table has one: spans, duration buckets and budgets plan
 by it ([Audio](audio.md)). A FLAC file states its length (1,500 files in 0.03 s on a Ryzen 5 3600). Other formats are
 decoded without keeping the samples (MP3: about 1,000 files a second). A file that cannot be read gets 0, and its
@@ -84,7 +84,8 @@ samples fail when a loader reads them.
 ### Missing and damaged files
 
 One bad file does not stop the indexing. A warning gives the number of files that do not exist or have no readable
-header, and names the first three. Their rows are kept, so row numbers still match your list or table, and an
+header, says what they are (`not images: 3 .txt`, or a format that forebay does not read, such as BMP and GIF), and
+names the first three. Their rows are kept, so row numbers still match your list or table, and an
 image's `width` and `height` are 0. In training, such a sample is replaced by another one of its batch. To leave
 these rows out:
 
@@ -122,6 +123,7 @@ classes: ['ant', 'zebra'] | val codes follow train's: [1]
 The pattern is matched against each path below the glob's fixed part, or below the common directory of a list
 of paths (`relative_to_dir=` sets another). Every path must match: one that does not raises an error naming it, rather than
 a row quietly losing its fields. A string field is a category attribute however many files share each value.
+A class folder that the glob covers and that has no matching file keeps its number, with a warning.
 `classes=` fixes the codes, such as a validation split's to the training split's. For a table,
 `forebay.index.table(classes={"species": names})` does the same, with the training split's
 `forebay.attributes(train).names["species"]` as `names`.
@@ -301,10 +303,22 @@ the old dataset then fails: write to a new directory while there is one. A direc
 seeded random order so that adjacent rows mix classes, which the cheaper shuffles rely on
 ([Shuffling and IO cost](../concepts/shuffle.md)). `seed=None` keeps the input order.
 
+The class folders give `forebay.ingest.images` and `forebay.ingest.video` their labels, in the order of the sorted
+names. A class folder without samples keeps its number, with a warning, so the labels do not depend on which files are
+there. `classes=` gives the names in label order: pass a validation split `train.dataset.classes`, and a folder that the
+training split does not have raises an error. For `forebay.ingest.video`, the class is the first folder below a
+directory in `media_paths`. Pass the directory that holds the class folders: with the folders themselves, or a glob, the
+files have no class, and a warning says so.
+
+Files that are not images or media are left out with a warning that counts them by extension, and so are damaged ones.
+A file that cannot be read, for a missing permission or a link to nowhere, is an error. A `.safetensors` file that is
+damaged is one too, because `forebay.ingest.tensors` cannot tell what the row would have held.
+
 `forebay.ingest.video` can re-encode on the way in, to H.264 with the audio copied. `gop=` puts a keyframe
 every so many seconds, and `short_side=` scales the pictures down. These are what
 [`Pipeline.explain()`][forebay.Pipeline.explain] suggests for long-GOP or oversized sources.
-`transcode_audio=forebay.Codec.FLAC` encodes audio that forebay cannot decode again and leaves the video untouched.
+`transcode_audio=forebay.Codec.FLAC` encodes audio that forebay cannot decode again and leaves the video untouched. The result is an MP4 file, or
+a Matroska file when the source is not MP4 or QuickTime.
 
 From Python, [`forebay.writer`](../reference/data.md#forebay.writer) writes any columns: media as
 `writer.Blob()`, lists of numbers as `writer.List(dtype)`, numbers as their NumPy dtype, and strings as one of
@@ -394,7 +408,11 @@ rules, resume and `plan.view` work across the parts as they do within one datase
 columns are the union of the parts' columns, and missing values are empty blobs or nulls. A number or bool
 column keeps the dtype the parts wrote it with. Where the parts wrote it in different dtypes, it takes NumPy's
 `result_type` of them (int32 and int16 give int32). int64 and uint64 give int64 when every value fits, and a
-mix that no dtype holds exactly, such as a float with an integer past 2**53, is refused. A number or bool column
+mix that no dtype holds exactly, such as a float with an integer past 2**53, is refused.
+Classes are matched by name. Where integer labels have class names, as folder names give them, `label` is numbered
+again by the joined list of names: the first part's in their order, then those that only later parts have. Integer
+labels without names keep their values, so the same number in two parts is one class. A mix of the two cannot be
+matched, and raises an error. A number or bool column
 that some part lacks is null for that part's rows (NaN in a float column). A declared category stays a category, and a column
 that is text in every part that has it stays text. All the parts and the output must live in one store.
 

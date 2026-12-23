@@ -7,10 +7,13 @@ result. No library module imports this package.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import os
+import signal
 import sys
+import threading
 import warnings
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Generator, Sequence
 from typing import TextIO
 
 from forebay._cli import _index, _ingest, _kernels, _machine, _report
@@ -47,6 +50,23 @@ def _line(text: str) -> str:
     return " ".join(text.split())
 
 
+@contextlib.contextmanager
+def _terminable() -> Generator[None]:
+    """End on SIGTERM as on an error, so that what a command was writing is deleted."""
+
+    def end(number: int, frame: object) -> None:
+        raise SystemExit(128 + number)
+
+    if threading.current_thread() is not threading.main_thread():
+        yield
+        return
+    before = signal.signal(signal.SIGTERM, end)
+    try:
+        yield
+    finally:
+        signal.signal(signal.SIGTERM, before if before is not None else signal.SIG_DFL)
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     """Run the command.
 
@@ -70,7 +90,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         print(f"forebay: warning: {spelled(_line(str(message)))}", file=sys.stderr)
 
     try:
-        with warnings.catch_warnings():
+        with warnings.catch_warnings(), _terminable():
             warnings.showwarning = show  # ty: ignore[invalid-assignment]
             args.run(args)
         sys.stdout.flush()

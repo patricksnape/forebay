@@ -9,6 +9,10 @@ All notable changes to forebay are recorded here. The format follows
 
 ### Added
 
+- `classes=` of `forebay.ingest.images` and `forebay.ingest.video`, and `--classes` of the commands, give the class names in
+  label order: pass a validation split `train.dataset.classes`. A class folder that is not in the list raises an error.
+- `forebay.ingest.video` finds `.avi`, `.3gp`, `.3g2`, `.f4v`, `.mka`, `.m4b` and `.oga` files in a directory too, and warns
+  about media files of formats that it does not store.
 - The `forebay` command, which `python -m forebay` runs too: `forebay index`, `ingest`, `info`, `calibrate`,
   `video-savings`, `report` and `kernels`. Each calls one Python function, and its options have the names of the function's parameters.
   `--json` prints a result as JSON. An error is one line, with the traceback under `--traceback`. The commands `python -m forebay.tools.*` and
@@ -72,6 +76,17 @@ All notable changes to forebay are recorded here. The format follows
 
 ### Changed
 
+- A class folder without samples keeps its number in `label` and its name in `Dataset.classes`, with a warning, for
+  `forebay.index.files` with a glob, `forebay.ingest.images` and `forebay.ingest.video`. The classes after it had other
+  numbers than in a split with samples in every folder.
+- `forebay.ingest.images` raises when a file cannot be read, where it left the file out as not an image. The warning about
+  the files left out counts them by extension, names formats that forebay does not read, such as BMP and GIF, and covers
+  images directly in `images_dir`.
+- `forebay.ingest.video` leaves out damaged files with a warning, as `forebay.ingest.images` does, instead of stopping at
+  the first. It warns when its inputs give the files no class although they are in several folders.
+- `forebay.ingest.tensors` searches the subfolders of a directory.
+- `Template.columns` returns the columns and the categories among them, with the class names in label order.
+  `Template.categories` is gone.
 - `Indexed.manifest_path` is always an absolute path or a URL. It was relative when a relative `root_dir`, `shards_dir` or
   `lance_dir` was given.
 - A tokenizer given as a path that does not exist is an error. It was looked up on the Hugging Face Hub.
@@ -250,6 +265,15 @@ All notable changes to forebay are recorded here. The format follows
 
 ### Fixed
 
+- `forebay.index.union` gave datasets with different class names overlapping labels, so `Dataset.classes` named rows wrongly.
+  Labels with class names are numbered again by the joined names. Labels with names beside labels without raise an error.
+- One file that is not an image, in a column of images, left every image without `width` and `height`, and damaged images
+  without a warning.
+- `Dataset.classes` says that labels stored as text have no numbers, where it said that they are numbers without names.
+- CMYK JPEG images are decoded, on the CPU. They failed with `Unsupported color conversion request`.
+- `forebay.ingest.video` takes WAV, MP3, AAC and Ogg files with the FFmpeg of the wheels, which could not open them.
+- `forebay.ingest.video(transcode_audio=)` failed on a QuickTime file with `forebay.Codec.FLAC`, and on a file without video,
+  and so did `gop=`. Temporary files are deleted when an encode fails or the command is terminated.
 - `forebay calibrate` compiles the GPU kernels it uses, and says so when it cannot or there is no GPU. It failed with a
   CUDA error on a build without prebuilt kernels.
 - Replacing a dataset wrote over its files before the new manifest was there, so an interrupted replace, or a job reading

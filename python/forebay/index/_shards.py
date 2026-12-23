@@ -265,8 +265,10 @@ def index_shards(
             scalars["label"] = [int(v) if v not in (None, "") else -1 for v in vals]
         else:
             scalars[e] = vals
+    categories: M.Categories = ()
     if key is not None:
-        for k, v in key.columns([k for _, k in order], "", keys=True).items():
+        fields, categories = key.columns([k for _, k in order], "", keys=True)
+        for k, v in fields.items():
             if k in scalars:
                 raise ValueError(f"key: its field {k!r} is already a column of the shards' samples")
             scalars[k] = v
@@ -282,5 +284,5 @@ def index_shards(
         out,
         endpoint,
         kinds,
-        categories=key.categories() if key is not None else (),
+        categories=categories,
     )

@@ -12,7 +12,7 @@ import numpy as np
 
 from forebay._indexed import Indexed
 from forebay._inputs import check_names, reading
-from forebay._output import check_output
+from forebay._output import check_output, is_written
 from forebay._paths import path_str
 from forebay.ingest._common import Progress, expand, shuffled
 
@@ -47,6 +47,25 @@ def read_safetensors(
         return out
 
 
+def _below(directory: str) -> list[str]:
+    """The `.safetensors` files in `directory` and its subfolders, sorted.
+
+    Files and folders whose names start with a dot are left out, and so are forebay's own."""
+
+    def fail(e: OSError) -> None:
+        raise e
+
+    out: list[str] = []
+    for root, dirs, names in os.walk(directory, followlinks=True, onerror=fail):
+        dirs[:] = [d for d in dirs if not d.startswith(".") and not is_written(root, d)]
+        out += [
+            os.path.join(root, f)
+            for f in names
+            if f.lower().endswith(".safetensors") and not f.startswith(".")
+        ]
+    return sorted(out)
+
+
 def tensors(
     dataset_dir: str | os.PathLike[str],
     tensor_paths: str | os.PathLike[str] | Sequence[str | os.PathLike[str]],
@@ -69,8 +88,8 @@ def tensors(
 
     Args:
         dataset_dir: Where to write the dataset: a directory, or an `s3://` prefix.
-        tensor_paths: A file, a directory of `.safetensors` files, a glob, or a list of files and
-            directories.
+        tensor_paths: A file, a directory that is searched for `.safetensors` files, a glob, or a
+            list of files and directories.
         keys: The tensors to write. `None` writes all those of the first file.
         seed: The seed of the random order the rows are written in. `None` keeps the order of
             `tensor_paths`.
@@ -95,11 +114,7 @@ def tensors(
     dataset_dir = path_str(dataset_dir)
     files: list[str] = []
     for p in expand("forebay.ingest.tensors(tensor_paths=)", tensor_paths, dataset_dir):
-        files += (
-            sorted(os.path.join(p, f) for f in os.listdir(p) if f.endswith(".safetensors"))
-            if os.path.isdir(p)
-            else [p]
-        )
+        files += _below(p) if os.path.isdir(p) else [p]
     if not files:
         raise ValueError(f"forebay.ingest.tensors: no .safetensors files in {tensor_paths!r}")
     check_output("forebay.ingest.tensors", dataset_dir, overwrite, endpoint, files)

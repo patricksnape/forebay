@@ -318,8 +318,9 @@ def index_tokens(
         "file": file_col,
         "first_token": np.asarray(first_token, np.int64),
     }
+    categories: M.Categories = ()
     if path is not None:
-        per_file = path.columns(
+        per_file, categories = path.columns(
             [canonical(u) for u, _ in listed], root.rstrip("/") + "/" if root else ""
         )
         scalars.update({c: [v[o] for o in owner] for c, v in per_file.items()})
@@ -345,5 +346,5 @@ def index_tokens(
         out,
         endpoint,
         kinds,
-        categories=path.categories() if path is not None else (),
+        categories=categories,
     )

@@ -251,7 +251,7 @@ def test_crops_of_unread_images_are_drawn_for_the_size_the_decoder_makes(
 
     shutil.copytree(f"{dataset_dir}/../images", tmp_path / "images")
     (tmp_path / "images" / "c3" / "003.jpg").write_bytes(b"\xff\xd8\xff nothing")
-    with pytest.warns(UserWarning, match="no readable header"):
+    with pytest.warns(UserWarning, match="no readable image header"):
         index(tmp_path)
     # As an annotation set with the images' width and height gives them.
     sizes = (np.full(40, 130, np.int64), np.full(40, 95, np.int64))
