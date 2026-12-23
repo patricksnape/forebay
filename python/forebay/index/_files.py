@@ -33,6 +33,7 @@ from __future__ import annotations
 import hashlib
 import os
 import pathlib
+import re
 import warnings
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import KW_ONLY, dataclass
@@ -42,6 +43,7 @@ from forebay import _manifest as M
 from forebay.index import _npy
 from forebay._indexed import Indexed, no_match, resolver, written_to
 from forebay.index._template import IMAGE_FOLDER, PARENT, Template, canonical, common_dir, glob_root
+from forebay._output import swapped
 from forebay._paths import location, path_str
 
 if TYPE_CHECKING:
@@ -304,7 +306,12 @@ def _index_table(
     M.check_same_store(dataset_uri, uris)
     need = sorted({r[0] for c in refs for r in refs[c] if r is not None and r[2] is None})
     size = dict(zip(need, M.sizes_of_present(need, endpoint)))
-    _report_missing([u for u in need if size[u] is None and u not in named], len(need))
+    dest = dataset_uri if out is None else out.rstrip("/\\").removesuffix("_forebay")
+    _report_missing(
+        [u for u in need if size[u] is None and u not in named],
+        len(need),
+        dest if builder == "forebay.index.files" else None,
+    )
     # .npy file columns: each header is read once; the column holds the arrays' data as raw rows.
     npy_kinds: dict[str, Kind] = {}
     for c, spec in files.items():
@@ -407,15 +414,20 @@ def _index_table(
     )
 
 
+#: The files forebay keeps beside a manifest, which no pattern means.
+_OWN = re.compile(r"/(?:_forebay|_forebay_media)/|/data/(?:part|tokens|images)-[0-9a-f]{16}[-./]")
+
+
 def _paths(
     where: str,
     files: str | os.PathLike[str] | Sequence[str | os.PathLike[str]],
     resolve: Callable[[str], str],
-    endpoint: str | None = None,
+    endpoint: str | None,
+    dest: str | os.PathLike[str],
 ) -> list[str]:
     """The files of a pattern, or those of a list (or a file that lists them), by `resolve`.
 
-    `where` names the function in messages.
+    `where` names the function in messages, and `dest` is where the manifest goes.
 
     Raises:
         ValueError: There are none, or `files` is neither."""
@@ -434,10 +446,11 @@ def _paths(
         return [resolve(path_str(f)) for f in files]
     if any(ch in files for ch in "*?["):
         pattern = resolve(files)
-        found = [u for u, _ in M.list_files(pattern, endpoint)]
+        # (a manifest can be beside the files it is of)
+        found = [u for u, _ in M.list_files(pattern, endpoint) if not _OWN.search(u)]
         _warn_unmatched(files, pattern, found)
         if not found:
-            raise no_match(where, files, pattern)
+            raise no_match(where, files, pattern, dest)
         return found
     if files.endswith((".txt", ".lst", ".list")):
         with M.open_ranged(resolve(files), endpoint) as f:
@@ -539,7 +552,7 @@ def index_files(
     if isinstance(file_paths, os.PathLike):
         file_paths = path_str(file_paths)
     resolve = resolver(manifest_dir, root_dir)
-    paths = _paths("forebay.index.files", file_paths, resolve, endpoint)
+    paths = _paths("forebay.index.files", file_paths, resolve, endpoint, manifest_dir)
     rows: dict[str, list[Any]] = {column: paths}
     # (Video files: index_table writes their media indexes, under DATASET/_forebay_media/.)
     if fields_from_path is not None:
@@ -645,7 +658,7 @@ def _durations(paths: Sequence[str | None]) -> list[float]:
         return list(ex.map(one, paths))
 
 
-def _report_missing(gone: Sequence[str], of: int) -> None:
+def _report_missing(gone: Sequence[str], of: int, dest: str | None) -> None:
     """Warn about the files that do not exist, or raise when that is all of them.
 
     Raises:
@@ -657,6 +670,7 @@ def _report_missing(gone: Sequence[str], of: int) -> None:
         raise FileNotFoundError(
             f"forebay.index: none of the {of} files exists ({shown}); relative paths start from "
             "root_dir=, or from the working directory without it"
+            + ("" if dest is None else swapped("forebay.index.files", dest, gone[0]))
         )
     warnings.warn(
         f"forebay.index: {len(gone)} of {of} files do not exist ({shown}). Their rows are kept, "

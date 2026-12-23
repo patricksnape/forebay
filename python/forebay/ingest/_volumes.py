@@ -24,6 +24,7 @@ import numpy as np
 
 from forebay._typing import NDArray
 from forebay._indexed import Indexed
+from forebay._output import check_output
 from forebay._paths import location, path_str
 from forebay.ingest._common import Progress
 
@@ -195,12 +196,13 @@ def volumes(
     image_threshold: float | None = None,
     rows_per_batch: int = 4,
     endpoint: str | None = None,
+    overwrite: bool = False,
 ) -> Indexed:
     """Write a dataset of 3D images with label maps, for `Plan(units=forebay.Boxes(...))`.
 
     Each volume is stored as a grid of chunks, compressed one by one without loss, so a box reads
     only the chunks it touches. The positions of each label's voxels are stored too, so boxes can be
-    centered on a label when they are planned. A dataset already at `dataset_dir` is replaced.
+    centered on a label when they are planned.
     `forebay.log` has a line for each case at level debug.
 
     ```python
@@ -223,15 +225,22 @@ def volumes(
             value, so that none is centered in air. `None` uses all of the background.
         rows_per_batch: How many volumes are held in memory at a time.
         endpoint: The URL of an S3-compatible service. `None` uses AWS.
+        overwrite: Replace a dataset already at `dataset_dir`. Its files are deleted once the new
+            dataset is complete.
 
     Returns:
-        An [`Indexed`][forebay.index.Indexed]: the written dataset as `.dataset`."""
-    from forebay import log
+        An [`Indexed`][forebay.index.Indexed]: the written dataset as `.dataset`.
+
+    Raises:
+        FileExistsError: `dataset_dir` holds a dataset and `overwrite` is false, or files that are
+            not a dataset's."""
+    from forebay import _table, log
     from forebay import writer as fl
     from forebay.kinds import Kind
     from forebay.options import Codec
 
     out = location(path_str(dataset_dir))
+    check_output("forebay.ingest.volumes", out, overwrite, endpoint)
     progress = Progress("volumes", out)
     sch = {
         "id": np.int64,
@@ -247,6 +256,11 @@ def volumes(
         # (the cases stream: one batch of rows_per_batch volumes in memory at a time)
         rows: list[tuple[int, str, list[int], int, bytes, bytes, bytes]] = []
         for i, c in enumerate(cases):
+            if i == 0:
+                files = [x for x in c[:2] if isinstance(x, (str, os.PathLike))]
+                check_output(
+                    "forebay.ingest.volumes", out, overwrite, endpoint, map(path_str, files)
+                )
             img, lab = _load(c[0]), _load(c[1])
             if preprocess is not None:
                 img, lab = preprocess(img, lab)
@@ -268,38 +282,21 @@ def volumes(
 
     # One volume per record batch; this kind routes it to the box engine.
     chunked = Kind(Codec.VOLUME)
-    written = fl.write(
+    how = {"chunk": chunk, "frame_kb": frame_kb, "level": level}
+    writer = fl.Writer(
         out,
         sch,
-        batches(),
         endpoint=endpoint,
-        overwrite=True,
+        overwrite=overwrite,
         group_rows=1,
         builder="forebay.ingest.volumes",
         kinds={"image": chunked, "label": chunked},
     )
-    version = _write_codec(out, {"chunk": chunk, "frame_kb": frame_kb, "level": level}, endpoint)
-    progress.finish()
-    return replace(written, manifest_path=version)
-
-
-def _write_codec(out: str, info: Mapping[str, int], endpoint: str | None = None) -> str:
-    """Add <out>/_forebay/volumes.arrow (one row), how the chunks were encoded: the new version.
-
-    patches(decompress=forebay.Decompress.AUTO) reads
-    frame_kb: GPU decompression needs small frames to pay."""
-    import numpy as np
-
-    from forebay import _table
-
-    from forebay import _manifest as M
-
-    return M.amend(
-        out.rstrip("/") + "/_forebay",
-        {
-            "volumes.arrow": _table.encode(
-                {k: np.asarray([int(v)], np.int64) for k, v in info.items()}
-            )
-        },
-        endpoint,
+    # How the chunks were encoded, one row: `patches(decompress=forebay.Decompress.AUTO)` reads
+    # frame_kb, as GPU decompression needs small frames to pay.
+    writer._extra["volumes.arrow"] = _table.encode(
+        {k: np.asarray([int(v)], np.int64) for k, v in how.items()}
     )
+    written = writer._write_all(batches())
+    progress.finish()
+    return written

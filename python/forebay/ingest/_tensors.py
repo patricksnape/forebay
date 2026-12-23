@@ -11,6 +11,7 @@ from typing import Any
 import numpy as np
 
 from forebay._indexed import Indexed
+from forebay._output import check_output
 from forebay._paths import path_str
 from forebay.ingest._common import Progress, expand, shuffled
 
@@ -42,13 +43,13 @@ def tensors(
     seed: int | None = 0,
     rows_per_batch: int = 64,
     endpoint: str | None = None,
+    overwrite: bool = False,
 ) -> Indexed:
     """Write a dataset from `.safetensors` files, such as cached latents and text embeddings.
 
     Each file is a row. Each of its tensors is a column of raw bytes (little endian, row-major)
     whose kind has the data type and shape, which [`forebay.Tensor`][forebay.Tensor] reads. Every
-    file must hold the same tensors, with the same data types and shapes. A dataset already at
-    `dataset_dir` is replaced.
+    file must hold the same tensors, with the same data types and shapes.
 
     ```python
     written = forebay.ingest.tensors("data/ds", "data/latents", keys=["latent", "text"])
@@ -63,11 +64,15 @@ def tensors(
             `tensor_paths`.
         rows_per_batch: How many files are read at a time.
         endpoint: The URL of an S3-compatible service. `None` uses AWS.
+        overwrite: Replace a dataset already at `dataset_dir`. Its files are deleted once the new
+            dataset is complete.
 
     Returns:
         An [`Indexed`][forebay.index.Indexed]: the written dataset as `.dataset`.
 
     Raises:
+        FileExistsError: `dataset_dir` holds a dataset and `overwrite` is false, or files that are
+            not a dataset's.
         FileNotFoundError: A path does not exist.
         ValueError: There are no files, or a file lacks a tensor or has it with another data type or
             shape than the first."""
@@ -77,7 +82,7 @@ def tensors(
 
     dataset_dir = path_str(dataset_dir)
     files: list[str] = []
-    for p in expand("forebay.ingest.tensors(tensor_paths=)", tensor_paths):
+    for p in expand("forebay.ingest.tensors(tensor_paths=)", tensor_paths, dataset_dir):
         files += (
             sorted(os.path.join(p, f) for f in os.listdir(p) if f.endswith(".safetensors"))
             if os.path.isdir(p)
@@ -85,6 +90,7 @@ def tensors(
         )
     if not files:
         raise ValueError(f"forebay.ingest.tensors: no .safetensors files in {tensor_paths!r}")
+    check_output("forebay.ingest.tensors", dataset_dir, overwrite, endpoint, files)
     shuffled("forebay.ingest.tensors", files, seed)
     first = read_safetensors(files[0], keys)
     if absent := [k for k in keys or () if k not in first]:
@@ -122,7 +128,7 @@ def tensors(
         sch,
         progress.counted(batches()),
         endpoint=endpoint,
-        overwrite=True,
+        overwrite=overwrite,
         builder="forebay.ingest.tensors",
         kinds=kinds,
     )

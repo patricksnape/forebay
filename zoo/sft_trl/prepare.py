@@ -15,5 +15,5 @@ import forebay
 
 tldr, gpt2, out = sys.argv[1:4]
 ix = forebay.ingest.tokenize(out, os.path.join(tldr, "data", "train-00000-of-00001.parquet"), gpt2,
-                            column="completion", prompt="prompt", eos=50256)
+                            column="completion", prompt="prompt", eos=50256, overwrite=True)
 print(f"{ix.rows} rows in {out}")

@@ -293,8 +293,11 @@ latents = forebay.ingest.tensors(
 plan = forebay.Plan(images.dataset, global_batch_size=256)
 ```
 
-Each function writes the manifest too, replaces a dataset already in the directory, and logs how many rows it has
-written. `endpoint=` writes to an S3-compatible store. Rows are written in a
+Each function writes the manifest too, and logs how many rows it has written. If there is a dataset in the directory,
+that is an error unless you pass `overwrite=True`. The new files are written beside the old ones, which are deleted
+once the new manifest is there, so an interrupted run leaves the old dataset as it was. A job that is still reading
+the old dataset then fails: write to a new directory while there is one. A directory that holds other files is refused.
+ `endpoint=` writes to an S3-compatible store. Rows are written in a
 seeded random order so that adjacent rows mix classes, which the cheaper shuffles rely on
 ([Shuffling and IO cost](../concepts/shuffle.md)). `seed=None` keeps the input order.
 

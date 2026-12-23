@@ -9,6 +9,7 @@ from typing import TYPE_CHECKING, Any
 import numpy as np
 
 from forebay._indexed import Indexed
+from forebay._output import check_output
 from forebay._paths import path_str
 from forebay.ingest._common import Progress, expand
 
@@ -70,6 +71,7 @@ def parquet(
     key: str | None = None,
     rows_per_batch: int = 1024,
     endpoint: str | None = None,
+    overwrite: bool = False,
 ) -> Indexed:
     """Write a dataset from Parquet files that hold media, as Hugging Face and LAION tables do.
 
@@ -77,7 +79,7 @@ def parquet(
     each column of `blobs` are copied unchanged. Such a column is binary, or a Hugging Face struct
     of `bytes` and `path`; without `bytes`, the file at `path` is read. The other columns keep their
     type if they hold numbers, booleans, strings or lists of numbers, and are stored as text
-    otherwise. A dataset already at `dataset_dir` is replaced. Needs pyarrow.
+    otherwise. Needs pyarrow.
 
     ```python
     written = forebay.ingest.parquet("data/ds", "data/train-*.parquet", ["image"])
@@ -91,11 +93,15 @@ def parquet(
             the rows.
         rows_per_batch: How many rows are read at a time.
         endpoint: The URL of an S3-compatible service. `None` uses AWS.
+        overwrite: Replace a dataset already at `dataset_dir`. Its files are deleted once the new
+            dataset is complete.
 
     Returns:
         An [`Indexed`][forebay.index.Indexed]: the written dataset as `.dataset`.
 
     Raises:
+        FileExistsError: `dataset_dir` holds a dataset and `overwrite` is false, or files that are
+            not a dataset's.
         FileNotFoundError: A path does not exist.
         ImportError: pyarrow is not installed.
         ValueError: No files match, or a column of `blobs` is missing or holds no bytes."""
@@ -108,7 +114,8 @@ def parquet(
     if isinstance(blobs, str):
         raise TypeError(f"forebay.ingest.parquet(blobs=): a list of columns, such as [{blobs!r}]")
     dataset_dir = path_str(dataset_dir)
-    paths = expand("forebay.ingest.parquet(parquet_paths=)", parquet_paths)
+    paths = expand("forebay.ingest.parquet(parquet_paths=)", parquet_paths, dataset_dir)
+    check_output("forebay.ingest.parquet", dataset_dir, overwrite, endpoint, paths)
     first = pq.ParquetFile(paths[0]).schema_arrow
     missing = [b for b in blobs if b not in first.names]
     if missing:
@@ -153,7 +160,7 @@ def parquet(
         sch,
         progress.counted(batches()),
         endpoint=endpoint,
-        overwrite=True,
+        overwrite=overwrite,
         builder="forebay.ingest.parquet",
     )
     progress.finish()

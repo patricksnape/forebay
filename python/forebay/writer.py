@@ -33,6 +33,7 @@ from numpy.typing import ArrayLike
 
 from forebay._checks import at_least, fields, not_negative, one_or_more, positive
 from forebay import _forebay, _table
+from forebay._output import Output
 from forebay._paths import location, path_str
 from forebay.options import BlobFilter, Codec, DType, Encoder, Gop, Role, X264Preset, check_option
 from forebay import _manifest as M
@@ -718,12 +719,9 @@ class Writer:
         derived = {c: k for c, t in schema.items() if (k := _kind_of(c, t)) is not None}
         self.kinds = {**derived, **dict(kinds or {})}
         self.schema = dict(schema)
-        if not overwrite and _exists(self.dataset_dir, endpoint):
-            raise FileExistsError(
-                f"{self.dataset_dir} already holds a dataset (overwrite=True replaces it)"
-            )
-        if "://" not in self.dataset_dir:
-            os.makedirs(os.path.join(self.dataset_dir, "data"), exist_ok=True)
+        #: Tables to add to the manifest, by name.
+        self._extra: dict[str, bytes] = {}
+        self._output = Output("forebay.writer", self.dataset_dir, overwrite, endpoint)
         # Per row: its blob values.
         self._pending: list[list[bytes]] = []
         # Per column: the rows' values, offsets, valid.
@@ -882,7 +880,7 @@ class Writer:
         if not self._groups:
             return
         if self.blobs:
-            path = f"{self.dataset_dir.rstrip('/')}/data/part-{len(self._objects):05d}.arrow"
+            path = self._output.path("part", f"-{len(self._objects):05d}.arrow")
             _, ranges = _forebay.media_write(self.blobs, self._groups, path, self.endpoint)
             for ci, c in enumerate(self.blobs):
                 offs = np.frombuffer(ranges[ci][0], np.uint64).astype(np.int64).tolist()
@@ -916,6 +914,7 @@ class Writer:
             )
             for c, v in self._scalars.items()
         }
+        self._output.before_publish()
         path = M.write_manifest(
             self.dataset_dir,
             blobs,
@@ -928,7 +927,9 @@ class Writer:
             group_rows=self.group_rows if self.blobs else None,
             categories={c: t.classes for c, t in types.items() if isinstance(t, Category)},
             texts=[c for c, t in types.items() if isinstance(t, Text)],
+            extra=self._extra,
         )
+        self._output.published(path)
         from forebay import Dataset
 
         return Indexed(
@@ -938,12 +939,25 @@ class Writer:
             (*blobs, *scalars),
         )
 
+    def _write_all(self, batches: Iterable[Mapping[str, Any]]) -> Indexed:
+        """Write every batch and finish. The files written so far are deleted on an error."""
+        with self._output:
+            for b in batches:
+                self.write(b)
+            return self.finish()
+
     def __enter__(self) -> Writer:
         return self
 
     def __exit__(self, kind: object, *_: object) -> None:
-        if kind is None:
+        if kind is not None:
+            self._output.discard()
+            return
+        try:
             self.finish()
+        except BaseException:
+            self._output.discard()
+            raise
 
 
 def write(
@@ -987,17 +1001,7 @@ def write(
         builder=builder,
         kinds=kinds,
     )
-    for b in batches:
-        w.write(b)
-    return w.finish()
-
-
-def _exists(dataset_dir: str, endpoint: str | None) -> bool:
-    try:
-        M.read_meta(f"{dataset_dir.rstrip('/')}/_forebay", endpoint)
-    except (FileNotFoundError, ValueError):
-        return False
-    return True
+    return w._write_all(batches)
 
 
 def _numbers(vals: list[Any], t: ColumnType) -> Any:

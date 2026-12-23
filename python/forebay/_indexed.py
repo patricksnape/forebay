@@ -107,17 +107,20 @@ def resolver(
     return resolve
 
 
-def no_match(where: str, given: str, pattern: str) -> ValueError:
+def no_match(where: str, given: str, pattern: str, dest: str | os.PathLike[str]) -> ValueError:
     """The error for a pattern that matches no files, which names the directory searched.
 
     Args:
         where: The function, such as `"forebay.index.files"`.
         given: The pattern as the caller wrote it.
-        pattern: The pattern made absolute."""
+        pattern: The pattern made absolute.
+        dest: Where the manifest or dataset goes."""
+    from forebay._output import swapped
     from forebay.index._template import glob_root
 
     root = glob_root(pattern.replace(os.sep, "/")).rstrip("/") or "/"
-    return ValueError(f"{where}: no files match {given!r}, searched from {root}")
+    hint = "" if os.path.exists(root) else swapped(where, dest, given)
+    return ValueError(f"{where}: no files match {given!r}, searched from {root}{hint}")
 
 
 def indexed(

@@ -302,7 +302,7 @@ def test_tokenize_writes_megatron_shards_with_documents(tmp_path: Path) -> None:
     )
     stream = np.concatenate([np.append(d + 2, 1) for d in docs]).astype(np.int32)
     # Megatron shards.
-    assert sorted(p.name for p in (tmp_path / "tok").glob("*.idx"))
+    assert sorted(p.name for p in (tmp_path / "tok").glob("data/tokens-*/*.idx"))
     plan = forebay.Plan(ix.dataset, global_batch_size=4, seed=0, shuffle=forebay.Shuffle.NONE)
     pipe = _tokens(plan, seq_len=50, documents=forebay.Documents(cu_seqlens=True)).to_numpy()
     ends = set(np.cumsum([len(d) + 1 for d in docs]).tolist())
@@ -585,7 +585,7 @@ def test_tokenize_again_into_the_same_directory_replaces_the_loss_mask(tmp_path:
         str(tmp_path / "tok"), str(tmp_path / "src.jsonl"), _words(), column="a", prompt="q", eos=1
     )
     again = forebay.ingest.tokenize(
-        str(tmp_path / "tok"), str(tmp_path / "src.jsonl"), _words(), eos=1
+        str(tmp_path / "tok"), str(tmp_path / "src.jsonl"), _words(), eos=1, overwrite=True
     )
     fresh = forebay.ingest.tokenize(
         str(tmp_path / "fresh"), str(tmp_path / "src.jsonl"), _words(), eos=1

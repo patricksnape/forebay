@@ -11,6 +11,7 @@ TinyStories) and `gpt2/tokenizer.json` (huggingface.co/openai-community/gpt2). T
 them, nanoGPT's layout), the shard is what Megatron-LM reads, and forebay reads either in place.
 """
 
+import glob
 import json
 import os
 import sys
@@ -36,10 +37,12 @@ for split, name in (("train", "TinyStoriesV2-GPT4-train.txt"), ("val", "TinyStor
             w.write(json.dumps({"text": "".join(story).strip()}) + "\n")
             n += 1
     ix = forebay.ingest.tokenize(os.path.join(out, split), jsonl, os.path.join(src, "gpt2"), eos=50256,
-                                shard_mb=4000)
+                                shard_mb=4000, overwrite=True)
+    (shard,) = glob.glob(os.path.join(out, split, "data", "tokens-*", "00000.bin"))
     # nanoGPT's layout: OUT/train.bin and OUT/val.bin
     link = os.path.join(out, f"{split}.bin")
-    if not os.path.exists(link):
-        os.symlink(os.path.join(split, "00000.bin"), link)
-    ids = os.path.getsize(os.path.join(out, split, "00000.bin")) // 2
+    if os.path.lexists(link):
+        os.remove(link)
+    os.symlink(os.path.relpath(shard, out), link)
+    ids = os.path.getsize(shard) // 2
     print(f"{split}: {n} stories, {ids} ids, {ix.rows} rows")

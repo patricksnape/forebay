@@ -226,7 +226,7 @@ def index_tfrecord(
 
     dataset_uri, out = written_to(manifest_dir, root_dir)
     resolve = resolver(manifest_dir, root_dir)
-    uris = _paths("forebay.index.tfrecord", file_paths, resolve, endpoint)
+    uris = _paths("forebay.index.tfrecord", file_paths, resolve, endpoint, manifest_dir)
     M.check_same_store(dataset_uri, uris)
     blobs: dict[str, tuple[list[int], list[int], list[int]]] = {}
     scalars: dict[str, list[Any]] = {"source": []}
@@ -365,7 +365,7 @@ def index_lines(
 
     dataset_uri, out = written_to(manifest_dir, root_dir)
     resolve = resolver(manifest_dir, root_dir)
-    uris = _paths("forebay.index.lines", file_paths, resolve, endpoint)
+    uris = _paths("forebay.index.lines", file_paths, resolve, endpoint, manifest_dir)
     M.check_same_store(dataset_uri, uris)
     blobs: dict[str, tuple[list[int], list[int], list[int]]] = {"line": ([], [], [])}
     scalars: dict[str, list[Any]] = {"source": [], **{c: [] for c in (fields or [])}}

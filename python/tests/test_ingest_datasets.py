@@ -47,8 +47,10 @@ def test_images(tmp_path: Path, images_dir: Path, capfd: pytest.CaptureFixture[s
     assert ix.dataset.dataset_dir == str(tmp_path / "ds") and Path(ix.manifest_path).is_file()
     assert _column(ix, "label") == [0, 1, 1] and _column(ix, "width") == [32, 30, 31]
     # The seed orders the rows, and a dataset already there is replaced.
-    orders = {tuple(_column(ingest.images(tmp_path / "ds", images_dir, seed=s), "width"))
-              for s in range(8)}  # fmt: skip
+    orders = set()
+    for s in range(8):
+        ix = ingest.images(tmp_path / "ds", images_dir, seed=s, overwrite=True)
+        orders.add(tuple(_column(ix, "width")))
     assert len(orders) > 1
     # What was done goes to the log, not to standard output.
     forebay.log.flush()
@@ -95,13 +97,13 @@ def test_volumes(tmp_path: Path) -> None:
 @pytest.mark.parametrize(
     ("call", "error", "match"),
     [
-        (lambda d: ingest.images(d / "o", d), ValueError, "no class directory"),
+        (lambda d: ingest.images(d.parent / "o", d), ValueError, "no class directory"),
         (lambda d: ingest.images(d / "o", d / "i", seed=-1), ValueError, r"images\(seed=\)"),
         (lambda d: ingest.tensors(d / "o", d / "no"), FileNotFoundError, r"tensors\(tensor_paths="),
         (lambda d: ingest.tensors(d / "o", d), ValueError, "no .safetensors files"),
         (lambda d: ingest.video(d / "o", str(d / "*.mp4")), ValueError, "no files match"),
         (lambda d: ingest.video(d / "o", []), ValueError, "the list is empty"),
-        (lambda d: ingest.video(d / "o", d), ValueError, "no media files"),
+        (lambda d: ingest.video(d / "o", d / "i"), ValueError, "no media files"),
         (lambda d: ingest.video(d / "o", d, gop=0), ValueError, r"video\(gop=\)"),
         (lambda d: ingest.video(d / "o", d, encoder="x264"), TypeError, "Encoder"),
         (

@@ -6,6 +6,7 @@ then the packing: how many samples an epoch takes, and that every record is in o
 python zoo/sft_trl/check.py TLDR_DIR GPT2_DIR DATA  (DATA: prepare.py's OUT)
 """
 
+import glob
 import os
 import sys
 import tempfile
@@ -25,9 +26,11 @@ r = Report("sft_trl")
 MAX = 1024  # TRL's max_length: ids per packed sample
 
 # forebay's records: the shard's documents (the .idx lengths) and their loss masks.
-ids = np.fromfile(os.path.join(data, "00000.bin"), np.uint16)
-loss = np.fromfile(os.path.join(data, "00000.loss"), np.uint8)
-with open(os.path.join(data, "00000.idx"), "rb") as f:
+(shard,) = glob.glob(os.path.join(data, "data", "tokens-*", "00000.bin"))
+stem = os.path.splitext(shard)[0]
+ids = np.fromfile(stem + ".bin", np.uint16)
+loss = np.fromfile(stem + ".loss", np.uint8)
+with open(stem + ".idx", "rb") as f:
     head = f.read(34)
     n_docs = int.from_bytes(head[18:26], "little")
     lens = np.frombuffer(f.read(4 * n_docs), np.int32)

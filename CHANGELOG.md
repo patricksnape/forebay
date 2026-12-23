@@ -72,6 +72,10 @@ All notable changes to forebay are recorded here. The format follows
 
 ### Changed
 
+- The functions of `forebay.ingest` take `overwrite=`, which is `False`: a dataset already at `dataset_dir` is a
+  `FileExistsError`, as for `from_loader` and `forebay.writer`. They also refuse a directory that holds other files, and
+  one that is, holds or is inside what they read. The files of a written dataset are named after the write:
+  `data/part-<id>-00000.arrow`, and Megatron shards are in `data/tokens-<id>/`, no longer in the dataset's directory.
 - `forebay.index.tokenize`, `from_loader`, `Chat` and `Preference` are in `forebay.ingest`. The rule is that
   `forebay.index` leaves the data where it is and writes a manifest, and `forebay.ingest` writes a new dataset.
 - Nothing that Python code imports is in `forebay.tools`, which is gone. The indexers are in the package `forebay.index`
@@ -232,6 +236,10 @@ All notable changes to forebay are recorded here. The format follows
 
 ### Fixed
 
+- Replacing a dataset wrote over its files before the new manifest was there, so an interrupted replace, or a job reading
+  the dataset, got the wrong bytes. The new files have names of their own, and the old ones are deleted after the new
+  manifest is published. `Dataset.prune` deletes what a killed write left, once it is a day old.
+- `Dataset.prune` deleted files indexed in place when they were in a directory named `data` beside the manifest.
 - `forebay.prime` of a dataset without a column of media, tensors or bytes says that there is nothing to prime, and
   `columns=` names a column it cannot copy, where they failed with `a row outside the source` and a `KeyError`.
 - `import forebay` reaches every documented submodule: `forebay.check` raised `AttributeError` until it was imported by

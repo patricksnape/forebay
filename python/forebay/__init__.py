@@ -1349,7 +1349,7 @@ class Dataset:
         version may still be reading it. It also deletes what only the deleted versions used: media
         files and label tables forebay wrote into the dataset (under `data/` and `labels/`; files
         indexed in place are never deleted), a finished prime's working files, number claims below
-        the oldest kept version, and staged versions a writer left behind.
+        the oldest kept version, and what a write that was killed left behind, once it is a day old.
 
         Args:
             keep: How many of the newest versions to keep (at least 1).

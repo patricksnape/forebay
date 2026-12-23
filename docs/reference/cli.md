@@ -51,6 +51,8 @@ These write a new dataset.
 | `forebay ingest volumes DATASET_DIR TASK_DIR` | [`forebay.ingest.volumes`][forebay.ingest.volumes] on a task of the Medical Segmentation Decathlon |
 | `forebay ingest tokenize DATASET_DIR TEXT_PATHS... TOKENIZER` | [`forebay.ingest.tokenize`][forebay.ingest.tokenize] |
 
+- A dataset already in DATASET_DIR is an error. `--overwrite` replaces it, and deletes its files once the new one is
+  complete. A directory with other files in it is refused.
 - `--seed none` keeps the order of the input, as `seed=None` does.
 - `forebay ingest tokenize --chat` reads the field as chat messages, as `forebay.ingest.Chat` does. Chat templates of
   your own, images and preference pairs need Python.

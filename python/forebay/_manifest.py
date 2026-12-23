@@ -1229,14 +1229,23 @@ def _object_uri(dataset_uri: str, obj: str) -> str:
     return f"{scheme}://{store}/{obj}"
 
 
+#: The least age, in seconds, at which files that no version names are of a write that was killed,
+#: and not of one that is still running.
+_ABANDONED_S = 86400.0
+
+
 def prune(
     dataset_uri: str,
     keep: int = 1,
     min_age_s: float = 86400.0,
     dry_run: bool = False,
     endpoint: str | None = None,
+    before: str | None = None,
 ) -> list[tuple[str, int]]:
     """Delete a dataset's old manifest versions and what only they used (`forebay.Dataset.prune`).
+
+    `before`: delete every version before this one now, whatever `keep` and their age, and no later
+    one. A replaced dataset's versions go this way.
 
     Returns:
         `(uri, bytes)` of each object deleted (or, with `dry_run`, that would be)."""
@@ -1252,10 +1261,16 @@ def prune(
         return []
     now = time.time_ns()
     kept = set(published[-keep:])
+    if before is not None:
+        m = PENSTOCK.match(before.rstrip("/").rsplit("/", 1)[1])
+        assert m is not None
+        kept = {v for v in published if v >= int(m.group(1))}
+        if not kept:
+            return []
     for i, v in enumerate(published[:-keep]):
         # (kept until its successor has been current for min_age: a job may still be reading it)
         successor = published[i + 1]
-        if now - listed[f"v{successor:08d}.penstock"][1] < min_age_s * 1e9:
+        if before is None and now - listed[f"v{successor:08d}.penstock"][1] < min_age_s * 1e9:
             kept.add(v)
     gone = [v for v in published if v not in kept]
     out: list[tuple[str, int]] = [
@@ -1265,27 +1280,52 @@ def prune(
     def used(versions: Iterable[int], table: str, column: str) -> set[str]:
         names: set[str] = set()
         for v in versions:
+            version = version_path(base, v)
             try:
-                names.update(
+                found = [
                     str(x)
-                    for x in _table.tolist(
-                        _table.read(f"{version_path(base, v)}/{table}", endpoint)[column]
-                    )
-                )
+                    for x in _table.tolist(_table.read(f"{version}/{table}", endpoint)[column])
+                ]
             except FileNotFoundError:
-                pass
+                continue
+            if table == "objects.arrow":
+                # (as named where the dataset is now, had it been moved)
+                found = objects_at(found, str(read_meta(version, endpoint)["dataset_uri"]), root)
+            names.update(found)
         return names
 
-    # Unused media forebay wrote, under data/ and labels/ only: files indexed in place stay.
+    # Unused media forebay wrote, under data/ and labels/ only: files indexed in place stay, in a
+    # directory of the name data/ too.
+    from forebay._output import WRITTEN
+
+    live = {_object_uri(root, o) for o in used(kept, "objects.arrow", "path")}
+    dead: dict[str, int] = {}
     if gone:
-        live = {_object_uri(root, o) for o in used(kept, "objects.arrow", "path")}
         for o in sorted({_object_uri(root, o) for o in used(gone, "objects.arrow", "path")} - live):
-            if o.startswith(f"{root}/data/"):
-                out.append((o, _size_or_zero(o, endpoint)))
+            if o.startswith(f"{root}/data/") and WRITTEN.match(o[len(root) + len("/data/") :]):
+                dead[o] = _size_or_zero(o, endpoint)
         live_labels = used(kept, "labels.arrow", "path")
         for rel in sorted(used(gone, "labels.arrow", "path") - live_labels):
             if rel.startswith("labels/"):
                 out.append((f"{root}/{rel}", _size_or_zero(f"{root}/{rel}", endpoint)))
+    # The files of a write that was killed: no version names them, and the write's last file is old.
+    # The files of one write share its name.
+    writes: dict[str, list[tuple[str, int, int]]] = {}
+    try:
+        data = _table.listing_modified(f"{root}/data", endpoint)
+    except FileNotFoundError:
+        data = []
+    for p, n, t in data:
+        if (w := WRITTEN.match(p)) is not None and w["id"]:
+            writes.setdefault(w["id"], []).append((f"{root}/data/{p}", n, t))
+    named = {w["id"] for o in live if (w := WRITTEN.match(o[len(root) + len("/data/") :]))}
+    for write, files in writes.items():
+        # (a file beside a named one, such as an index no column reads, goes with the write)
+        whole = any(o in dead for o, _, _ in files)
+        old = now - max(t for _, _, t in files) >= max(min_age_s, _ABANDONED_S) * 1e9
+        if write not in named and (whole or old):
+            dead.update({o: n for o, n, _ in files})
+    out += sorted(dead.items())
     # Claims below the oldest kept version (their numbers can no longer be taken).
     oldest = min(kept)
     out += [
@@ -1307,13 +1347,19 @@ def prune(
         if p.startswith("staging/") and now - t >= min_age_s * 1e9
     ]
     if not dry_run:
-        for uri, _ in out:
+        # Media before the versions that name them: an interrupted prune finds the rest again.
+        for uri, _ in reversed(out):
             _table.delete(uri, endpoint)
         # Local directories left empty; an object store has none.
         if split(base)[0] == "file":
             for d in ("prime/done", "prime/stage", "prime", "staging"):
                 try:
                     os.rmdir(os.path.join(split(base)[2], d))
+                except OSError:
+                    pass
+            for d in {os.path.dirname(o) for o in dead}:
+                try:
+                    os.rmdir(d)
                 except OSError:
                     pass
     return out
@@ -1346,6 +1392,7 @@ def write_manifest(
     group_rows: int | None = None,
     categories: Categories = (),
     texts: Sequence[str] = (),
+    extra: Mapping[str, bytes] | None = None,
 ) -> str:
     """Write a manifest and publish it (`stage_manifest`, then `publish`).
 
@@ -1364,6 +1411,7 @@ def write_manifest(
             group_rows,
             categories=categories,
             texts=texts,
+            extra=extra,
         )
     )
 

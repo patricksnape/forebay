@@ -8,7 +8,7 @@ import itertools
 from forebay._cli._parser import Command, Leaf, member, paths, print_indexed
 from forebay.options import Codec, Encoder
 
-_DATASET_DIR = "where to write the dataset (one there is replaced)"
+_DATASET_DIR = "where to write the dataset"
 
 
 def _seed(text: str) -> int | None:
@@ -24,10 +24,18 @@ def _seed_option(p: Leaf) -> Leaf:
     )
 
 
+def _overwrite(p: Leaf) -> None:
+    p.flag("overwrite", "replace the dataset at DATASET_DIR (without it, that is an error)")
+
+
 def _images(a: argparse.Namespace) -> None:
     from forebay import ingest
 
-    print_indexed(ingest.images(a.dataset_dir, a.images_dir, seed=a.seed, endpoint=a.endpoint))
+    print_indexed(
+        ingest.images(
+            a.dataset_dir, a.images_dir, seed=a.seed, endpoint=a.endpoint, overwrite=a.overwrite
+        )
+    )
 
 
 def _tensors(a: argparse.Namespace) -> None:
@@ -41,6 +49,7 @@ def _tensors(a: argparse.Namespace) -> None:
             seed=a.seed,
             rows_per_batch=a.rows_per_batch,
             endpoint=a.endpoint,
+            overwrite=a.overwrite,
         )
     )
 
@@ -56,6 +65,7 @@ def _parquet(a: argparse.Namespace) -> None:
             key=a.key,
             rows_per_batch=a.rows_per_batch,
             endpoint=a.endpoint,
+            overwrite=a.overwrite,
         )
     )
 
@@ -75,6 +85,7 @@ def _video(a: argparse.Namespace) -> None:
             ffmpeg=a.ffmpeg,
             workers=a.workers,
             endpoint=a.endpoint,
+            overwrite=a.overwrite,
         )
     )
 
@@ -92,6 +103,7 @@ def _volumes(a: argparse.Namespace) -> None:
             image_threshold=a.image_threshold,
             rows_per_batch=a.rows_per_batch,
             endpoint=a.endpoint,
+            overwrite=a.overwrite,
         )
     )
 
@@ -113,6 +125,7 @@ def _tokenize(a: argparse.Namespace) -> None:
             shard_mb=a.shard_mb,
             threads=a.threads,
             root_dir=a.root_dir,
+            overwrite=a.overwrite,
         )
     )
 
@@ -132,6 +145,7 @@ def add(commands: Command) -> None:
     p.positional("dataset_dir", _DATASET_DIR)
     p.positional("images_dir", "the directory that holds one directory per class")
     _seed_option(p).endpoint()
+    _overwrite(p)
 
     p = g.leaf("tensors", _tensors, ".safetensors files, such as cached latents",
                python="forebay.ingest.tensors")  # fmt: skip
@@ -141,6 +155,7 @@ def add(commands: Command) -> None:
     p.option("rows_per_batch", "how many files are read at a time", type=int, default=64,
              metavar="N")  # fmt: skip
     _seed_option(p).endpoint()
+    _overwrite(p)
 
     p = g.leaf(
         "parquet",
@@ -155,6 +170,7 @@ def add(commands: Command) -> None:
     p.option("rows_per_batch", "how many rows are read at a time", type=int, default=1024,
              metavar="N")  # fmt: skip
     p.endpoint()
+    _overwrite(p)
 
     p = g.leaf("video", _video, "video and audio files, as they are or encoded again",
                python="forebay.ingest.video")  # fmt: skip
@@ -172,6 +188,7 @@ def add(commands: Command) -> None:
     p.option("workers", "how many files are read at once (default: one per core, at most 8)",
              type=int, metavar="N")  # fmt: skip
     _seed_option(p).endpoint()
+    _overwrite(p)
 
     p = g.leaf(
         "volumes",
@@ -191,6 +208,7 @@ def add(commands: Command) -> None:
     p.option("rows_per_batch", "how many volumes are in memory at a time", type=int, default=4,
              metavar="N")  # fmt: skip
     p.endpoint()
+    _overwrite(p)
 
     p = g.leaf(
         "tokenize",
@@ -213,3 +231,4 @@ def add(commands: Command) -> None:
     p.option("threads", "how many threads tokenize (0: one per core)", type=int, default=0,
              metavar="N")  # fmt: skip
     p.root_dir()
+    _overwrite(p)

@@ -56,7 +56,7 @@ def _jsonl(path: Path, rows: list[dict[str, Any]]) -> str:
 
 def _stored(directory: Path) -> tuple[np.ndarray, np.ndarray]:
     """The ids and loss mask of the shards under `directory`, in order."""
-    bins = sorted(directory.glob("*.bin"))
+    bins = sorted(directory.glob("data/tokens-*/*.bin"))
     ids = np.concatenate([np.fromfile(b, np.uint16) for b in bins])
     mask = np.concatenate([np.fromfile(b.with_suffix(".loss"), np.uint8) for b in bins])
     return ids, mask

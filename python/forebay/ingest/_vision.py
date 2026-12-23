@@ -21,6 +21,7 @@ from typing import TYPE_CHECKING, Any
 import numpy as np
 
 from forebay._indexed import Indexed
+from forebay._output import Output
 
 if TYPE_CHECKING:
     from forebay.ingest._tokenize import Chat
@@ -190,7 +191,7 @@ def _container(
 
 
 def tokenize_vision(
-    dataset_dir: str, chat_paths: Sequence[str], tokenizer: object, chat: Chat
+    dest: Output, chat_paths: Sequence[str], tokenizer: object, chat: Chat
 ) -> Indexed:
     """Write the conversations with images of `chat_paths` as a table of ids, masks and images.
 
@@ -212,8 +213,7 @@ def tokenize_vision(
     )
     cols: dict[str, list[Any]] = {c: [] for c in chat.COLUMNS}
     cols[chat.IMAGES] = []
-    blob = os.path.join(dataset_dir, "images.bin")
-    os.makedirs(dataset_dir, exist_ok=True)
+    blob = dest.path("images", ".bin")
     at = 0
     with open(blob, "wb") as out:
         for path in chat_paths:
@@ -257,7 +257,7 @@ def tokenize_vision(
                     rule.tile, [(data[i], sizes[i], rule.sizes(*sizes[i])) for i in kept]
                 )
                 out.write(row)
-                cols[chat.IMAGES].append(("images.bin", at, len(row)))
+                cols[chat.IMAGES].append((blob, at, len(row)))
                 at += len(row)
                 grids = [rule.sizes(*sizes[i])[2] for i in kept]
                 cols["input_ids"].append(np.asarray(full[:cut], np.int64))
@@ -269,4 +269,4 @@ def tokenize_vision(
                 cols["image_index"].append(np.asarray(kept, np.int64))
     if not cols["input_ids"]:
         raise ValueError("forebay.ingest.tokenize: no conversations")
-    return index_table(dataset_dir, cols, file_columns={chat.IMAGES: File()}, root_dir=dataset_dir)
+    return dest.publish(lambda: index_table(dest.root, cols, file_columns={chat.IMAGES: File()}))

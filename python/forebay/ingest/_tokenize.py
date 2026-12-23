@@ -30,12 +30,16 @@ import os
 import re
 from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import KW_ONLY, dataclass
-from typing import IO, Any, ClassVar
+from typing import TYPE_CHECKING, IO, Any, ClassVar
 
 import numpy as np
 
 from forebay._paths import location, path_str
+from forebay._output import Output, check_output
 from forebay._indexed import Indexed, no_match, resolver
+
+if TYPE_CHECKING:
+    from forebay._forebay import TokenShardWriter
 
 #: Documents per batch handed to the tokenizer.
 BATCH = 4096
@@ -184,7 +188,7 @@ def _preference_ids(
 
 
 def _tokenize_preference(
-    dest: str, paths: Sequence[str], tokenizer: object, pref: Preference
+    out: Output, paths: Sequence[str], tokenizer: object, pref: Preference
 ) -> Indexed:
     """Write the preference pairs of `paths` as a table of each side's ids and loss mask.
 
@@ -213,7 +217,7 @@ def _tokenize_preference(
                 cols[f"{side}_loss_mask"].append(mask)
     if not cols["chosen_ids"]:
         raise ValueError("forebay.ingest.tokenize: no preference pairs")
-    return index_table(dest, cols)
+    return out.publish(lambda: index_table(out.root, cols))
 
 
 #: A chat template that marks the assistant's output (`{% generation %}`).
@@ -420,6 +424,30 @@ def _tokenize_chat(
     return w.w.close()
 
 
+def _tokenize_text(w: TokenShardWriter, paths: Sequence[str], columns: Sequence[str]) -> list[str]:
+    """Write the documents of `paths`: their one field, or their prompt and response.
+
+    Returns the shards' `.bin` paths."""
+    batch: list[list[str]] = []
+
+    def flush() -> None:
+        if len(columns) == 1:
+            w.write([r[0] for r in batch])
+        else:
+            w.write([r[1] for r in batch], prompts=[r[0] for r in batch])
+        batch.clear()
+
+    for path in paths:
+        for rec in _records(path, columns):
+            batch.append(rec)
+            if len(batch) == BATCH:
+                flush()
+    if batch:
+        flush()
+    shards, _documents, _tokens = w.close()
+    return list(shards)
+
+
 def tokenize(
     dataset_dir: str | os.PathLike[str],
     text_paths: str | os.PathLike[str] | Sequence[str | os.PathLike[str]],
@@ -431,12 +459,13 @@ def tokenize(
     shard_mb: int = 1024,
     threads: int = 0,
     root_dir: str | os.PathLike[str] | None = None,
+    overwrite: bool = False,
 ) -> Indexed:
     """Tokenize text files into Megatron shards under `dataset_dir`, and index them.
 
     Args:
-        dataset_dir: The local directory to write the shards (`00000.bin`, `00000.idx`, ...) and
-            manifest into.
+        dataset_dir: The local directory to write the dataset into. The shards (`00000.bin`,
+            `00000.idx`, ...) are in a directory below its `data/`.
         text_paths: A glob (`**` recursive), or a list of paths in document order. Relative ones
             start from `root_dir`, or from the working directory without it.
         tokenizer: A transformers fast tokenizer, a `tokenizers.Tokenizer`, a tokenizer.json path or
@@ -454,11 +483,15 @@ def tokenize(
         threads: Tokenizer threads for text columns. 0: one per core.
         root_dir: Where relative paths and patterns start: a directory. Absolute paths ignore it.
             `None` starts from the working directory.
+        overwrite: Replace a dataset already at `dataset_dir`. Its files are deleted once the new
+            dataset is complete.
 
     Returns:
         An `Indexed`: the dataset as `.dataset`, ready for `forebay.Plan`.
 
     Raises:
+        FileExistsError: `dataset_dir` holds a dataset and `overwrite` is false, or files that are
+            not a dataset's.
         ValueError: `dataset_dir` is not local, no files match, a file is of a kind it does not
             read, a record's value is not text (not chat messages, with `Chat`), or `Chat` or
             `Preference` comes with `prompt` or `eos`."""
@@ -471,70 +504,58 @@ def tokenize(
         raise ValueError(
             "forebay.ingest.tokenize writes a local directory: copy it to the store afterwards"
         )
-    dest = location(dataset_dir)
     files = path_str(text_paths) if isinstance(text_paths, os.PathLike) else text_paths
     resolve = resolver(dataset_dir, root_dir)
     if isinstance(files, str):
         pattern = resolve(files)
         paths = sorted(glob.glob(pattern, recursive=True))
         if not paths:
-            raise no_match("forebay.ingest.tokenize", files, pattern)
+            raise no_match("forebay.ingest.tokenize", files, pattern, dataset_dir)
     else:
         paths = [resolve(path_str(f)) for f in files]
         if not paths:
             raise ValueError("forebay.ingest.tokenize(text_paths=): the list is empty")
-    if isinstance(column, Preference):
-        if prompt is not None or eos is not None:
-            raise ValueError(
-                "forebay.ingest.tokenize: a Preference column takes no prompt= or eos=: give "
-                "Preference(prompt=, eos_token=)"
+    if isinstance(column, (Chat, Preference)) and (prompt is not None or eos is not None):
+        raise ValueError(
+            "forebay.ingest.tokenize: "
+            + (
+                "a Preference column takes no prompt= or eos=: give Preference(prompt=, eos_token=)"
+                if isinstance(column, Preference)
+                else "a Chat column takes no prompt= or eos=: the chat template marks the turns "
+                "and ends them"
             )
-        return _tokenize_preference(dest, paths, tokenizer, column)
-    if isinstance(column, Chat):
-        if prompt is not None or eos is not None:
-            raise ValueError(
-                "forebay.ingest.tokenize: a Chat column takes no prompt= or eos=: the chat "
-                "template marks the turns and ends them"
-            )
-        if column.images is not None:
+        )
+    if isinstance(column, Chat) and column.images is None and column.max_length is not None:
+        raise ValueError(
+            "forebay.ingest.Chat(max_length=) cuts conversations with images; Tokens("
+            "seq_len=) cuts text conversations"
+        )
+    check_output("forebay.ingest.tokenize", dataset_dir, overwrite, sources=paths)
+    with Output("forebay.ingest.tokenize", dataset_dir, overwrite) as out:
+        if isinstance(column, Preference):
+            return _tokenize_preference(out, paths, tokenizer, column)
+        if isinstance(column, Chat) and column.images is not None:
             from forebay.ingest._vision import tokenize_vision
 
-            return tokenize_vision(dest, paths, tokenizer, column)
-        if column.max_length is not None:
-            raise ValueError(
-                "forebay.ingest.Chat(max_length=) cuts conversations with images; Tokens("
-                "seq_len=) cuts text conversations"
-            )
-        shards = _tokenize_chat(dest, paths, tokenizer, column, shard_mb)
+            return tokenize_vision(out, paths, tokenizer, column)
+        if isinstance(column, Chat):
+            shards = _tokenize_chat(out.path("tokens", ""), paths, tokenizer, column, shard_mb)
+            if not shards:
+                raise ValueError(f"forebay.ingest.tokenize: no conversations in {files!r}")
+            return out.publish(lambda: index_tokens(out.root, shards))
+        columns = [column] if prompt is None else [prompt, column]
+        shards = _tokenize_text(
+            _forebay.TokenShardWriter(
+                _tokenizer_json(tokenizer),
+                out.path("tokens", ""),
+                eos=eos,
+                loss=prompt is not None,
+                threads=threads,
+                shard_bytes=shard_mb << 20,
+            ),
+            paths,
+            columns,
+        )
         if not shards:
-            raise ValueError(f"forebay.ingest.tokenize: no conversations in {files!r}")
-        return index_tokens(dest, shards)
-    w = _forebay.TokenShardWriter(
-        _tokenizer_json(tokenizer),
-        dest,
-        eos=eos,
-        loss=prompt is not None,
-        threads=threads,
-        shard_bytes=shard_mb << 20,
-    )
-    columns = [column] if prompt is None else [prompt, column]
-    batch: list[list[str]] = []
-
-    def flush() -> None:
-        if prompt is None:
-            w.write([r[0] for r in batch])
-        else:
-            w.write([r[1] for r in batch], prompts=[r[0] for r in batch])
-        batch.clear()
-
-    for path in paths:
-        for rec in _records(path, columns):
-            batch.append(rec)
-            if len(batch) == BATCH:
-                flush()
-    if batch:
-        flush()
-    shards, _documents, _tokens = w.close()
-    if not shards:
-        raise ValueError(f"forebay.ingest.tokenize: no documents in {files!r}")
-    return index_tokens(dest, shards)
+            raise ValueError(f"forebay.ingest.tokenize: no documents in {files!r}")
+        return out.publish(lambda: index_tokens(out.root, shards))

@@ -11,15 +11,18 @@ from typing import Any
 
 from forebay import log
 from forebay._checks import from_zero
+from forebay._output import swapped
 from forebay._paths import path_str
 
 
 def expand(
-    where: str, paths: str | os.PathLike[str] | Sequence[str | os.PathLike[str]]
+    where: str,
+    paths: str | os.PathLike[str] | Sequence[str | os.PathLike[str]],
+    dest: str | os.PathLike[str],
 ) -> list[str]:
     """The files and directories that `paths` names: one path or glob, or a list of paths.
 
-    `where` names the argument in messages.
+    `where` names the argument in messages, and `dest` is where the dataset goes.
 
     Raises:
         FileNotFoundError: A path does not exist.
@@ -36,7 +39,9 @@ def expand(
         raise ValueError(f"{where}: the list is empty")
     for p in listed:
         if not os.path.exists(p):
-            raise FileNotFoundError(f"{where}: no file or directory {p!r}")
+            raise FileNotFoundError(
+                f"{where}: no file or directory {p!r}{swapped(where.split('(')[0], dest, p)}"
+            )
     return listed
 
 

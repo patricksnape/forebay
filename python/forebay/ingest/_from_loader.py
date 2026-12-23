@@ -36,6 +36,7 @@ import numpy as np
 from forebay import writer
 from forebay._paths import location, path_str
 from forebay import _manifest as M
+from forebay._output import Output, check_output
 from forebay._indexed import Indexed, indexed
 
 #: Samples written per call of the writer.
@@ -261,6 +262,7 @@ def from_loader(
             schema has an `id` column without `key="id"`."""
     dataset_dir = path_str(dataset_dir)
     dataset_uri = location(dataset_dir)
+    check_output("forebay.ingest.from_loader", dataset_uri, overwrite)
     if "id" in schema and key != "id":
         raise ValueError(
             "from_loader: the schema's 'id' column would be the rows' keys: "
@@ -275,9 +277,9 @@ def from_loader(
     out = dataset_uri if "://" in dataset_uri else os.path.abspath(dataset_uri)
     layouts = {type(t) for t in schema.values() if isinstance(t, writer._LAYOUT_TYPES)}
     if layouts & {writer.Volume}:
-        return _write_volumes(out, loader, mapped, workers, names, schema, key)
+        return _write_volumes(out, loader, mapped, workers, names, schema, key, overwrite)
     if layouts:
-        return _write_tokens(out, loader, mapped, workers, names, schema)
+        return _write_tokens(out, loader, mapped, workers, names, schema, overwrite)
     # (encoded here, one by one, so an error names its sample: the writer stores bytes)
     cols: dict[str, Any] = {
         c: writer.Blob() if isinstance(t, writer._BLOB_TYPES) else t for c, t in schema.items()
@@ -325,6 +327,7 @@ def _write_volumes(
     names: Sequence[str] | None,
     schema: Mapping[str, Any],
     key: str | None,
+    overwrite: bool,
 ) -> Indexed:
     """Write a loader of volumes (`image` and `label` `writer.Volume` columns) as a patch dataset.
 
@@ -345,15 +348,12 @@ def _write_volumes(
             "from_loader: a volume dataset is an 'image' writer.Volume() and a 'label' "
             f"writer.Volume(label=True) (and key=), not {dict(schema)}"
         )
-    rows = [0]
 
     def cases() -> Iterator[tuple[Any, Any, str]]:
         for i, rec in _layout_samples(loader, mapped, workers, names, schema):
-            rows[0] = i + 1
             yield rec["image"], rec["label"], str(rec[key]) if key is not None else f"case{i}"
 
-    written = volumes(out, cases(), chunk=image.chunk, level=image.level)
-    return written
+    return volumes(out, cases(), chunk=image.chunk, level=image.level, overwrite=overwrite)
 
 
 def _write_tokens(
@@ -363,6 +363,7 @@ def _write_tokens(
     workers: int,
     names: Sequence[str] | None,
     schema: Mapping[str, Any],
+    overwrite: bool,
 ) -> Indexed:
     """Write a loader of documents as Megatron shards, indexed.
 
@@ -388,15 +389,14 @@ def _write_tokens(
         )
     t = schema[toks[0]]
     assert isinstance(t, writer.Tokens)
-    w = ShardWriter(out, np.dtype(t.dtype.value), loss=bool(masks))
-    n = 0
-    for i, rec in _layout_samples(loader, mapped, workers, names, schema):
-        try:
-            w.write(rec[toks[0]], rec[masks[0]] if masks else None)
-        except ValueError as e:
-            raise ValueError(f"from_loader: {e} (sample {i})") from None
-        n = i + 1
-    files = w.close()
-    if n == 0:
-        raise ValueError("from_loader: the loader has no samples")
-    return index_tokens(out, files)
+    with Output("forebay.ingest.from_loader", out, overwrite) as dest:
+        w = ShardWriter(dest.path("tokens", ""), np.dtype(t.dtype.value), loss=bool(masks))
+        for i, rec in _layout_samples(loader, mapped, workers, names, schema):
+            try:
+                w.write(rec[toks[0]], rec[masks[0]] if masks else None)
+            except ValueError as e:
+                raise ValueError(f"from_loader: {e} (sample {i})") from None
+        files = w.close()
+        if not files:
+            raise ValueError("from_loader: the loader has no samples")
+        return dest.publish(lambda: index_tokens(out, files))

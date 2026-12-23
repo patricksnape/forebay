@@ -11,6 +11,7 @@ from typing import Any
 import numpy as np
 
 from forebay._indexed import Indexed
+from forebay._output import check_output, is_written, swapped
 from forebay._paths import path_str
 from forebay.ingest._common import Progress, shuffled
 
@@ -69,12 +70,13 @@ def images(
     *,
     seed: int | None = 0,
     endpoint: str | None = None,
+    overwrite: bool = False,
 ) -> Indexed:
     """Write a dataset from an ImageFolder tree: one directory per class, holding its images.
 
     Each row has the image file's bytes, unchanged, as the column `image`, with `label` (the
     class's position in the sorted directory names), `width`, `height` and `source`, the file's
-    path. A dataset already at `dataset_dir` is replaced. To read the images where they are
+    path. To read the images where they are
     instead, use [`forebay.index.files`][forebay.index.files].
 
     ```python
@@ -88,17 +90,27 @@ def images(
         seed: The seed of the random order the rows are written in, so that rows stored next to
             each other mix classes. `None` keeps the order of the sorted directories and files.
         endpoint: The URL of an S3-compatible service. `None` uses AWS.
+        overwrite: Replace a dataset already at `dataset_dir`. Its files are deleted once the new
+            dataset is complete.
 
     Returns:
         An [`Indexed`][forebay.index.Indexed]: the written dataset as `.dataset`.
 
     Raises:
+        FileExistsError: `dataset_dir` holds a dataset and `overwrite` is false, or files that are
+            not a dataset's.
         ValueError: `images_dir` has no directory with files in it."""
     from forebay import writer
 
     dataset_dir, images_dir = path_str(dataset_dir), path_str(images_dir)
+    if not os.path.isdir(images_dir):
+        hint = swapped("forebay.ingest.images", dataset_dir, images_dir)
+        raise FileNotFoundError(f"forebay.ingest.images: no directory {images_dir!r}{hint}")
+    check_output("forebay.ingest.images", dataset_dir, overwrite, endpoint, [images_dir])
     classes = sorted(
-        d for d in os.listdir(images_dir) if os.path.isdir(os.path.join(images_dir, d))
+        d
+        for d in os.listdir(images_dir)
+        if os.path.isdir(os.path.join(images_dir, d)) and not is_written(images_dir, d)
     )
     files = [
         (os.path.join(images_dir, c, f), y)
@@ -116,7 +128,7 @@ def images(
         schema(),
         progress.counted(batches([(i, p, y) for i, (p, y) in enumerate(files)])),
         endpoint=endpoint,
-        overwrite=True,
+        overwrite=overwrite,
         builder="forebay.ingest.images",
     )
     progress.finish()

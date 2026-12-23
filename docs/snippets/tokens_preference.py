@@ -34,6 +34,7 @@ forebay.ingest.tokenize(
     "data/prefs.jsonl",
     tokenizer,
     column=forebay.ingest.Preference(),
+    overwrite=True,
 )
 
 plan = forebay.Plan(

@@ -194,7 +194,7 @@ def index_tokens(
             else common_dir([canonical(pattern)])
         )
         if not listed:
-            raise no_match("forebay.index.tokens", files, pattern)
+            raise no_match("forebay.index.tokens", files, pattern, manifest_dir)
     else:
         uris = [resolve(path_str(u)) for u in files]
         listed = list(zip(uris, M.sizes(uris, endpoint)))

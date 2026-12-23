@@ -16,6 +16,7 @@ import numpy as np
 from forebay import _forebay
 from forebay._checks import positive
 from forebay._indexed import Indexed
+from forebay._output import check_output, is_written
 from forebay._paths import path_str
 from forebay._typing import JSON
 from forebay.host import cores
@@ -132,7 +133,8 @@ def collect(inputs: Iterable[str]) -> list[tuple[str, str | None]]:
     out: list[tuple[str, str | None]] = []
     for p in inputs:
         if os.path.isdir(p):
-            for root, _, files in os.walk(p, followlinks=True):
+            for root, dirs, files in os.walk(p, followlinks=True):
+                dirs[:] = [d for d in dirs if not is_written(root, d)]
                 for f in files:
                     if f.lower().endswith(MEDIA_EXT):
                         full = os.path.join(root, f)
@@ -237,13 +239,14 @@ def video(
     ffmpeg: str = "ffmpeg",
     workers: int | None = None,
     endpoint: str | None = None,
+    overwrite: bool = False,
 ) -> Indexed:
     """Write a dataset from video and audio files, as they are or encoded again.
 
     Each row has a file's bytes as the column `media` and forebay's index of its packets as
     `media_index`, with its duration, size, frame rate, codecs and keyframe times. Directories are
     searched recursively, and a file's first directory below them is its class: `class` has the name
-    and `label` its position in the sorted names. A dataset already at `dataset_dir` is replaced. To
+    and `label` its position in the sorted names. To
     read the files where they are instead, use [`forebay.index.files`][forebay.index.files].
 
     ```python
@@ -266,11 +269,15 @@ def video(
         ffmpeg: The ffmpeg program.
         workers: How many files are read at once. `None` is one per core, at most 8.
         endpoint: The URL of an S3-compatible service. `None` uses AWS.
+        overwrite: Replace a dataset already at `dataset_dir`. Its files are deleted once the new
+            dataset is complete.
 
     Returns:
         An [`Indexed`][forebay.index.Indexed]: the written dataset as `.dataset`.
 
     Raises:
+        FileExistsError: `dataset_dir` holds a dataset and `overwrite` is false, or files that are
+            not a dataset's.
         FileNotFoundError: A path does not exist, or the ffmpeg program is needed and missing.
         ValueError: There are no media files, or an option is out of range."""
     from forebay import writer
@@ -295,7 +302,9 @@ def video(
             f"forebay.ingest.video(ffmpeg=): no program {ffmpeg!r}, which encodes audio, and video "
             "with forebay.options.Encoder.X264"
         )
-    found = collect(expand("forebay.ingest.video(media_paths=)", media_paths))
+    given = expand("forebay.ingest.video(media_paths=)", media_paths, dataset_dir)
+    check_output("forebay.ingest.video", dataset_dir, overwrite, endpoint, given)
+    found = collect(given)
     if not found:
         raise ValueError(f"forebay.ingest.video: no media files in {media_paths!r}")
     classes = sorted({c for _, c in found if c is not None})
@@ -307,7 +316,7 @@ def video(
         schema(),
         progress.counted(batches(paths, workers=workers, labels=labels, to=to)),
         endpoint=endpoint,
-        overwrite=True,
+        overwrite=overwrite,
         builder="forebay.ingest.video",
     )
     progress.finish()

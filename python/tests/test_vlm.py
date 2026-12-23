@@ -230,7 +230,7 @@ def test_a_corrupt_image_replaces_the_whole_conversation(tmp_path: Path, process
         str(tmp_path / "ds"), src, processor, column=forebay.ingest.Chat(images="images")
     )
     clean = _batch(str(tmp_path / "ds"), 3)
-    blob = tmp_path / "ds" / "images.bin"
+    (blob,) = (tmp_path / "ds" / "data").glob("images-*.bin")
     raw = bytearray(blob.read_bytes())
     # The first JPEG of the second container on.
     at = raw.index(b"\xff\xd8\xff", raw.index(b"FBTL", 4))

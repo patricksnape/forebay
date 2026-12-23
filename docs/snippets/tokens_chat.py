@@ -53,6 +53,7 @@ indexed = forebay.ingest.tokenize(
     "data/chat.jsonl",
     tokenizer,
     column=forebay.ingest.Chat("messages", template=template),
+    overwrite=True,
 )
 plan = forebay.Plan(
     indexed.dataset,
@@ -82,6 +83,7 @@ indexed = forebay.ingest.from_loader(
     "data/chat-rendered",
     rendered,
     {"input_ids": writer.Tokens(), "assistant_masks": writer.LossMask()},
+    overwrite=True,
 )
 plan = forebay.Plan(
     indexed.dataset,

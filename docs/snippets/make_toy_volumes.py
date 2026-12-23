@@ -17,4 +17,4 @@ for i in range(6):
     organ = ((z - c[0]) ** 2 + (y - c[1]) ** 2 + (x - c[2]) ** 2) < r**2
     img = (rng.normal(-300, 60, shape) + 400 * organ).astype(np.int16)
     cases.append((img, organ.astype(np.uint8), f"case{i}"))
-forebay.ingest.volumes("data/volumes", cases, chunk=32)
+forebay.ingest.volumes("data/volumes", cases, chunk=32, overwrite=True)

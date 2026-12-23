@@ -65,6 +65,7 @@ forebay.ingest.tokenize(
     "data/vlm/chat.jsonl",
     processor,
     column=forebay.ingest.Chat(images="images"),
+    overwrite=True,
 )
 
 plan = forebay.Plan(

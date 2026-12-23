@@ -29,7 +29,9 @@ with open("data/web.jsonl", "w") as f:
             + "\n"
         )
 tok = "data/lm-tokenizer.json"
-forebay.ingest.tokenize("data/mix/web", "data/web.jsonl", tok, eos=1)
+forebay.ingest.tokenize(
+    "data/mix/web", "data/web.jsonl", tok, eos=1, overwrite=True
+)
 forebay.ingest.tokenize(
     "data/mix/chat",
     "data/lm.jsonl",
@@ -37,6 +39,7 @@ forebay.ingest.tokenize(
     column="response",
     prompt="prompt",
     eos=1,
+    overwrite=True,
 )
 indexed = forebay.index.tokens(
     "data/mix",

@@ -45,4 +45,5 @@ forebay.ingest.tokenize(
     column="response",
     prompt="prompt",
     eos=1,
+    overwrite=True,
 )
