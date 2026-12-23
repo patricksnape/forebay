@@ -167,9 +167,15 @@ class Output:
     def before_publish(self) -> None:
         """Check again that no other writer made the dataset since.
 
+        Other files that appeared in the directory meanwhile, such as a log, do not matter.
+
         Raises:
             FileExistsError: One did, and `overwrite` is false."""
-        check_output(self.where, self.root, self.overwrite, self.endpoint)
+        if not self.overwrite and exists(self.root, self.endpoint):
+            raise FileExistsError(
+                f"{self.where}: {self.root} already holds a dataset, written since this write "
+                "began (overwrite=True replaces it)"
+            )
 
     def publish(self, make: Callable[[], Indexed]) -> Indexed:
         """What `make` publishes, a manifest of this write's files, with the old dataset deleted."""

@@ -261,3 +261,35 @@ def test_forebays_own_files_are_no_input(tmp_path: Path) -> None:
     forebay.index.files(src, str(src / "*" / "*.jpg"))
     assert ingest.images(tmp_path / "in", src).rows == 1
     assert forebay.index.files(tmp_path / "m", str(src / "**" / "*")).rows == 1
+
+
+@pytest.mark.parametrize("overwrite", [False, True])
+def test_a_file_that_appears_during_a_write_does_not_stop_it(
+    tmp_path: Path, overwrite: bool
+) -> None:
+    """A log or a file manager's file beside the dataset: the write is published, and it stays."""
+    ds = tmp_path / "ds"
+
+    def batches() -> Iterator[dict[str, Any]]:
+        yield {"x": [1]}
+        (ds / "ingest.log").write_text("hi")
+        yield {"x": [2]}
+
+    # (the directory is there before the write, as a shell's redirection into it needs)
+    ds.mkdir()
+    writer.write(ds, {"x": np.int64}, batches(), overwrite=overwrite)
+    assert len(forebay.Dataset(ds)) == 2
+    assert (ds / "ingest.log").read_text() == "hi"
+
+
+def test_a_dataset_published_during_a_write_is_not_replaced(tmp_path: Path) -> None:
+    ds = tmp_path / "ds"
+
+    def batches() -> Iterator[dict[str, Any]]:
+        yield {"x": [1]}
+        writer.write(ds, {"x": np.int64}, iter([{"x": [7, 8, 9]}]))
+        yield {"x": [2]}
+
+    with pytest.raises(FileExistsError, match="written since this write began"):
+        writer.write(ds, {"x": np.int64}, batches())
+    assert len(forebay.Dataset(ds)) == 3
