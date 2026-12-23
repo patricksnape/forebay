@@ -69,7 +69,8 @@ All notable changes to forebay are recorded here. The format follows
   0.5 raise there too, and no longer at `.transform`.
 - `forebay.prime(order=)` takes `forebay.priming.ByColumn("scene")` to group rows by a column, in place of the string
   `"scene"`. `None`, the default, keeps the dataset's order; `forebay.options.PrimeOrder` is gone, and a pipeline or a
-  list of rows are passed as before.
+  list of rows are passed as before. Numbers are ordered as numbers, where 10 came before 2, and the rows without a value
+  (null or NaN) come last.
 - No report prints itself. `Pipeline.explain()`, `check()` and `tradeoffs()` return their report without printing it,
   and have no `print_report=`: write `print(pipe.explain())`. `print` shows every report, those of `forebay.tune`,
   `forebay.prime` and `choose_gop` too, and `str(report)` is its text: `.text()` is gone. Table rows that

@@ -101,6 +101,10 @@ class ByColumn:
     Rows with the same value are stored together, so a plan that reads them together makes few
     reads. Rows of one value keep the dataset's order.
 
+    The values go from low to high: numbers as numbers (2 before 10), strings as strings (`"10"`
+    before `"2"`), and lists by their first item, then their second, and so on. The rows without a
+    value (null or NaN) come last.
+
     Args:
         column: The column to group by, such as `"scene"`."""
 
@@ -302,6 +306,13 @@ class PrimeReport:
         return s
 
 
+def _sort_key(value: Any) -> tuple[Any, ...]:
+    """What `ByColumn` compares for one row: a missing value is after every other."""
+    if value is None or value != value:
+        return (1,)
+    return (0, [_sort_key(v) for v in value] if isinstance(value, list) else value)
+
+
 def _order(
     rows_tbl: "_table.Table", order: "ByColumn | Sequence[int] | NDArray | None", n: int
 ) -> I64:
@@ -311,17 +322,18 @@ def _order(
         if order.column not in rows_tbl:
             raise ValueError(f"prime(order=): the dataset has no column {order.column!r}")
         col = _table.tolist(rows_tbl[order.column])
-        return np.asarray(sorted(range(n), key=lambda i: (str(col[i]), i)), np.int64)
+        # (sorted keeps the order of equal keys)
+        return np.asarray(sorted(range(n), key=lambda i: _sort_key(col[i])), np.int64)
     if isinstance(order, (list, tuple, np.ndarray)):
         o = np.asarray(order, np.int64)
         if sorted(o.tolist()) != list(range(n)):
             raise ValueError("prime(order=): the list holds every row number once")
         return o
     given: object = order
-    hint = f"forebay.priming.ByColumn({given!r})" if isinstance(given, str) else "a pipeline"
+    by = f"forebay.priming.ByColumn({given if isinstance(given, str) else 'column'!r})"
     raise TypeError(
-        f"prime(order=): not {given!r}; pass {hint}, a forebay.priming.ByColumn, a list of all "
-        "row numbers, or None for the dataset's order"
+        f"prime(order=): not {given!r}; pass {by}, a pipeline, a list of all row numbers, or None "
+        "for the dataset's order"
     )
 
 

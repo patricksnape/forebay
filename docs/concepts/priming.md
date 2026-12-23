@@ -244,7 +244,7 @@ The order decides which rows sit next to each other, and so which rows one range
 | `order=` | Rows are written |
 |---|---|
 | `None`, the default | in the dataset's order |
-| [`forebay.priming.ByColumn("scene")`][forebay.priming.ByColumn] | grouped by that attribute, sorted by its value, with ties in dataset order |
+| [`forebay.priming.ByColumn("scene")`][forebay.priming.ByColumn] | grouped by that attribute, from its lowest value to its highest (numbers as numbers, strings as strings), with ties in dataset order and the rows without a value last |
 | a permutation of the row indices | in that order |
 | a `Pipeline` | in its plan's epoch-0 first-use order across all ranks, followed by the rows the epoch never uses; the same layout whichever rank primes |
 
