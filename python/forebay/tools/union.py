@@ -1,13 +1,13 @@
 """Union forebay datasets into one (tf.data's `sample_from_datasets` / `choose_from_datasets`).
 
 ```python
-forebay.tools.union.union(
+indexed = forebay.index.union(
     "s3://bucket/mix",
     [forebay.Dataset("s3://bucket/a"), forebay.Dataset("s3://bucket/b")],
     names=["web", "books"],
 )
 plan = forebay.Plan(
-    forebay.Dataset("s3://bucket/mix"),
+    indexed.dataset,
     weights=forebay.Mixture("dataset", proportion={"web": 0.7, "books": 0.3}),
 )
 ```
@@ -36,6 +36,8 @@ from forebay._paths import location
 from forebay._table import tolist as _pylist
 from forebay._typing import JSON
 from forebay.tools import _manifest as M
+from forebay.tools._indexed import Indexed
+from forebay.tools._indexed import indexed as _indexed
 
 if TYPE_CHECKING:
     from forebay import Dataset
@@ -98,19 +100,36 @@ def union(
     datasets: Sequence["Dataset"],
     names: Sequence[str] | None = None,
     endpoint: str | None = None,
-) -> str:
-    """Write the union manifest of several datasets.
+) -> Indexed:
+    """Join several datasets into one, without copying their data.
+
+    ```python
+    indexed = forebay.index.union(
+        "data/mix",
+        [forebay.Dataset("data/web"), forebay.Dataset("data/books")],
+        names=["web", "books"],
+    )
+    # 70% of the samples come from "web".
+    plan = forebay.Plan(
+        indexed.dataset,
+        global_batch_size=256,
+        weights=forebay.Mixture("dataset", proportion={"web": 0.7, "books": 0.3}),
+    )
+    ```
+
+    The rows are those of every dataset in order, with a `dataset` column that names each row's. A
+    column that some datasets lack is empty or missing in their rows. Integer labels keep their
+    values, so the same number in two datasets is one class; class names are matched by name.
 
     Args:
-        manifest_dir: Where to write the manifest, in the same store as the datasets. Open the union
-            with `forebay.Dataset(manifest_dir)`.
+        manifest_dir: Where to write the manifest, in the same store as the datasets.
         datasets: The datasets, as [`forebay.Dataset`][forebay.Dataset].
         names: One name per dataset, the values of the `dataset` column. `None` uses the last
             component of each dataset's directory.
         endpoint: The URL of an S3-compatible service. `None` uses AWS.
 
     Returns:
-        The manifest's location.
+        An [`Indexed`][forebay.index.Indexed], whose `dataset` is the union.
 
     Raises:
         TypeError: A dataset is not a `forebay.Dataset`.
@@ -201,7 +220,7 @@ def union(
         if c not in cats
         and all(c in m["text_columns"] for _, _, m in parts if c in m["scalar_columns"])
     ]
-    return M.write_manifest(
+    path = M.write_manifest(
         out,
         blobs,
         scalars,
@@ -212,3 +231,5 @@ def union(
         categories={c: list(orders[c]) if c in orders else None for c in cats},
         texts=texts,
     )
+    n = sum(rows.num_rows for rows, _, _ in parts)
+    return _indexed(out, path, n, (*blob_cols, *scalars), None, endpoint)

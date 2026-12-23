@@ -16,7 +16,7 @@ from typing import TYPE_CHECKING, Any, NamedTuple, TypeAlias
 import numpy as np
 
 from forebay import _trace
-from forebay.keys import _ZEROED, Meta, is_null_of, length_of, offsets_of
+from forebay.keys import _ZEROED, Meta, field_of, is_null_of, length_of, offsets_of
 from forebay.options import DType
 
 if TYPE_CHECKING:
@@ -123,14 +123,34 @@ class Decoded:
     decoder: Decoder
     #: The decoder's column's kind in the pipeline's dataset (None without one).
     kind: Kind | None = None
+    #: The source's batch key, which the first output takes and the others start with
+    #: (`forebay.keys.field_of`). `None`: each output keeps the decoder's name for it.
+    key: str | None = None
+
+    @property
+    def name(self) -> str:
+        """Its name among a pipeline's sources: its key, else its column."""
+        return self.key or self.decoder.column
+
+    def outputs(self) -> list[DecoderOutput]:
+        """The decoder's outputs, each under its batch key.
+
+        Each lane writes its own keys, so two columns read by one decoder do not collide."""
+        outs = self.decoder.outputs(self.kind)
+        if self.key is None:
+            return outs
+        return [
+            o._replace(name=self.key if i == 0 else field_of(self.key, o.name))
+            for i, o in enumerate(outs)
+        ]
 
     def keys(self) -> dict[str, str]:
         """Every batch key the decoder's outputs write, with what writes it."""
-        return keys(self.decoder.outputs(self.kind))
+        return keys(self.outputs())
 
     def declarations(self) -> dict[str, Output]:
         """The declarations (`forebay._outputs`) of the decoder's batch keys."""
-        return declarations(self.decoder.outputs(self.kind))
+        return declarations(self.outputs())
 
 
 def keys(outputs: Sequence[DecoderOutput]) -> dict[str, str]:
@@ -201,9 +221,14 @@ def decode_lane(
     assert len(pipe._decoders) + len(pipe._bytes) == 1, (
         "a decode engine per decoded or raw byte column"
     )
+    renamed: dict[str, str] = {}
     if pipe._decoders:
-        dec = pipe._decoders[0].decoder
+        d = pipe._decoders[0]
+        dec = d.decoder
         name, column, options, raw = dec.name, dec.column, dict(dec.options), False
+        renamed = {
+            o.name: k.name for o, k in zip(dec.outputs(d.kind), d.outputs()) if o.name != k.name
+        }
     else:
         name, column, options, raw = RAW_BYTES, pipe._bytes[0], {}, True
     p = pipe.plan
@@ -221,7 +246,7 @@ def decode_lane(
         lookahead=lookahead,
         steps_in_flight=steps_in_flight,
         on_failure=pipe._engine_policy(),
-        failure_log=pipe._log_as(name if not raw else column),
+        failure_log=pipe._log_as(pipe._decoders[0].name if not raw else column),
         # (raw bytes stay on the host: a batch holds them as Python bytes)
         device=None if raw else pipe._device,
         pinned_bytes=pinned_bytes(pipe),
@@ -243,6 +268,7 @@ def decode_lane(
         step, rows, positions, epochs, draws, failures, outs, valid, zeroed = got
         b: dict[str, Any] = {}
         for key, col, shape, offsets, nulls in outs:
+            key = renamed.get(key, key)
             if raw:
                 values = memoryview(col).cast("B")
                 ends = np.frombuffer(offsets[0], np.int64).tolist()

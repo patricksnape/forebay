@@ -196,7 +196,7 @@ def _lane_planners(pipe: Pipeline) -> list[tuple[str, Any]]:
     for d in pipe._decoders:
         from forebay.python_stage import row_source
 
-        name = "decoder" if len(pipe._decoders) == 1 else f"decoder {d.decoder.column}"
+        name = "decoder" if len(pipe._decoders) == 1 else f"decoder {d.name}"
         out.append((name, row_source(replace(pipe, _python=None, _decoders=(d,), _bytes=()))))
     if pipe._bytes:
         from forebay.python_stage import row_source

@@ -9,7 +9,11 @@ resumes and previews the batches as for every built-in format. This page builds 
 !!! warning "Unstable until forebay 0.1"
     The extension point (the `decoder` module of `forebay-source`) and `forebay.Decoder` may change in any release
     before 0.1. Decoders are linked into forebay's own build and registered by name; separately built plugins are not
-    supported.
+    supported. A decoder is the only way to add a format: sources and engines are forebay's own.
+
+Its types can grow without breaking a decoder: build them with their constructors (`Registration::new`,
+`Item::new`, `Output::ragged`, `Spec::new`), and give a `match` on `Codec`, `DType`, `Value` or `DecodeError` an arm
+for values a later release adds.
 
 ## Use a decoder from Python
 
@@ -27,7 +31,10 @@ blob column reads the column with it, `forebay.Tensor("cloud", decoder=forebay.D
 
 `decoder.outputs()` names the decoder's outputs. The first arrives under the source's name, by default its
 column (`batch["cloud"]`, or the key given with `forebay.Tensor(..., name=)`); the others are named after it,
-such as the point cloud's intensities, `batch[forebay.keys.field_of("cloud", "intensity")]` (`cloud_intensity`). A ragged output holds every sample's rows end to end. Beside it,
+such as the point cloud's intensities, `batch[forebay.keys.field_of("cloud", "intensity")]` (`cloud_intensity`).
+Each source's outputs take its own name, so one decoder can read several columns, and one column can be read twice
+under two names with other options, such as two streams of one file. `forebay.Tensor(..., decoder=)` takes no other
+option than `name=`: the decoder decides its outputs. A ragged output holds every sample's rows end to end. Beside it,
 `batch[forebay.keys.offsets_of("cloud")]` has `B + 1` offsets from 0, so sample `i` is
 `batch["cloud"][offsets[i]:offsets[i + 1]]`, and `batch[forebay.keys.length_of("cloud")]` has each sample's row
 count. A sample with no points has two equal offsets: the first sample above. `pipe.item_at(position)` cuts one sample's rows and offsets the same way.
@@ -75,7 +82,9 @@ use: a sample is then the same on any thread count, rank layout or resume.
 
 A registration names the decoder and opens it from a spec: the column, the options and the column's kind
 (`spec.kind`: codec, dtype and shape, as the dataset's manifest records them, or `None`). An option changes what the
-decoder delivers; anything that only changes speed belongs in `forebay.Tuning`. `spec.only` refuses unknown options.
+decoder delivers; anything that only changes speed belongs in `forebay.Tuning`. `spec.only` refuses unknown options, and
+`spec.bool`, `spec.int`, `spec.float`, `spec.str` and `spec.ints` read the others (`spec.float` takes a whole number
+too).
 `open` returns the decoder's own type, so the engine that runs it is compiled for that type and calls `measure` and
 `decode` directly:
 
@@ -129,5 +138,7 @@ After a rebuild (`pip install -e ./python`), `forebay.Decoder.available()` lists
 ## What the extension point does not cover
 
 - One blob column per decoder, decoded on the CPU. GPU decoders wait for the [GPU contract](../development/gpu-contract.md).
+- The whole value of a row: a decoder cannot ask for ranges of it. A value is under 4 GiB.
+- The plan's time window: a decoder sees a row, not the clip or span the plan chose.
 - Planning by a decoder's costs (budgets over points or rows).
 - Augmentation: decoders deliver data, and `.map` stages transform it.

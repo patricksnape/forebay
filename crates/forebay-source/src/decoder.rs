@@ -22,6 +22,7 @@ use std::collections::BTreeMap;
 
 /// The element type of an output.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub enum DType {
     U8,
     I16,
@@ -77,6 +78,7 @@ impl DType {
 
 /// How a column's bytes decode: the codec of its [`Kind`] (Python's `forebay.Codec`, by the same wire names).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub enum Codec {
     Opaque,
     Auto,
@@ -159,6 +161,7 @@ impl Codec {
 
 /// What a blob column holds, as its dataset's manifest records it: Python's `forebay.kinds.Kind` without the role.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct Kind {
     pub codec: Codec,
     /// A raw tensor's element type, by NumPy name (`"float32"`); `None`: variable or decoded.
@@ -208,6 +211,7 @@ pub enum Shape {
 
 /// One output of a decoder.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct Output {
     /// Its batch key.
     pub name: String,
@@ -259,6 +263,7 @@ impl Output {
 
 /// An option value of a decoder's spec.
 #[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
 pub enum Value {
     Bool(bool),
     Int(i64),
@@ -270,6 +275,7 @@ pub enum Value {
 /// What a pipeline asks a decoder for: its blob column, its options and the column's kind. The spec decides the
 /// data, so a decoder keeps every choice that changes its output here; speed knobs belong to the engine's tuning.
 #[derive(Debug, Clone, Default, PartialEq)]
+#[non_exhaustive]
 pub struct Spec {
     pub column: String,
     pub options: BTreeMap<String, Value>,
@@ -341,6 +347,15 @@ impl Spec {
         })
     }
 
+    /// Option `key` as a float: a whole number (Python's `1`) is one too.
+    pub fn float(&self, key: &str, default: f64) -> Result<f64, String> {
+        self.get(key, default, "a number", |v| match v {
+            Value::Float(x) => Some(*x),
+            Value::Int(i) => Some(*i as f64),
+            _ => None,
+        })
+    }
+
     pub fn ints(&self, key: &str, default: &[i64]) -> Result<Vec<i64>, String> {
         self.get(key, default.to_vec(), "a list of integers", |v| match v {
             Value::Ints(i) => Some(i.clone()),
@@ -351,6 +366,7 @@ impl Spec {
 
 /// One item to decode.
 #[derive(Debug, Clone, Copy)]
+#[non_exhaustive]
 pub struct Item<'a> {
     /// The item's bytes: the row's value of the decoder's column (empty for a row without one).
     pub bytes: &'a [u8],
@@ -361,8 +377,15 @@ pub struct Item<'a> {
     pub draw: u64,
 }
 
+impl<'a> Item<'a> {
+    pub fn new(bytes: &'a [u8], row: u64, draw: u64) -> Self {
+        Item { bytes, row, draw }
+    }
+}
+
 /// Why an item did not decode.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum DecodeError {
     /// The item is corrupt: the engine replaces its whole example with another example of the batch and counts
     /// it in `batch["failures"]`.
@@ -412,11 +435,18 @@ pub type Open<D> = fn(&Spec) -> Result<D, String>;
 
 /// A decoder as forebay's build lists it: the name a pipeline asks for, a one-line description and its opener. The
 /// opener returns the decoder's own type, so the engine that runs it is compiled for that type: every per-item call
-/// is a direct call.
+/// is a direct call. Build one with [`Registration::new`].
+#[non_exhaustive]
 pub struct Registration<D> {
     pub name: &'static str,
     pub about: &'static str,
     pub open: Open<D>,
+}
+
+impl<D> Registration<D> {
+    pub const fn new(name: &'static str, about: &'static str, open: Open<D>) -> Self {
+        Registration { name, about, open }
+    }
 }
 
 impl<D> Clone for Registration<D> {

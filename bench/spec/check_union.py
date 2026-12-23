@@ -8,7 +8,7 @@ import sys
 import numpy as np
 import torch
 import forebay as fb
-from forebay.tools.union import union
+from forebay.index import union
 
 a, b, scratch = sys.argv[1:4]
 out = os.path.join(scratch, "mix")

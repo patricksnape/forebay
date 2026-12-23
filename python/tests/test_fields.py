@@ -313,7 +313,7 @@ def test_union_keeps_each_columns_written_dtype(tmp_path: Path) -> None:
     """A union's number and bool columns keep their dtypes; where the members differ, NumPy's
     result_type."""
     from forebay.tools import _manifest as M
-    from forebay.tools.union import union
+    from forebay.index import union
 
     def part(name: str, mix: type, k: int) -> forebay.Dataset:
         schema = {
@@ -338,11 +338,12 @@ def test_union_keeps_each_columns_written_dtype(tmp_path: Path) -> None:
         return forebay.Dataset(str(tmp_path / name))
 
     out = str(tmp_path / "u")
-    union(out, [part("a", np.int32, 0), part("b", np.int16, 1)], names=["a", "b"])
+    u = union(out, [part("a", np.int32, 0), part("b", np.int16, 1)], names=["a", "b"])
+    assert u.rows == 6 and {"t", "i32", "dataset"} <= {*u.columns}
     meta = M.read_meta(M.manifest_path(out + "/_forebay"))
     want = {"i32": "int32", "u8": "uint8", "f32": "float32", "flag": "bool", "mix": "int32"}
     assert {c: meta["dtypes"][c] for c in want} == want
-    plan = forebay.Plan(forebay.Dataset(out), global_batch_size=6, shuffle=forebay.Shuffle.NONE)
+    plan = forebay.Plan(u.dataset, global_batch_size=6, shuffle=forebay.Shuffle.NONE)
     _, b = next(iter(forebay.Pipeline(plan, forebay.Fields(*want)).to_numpy()))
     assert {c: b[c].dtype.name for c in want} == want
     assert b["i32"].tolist() == [-(2**31), 7, 2**31 - 1, -(2**31) + 1, 7, 2**31 - 1]
@@ -592,7 +593,7 @@ def test_a_column_of_only_nulls_and_an_empty_one(tmp_path: Path) -> None:
 
 
 def test_nullable_integers_survive_union_and_priming(tmp_path: Path) -> None:
-    from forebay.tools.union import union
+    from forebay.index import union
 
     def part(name: str, ids: list[int | None], with_small: bool = True) -> str:
         schema = (
@@ -630,7 +631,7 @@ def test_nullable_integers_survive_union_and_priming(tmp_path: Path) -> None:
 
 
 def test_union_refuses_a_lossy_common_type(tmp_path: Path) -> None:
-    from forebay.tools.union import union
+    from forebay.index import union
 
     def part(name: str, t: type, v: object) -> str:
         with writer.Writer(str(tmp_path / name), {"t": writer.Blob(), "v": t}) as w:

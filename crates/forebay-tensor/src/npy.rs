@@ -10,12 +10,12 @@ use forebay_source::decoder::{
     shape_text,
 };
 
-pub const NPY: Registration<Npy> = Registration {
-    name: "npy",
-    about: "raw little-endian rows, the first axis ragged, as the column's kind gives them (indexed .npy files, \
+pub const NPY: Registration<Npy> = Registration::new(
+    "npy",
+    "raw little-endian rows, the first axis ragged, as the column's kind gives them (indexed .npy files, \
             writer.Tensor(dtype, (None, ...))); no options",
     open,
-};
+);
 
 /// How to make a column the decoder reads, for its errors.
 const HOW: &str = "index its .npy files with forebay.index.files or forebay.index.table, which read each \
@@ -136,6 +136,11 @@ impl CpuDecoder for Npy {
             DType::I64 => le!(i64, 8),
             DType::F32 => le!(f32, 4),
             DType::F64 => le!(f64, 8),
+            other => {
+                return Err(DecodeError::Fatal(format!(
+                    "npy has no little-endian reader for {other:?}"
+                )));
+            }
         }
         Ok(())
     }
@@ -161,11 +166,7 @@ mod tests {
     }
 
     fn item(b: &[u8]) -> Option<Item<'_>> {
-        Some(Item {
-            bytes: b,
-            row: 0,
-            draw: 0,
-        })
+        Some(Item::new(b, 0, 0))
     }
 
     #[test]

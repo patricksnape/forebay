@@ -109,7 +109,7 @@ A dataset is a directory with a manifest, which records where each sample is sto
     options:
       heading_level: 3
 
-::: forebay.tools.union.union
+::: forebay.index.union
     options:
       heading_level: 3
 

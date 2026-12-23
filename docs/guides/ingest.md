@@ -22,7 +22,7 @@ the first one.
 | Columns you have in memory (decoded frames, encoded tensors) | [`forebay.writer`](#writing-a-dataset) | yes |
 | A Lance dataset, from another tool or published | [`index_lance`](#lance-datasets) | no |
 | 3D volumes for patch training | [`ingest_volumes`](#volumes) | yes (chunked FBZC) |
-| Several indexed datasets mixed together | [`union`](#union-of-datasets) | no |
+| Several indexed datasets mixed together | [`forebay.index.union`](#union-of-datasets) | no |
 | A folder of videos, with no indexing step at all | [`SourceKind.FOLDER`](#video-folders-without-ingest) | no |
 | Images for a quick local benchmark of IO shapes | [`build_pack`](#image-packs) | yes |
 
@@ -373,7 +373,7 @@ only for frames of at most 16 KiB.
 
 ## Union of datasets
 
-[`union`][forebay.tools.union.union] writes a manifest whose rows are the rows of several datasets, in
+[`forebay.index.union`][forebay.index.union] writes a manifest whose rows are the rows of several datasets, in
 order, with a `dataset` category column. It writes only a manifest and copies nothing. Mixtures, filters,
 rules, resume and `plan.view` work across the parts as they do within one dataset. The blob and scalar
 columns are the union of the parts' columns, and missing values are empty blobs or nulls. A number or bool

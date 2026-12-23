@@ -56,6 +56,14 @@ All notable changes to forebay are recorded here. The format follows
 
 ### Changed
 
+- `forebay.Tensor(column, decoder=)` refuses the options it ignored (`pad=`, `dtype=`, `shape=` and the others but
+  `name=`). Several columns can be read by one decoder, and one column by several decoders under other names: each
+  source's outputs take its own name. Two columns of one decoder stopped the loop.
+- In Rust, `forebay_source::decoder`'s types are `#[non_exhaustive]`: build a registration with `Registration::new`
+  and an item with `Item::new`, and give matches on `Codec`, `DType`, `Value` and `DecodeError` a catch-all arm.
+  `Spec::float` reads a number option.
+- `forebay.index.union(manifest_dir, datasets, names=)` joins datasets, and returns an `Indexed` like the other indexers:
+  `forebay.Plan(forebay.index.union(...).dataset)`. It was `forebay.tools.union.union`, which returned the manifest's path.
 - `.transform` on a single image column runs in the engine on the GPU path, on a Rust thread of its own, and Python receives
   finished batches. With 32 images of 80x80 a batch, a loop runs at 4,800 steps/s instead of 2,200 (Ryzen 5 3600, RTX 2060
   SUPER). The batches are the same.

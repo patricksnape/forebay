@@ -3494,7 +3494,7 @@ class Pipeline:
 
     def _ragged_decoded(self) -> list[str]:
         """The ragged outputs of this pipeline's decoders."""
-        return [o.name for d in self._decoders for o in d.decoder.outputs(d.kind) if o.ragged]
+        return [o.name for d in self._decoders for o in d.outputs() if o.ragged]
 
     def _windowed(self) -> Windowed | None:
         """The window engine of this pipeline (`forebay.Tensor` of a Zarr array), if it has one."""
@@ -3525,10 +3525,15 @@ class Pipeline:
         fn = Windowed(str(side["name"]), DType(side["dtype"]), tuple(int(n) for n in side["size"]))
         return replace(base, _python=_Python(fn, (), on_error=OnError.REPLACE))
 
-    def _add_lane(self, decoder: Decoder) -> Pipeline:
+    def _add_lane(self, decoder: Decoder, key: str | None = None) -> Pipeline:
         """Decode a column with a registered decoder.
 
-        This is `forebay.Tensor(decoder=)`, `.npy` rows and `Image(select=)`."""
+        This is `forebay.Tensor(decoder=)`, `.npy` rows and `Image(select=)`.
+
+        Args:
+            decoder: The decoder, with its column.
+            key: The source's batch key, which the first output takes. `None`: the outputs keep the
+                decoder's names for them."""
         from forebay._decode import Decoded
         from forebay.kinds import kinds
 
@@ -3549,8 +3554,9 @@ class Pipeline:
                 "with a .python stage or a window engine: those join no decode engine; read the "
                 "column in the Python function, or padded (forebay.Tensor(column, pad=n))"
             )
-        others = tuple(d for d in base._decoders if d.decoder.column != decoder.column)
-        return replace(base, _decoders=(*others, Decoded(decoder, kind)))
+        lane = Decoded(decoder, kind, key)
+        others = tuple(d for d in base._decoders if d.name != lane.name)
+        return replace(base, _decoders=(*others, lane))
 
     def _add_tokens(
         self,
@@ -6518,7 +6524,7 @@ class Pipeline:
             elif b.engine is E.DECODE and src.content is C.DECODED:
                 sub = replace(
                     bare,
-                    _decoders=tuple(d for d in self._decoders if d.decoder.column in src.columns),
+                    _decoders=tuple(d for d in self._decoders if d.name == src.name),
                     _fields=fields,
                 )
             elif b.engine is E.DECODE:

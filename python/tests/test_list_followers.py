@@ -159,7 +159,7 @@ def test_lists_that_do_not_fit_raise(ds: forebay.Dataset, tmp_path: Path) -> Non
 
 
 def test_union_and_prime_keep_the_rows_shape(ds: forebay.Dataset, tmp_path: Path) -> None:
-    from forebay.tools.union import union
+    from forebay.index import union
 
     union(str(tmp_path / "u"), [ds, ds], names=["a", "b"])
     forebay.prime(ds, str(tmp_path / "p"))

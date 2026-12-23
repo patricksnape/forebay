@@ -1833,10 +1833,8 @@ mod tests {
     #[test]
     fn blob_kinds_round_trip_with_a_ragged_first_axis() {
         let dir = tempfile::tempdir().unwrap();
-        let kind = |codec, dtype: Option<&str>, shape: Option<Vec<Option<usize>>>| Kind {
-            codec,
-            dtype: dtype.map(String::from),
-            shape,
+        let kind = |codec, dtype: Option<&str>, shape: Option<Vec<Option<usize>>>| {
+            Kind::new("", codec, dtype.map(String::from), shape).unwrap()
         };
         let mut meta = Meta {
             format_version: FORMAT_VERSION,

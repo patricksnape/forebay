@@ -32,7 +32,7 @@ it can read the plan's unit, and every source reads at the same address.
 from __future__ import annotations
 
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, fields
 from typing import TYPE_CHECKING, Any, TypeAlias
 
 from forebay.options import (
@@ -423,7 +423,8 @@ class Tensor:
         sizes: Under a media plan: per `None` axis of `shape`, the column holding each row's length
             on that axis.
         decoder: A decoder of this build for a column whose format has no `Kind` codec, such as PLY
-            point clouds ([`Decoder`][forebay.Decoder]).
+            point clouds ([`Decoder`][forebay.Decoder]). It delivers what the decoder outputs, so
+            it takes no other option but `name`.
         role: How the column follows its image's geometry: `Role.MASK`, `DEPTH`, `VECTOR_FIELD`,
             `POINTS`, `BOXES`, ..., or `Role.IMAGE` for an array that is an image (a CT volume).
         rows: Beside clips of frame rows (`Clips(group=)`): read the column at the row another
@@ -435,7 +436,8 @@ class Tensor:
 
     Raises:
         TypeError: An option has the wrong type.
-        ValueError: The role and `belongs_to` disagree, or a size is below 1."""
+        ValueError: The role and `belongs_to` disagree, a size is below 1, or `decoder` is given
+            with another option than `name`."""
 
     column: str
     name: str | None = None
@@ -477,6 +479,19 @@ class Tensor:
         from forebay._decode import Decoder
 
         check_option(self.decoder, (Decoder, type(None)), "Tensor(decoder=)")
+        if self.decoder is not None:
+            unused = [
+                f.name
+                for f in fields(self)
+                if f.name not in ("column", "name", "decoder")
+                and getattr(self, f.name) != f.default
+            ]
+            if unused:
+                raise ValueError(
+                    f"forebay.Tensor({self.column!r}, decoder=) delivers what the decoder outputs, "
+                    f"and takes no {', '.join(f'{u}=' for u in unused)}: pass decoder options in "
+                    "forebay.Decoder(name, options)"
+                )
         _name(self.name, "Tensor")
         _role(self.role, self.belongs_to, "Tensor", self.key)
 

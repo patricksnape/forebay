@@ -381,6 +381,50 @@ def test_a_decode_lane_runs_alone_or_with_fields(clouds: str) -> None:
     np.testing.assert_array_equal(b["label"], b["row"])
 
 
+def test_one_decoder_reads_several_columns_and_one_column_under_several_names(
+    clouds: str,
+) -> None:
+    """Each decoder lane writes its own keys: two columns of one decoder, or one column read twice
+    with other options, each arrive under their own names, in step with each other."""
+    plan = forebay.Plan(forebay.Dataset(clouds), global_batch_size=4, seed=0)
+    points = forebay.Decoder("pointcloud")
+    both = forebay.Decoder("pointcloud", options={"intensity": True})
+    pipe = forebay.Pipeline(
+        plan,
+        forebay.Tensor("cloud", decoder=points),
+        forebay.Tensor("raw", decoder=both),
+        forebay.Tensor("cloud", name="again", decoder=both),
+        forebay.Fields("label"),
+    ).to_numpy()
+    for _, b in pipe.epoch(0):
+        assert field_of("cloud", "intensity") not in b
+        _check_clouds(b)
+        for key in ("raw", "again"):
+            _check_clouds(
+                {
+                    **b,
+                    "cloud": b[key],
+                    **{
+                        offsets_of("cloud"): b[offsets_of(key)],
+                        length_of("cloud"): b[length_of(key)],
+                        field_of("cloud", "intensity"): b[field_of(key, "intensity")],
+                    },
+                }
+            )
+    with pytest.raises(ValueError, match="both deliver batch key 'cloud'"):
+        forebay.Pipeline(
+            plan, forebay.Tensor("cloud", decoder=points), forebay.Tensor("cloud", decoder=both)
+        )
+
+
+def test_a_decoder_takes_no_options_it_would_ignore() -> None:
+    dec = forebay.Decoder("pointcloud")
+    for options in ({"pad": 5}, {"dtype": forebay.DType.INT32}, {"role": forebay.Role.POINTS}):
+        with pytest.raises(ValueError, match=rf"decoder=\) .* takes no {next(iter(options))}="):
+            forebay.Tensor("cloud", decoder=dec, **options)  # type: ignore[arg-type]
+    assert forebay.Tensor("cloud", name="c", decoder=dec).key == "c"
+
+
 def test_two_ranks_split_each_step_and_resume_on_another_layout(clouds: str) -> None:
     whole = [
         b for _, (s, b) in zip(range(3), _pipe(clouds, batch=4, last=forebay.Last.WRAP).steps())

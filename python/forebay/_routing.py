@@ -136,11 +136,14 @@ OWN_WINDOWS: frozenset[Engine] = frozenset({Engine.AUDIO, Engine.VIDEO})
 
 @dataclass(frozen=True)
 class Source:
-    """One source of a pipeline: what it is, the columns it reads, and the unit it reads."""
+    """One source of a pipeline: what it is, the columns it reads, and the unit it reads.
+
+    `name` tells apart sources of one engine that read one column (two decoders of it)."""
 
     content: Content
     columns: tuple[str, ...]
     unit: Unit
+    name: str = ""
 
 
 @dataclass(frozen=True)
@@ -155,6 +158,8 @@ class Branch:
         """A join branch's name: its one column, or its engine's name for a multi-column engine."""
         if self.engine is Engine.TENSOR:
             return "tensors"
+        if len(self.sources) == 1 and self.sources[0].name:
+            return self.sources[0].name
         if self.engine in COMPANIONS:
             return self.sources[0].columns[0]
         cols = [c for s in self.sources for c in s.columns]
@@ -245,7 +250,7 @@ def sources(pipe: Pipeline) -> list[Source]:
         )
     if pipe._tokens is not None:
         out.append(Source(Content.TOKENS, (pipe._tokens.column,), Unit.TOKEN_WINDOWS))
-    out.extend(Source(Content.DECODED, (d.decoder.column,), unit) for d in pipe._decoders)
+    out.extend(Source(Content.DECODED, (d.decoder.column,), unit, d.name) for d in pipe._decoders)
     if isinstance(fn, Windowed):
         # The grid's source comes first.
         pass

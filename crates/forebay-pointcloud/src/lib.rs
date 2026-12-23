@@ -16,11 +16,11 @@ use forebay_source::decoder::{
 
 // --8<-- [start:registration]
 /// The decoder as forebay's build lists it: `forebay.Decoder("pointcloud", column=...)` opens it.
-pub const REGISTRATION: Registration<PointCloud> = Registration {
-    name: "pointcloud",
-    about: "point clouds in binary little-endian PLY: ragged float32 points (N, 3) [and intensity (N,)]",
+pub const REGISTRATION: Registration<PointCloud> = Registration::new(
+    "pointcloud",
+    "point clouds in binary little-endian PLY: ragged float32 points (N, 3) [and intensity (N,)]",
     open,
-};
+);
 
 fn open(spec: &Spec) -> Result<PointCloud, String> {
     spec.only(&["intensity"])?;
@@ -257,11 +257,7 @@ mod tests {
     use forebay_source::decoder::{Sequential, Value, Values, decode_batch};
 
     fn item(b: &[u8]) -> Option<Item<'_>> {
-        Some(Item {
-            bytes: b,
-            row: 0,
-            draw: 0,
-        })
+        Some(Item::new(b, 0, 0))
     }
 
     // --8<-- [start:test]

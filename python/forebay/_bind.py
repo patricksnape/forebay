@@ -101,6 +101,7 @@ def check(plan: Plan, sources: Sequence[Any]) -> None:
     u = plan.units
     seen: dict[str, str] = {}
     named: dict[str, str] = {}
+    by_decoders: set[str] = set()
     for s in sources:
         if not isinstance(s, SOURCES):
             raise TypeError(
@@ -153,10 +154,14 @@ def check(plan: Plan, sources: Sequence[Any]) -> None:
             cols = (u.column,) if isinstance(u, TokenWindows) else ()
         else:
             cols = (s.column,)
+        # (several decoders may read one column, such as two streams of one file)
+        decoded = isinstance(s, Tensor) and s.decoder is not None
         for c in cols:
-            if c in seen:
+            if c in seen and not (decoded and c in by_decoders):
                 raise ValueError(f"Pipeline: {seen[c]} and {_name(s)} both read column {c!r}")
             seen[c] = _name(s)
+            if decoded:
+                by_decoders.add(c)
     images = {
         s.key
         for s in sources
@@ -451,7 +456,7 @@ def _tensor(p: Pipeline, plan: Plan, t: Tensor, has_video: bool) -> Pipeline:
     from forebay._decode import Decoder  # noqa: F401
 
     if t.decoder is not None:
-        return p._add_lane(replace(t.decoder, column=t.column))
+        return p._add_lane(replace(t.decoder, column=t.column), key=t.key)
     k = _tensor_kind(plan, t)
     if _is_list(plan, t.column):
         return _list_tensor(p, t, k)
@@ -885,7 +890,7 @@ def derived_keys(p: Pipeline) -> dict[str, str]:
             add(length_of(feat[0]), f"the lengths of tensor {feat[0]!r}")
     # A decoder's first output is its source's key; the rest derive from it.
     for eng in p._decoders:
-        outs = eng.decoder.outputs(eng.kind)
+        outs = eng.outputs()
         for i, o in enumerate(outs):
             if i:
                 add(o.name, f"the decoder output {o.name!r}")
@@ -956,14 +961,8 @@ def engine_keys(p: Pipeline, s: Any) -> tuple[str, ...]:
     if isinstance(s, Tokens):
         return ("tokens",)
     if isinstance(s, Tensor):
-        if s.decoder is not None:
-            from forebay.kinds import _kinds_of
-
-            outs = replace(s.decoder, column=s.column).outputs(
-                _kinds_of(p.plan.dataset).get(s.column)
-            )
-            return (outs[0].name,)
-        return (s.column,)
+        # (a decoder's lane writes its source's key itself)
+        return (s.key,) if s.decoder is not None else (s.column,)
     if isinstance(s, Fields):
         return s.names if s.rows is None else s.keys
     if isinstance(s, Bytes):
@@ -975,11 +974,7 @@ def names(p: Pipeline, sources: Sequence[Any]) -> tuple[tuple[str, str], ...]:
     """The renames of a pipeline's batches.
 
     `(engine key, batch key)` of each source whose name is not the key its engine writes
-    (`engine_keys`), and of a decoder's further outputs (`forebay.keys.field_of`). An image under a
-    media plan is delivered in the clips' key, the Video's."""
-    from forebay.keys import field_of
-    from forebay.kinds import _kinds_of
-
+    (`engine_keys`). An image under a media plan is delivered in the clips' key, the Video's."""
     out: list[tuple[str, str]] = []
     for s in sources:
         if isinstance(s, Image) and p._media is not None:
@@ -987,11 +982,6 @@ def names(p: Pipeline, sources: Sequence[Any]) -> tuple[tuple[str, str], ...]:
         for e, k in zip(engine_keys(p, s), keys(s)):
             if e != k:
                 out.append((e, k))
-        if isinstance(s, Tensor) and s.decoder is not None:
-            outs = replace(s.decoder, column=s.column).outputs(
-                _kinds_of(p.plan.dataset).get(s.column)
-            )
-            out.extend((o.name, field_of(s.key, o.name)) for o in outs[1:])
     return tuple(out)
 
 

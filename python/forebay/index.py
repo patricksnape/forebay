@@ -24,6 +24,7 @@ Choose the function by how the data is stored:
 - a Zarr v3 array: [`forebay.index.zarr`][forebay.index.zarr]
 - any Python dataset or loader (this one writes a copy):
   [`forebay.index.from_loader`][forebay.index.from_loader]
+- several datasets you have indexed, joined into one: [`forebay.index.union`][forebay.index.union]
 
 See [Getting data in](../guides/ingest.md). Some of these also run from the command line, such as
 `python -m forebay.tools.index_files`.
@@ -44,6 +45,7 @@ from forebay.tools.index_tokens import TokenFormat
 from forebay.tools.index_tokens import index_tokens as tokens
 from forebay.tools.from_loader import from_loader
 from forebay.tools.tokenize_corpus import Chat, Preference, tokenize
+from forebay.tools.union import union
 from forebay.windows import index_zarr as zarr
 
 __all__ = [
@@ -69,4 +71,5 @@ __all__ = [
     "Float",
     "FloatList",
     "zarr",
+    "union",
 ]

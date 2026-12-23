@@ -166,6 +166,7 @@ impl From<forebay_source::decoder::DType> for DType {
             D::F32 => DType::F32,
             D::F64 => DType::F64,
             D::Bool => DType::Bool,
+            other => unreachable!("decoder dtype {other:?} has no device dtype"),
         }
     }
 }

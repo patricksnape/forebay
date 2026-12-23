@@ -20,12 +20,12 @@ use forebay_source::decoder::{
     CpuDecoder, DType, DecodeError, Item, Outcome, Output, Registration, Slots, Spec,
 };
 
-pub const IMAGE_TILES: Registration<Tiles> = Registration {
-    name: "image_tiles",
-    about: "a row's images resized and split into square tiles (Idefics3 / SmolVLM processors), from the \
+pub const IMAGE_TILES: Registration<Tiles> = Registration::new(
+    "image_tiles",
+    "a row's images resized and split into square tiles (Idefics3 / SmolVLM processors), from the \
             containers forebay.index.tokenize(column=forebay.index.Chat(images=)) writes: option tile= (default 512)",
     open,
-};
+);
 
 const MAGIC: &[u8; 4] = b"FBTL";
 const HEADER: usize = 16;
@@ -279,18 +279,7 @@ mod tests {
             ],
         );
         let empty = container(4, &[]);
-        let items = [
-            Some(Item {
-                bytes: &a,
-                row: 0,
-                draw: 0,
-            }),
-            Some(Item {
-                bytes: &empty,
-                row: 1,
-                draw: 0,
-            }),
-        ];
+        let items = [Some(Item::new(&a, 0, 0)), Some(Item::new(&empty, 1, 0))];
         let d = decode_batch(&dec, &items, &Sequential).unwrap();
         assert_eq!(d.columns[0].rows, vec![4, 0]);
         let Values::U8(v) = &d.columns[0].values else {
@@ -310,21 +299,13 @@ mod tests {
         let dec = open(&Spec::new("images").with("tile", forebay_source::decoder::Value::Int(4)))
             .unwrap();
         let bad = container(4, &[(png(8, 4), (8, 4), (8, 4), (8, 4), (2, 2))]);
-        let item = Item {
-            bytes: &bad,
-            row: 0,
-            draw: 0,
-        };
+        let item = Item::new(&bad, 0, 0);
         assert!(matches!(
             dec.measure(&item, &mut [0]),
             Err(DecodeError::Corrupt(_))
         ));
         let other = container(8, &[]);
-        let item = Item {
-            bytes: &other,
-            row: 0,
-            draw: 0,
-        };
+        let item = Item::new(&other, 0, 0);
         assert!(matches!(
             dec.measure(&item, &mut [0]),
             Err(DecodeError::Fatal(_))

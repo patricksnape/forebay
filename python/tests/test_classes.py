@@ -36,7 +36,7 @@ def test_the_given_order_reaches_written_and_joined_datasets(tmp_path: Path) -> 
     a = forebay.Dataset(str(tmp_path / "w"))
     assert _codes(a) == [2, 0, 0]
     b = _indexed(tmp_path / "b", ["owl", "cat", "ant"], None)
-    from forebay.tools.union import union
+    from forebay.index import union
 
     union(str(tmp_path / "u"), [a, b], names=["a", "b"])
     both = forebay.attributes(forebay.Dataset(str(tmp_path / "u")))

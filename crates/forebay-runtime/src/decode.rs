@@ -367,13 +367,7 @@ pub fn decode_step<D: CpuDecoder + ?Sized, P: Parallel, B: Buffers + ?Sized>(
     let items: Vec<Option<Item<'_>>> = uses
         .iter()
         .zip(bufs)
-        .map(|(u, b)| {
-            b.as_ref().map(|b| Item {
-                bytes: b.as_ref(),
-                row: u.row,
-                draw: u.draw,
-            })
-        })
+        .map(|(u, b)| b.as_ref().map(|b| Item::new(b.as_ref(), u.row, u.draw)))
         .collect();
     // (failed items keep what they measured until the step settles: a replacement then copies each output once)
     let mut decoded = forebay_source::decoder::decode_items_in(dec, &items, par, buffers)
@@ -1182,11 +1176,11 @@ impl CpuDecoder for RawBytes {
 }
 
 /// [`RawBytes`] as a registration: any column, any kind.
-pub static RAW_BYTES: Registration<RawBytes> = Registration {
-    name: "raw_bytes",
-    about: "a column's stored bytes, as they are",
-    open: |spec| Ok(RawBytes(vec![Output::ragged(&spec.column, DType::U8, &[])])),
-};
+pub static RAW_BYTES: Registration<RawBytes> = Registration::new(
+    "raw_bytes",
+    "a column's stored bytes, as they are",
+    |spec| Ok(RawBytes(vec![Output::ragged(&spec.column, DType::U8, &[])])),
+);
 
 #[cfg(test)]
 mod tests {

@@ -1,15 +1,10 @@
 import forebay
-from forebay.tools.union import union
 
-forebay.index.files("data/ing_u_cats", "data/images/cat/*.jpg")
-forebay.index.files("data/ing_u_dogs", "data/images/dog/*.jpg")
-union(
-    "data/ing_u_mix",
-    [forebay.Dataset("data/ing_u_cats"), forebay.Dataset("data/ing_u_dogs")],
-    names=["cats", "dogs"],
-)
-
-ds = forebay.Dataset("data/ing_u_mix")
+cats = forebay.index.files("data/ing_u_cats", "data/images/cat/*.jpg")
+dogs = forebay.index.files("data/ing_u_dogs", "data/images/dog/*.jpg")
+ds = forebay.index.union(
+    "data/ing_u_mix", [cats.dataset, dogs.dataset], names=["cats", "dogs"]
+).dataset
 a = forebay.attributes(ds)
 print(a.rows, "rows;", sorted(a.keys()), a.names["dataset"])
 plan = forebay.Plan(

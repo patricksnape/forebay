@@ -128,6 +128,10 @@ def clean(tmp_path_factory: pytest.TempPathFactory) -> Callable[[str], Path]:
     return get
 
 
+def _host(v: Any) -> Any:
+    return v.cpu().numpy() if hasattr(v, "cpu") else v
+
+
 def _run(pipe: forebay.Pipeline, check: Callable[[dict[str, Any], int], None]) -> int:
     """One epoch, each sample checked against its row; the samples that failed."""
     failures = steps = 0
@@ -135,7 +139,7 @@ def _run(pipe: forebay.Pipeline, check: Callable[[dict[str, Any], int], None]) -
         assert len(b["row"]) == BATCH
         failures += b["failures"]
         steps += 1
-        host = {k: v.cpu().numpy() if hasattr(v, "cpu") else v for k, v in b.items()}
+        host = {k: _host(v) for k, v in b.items()}
         host = {k: v for k, v in host.items() if np.ndim(v) and len(v) == BATCH}
         for i, row in enumerate(host["row"].reshape(BATCH, -1)[:, 0].tolist()):
             assert row != BAD or not b["failures"]
@@ -166,6 +170,11 @@ def damaged(
         return ds
 
     return make
+
+
+def _on(pipe: forebay.Pipeline, device: str, **kw: Any) -> forebay.Pipeline:
+    """NumPy batches on the CPU, which needs no torch, or torch's on the GPU."""
+    return pipe.to_numpy(**kw) if device == "cpu" else pipe.to_torch(device, **kw)
 
 
 def _plan(ds: forebay.Dataset, **kw: Any) -> forebay.Plan:
@@ -199,7 +208,7 @@ def test_images_and_arrays(
         else:
             assert abs(s["x"].mean() - (24 + 14 * row)) < 3
 
-    failures = _run(pipe.to_torch(device), check)
+    failures = _run(_on(pipe, device), check)
     # (nothing in an array file tells noise from its values)
     if how in ("truncated", "empty", "missing") or (how == "noise" and suffix != "npy"):
         assert failures == 1
@@ -223,9 +232,8 @@ def test_audio_is_whole_and_in_time(
             if row != BAD:
                 assert heard == row and abs(when - second) < 0.25, (row, second, heard, when)
 
-    failures = _run(
-        forebay.Pipeline(_plan(ds), forebay.Audio("x", rate=RATE)).to_torch(device), check
-    )
+    pipe = forebay.Pipeline(_plan(ds), forebay.Audio("x", rate=RATE))
+    failures = _run(_on(pipe, device), check)
     if how in ("noise", "truncated", "empty", "missing") or suffix in ("flac", "ogg"):
         assert failures == 1
 
@@ -255,7 +263,7 @@ def test_a_clip_s_sound_and_picture_are_of_one_row_and_time(
         middle = times.mean() + 0.5 / FPS
         assert heard == row and abs(when - middle) < 0.25, (row, heard, when, middle)
 
-    failures = _run(pipe.to_torch(device), check)
+    failures = _run(_on(pipe, device), check)
     if how in ("noise", "truncated", "empty", "missing"):
         assert failures == 1
 
@@ -273,11 +281,11 @@ def test_tokens(tmp_path: Path, how: str, on_failure: forebay.OnFailure, device:
     _hurt(tmp_path / "2.npy", how)
     plan = forebay.Plan(ds, global_batch_size=16, seed=0, units=forebay.TokenWindows(seq))
     pipe = forebay.Pipeline(plan, forebay.Tokens(loss_mask=False))
-    pipe = pipe.to_torch(device, on_failure=on_failure, max_failure_rate=1.0)
+    pipe = _on(pipe, device, on_failure=on_failure, max_failure_rate=1.0)
     failures = 0
     for _, b in pipe.epoch(0):
-        ids = b["tokens"].cpu().numpy()
-        valid = b["valid"].cpu().numpy() if "valid" in b else np.ones(len(ids), bool)
+        ids = _host(b["tokens"])
+        valid = _host(b["valid"]) if "valid" in b else np.ones(len(ids), bool)
         failures += b["failures"]
         for x, row, window, ok in zip(ids, b["row"], b["window"], valid):
             if ok:
@@ -309,7 +317,7 @@ def test_a_step_that_lost_every_sample_takes_a_whole_batch_nearby(
 
     def make() -> forebay.Pipeline:
         plan = _plan(ds, shuffle=forebay.Shuffle.NONE)
-        return forebay.Pipeline(plan, src).map(twice).to_torch(device)
+        return _on(forebay.Pipeline(plan, src).map(twice), device)
 
     pipe = make()
     rows = []

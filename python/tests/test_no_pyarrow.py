@@ -18,7 +18,7 @@ def test_core_workflow_without_pyarrow(tmp_path):
         from PIL import Image
         import forebay as fb
         import forebay as fb
-        from forebay.tools.union import union
+        from forebay.index import union
         from forebay.text import column_strings
 
         root = {str(tmp_path)!r}
@@ -41,7 +41,7 @@ def test_core_workflow_without_pyarrow(tmp_path):
         v = pipe.view(steps=1, columns=["quality"])
         assert sorted(v.samples["row"].tolist()) == [4, 5]
         u = union(f"{{root}}/u", [fb.Dataset(f"{{root}}/a"), fb.Dataset(f"{{root}}/b")], names=["a", "b"])
-        ua = fb.attributes(fb.Dataset(f"{{root}}/u"))
+        ua = fb.attributes(u.dataset)
         assert ua.rows == 12 and ua.names["dataset"] == ["a", "b"]
         fb.index.table(f"{{root}}/t", {{"img": [f"{{root}}/img/cat/{{i}}.jpg" for i in range(6)],
                                     "caption": [f"a photo {{i}}" for i in range(6)]}}, file_columns={{"img": fb.index.File()}})
