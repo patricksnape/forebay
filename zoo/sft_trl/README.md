@@ -8,7 +8,7 @@ decreasing over each `map` batch of 1,000 (`trl.data_utils.pack_dataset`; a reco
 to it). Its collator concatenates a batch's packed rows into one row, with position ids that restart in each
 record and labels of -100 outside the completions.
 
-forebay: `forebay.index.tokenize(prompt="prompt", column="completion", eos=50256)` tokenizes the records once
+forebay: `forebay.ingest.tokenize(prompt="prompt", column="completion", eos=50256)` tokenizes the records once
 into a Megatron shard with a loss mask beside it (the completion and its end id count), and
 `forebay.Plan(units=forebay.TokenWindows(1023, packing=forebay.DocumentPacking(pad_id=50256)))` with
 `forebay.Tokens(loss_mask=True, documents=forebay.Documents(cu_seqlens=True, position_ids=True))` packs whole records into samples of 1,024 ids,

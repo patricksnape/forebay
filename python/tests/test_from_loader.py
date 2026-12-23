@@ -1,4 +1,4 @@
-"""forebay.index.from_loader: an existing loader's samples written under a schema, checked for
+"""forebay.ingest.from_loader: an existing loader's samples written under a schema, checked for
 randomness."""
 
 from __future__ import annotations
@@ -48,7 +48,7 @@ SCHEMA = {
 def test_samples_round_trip_through_the_schema(tmp_path: Path) -> None:
     from PIL import Image
 
-    ix = forebay.index.from_loader(str(tmp_path / "ds"), Scans(), SCHEMA)
+    ix = forebay.ingest.from_loader(str(tmp_path / "ds"), Scans(), SCHEMA)
     assert ix.rows == 10
     plan = forebay.Plan(ix.dataset, global_batch_size=10, seed=0, shuffle=forebay.Shuffle.NONE)
 
@@ -76,7 +76,7 @@ def test_samples_round_trip_through_the_schema(tmp_path: Path) -> None:
 
 
 def test_image_columns_record_their_sizes(tmp_path: Path) -> None:
-    ix = forebay.index.from_loader(str(tmp_path / "ds"), Scans(), SCHEMA)
+    ix = forebay.ingest.from_loader(str(tmp_path / "ds"), Scans(), SCHEMA)
     a = forebay.attributes(ix.dataset)
     assert (
         list(np.asarray(a["image_width"])) == [5] * 10
@@ -87,7 +87,7 @@ def test_image_columns_record_their_sizes(tmp_path: Path) -> None:
         and list(np.asarray(a["mask_height"])) == [6] * 10
     )
 
-    one = forebay.index.from_loader(
+    one = forebay.ingest.from_loader(
         str(tmp_path / "one"),
         [(Scans()[i]["image"], i) for i in range(10)],
         {"image": writer.Image(), "label": np.int64},
@@ -110,7 +110,7 @@ def test_tuples_take_names_and_workers_keep_the_order(tmp_path: Path) -> None:
             return np.full(3, i, np.float32), i
 
     schema = {"x": writer.Tensor(np.float32, (3,)), "y": np.int64}
-    ix = forebay.index.from_loader(
+    ix = forebay.ingest.from_loader(
         str(tmp_path / "ds"), Pairs(), schema, names=["x", "y"], workers=2
     )
     plan = forebay.Plan(ix.dataset, global_batch_size=40, seed=0, shuffle=forebay.Shuffle.NONE)
@@ -129,7 +129,7 @@ def test_random_samples_are_refused_with_the_generator_that_moved(tmp_path: Path
             return s
 
     with pytest.raises(ValueError, match=r"sample 0 gives other values for \['volume'\].*'torch'"):
-        forebay.index.from_loader(str(tmp_path / "ds"), Jitter(), SCHEMA)
+        forebay.ingest.from_loader(str(tmp_path / "ds"), Jitter(), SCHEMA)
 
 
 def test_iterables_are_checked_over_two_passes(tmp_path: Path) -> None:
@@ -143,13 +143,13 @@ def test_iterables_are_checked_over_two_passes(tmp_path: Path) -> None:
                 yield {"x": np.float32(i + (self.calls if self.noisy else 0)), "k": f"s{i}"}
 
     schema = {"x": np.float32, "k": str}
-    ix = forebay.index.from_loader(str(tmp_path / "a"), Stream(False), schema, key="k")
+    ix = forebay.ingest.from_loader(str(tmp_path / "a"), Stream(False), schema, key="k")
     assert ix.rows == 20
     with pytest.raises(ValueError, match="other values for \\['x'\\] on a second pass"):
-        forebay.index.from_loader(str(tmp_path / "b"), Stream(True), schema, key="k")
+        forebay.ingest.from_loader(str(tmp_path / "b"), Stream(True), schema, key="k")
     once = iter([{"x": np.float32(1), "k": "a"}])
     with pytest.raises(ValueError, match="deterministic=True"):
-        forebay.index.from_loader(str(tmp_path / "c"), once, schema, key="k")
+        forebay.ingest.from_loader(str(tmp_path / "c"), once, schema, key="k")
 
 
 def test_values_that_do_not_fit_name_the_sample(tmp_path: Path) -> None:
@@ -161,9 +161,9 @@ def test_values_that_do_not_fit_name_the_sample(tmp_path: Path) -> None:
             return s
 
     with pytest.raises(ValueError, match=r"shape \(None, 4\).*sample 7"):
-        forebay.index.from_loader(str(tmp_path / "ds"), Bad(), SCHEMA, check=0)
+        forebay.ingest.from_loader(str(tmp_path / "ds"), Bad(), SCHEMA, check=0)
     with pytest.raises(ValueError, match="unknown"):
-        forebay.index.from_loader(
+        forebay.ingest.from_loader(
             str(tmp_path / "e"), Scans(), {k: v for k, v in SCHEMA.items() if k != "raw"}
         )
 
@@ -197,7 +197,7 @@ def _pixels(ds: forebay.Dataset, **image: object) -> np.ndarray:
 
 
 def test_fbzc_images_round_trip_exactly(tmp_path: Path) -> None:
-    ix = forebay.index.from_loader(
+    ix = forebay.ingest.from_loader(
         str(tmp_path / "ds"), Frames(), _schema(writer.Image(forebay.Codec.FBZC))
     )
     got = _pixels(ix.dataset, format=forebay.ImageFormat.FBZC)
@@ -219,7 +219,7 @@ def test_fbzc_takes_only_8_bit_rgb(tmp_path: Path) -> None:
 def test_images_are_resized_while_writing(tmp_path: Path) -> None:
     from PIL import Image
 
-    ix = forebay.index.from_loader(
+    ix = forebay.ingest.from_loader(
         str(tmp_path / "ds"), Frames(), _schema(writer.Image(short_side=16))
     )
     plan = forebay.Plan(ix.dataset, global_batch_size=6, seed=0, shuffle=forebay.Shuffle.NONE)
@@ -234,8 +234,8 @@ def test_images_are_resized_while_writing(tmp_path: Path) -> None:
 
 def test_a_writer_and_a_prime_transcode_make_the_same_pixels(tmp_path: Path) -> None:
     spec = writer.Image(forebay.Codec.JPEG, short_side=16, quality=80)
-    direct = forebay.index.from_loader(str(tmp_path / "direct"), Frames((16, 24)), _schema(spec))
-    lossless = forebay.index.from_loader(str(tmp_path / "png"), Frames(), _schema(writer.Image()))
+    direct = forebay.ingest.from_loader(str(tmp_path / "direct"), Frames((16, 24)), _schema(spec))
+    lossless = forebay.ingest.from_loader(str(tmp_path / "png"), Frames(), _schema(writer.Image()))
     forebay.prime(lossless.dataset, str(tmp_path / "primed"), transcode={"image": spec}, workers=2)
     got = _pixels(forebay.Dataset(str(tmp_path / "primed")))
     assert got.shape[1:] == (3, 16, 24)
@@ -277,7 +277,7 @@ class Volumes:
 
 def test_volume_columns_write_a_patch_dataset(tmp_path: Path) -> None:
     schema = {"image": writer.Volume(chunk=8), "label": writer.Volume(label=True, chunk=8)}
-    ix = forebay.index.from_loader(str(tmp_path / "vol"), Volumes(), schema)
+    ix = forebay.ingest.from_loader(str(tmp_path / "vol"), Volumes(), schema)
     assert ix.rows == 3
     plan = forebay.Plan(
         ix.dataset,
@@ -304,7 +304,7 @@ def test_volume_columns_write_a_patch_dataset(tmp_path: Path) -> None:
                 img[k].reshape(8, 8, 8), vol[d : d + 8, h : h + 8, w : w + 8]
             )
     with pytest.raises(ValueError, match="'image' writer.Volume"):
-        forebay.index.from_loader(
+        forebay.ingest.from_loader(
             str(tmp_path / "bad"), Volumes(), {"image": writer.Volume(), "label": writer.Volume()}
         )
 
@@ -319,7 +319,7 @@ def test_token_columns_write_megatron_shards(tmp_path: Path) -> None:
             return {"ids": ids, "mask": (ids % 3 != 0).astype(np.uint8)}
 
     schema = {"ids": writer.Tokens(forebay.DType.INT32), "mask": writer.LossMask()}
-    ix = forebay.index.from_loader(str(tmp_path / "tok"), Docs(), schema)
+    ix = forebay.ingest.from_loader(str(tmp_path / "tok"), Docs(), schema)
     stream = np.concatenate([Docs()[i]["ids"] for i in range(30)])
     mask = np.concatenate([Docs()[i]["mask"] for i in range(30)])
     plan = forebay.Plan(
@@ -363,7 +363,7 @@ class Clips:
 @needs_ffmpeg
 def test_video_arrays_are_encoded_and_read_by_the_video_lane(tmp_path: Path) -> None:
     schema = {"video": writer.Video(fps=12.0, gop=0.5, crf=10), "label": np.int64}
-    ix = forebay.index.from_loader(str(tmp_path / "ds"), Clips(), schema)
+    ix = forebay.ingest.from_loader(str(tmp_path / "ds"), Clips(), schema)
     assert ix.rows == 3
     ds = forebay.Dataset(str(tmp_path / "ds"))
     assert {"duration_s", "fps", "frames", "width", "height", "video_codec", "label"} <= set(ds[0])
@@ -400,7 +400,7 @@ def test_a_second_video_column_gets_its_index_and_sizes(tmp_path: Path) -> None:
             }
 
     spec = writer.Video(fps=4.0, gop=None)
-    forebay.index.from_loader(str(tmp_path / "ds"), Two(), {"a": spec, "b": spec})
+    forebay.ingest.from_loader(str(tmp_path / "ds"), Two(), {"a": spec, "b": spec})
     assert set(forebay.Dataset(str(tmp_path / "ds"))[0]) == {
         "duration_s",
         "fps",
@@ -452,7 +452,7 @@ def test_video_arrays_that_do_not_fit_name_the_sample(
         ValueError,
         match=rf"(?s)column 'video'.*{message.replace('(', r'\(').replace(')', r'\)')}.*sample 1",
     ):
-        forebay.index.from_loader(
+        forebay.ingest.from_loader(
             str(tmp_path / "ds"), Bad(), {"video": writer.Video(fps=4.0, gop=None)}, check=0
         )
 
@@ -554,7 +554,7 @@ class Tones:
 
 @needs_ffmpeg
 def test_audio_arrays_are_encoded_losslessly_and_read_by_the_audio_lane(tmp_path: Path) -> None:
-    ix = forebay.index.from_loader(
+    ix = forebay.ingest.from_loader(
         str(tmp_path / "ds"), Tones(), {"audio": writer.Audio(16000), "label": np.int64}
     )
     assert ix.rows == 3
@@ -584,7 +584,7 @@ def test_int16_stereo_audio_round_trips_exactly(tmp_path: Path) -> None:
         def __getitem__(self, i: int) -> dict:
             return {"audio": pcm}
 
-    forebay.index.from_loader(str(tmp_path / "ds"), One(), {"audio": writer.Audio(8000)})
+    forebay.ingest.from_loader(str(tmp_path / "ds"), One(), {"audio": writer.Audio(8000)})
     plan = forebay.Plan(forebay.Dataset(str(tmp_path / "ds")), global_batch_size=1, seed=0)
     _, b = next(iter(forebay.Pipeline(plan, forebay.Audio(rate=8000, mono=False)).to_numpy()))
     got = np.asarray(b["audio"])[0]
@@ -610,7 +610,7 @@ def test_audio_arrays_that_do_not_fit_name_the_sample(
             return {"audio": np.zeros(100, np.float32) if i == 0 else bad}
 
     with pytest.raises(ValueError, match=rf"column 'audio'.*{message}.*sample 1"):
-        forebay.index.from_loader(
+        forebay.ingest.from_loader(
             str(tmp_path / "ds"), Bad(), {"audio": writer.Audio(8000)}, check=0
         )
 

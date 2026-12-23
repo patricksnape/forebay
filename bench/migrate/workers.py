@@ -32,7 +32,7 @@ Modes, one configuration per process (`run`), all measured with the data in the 
           same seed, iterated past K batches) or `stateful` (torchdata's StatefulDataLoader state_dict); forebay:
           Pipeline.state_dict.
   prepare forebay's one-time preparation: image, forebay.index.files of the folder in place; mnist,
-          forebay.index.from_loader of torchvision's dataset. Seconds.
+          forebay.ingest.from_loader of torchvision's dataset. Seconds.
 
   python bench/migrate/workers.py sweep image   # every configuration, 3 repeats back to back: results/image.jsonl
   python bench/migrate/workers.py report image  # the tables, medians and spread (min to max)

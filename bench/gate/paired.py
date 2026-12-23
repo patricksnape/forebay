@@ -431,8 +431,8 @@ def _make_optional(data: Path, images: Path) -> None:
                 f.write(json.dumps({"messages": [{"role": "user", "content": content},
                                                  {"role": "assistant", "content": [{"type": "text", "text": "Two."}]}],
                                     "images": [jpegs[(2 * i + j) % len(jpegs)] for j in range(k)]}) + "\n")
-        forebay.index.tokenize(str(data / "vlm" / "ds"), str(data / "vlm" / "chat.jsonl"),
-                               "HuggingFaceTB/SmolVLM-256M-Instruct", column=forebay.index.Chat(images="images"))
+        forebay.ingest.tokenize(str(data / "vlm" / "ds"), str(data / "vlm" / "chat.jsonl"),
+                               "HuggingFaceTB/SmolVLM-256M-Instruct", column=forebay.ingest.Chat(images="images"))
 
 
 # ------------------------------------------------------------------------------------------- workloads
@@ -576,8 +576,8 @@ def _vlm(name: str, data: Path, tokens: Path, tokens_small: Path) -> Any:
 
     # (conversations with images: the image_tiles decoder beside the list fields, on the GPU)
     plan = forebay.Plan(forebay.Dataset(str(data / "vlm" / "ds")), global_batch_size=8, seed=0)
-    return forebay.Pipeline(plan, forebay.Image(forebay.index.Chat.IMAGES, select=forebay.Tiles()),
-                            forebay.Fields(*forebay.index.Chat.COLUMNS)).to_torch("cuda:0")
+    return forebay.Pipeline(plan, forebay.Image(forebay.ingest.Chat.IMAGES, select=forebay.Tiles()),
+                            forebay.Fields(*forebay.ingest.Chat.COLUMNS)).to_torch("cuda:0")
 
 
 @_workload("npy")

@@ -55,7 +55,7 @@ TRL's trainers (`SFTTrainer`, `DPOTrainer`, ...) are subclasses of the Transform
 tested example ([frameworks.md, "TRL's `SFTTrainer`"](frameworks.md#trls-sfttrainer)), checked in TRL 1.20:
 
 - TRL prepares (tokenizes, packs) the dataset it is given in `__init__`. With forebay doing the tokenizing and
-  packing (`forebay.index.tokenize(prompt=)`, `DocumentPacking`), that work is wasted and its output unused.
+  packing (`forebay.ingest.tokenize(prompt=)`, `DocumentPacking`), that work is wasted and its output unused.
   `SFTConfig(dataset_kwargs={"skip_prepare_dataset": True})` turns it off. `SFTTrainer` still requires a
   `train_dataset`: a one-row `datasets.Dataset` stands in.
 - TRL's `compute_loss` reads `inputs["labels"]` and passes every input key to the model. A `compute_loss` override

@@ -72,7 +72,7 @@ def mapping() -> str:
             "`build_references.py`, which the online page keeps current; that page also runs both versions on toy "
             "data. `help(...)` on the installed package gives exact signatures.\n\nThe data-in calls are "
             "`forebay.index.files` / `.table` / `.shards` / `.tfrecord` / `.lines`, and "
-            "`forebay.index.from_loader` for a one-time conversion.\n\n")
+            "`forebay.ingest.from_loader` for a one-time conversion.\n\n")
     return head + _links("\n\n".join(parts), page) + "\n"
 
 

@@ -28,7 +28,7 @@ class Noise:
 
 
 schema = {"image": writer.Image(), "label": np.int64}
-packed = forebay.index.from_loader(
+packed = forebay.ingest.from_loader(
     "data/packed", Noise(), schema, overwrite=True
 ).dataset
 

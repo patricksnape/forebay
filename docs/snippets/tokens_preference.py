@@ -29,18 +29,18 @@ with open("data/prefs.jsonl", "w") as f:
             )
             + "\n"
         )
-forebay.index.tokenize(
+forebay.ingest.tokenize(
     "data/prefs-tok",
     "data/prefs.jsonl",
     tokenizer,
-    column=forebay.index.Preference(),
+    column=forebay.ingest.Preference(),
 )
 
 plan = forebay.Plan(
     forebay.Dataset("data/prefs-tok"), global_batch_size=4, seed=0
 )
 pipe = forebay.Pipeline(
-    plan, forebay.Fields(*forebay.index.Preference.COLUMNS)
+    plan, forebay.Fields(*forebay.ingest.Preference.COLUMNS)
 ).to_torch("cpu")
 for step, batch in pipe.epoch(0):
     inputs = dpo_inputs(batch, pad_id=tokenizer.pad_token_id)

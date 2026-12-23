@@ -1,7 +1,7 @@
 //! The `image_tiles` decoder: each row's images resized and split into square tiles, as vision-language model
 //! processors that split images (Idefics3, SmolVLM) prepare them.
 //!
-//! A row's value is a container that `forebay.index.tokenize(column=forebay.index.Chat(images=...))` writes: the
+//! A row's value is a container that `forebay.ingest.tokenize(column=forebay.ingest.Chat(images=...))` writes: the
 //! row's images, each with the sizes the processor's rule gives it, so the token ids written beside them and the
 //! pixels delivered here come from one decision. For each image the decoder decodes it to 8-bit RGB, resizes it
 //! (Lanczos, 3 lobes) to its first size (the longest edge rule), then to its second (multiples of the tile), and
@@ -23,7 +23,7 @@ use forebay_source::decoder::{
 pub const IMAGE_TILES: Registration<Tiles> = Registration::new(
     "image_tiles",
     "a row's images resized and split into square tiles (Idefics3 / SmolVLM processors), from the \
-            containers forebay.index.tokenize(column=forebay.index.Chat(images=)) writes: option tile= (default 512)",
+            containers forebay.ingest.tokenize(column=forebay.ingest.Chat(images=)) writes: option tile= (default 512)",
     open,
 );
 

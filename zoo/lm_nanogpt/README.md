@@ -16,7 +16,7 @@ batch on the GPU.
 Data: [TinyStories](https://huggingface.co/datasets/roneneldan/TinyStories) (`TinyStoriesV2-GPT4-train.txt` and
 `-valid.txt`, CDLA-Sharing-1.0) and GPT-2's `tokenizer.json`
 ([openai-community/gpt2](https://huggingface.co/openai-community/gpt2)). `python zoo/lm_nanogpt/prepare.py
-TINYSTORIES_DIR OUT` tokenizes the 2,717,700 stories into 541,469,600 ids with `forebay.index.tokenize`, as
+TINYSTORIES_DIR OUT` tokenizes the 2,717,700 stories into 541,469,600 ids with `forebay.ingest.tokenize`, as
 nanoGPT's `prepare.py` would, and writes a Megatron shard whose `.bin` is nanoGPT's `train.bin` (`OUT/train.bin`
 links to it). `zoo/lm_megatron` reads the same shard.
 

@@ -17,6 +17,9 @@ Choose the function by what the data is:
 - `.safetensors` files: [`forebay.ingest.tensors`][forebay.ingest.tensors]
 - Parquet files with media in them: [`forebay.ingest.parquet`][forebay.ingest.parquet]
 - 3D images with label maps: [`forebay.ingest.volumes`][forebay.ingest.volumes]
+- text to tokenize, plain, as chats or as preference pairs:
+  [`forebay.ingest.tokenize`][forebay.ingest.tokenize]
+- any Python dataset or loader: [`forebay.ingest.from_loader`][forebay.ingest.from_loader]
 
 [`forebay.writer`](#forebay.writer) writes any other data from Python. See
 [Getting data in](../guides/ingest.md).
@@ -24,10 +27,23 @@ Choose the function by what the data is:
 
 from __future__ import annotations
 
+from forebay.ingest._from_loader import from_loader
 from forebay.ingest._images import images
 from forebay.ingest._parquet import parquet
 from forebay.ingest._tensors import tensors
+from forebay.ingest._tokenize import Chat, Preference, tokenize
 from forebay.ingest._video import video
 from forebay.ingest._volumes import msd_cases, volumes
 
-__all__ = ["images", "video", "tensors", "parquet", "volumes", "msd_cases"]
+__all__ = [
+    "images",
+    "video",
+    "tensors",
+    "parquet",
+    "volumes",
+    "msd_cases",
+    "tokenize",
+    "Chat",
+    "Preference",
+    "from_loader",
+]

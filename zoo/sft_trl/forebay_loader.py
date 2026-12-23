@@ -1,6 +1,6 @@
 """TRL's packed SFT samples from forebay: whole records packed best fit
 decreasing, with the loss on the completions (the masks
-`forebay.index.tokenize(prompt=)` wrote), position ids and cu_seqlens per
+`forebay.ingest.tokenize(prompt=)` wrote), position ids and cu_seqlens per
 record."""
 
 import forebay

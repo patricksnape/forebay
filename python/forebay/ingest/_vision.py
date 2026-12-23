@@ -1,7 +1,7 @@
-"""Conversations with images: `forebay.index.tokenize(column=forebay.index.Chat(images=...))`.
+"""Conversations with images: `forebay.ingest.tokenize(column=forebay.ingest.Chat(images=...))`.
 
 Each record is a conversation whose messages hold image placeholders, and a list of its images. A
-conversation is rendered and masked as `forebay.index.Chat` renders text conversations; then each
+conversation is rendered and masked as `forebay.ingest.Chat` renders text conversations; then each
 placeholder is expanded into the ids the vision-language model's processor gives an image of that
 size, and the images are written beside the ids with the sizes the processor's rule resizes them to.
 The `image_tiles` decoder (`forebay.Decoder("image_tiles", column="images")`) turns them into the
@@ -23,7 +23,7 @@ import numpy as np
 from forebay._indexed import Indexed
 
 if TYPE_CHECKING:
-    from forebay.index._tokenize import Chat
+    from forebay.ingest._tokenize import Chat
 
 #: The processors' bound on a resized image's side.
 _MAX_SIDE = 4096
@@ -39,14 +39,14 @@ def _processor(source: object) -> Any:
             transformers: Any = importlib.import_module("transformers")
         except ImportError as e:
             raise ValueError(
-                "forebay.index.tokenize(column=forebay.index.Chat(images=...)) needs transformers: "
-                "pip install transformers"
+                "forebay.ingest.tokenize(column=forebay.ingest.Chat(images=...)) needs "
+                "transformers: pip install transformers"
             ) from e
         p = transformers.AutoProcessor.from_pretrained(os.fspath(source))
         if hasattr(p, "image_processor"):
             return p
     raise TypeError(
-        "forebay.index.tokenize: forebay.index.Chat(images=) takes a vision-language model's "
+        "forebay.ingest.tokenize: forebay.ingest.Chat(images=) takes a vision-language model's "
         "processor (transformers AutoProcessor) or its hub id or directory as the tokenizer, got "
         f"{source!r}"
     )
@@ -68,7 +68,7 @@ class _Rule:
         tile = _longest_edge(getattr(ip, "max_image_size", None))
         if longest is None or tile is None or not hasattr(ip, "do_image_splitting"):
             raise ValueError(
-                f"forebay.index.Chat(images=): the image processor {kind} is not one forebay "
+                f"forebay.ingest.Chat(images=): the image processor {kind} is not one forebay "
                 "delivers pixels for: those that resize to a longest edge and split into square "
                 "tiles (Idefics3ImageProcessor: SmolVLM, Idefics3)"
             )
@@ -122,7 +122,7 @@ class _Expansion:
         bare = list(tok(self.token, add_special_tokens=False)["input_ids"])
         if bare.count(self.id) != 1:
             raise ValueError(
-                f"forebay.index.Chat(images=): the image placeholder {self.token!r} is not one "
+                f"forebay.ingest.Chat(images=): the image placeholder {self.token!r} is not one "
                 "token"
             )
         self.prefix, self.suffix = bare[: bare.index(self.id)], bare[bare.index(self.id) + 1 :]
@@ -142,14 +142,14 @@ class _Expansion:
         p, s = len(self.prefix), len(self.suffix)
         if ids[:p] != self.prefix or (s and ids[-s:] != self.suffix):
             raise ValueError(
-                "forebay.index.Chat(images=): the processor changes the text around an image"
+                "forebay.ingest.Chat(images=): the processor changes the text around an image"
             )
         e = ids[p : len(ids) - s]
         _, _, (rows, cols) = self.rule.sizes(w, h)
         frames = rows * cols + 1 if rows else 1
         if self.seq_len is not None and e.count(self.id) != int(self.seq_len) * frames:
             raise ValueError(
-                f"forebay.index.Chat(images=): the processor gives a {w}x{h} image "
+                f"forebay.ingest.Chat(images=): the processor gives a {w}x{h} image "
                 f"{e.count(self.id)} image tokens, not {int(self.seq_len) * frames} ({frames} "
                 f"tiles of {self.seq_len}): its resize rule is not the one forebay delivers pixels "
                 "for"
@@ -198,11 +198,11 @@ def tokenize_vision(
     from PIL import Image
 
     from forebay.index._files import File, index_table
-    from forebay.index._tokenize import _ChatRenderer, _messages, _rows
+    from forebay.ingest._tokenize import _ChatRenderer, _messages, _rows
 
     assert chat.images is not None
     if chat.max_length is not None and chat.max_length < 1:
-        raise ValueError(f"forebay.index.Chat(max_length=): {chat.max_length} is not positive")
+        raise ValueError(f"forebay.ingest.Chat(max_length=): {chat.max_length} is not positive")
     proc = _processor(tokenizer)
     rule = _Rule(proc.image_processor)
     expand = _Expansion(proc, rule)
@@ -268,5 +268,5 @@ def tokenize_vision(
                 )
                 cols["image_index"].append(np.asarray(kept, np.int64))
     if not cols["input_ids"]:
-        raise ValueError("forebay.index.tokenize: no conversations")
+        raise ValueError("forebay.ingest.tokenize: no conversations")
     return index_table(dataset_dir, cols, file_columns={chat.IMAGES: File()}, root_dir=dataset_dir)

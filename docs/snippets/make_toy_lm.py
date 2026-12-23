@@ -38,7 +38,7 @@ with open("data/lm.jsonl", "w") as f:
         f.write(json.dumps({"prompt": q, "response": a}) + "\n")
 # The prompt's ids count 0 in the loss mask; the response's and the
 # end-of-document id (1) count 1.
-forebay.index.tokenize(
+forebay.ingest.tokenize(
     "data/lm-tok",
     "data/lm.jsonl",
     tokenizer,

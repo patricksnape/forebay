@@ -45,7 +45,7 @@ def _row(i: int) -> dict:
 @pytest.fixture(scope="module")
 def ds(tmp_path_factory: pytest.TempPathFactory) -> forebay.Dataset:
     d = tmp_path_factory.mktemp("fields")
-    return forebay.index.from_loader(str(d / "ds"), [_row(i) for i in range(N)], _SCHEMA).dataset
+    return forebay.ingest.from_loader(str(d / "ds"), [_row(i) for i in range(N)], _SCHEMA).dataset
 
 
 def _expected() -> dict[str, np.ndarray]:
@@ -177,7 +177,7 @@ def test_a_lane_beside_fields_takes_them(ds: forebay.Dataset) -> None:
 
 def test_a_table_without_blobs(tmp_path: Path) -> None:
     rows = [{"customer": 2**24 + i, "amount": 0.1 + i} for i in range(5)]
-    d = forebay.index.from_loader(
+    d = forebay.ingest.from_loader(
         str(tmp_path / "t"), rows, {"customer": np.int64, "amount": np.float64}
     ).dataset
     _, b = next(
@@ -210,7 +210,7 @@ def test_categories_are_codes_and_integer_labels_their_values(tmp_path: Path) ->
         "label": np.int64,
         "camera_id": np.int32,
     }
-    d = forebay.index.from_loader(str(tmp_path / "c"), rows, schema).dataset
+    d = forebay.ingest.from_loader(str(tmp_path / "c"), rows, schema).dataset
     _, b = next(
         iter(
             forebay.Pipeline(
@@ -277,7 +277,7 @@ def test_a_declared_category_is_an_attribute_however_many_values_differ(tmp_path
     }
     with writer.Writer(str(tmp_path / "w"), schema) as w:
         w.write(rows)
-    looped = forebay.index.from_loader(
+    looped = forebay.ingest.from_loader(
         str(tmp_path / "l"), [{k: v[i] for k, v in rows.items()} for i in range(n)], schema
     ).dataset
     for d in (forebay.Dataset(str(tmp_path / "w")), looped):
@@ -358,7 +358,7 @@ def _no_blobs(tmp_path: Path) -> forebay.Dataset:
     """A dataset of N rows whose blob objects are deleted: only its manifest is left."""
     import shutil
 
-    d = forebay.index.from_loader(
+    d = forebay.ingest.from_loader(
         str(tmp_path / "gone"), [_row(i) for i in range(N)], _SCHEMA
     ).dataset
     shutil.rmtree(tmp_path / "gone" / "data")
@@ -484,7 +484,7 @@ def test_nullable_integers_stay_exact_through_writer_and_from_loader(tmp_path: P
     rows = _nullable_rows(_IDS)
     with writer.Writer(str(tmp_path / "w"), _NULLABLE) as w:
         w.write({c: [r[c] for r in rows] for c in _NULLABLE})
-    looped = forebay.index.from_loader(str(tmp_path / "l"), rows, _NULLABLE).dataset
+    looped = forebay.ingest.from_loader(str(tmp_path / "l"), rows, _NULLABLE).dataset
     for d in (forebay.Dataset(str(tmp_path / "w")), looped):
         meta = M.read_meta(M.manifest_path(d.dataset_dir + "/_forebay"))
         assert meta["dtypes"]["id_"] == "int64" and meta["dtypes"]["small"] == "int32"

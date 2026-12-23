@@ -10,7 +10,7 @@ torchvision's `datasets.MNIST` parses MNIST's binary IDX files in Python, `ToTen
 --8<-- "zoo/mnist_from_loader/forebay_loader.py"
 ```
 
-- No source reads IDX files, so [`forebay.index.from_loader`][forebay.index.from_loader] runs torchvision's dataset
+- No source reads IDX files, so [`forebay.ingest.from_loader`][forebay.ingest.from_loader] runs torchvision's dataset
   once and writes its samples: the images as raw uint8 arrays ([`writer.Tensor`][forebay.writer.Tensor]) and the
   labels. At 784 bytes an image, storing them encoded would save little and cost a decode.
 - Training reads the written dataset with [`forebay.Tensor`][forebay.Tensor] and normalises it on the GPU. The

@@ -23,11 +23,11 @@ Choose the function by how the data is stored:
 - TFRecord files: [`forebay.index.tfrecord`][forebay.index.tfrecord]
 - JSONL or text files, one sample per line: [`forebay.index.lines`][forebay.index.lines]
 - tokenized text (Megatron, NumPy, datatrove): [`forebay.index.tokens`][forebay.index.tokens]
-- text to tokenize: [`forebay.index.tokenize`][forebay.index.tokenize]
 - a Zarr v3 array: [`forebay.index.zarr`][forebay.index.zarr]
-- any Python dataset or loader (this one writes a copy):
-  [`forebay.index.from_loader`][forebay.index.from_loader]
 - several datasets you have indexed, joined into one: [`forebay.index.union`][forebay.index.union]
+
+Text to tokenize, Parquet with media in it and the samples of a Python loader have no place to read
+them from: `forebay.ingest` writes them.
 
 See [Getting data in](../guides/ingest.md). Some of these also run from the command line, such as
 `python -m forebay.index._files`.
@@ -47,8 +47,6 @@ from forebay.index._records import index_tfrecord as tfrecord
 from forebay.index._shards import index_shards as shards
 from forebay.index._tokens import TokenFormat
 from forebay.index._tokens import index_tokens as tokens
-from forebay.index._from_loader import from_loader
-from forebay.index._tokenize import Chat, Preference, tokenize
 from forebay.index._union import union
 from forebay.index._zarr import index_zarr as zarr
 
@@ -65,10 +63,6 @@ __all__ = [
     "tfrecord",
     "lines",
     "tokens",
-    "tokenize",
-    "Chat",
-    "Preference",
-    "from_loader",
     "TokenFormat",
     "Bytes",
     "Str",

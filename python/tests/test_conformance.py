@@ -198,11 +198,11 @@ class Data:
                     )
                     + "\n"
                 )
-        forebay.index.tokenize(
+        forebay.ingest.tokenize(
             str(d / "ds"),
             str(d / "chat.jsonl"),
             processor,
-            column=forebay.index.Chat(images="images"),
+            column=forebay.ingest.Chat(images="images"),
         )
         return str(d / "ds")
 
@@ -411,7 +411,7 @@ def _image(p: forebay.Plan, *more: Any) -> forebay.Pipeline:
 
 
 T = forebay.Tensor("t", dtype=DType.FLOAT32, shape=(2, 3))
-CHAT = forebay.index.Chat
+CHAT = forebay.ingest.Chat
 EXECUTORS: dict[str, tuple[str, Make, list[Callable[[dict[str, Any]], None]], int]] = {
     # name: (dataset, pipeline, payload checks, global batch)
     "image": ("images", _image, [_solid], 4),

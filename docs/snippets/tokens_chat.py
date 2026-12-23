@@ -48,11 +48,11 @@ with open("data/chat.jsonl", "w") as f:
     for _ in range(500):
         f.write(json.dumps({"messages": conversation}) + "\n")
 
-indexed = forebay.index.tokenize(
+indexed = forebay.ingest.tokenize(
     "data/chat-tok",
     "data/chat.jsonl",
     tokenizer,
-    column=forebay.index.Chat("messages", template=template),
+    column=forebay.ingest.Chat("messages", template=template),
 )
 plan = forebay.Plan(
     indexed.dataset,
@@ -78,7 +78,7 @@ rendered = [
     {"input_ids": ids, "assistant_masks": m}
     for ids, m in zip(rows["input_ids"], rows["assistant_masks"])
 ]
-indexed = forebay.index.from_loader(
+indexed = forebay.ingest.from_loader(
     "data/chat-rendered",
     rendered,
     {"input_ids": writer.Tokens(), "assistant_masks": writer.LossMask()},

@@ -60,11 +60,11 @@ records = [
 ]
 with open("data/vlm/chat.jsonl", "w") as f:
     f.writelines(json.dumps(r) + "\n" for r in records)
-forebay.index.tokenize(
+forebay.ingest.tokenize(
     "data/vlm-tok",
     "data/vlm/chat.jsonl",
     processor,
-    column=forebay.index.Chat(images="images"),
+    column=forebay.ingest.Chat(images="images"),
 )
 
 plan = forebay.Plan(
@@ -72,8 +72,8 @@ plan = forebay.Plan(
 )
 pipe = forebay.Pipeline(
     plan,
-    forebay.Image(forebay.index.Chat.IMAGES, select=forebay.Tiles()),
-    forebay.Fields(*forebay.index.Chat.COLUMNS),
+    forebay.Image(forebay.ingest.Chat.IMAGES, select=forebay.Tiles()),
+    forebay.Fields(*forebay.ingest.Chat.COLUMNS),
 ).to_torch("cpu")
 step, batch = next(iter(pipe.epoch(0)))
 inputs = vlm_inputs(batch, pad_id=processor.tokenizer.pad_token_id)

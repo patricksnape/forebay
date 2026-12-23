@@ -396,7 +396,7 @@ class Volume:
     ```
 
     Volumes are stored in chunks, so that a patch reads only the chunks it touches. Write them with
-    [`forebay.index.from_loader`][forebay.index.from_loader], or from files with
+    [`forebay.ingest.from_loader`][forebay.ingest.from_loader], or from files with
     `forebay.ingest.volumes`.
 
     Args:
@@ -420,7 +420,7 @@ class Volume:
 class Tokens:
     """A column with the token ids of each document, for [`Tokens`][forebay.Tokens].
 
-    Write it with [`forebay.index.from_loader`][forebay.index.from_loader], which stores the
+    Write it with [`forebay.ingest.from_loader`][forebay.ingest.from_loader], which stores the
     documents in Megatron's
         format.
 
@@ -444,10 +444,10 @@ class LossMask:
 
 ColumnType = Any
 """A NumPy dtype, `str`, `Category()`, `Text()`, `List(dtype)`, `Blob()`, `Tensor(dtype, shape)`,
-`Image()`, `Video(fps)`, `Audio(rate)`, or (for `forebay.index.from_loader`) `Volume()`, `Tokens()`
+`Image()`, `Video(fps)`, `Audio(rate)`, or (for `forebay.ingest.from_loader`) `Volume()`, `Tokens()`
 and `LossMask()`."""
 
-#: Column types with layouts of their own (`forebay.index.from_loader` writes them, not `Writer`).
+#: Column types with layouts of their own (`forebay.ingest.from_loader` writes them, not `Writer`).
 _LAYOUT_TYPES = (Volume, Tokens, LossMask)
 
 #: The string column types: `str` is a category or text by how many of its values differ.
@@ -704,7 +704,7 @@ class Writer:
         if own:
             raise ValueError(
                 f"Writer: {own} are volume or token columns, written in layouts of their own: use "
-                "forebay.index.from_loader"
+                "forebay.ingest.from_loader"
             )
         out = location(dataset_dir)
         self.dataset_dir = out if "://" in out else os.path.abspath(out)

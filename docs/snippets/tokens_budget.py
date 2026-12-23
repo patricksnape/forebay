@@ -29,8 +29,8 @@ with open("data/web.jsonl", "w") as f:
             + "\n"
         )
 tok = "data/lm-tokenizer.json"
-forebay.index.tokenize("data/mix/web", "data/web.jsonl", tok, eos=1)
-forebay.index.tokenize(
+forebay.ingest.tokenize("data/mix/web", "data/web.jsonl", tok, eos=1)
+forebay.ingest.tokenize(
     "data/mix/chat",
     "data/lm.jsonl",
     tok,

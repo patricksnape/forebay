@@ -297,7 +297,7 @@ def test_tokenize_writes_megatron_shards_with_documents(tmp_path: Path) -> None:
         with open(src / f"{k}.jsonl", "w") as f:
             for d in docs[k * 100 : (k + 1) * 100]:
                 f.write(json.dumps({"text": " ".join(f"w{x}" for x in d)}) + "\n")
-    ix = forebay.index.tokenize(
+    ix = forebay.ingest.tokenize(
         str(tmp_path / "tok"), str(src / "*.jsonl"), _words(), eos=1, shard_mb=0
     )
     stream = np.concatenate([np.append(d + 2, 1) for d in docs]).astype(np.int32)
@@ -323,7 +323,7 @@ def test_tokenize_prompts_mask_the_loss(tmp_path: Path) -> None:
     rows = [{"q": "w1 w2 w3", "a": "w4 w5"}, {"q": "w6", "a": "w7 w8 w9 w10"}] * 40
     with open(tmp_path / "sft.jsonl", "w") as f:
         f.writelines(json.dumps(r) + "\n" for r in rows)
-    ix = forebay.index.tokenize(
+    ix = forebay.ingest.tokenize(
         str(tmp_path / "tok"), str(tmp_path / "sft.jsonl"), _words(), column="a", prompt="q", eos=1
     )
     # Per document: prompt ids (masked), response ids and eos (counted).
@@ -572,7 +572,7 @@ def test_tokenize_refuses_values_that_are_not_text(tmp_path: Path) -> None:
         path = tmp_path / f"r{i}.jsonl"
         path.write_text(json.dumps({"text": value}) + "\n")
         with pytest.raises(ValueError, match="'text' holds .*, not text"):
-            forebay.index.tokenize(str(tmp_path / f"tok{i}"), str(path), _words())
+            forebay.ingest.tokenize(str(tmp_path / f"tok{i}"), str(path), _words())
 
 
 def test_tokenize_again_into_the_same_directory_replaces_the_loss_mask(tmp_path: Path) -> None:
@@ -581,13 +581,13 @@ def test_tokenize_again_into_the_same_directory_replaces_the_loss_mask(tmp_path:
     rows = [{"q": "w1 w2 w3", "a": "w4 w5", "text": "w1 w2 w3 w4 w5"}] * 20
     with open(tmp_path / "src.jsonl", "w") as f:
         f.writelines(json.dumps(r) + "\n" for r in rows)
-    forebay.index.tokenize(
+    forebay.ingest.tokenize(
         str(tmp_path / "tok"), str(tmp_path / "src.jsonl"), _words(), column="a", prompt="q", eos=1
     )
-    again = forebay.index.tokenize(
+    again = forebay.ingest.tokenize(
         str(tmp_path / "tok"), str(tmp_path / "src.jsonl"), _words(), eos=1
     )
-    fresh = forebay.index.tokenize(
+    fresh = forebay.ingest.tokenize(
         str(tmp_path / "fresh"), str(tmp_path / "src.jsonl"), _words(), eos=1
     )
     for ix in (again, fresh):
@@ -602,7 +602,7 @@ def test_tokenize_widens_ids_for_a_large_eos(tmp_path: Path) -> None:
 
     with open(tmp_path / "src.jsonl", "w") as f:
         f.writelines(json.dumps({"text": "w1 w2 w3"}) + "\n" for _ in range(20))
-    ix = forebay.index.tokenize(
+    ix = forebay.ingest.tokenize(
         str(tmp_path / "tok"), str(tmp_path / "src.jsonl"), _words(), eos=70000
     )
     plan = forebay.Plan(ix.dataset, global_batch_size=2, shuffle=forebay.Shuffle.NONE)

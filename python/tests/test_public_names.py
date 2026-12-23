@@ -216,3 +216,8 @@ def test_what_python_code_imports_is_not_in_a_tools_package():
                 module = str(getattr(v, "__module__", ""))
                 if module.startswith("forebay."):
                     assert getattr(sys.modules[module], v.__qualname__.split(".")[0], None), name
+
+
+def test_index_leaves_the_data_in_place_and_ingest_writes_it():
+    for name in ("tokenize", "from_loader", "Chat", "Preference"):
+        assert name in forebay.ingest.__all__ and not hasattr(forebay.index, name)

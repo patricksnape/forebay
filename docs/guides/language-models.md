@@ -40,11 +40,11 @@ become row attributes, which `forebay.Mixture` and `forebay.attributes` read.
 
 ## Tokenizing a corpus
 
-[`forebay.index.tokenize`][forebay.index.tokenize] turns text into token files and indexes them, using all CPU cores. This
+[`forebay.ingest.tokenize`][forebay.ingest.tokenize] turns text into token files and indexes them, using all CPU cores. This
 tokenizes a web crawl with GPT-2's tokenizer:
 
 ```python
-indexed = forebay.index.tokenize(
+indexed = forebay.ingest.tokenize(
     "data/web-tok", "data/web/*.jsonl.gz", "gpt2", eos=50256
 )
 ```
@@ -98,7 +98,7 @@ share a sample:
 
 `Blocks` is faster on a slow disk or an object store, because its reads are larger.
 
-Packing needs to know where documents start and end. `forebay.index.tokenize` records this, and so do Megatron's `.idx`
+Packing needs to know where documents start and end. `forebay.ingest.tokenize` records this, and so do Megatron's `.idx`
 and datatrove's `.ds.index` files.
 
 ### How much of the data counts
@@ -120,7 +120,7 @@ the targets that follow an end-of-document token, as Megatron-LM's `--eod-mask-l
 
 ### Chat conversations
 
-To fine-tune on conversations, pass a [`Chat`][forebay.index.Chat] as the column. Each record holds a list of messages,
+To fine-tune on conversations, pass a [`Chat`][forebay.ingest.Chat] as the column. Each record holds a list of messages,
 `{"role": ..., "content": ...}`, as in Hugging Face datasets:
 
 ```python
@@ -147,7 +147,7 @@ How forebay finds the assistant's turns depends on the template:
 Rendering needs the `transformers` package.
 
 If your dataset already has token ids and masks, for example from TRL's own preprocessing, write them with
-[`forebay.index.from_loader`][forebay.index.from_loader], using a `writer.Tokens()` and a `writer.LossMask()` column. Select
+[`forebay.ingest.from_loader`][forebay.ingest.from_loader], using a `writer.Tokens()` and a `writer.LossMask()` column. Select
 those two columns first: `split.select_columns(["input_ids", "assistant_masks"])`.
 
 ### Documents cut by packing
@@ -162,7 +162,7 @@ to learn from. [`pipe.check()`](../concepts/explain.md) finds such documents bef
 
 ### Preference pairs
 
-`column=forebay.index.Preference(prompt, chosen, rejected)` reads preference pairs for DPO or ORPO: each record holds a
+`column=forebay.ingest.Preference(prompt, chosen, rejected)` reads preference pairs for DPO or ORPO: each record holds a
 prompt, a chosen response and a rejected response, as text or as lists of chat messages. `tokenize` tokenizes each
 pair once, with the ids TRL's `DPOTrainer` makes, and writes it as one row of a table:
 
@@ -176,7 +176,7 @@ response starts where the tokenized prompt stops being a prefix of the tokenized
 Chat messages are rendered with the tokenizer's chat template, the prompt with its generation prompt. Tokenizing
 needs `transformers`.
 
-A pair is one row, so it is one example: `forebay.Fields(*forebay.index.Preference.COLUMNS)` delivers both sides of a pair
+A pair is one row, so it is one example: `forebay.Fields(*forebay.ingest.Preference.COLUMNS)` delivers both sides of a pair
 in the same slot of the same step, on one rank, and a failed read replaces the pair whole. Each column arrives as
 its samples' lists end to end, beside `forebay.keys.offsets_of(name)` (`B + 1` int64 offsets: the side's
 `cu_seqlens` for packed attention) and `forebay.keys.length_of(name)`. Batches hold `global_batch_size` pairs: a
@@ -201,7 +201,7 @@ torch.Size([8, 7]) 16 completion tokens
 
 ### Conversations with images
 
-`column=forebay.index.Chat(images="images")` reads conversations for a vision-language model: each record holds its
+`column=forebay.ingest.Chat(images="images")` reads conversations for a vision-language model: each record holds its
 messages, with an `{"type": "image"}` content entry where each image goes, and its list of images (paths relative to
 the record's file, bytes, or `{"bytes": ..., "path": ...}` dicts). The tokenizer is the model's processor, a
 transformers `AutoProcessor` or its hub id. `tokenize` renders and masks each conversation as `Chat` does, puts in
@@ -215,13 +215,13 @@ row of a table:
 | `image_starts` | per image, the position of its first id in `input_ids` |
 | `image_tiles` | per image, its frames among the decoded pixels |
 | `image_index` | per image, its place in the record's list of images |
-| `images` (`forebay.index.Chat.IMAGES`) | the images' bytes, with the sizes the processor resizes each to |
+| `images` (`forebay.ingest.Chat.IMAGES`) | the images' bytes, with the sizes the processor resizes each to |
 
 `Chat(max_length=)` cuts a long conversation at its end. A cut never splits an image: when it would, the
 conversation ends before that image, and the image is left out of the row with its pixels (`image_index` says which
 images a row kept).
 
-`forebay.Image(forebay.index.Chat.IMAGES, select=forebay.Tiles(512))` makes the processor's pixels on the engine's
+`forebay.Image(forebay.ingest.Chat.IMAGES, select=forebay.Tiles(512))` makes the processor's pixels on the engine's
 threads: it decodes each image, resizes it with a Lanczos filter as the processor does, and writes its tiles and the
 whole image resized to one tile, as uint8, channels first. The output is ragged over frames: `(frames, 3, 512, 512)`
 beside `forebay.keys.offsets_of("images")`, a sample's frames being its images' frames in order. The decoder handles
@@ -229,7 +229,7 @@ processors that resize to a longest edge and split images into square tiles, as 
 `tokenize` refuses other processors.
 
 A conversation is one row, so it is one example: its ids, masks and images are in the same slot of the same step, and
-an image that fails to decode replaces the whole conversation with another of its batch. `forebay.Fields(*forebay.index.Chat.COLUMNS)`
+an image that fails to decode replaces the whole conversation with another of its batch. `forebay.Fields(*forebay.ingest.Chat.COLUMNS)`
 delivers the list columns end to end beside their offsets, so `offsets_of("input_ids")` is the batch's
 `cu_seqlens`, `offsets_of("image_starts")` maps each image to its conversation, and `image_tiles` maps it to its
 frames.

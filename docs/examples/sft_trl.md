@@ -13,7 +13,7 @@ each record and labels of -100 outside the completions.
 --8<-- "zoo/sft_trl/forebay_loader.py"
 ```
 
-- [`forebay.index.tokenize(prompt=...)`][forebay.index.tokenize] tokenizes the records once into a Megatron shard,
+- [`forebay.ingest.tokenize(prompt=...)`][forebay.ingest.tokenize] tokenizes the records once into a Megatron shard,
   with a loss mask beside it that counts each completion and its end-of-text id.
 - [`DocumentPacking`][forebay.DocumentPacking] packs whole records into samples of 1,024 ids, best fit
   decreasing, over pools of 1,000 records ([`Blocks(10, 100)`][forebay.Blocks]) or the whole epoch.
@@ -33,7 +33,7 @@ each record and labels of -100 outside the completions.
 ## Throughput
 Batches of 8 packed samples of up to 1,024 ids, with the loss mask and position ids, to the GPU, on a Ryzen 5 3600
 with an RTX 2060 SUPER. To reproduce, run `python zoo/sft_trl/bench.py TLDR_DIR GPT2_DIR OUT`. Tokenizing the
-records takes 12 s with `forebay.index.tokenize`; TRL's own preparation takes 36 s with 6 processes.
+records takes 12 s with `forebay.ingest.tokenize`; TRL's own preparation takes 36 s with 6 processes.
 
 | TRL `SFTTrainer` dataloader (8 workers) | forebay (pools of 1,000) | forebay (whole epoch) |
 |---|---|---|

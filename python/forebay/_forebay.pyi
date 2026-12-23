@@ -2041,7 +2041,7 @@ class TokenLane:
 
 @final
 class TokenShardWriter:
-    """Writes documents' token ids as Megatron shards (`forebay.index.tokenize`)."""
+    """Writes documents' token ids as Megatron shards (`forebay.ingest.tokenize`)."""
 
     def __new__(
         cls,

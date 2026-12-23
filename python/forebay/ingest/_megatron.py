@@ -1,7 +1,7 @@
 """Megatron shards (`.bin`/`.idx`, index version 1, optional `.loss` mask) from token id arrays.
 
 The documents' ids go to `<prefix>NNNNN.bin` in order, their lengths to the shard's `.idx`, and with
-masks one byte per id to `.loss` beside it, as `forebay.index.tokenize` writes them; shards close
+masks one byte per id to `.loss` beside it, as `forebay.ingest.tokenize` writes them; shards close
 after `shard_bytes`.
 """
 

@@ -5,7 +5,7 @@ loader you already trust, still has a path in. This page covers four, from the f
 
 | Your data | Path | Training reads |
 |---|---|---|
-| a loader you have (a torch `Dataset`, any iterable) | [convert it once](#convert-an-existing-loader) with `forebay.index.from_loader` | forebay's native sources |
+| a loader you have (a torch `Dataset`, any iterable) | [convert it once](#convert-an-existing-loader) with `forebay.ingest.from_loader` | forebay's native sources |
 | one sample at a time, in Python | [`forebay.Python(fn)`](#per-sample-python) on forebay's threads | your function's output |
 | a batch at a time, in a `.map` | [`forebay.Bytes(column)`](#whole-batches-of-bytes) | each sample's bytes |
 | a format worth native decoding | a pull request with a decoder | forebay's native sources |
@@ -16,7 +16,7 @@ draw has to come from the sample's draw key, not from a generator whose state de
 
 ## Convert an existing loader
 
-[`forebay.index.from_loader`][forebay.index.from_loader] runs an existing loader once and writes every sample to
+[`forebay.ingest.from_loader`][forebay.ingest.from_loader] runs an existing loader once and writes every sample to
 a forebay dataset under a schema you give: [`writer.Tensor`][forebay.writer.Tensor] for arrays,
 [`writer.Image`][forebay.writer.Image] for images (PNG, lossless, unless you choose another codec),
 [`writer.Video`][forebay.writer.Video] for clips (uint8 RGB frames `(T, H, W, 3)`, encoded to H.264 with x264 in

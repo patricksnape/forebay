@@ -67,6 +67,8 @@ All notable changes to forebay are recorded here. The format follows
 
 ### Changed
 
+- `forebay.index.tokenize`, `from_loader`, `Chat` and `Preference` are in `forebay.ingest`. The rule is that
+  `forebay.index` leaves the data where it is and writes a manifest, and `forebay.ingest` writes a new dataset.
 - Nothing that Python code imports is in `forebay.tools`, which is gone. The indexers are in the package `forebay.index`
   under the names they had there. `forebay.tools.plan_report.compare` is `forebay.quality.compare`, and
   `forebay.tools.plan_metrics.Across` and `Window` are in `forebay.quality`.
@@ -75,8 +77,9 @@ All notable changes to forebay are recorded here. The format follows
   (`forebay.tuning.Loader(threads=0)` raises; settings where 0 means off or none still take it), and the types, shapes and
   encoder settings of a `forebay.writer` schema. An even `GaussianBlur(kernel_size=)` and a `ColorJitter(hue=)` above
   0.5 raise there too, and no longer at `.transform`.
-- `forebay.tools.ingest_volumes.ingest` reports its progress through `forebay.log` in place of `print`, and has no
-  `verbose=`. Level debug has a line per case, and level info a count every minute and at the end.
+- `forebay.ingest.volumes`, which was `forebay.tools.ingest_volumes.ingest`, reports its progress through
+  `forebay.log` in place of `print`, and has no `verbose=`. Level debug has a line per case, and level info a count
+  every minute and at the end.
 - `forebay.prime(order=)` takes `forebay.priming.ByColumn("scene")` to group rows by a column, in place of the string
   `"scene"`. `None`, the default, keeps the dataset's order; `forebay.options.PrimeOrder` is gone, and a pipeline or a
   list of rows are passed as before. Numbers are ordered as numbers, where 10 came before 2, and the rows without a value
@@ -100,12 +103,12 @@ All notable changes to forebay are recorded here. The format follows
   `forebay.index.lance(manifest_dir, lance_dir)`, which was `forebay.lance.index`. To keep the manifest beside the
   data, pass its directory twice. Their commands take the same two: `python -m forebay.tools.index_shards
   MANIFEST_DIR SHARDS_DIR`, `python -m forebay.tools.index_lance MANIFEST_DIR LANCE_DIR`.
-- A relative path or pattern given to `forebay.index.files`, `tokens`, `lines`, `tfrecord` or `tokenize`, and a
-  relative path in a file column of `index.table`, starts from `root_dir=` (was `files_dir=`, and `--root-dir` was
-  `--files-dir`), or from the working directory without it. Listed paths started from `manifest_dir` in `index.files`
-  and `index.table` (pass `root_dir=manifest_dir` for that), and patterns ignored `files_dir=`. Absolute paths and
-  URLs ignore it. `index.tokenize` takes `root_dir=` too, and a pattern that matches nothing raises an error with the
-  directory searched. Manifests are unchanged: they record absolute paths.
+- A relative path or pattern given to `forebay.index.files`, `tokens`, `lines`, `tfrecord` or
+  `forebay.ingest.tokenize`, and a relative path in a file column of `index.table`, starts from `root_dir=` (was
+  `files_dir=`, and `--root-dir` was `--files-dir`), or from the working directory without it. Listed paths started
+  from `manifest_dir` in `index.files` and `index.table` (pass `root_dir=manifest_dir` for that), and patterns ignored
+  `files_dir=`. Absolute paths and URLs ignore it. `ingest.tokenize` takes `root_dir=` too, and a pattern that matches
+  nothing raises an error with the directory searched. Manifests are unchanged: they record absolute paths.
 - Optional arguments of the declarations and of the data-in functions are given by name. A call takes by position only
   the arguments it needs, or its first when it needs none: `forebay.Plan(dataset, global_batch_size=256)`,
   `forebay.Clips(16, stride=4)`, `forebay.Tensor("depth", dtype=...)`, `forebay.prime(source, dataset_dir, columns=...)`.
@@ -230,9 +233,9 @@ All notable changes to forebay are recorded here. The format follows
   itself. `help(forebay.Pipeline)` shows `*sources`, and type checkers refuse a source
   that is not one. `dir(forebay)` lists `check`, `explain`, `kernels`, `plan_view`, `random`, `sources`, `sql`,
   `tradeoffs` and `units`, and no longer `heatmap`, `mixup`, `mosaic` and `randaugment`, which still work.
-- `forebay.index.tokenize(column=forebay.index.Chat(images=))` takes the SmolVLM and Idefics3 processors of transformers
+- `forebay.ingest.tokenize(column=forebay.ingest.Chat(images=))` takes the SmolVLM and Idefics3 processors of transformers
   versions that hold an image size as a `SizeDict`; it refused them as unsupported.
-- `forebay.text.Tokenizer` and `forebay.index.tokenize` read the `tokenizer.json` that version 1.0 of the `tokenizers`
+- `forebay.text.Tokenizer` and `forebay.ingest.tokenize` read the `tokenizer.json` that version 1.0 of the `tokenizers`
   library writes (format version 2.0), and still read the earlier format. They refused such files with a parse error.
 - `forebay.writer.Audio(rate)` writes FLAC, its default, with the published wheels: their FFmpeg could not open a FLAC
   file, and the write failed with "Invalid data found when processing input". An MPEG-TS video is named with how to

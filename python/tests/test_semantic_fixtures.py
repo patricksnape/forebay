@@ -116,7 +116,7 @@ def _fields_ds(root: Path) -> forebay.Dataset:
         }
         for i in range(FIELD_ROWS)
     ]
-    return forebay.index.from_loader(str(root), rows, _FIELDS).dataset
+    return forebay.ingest.from_loader(str(root), rows, _FIELDS).dataset
 
 
 IMAGES = 12

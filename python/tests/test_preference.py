@@ -1,4 +1,4 @@
-"""Preference pairs (DPO, ORPO): forebay.index.tokenize(column=forebay.index.Preference(...))
+"""Preference pairs (DPO, ORPO): forebay.ingest.tokenize(column=forebay.ingest.Preference(...))
 tokenizes each pair once into one table row, the ids and completion masks TRL's DPOTrainer makes; a
 pipeline delivers both sides of a pair in the same slot (never split across ranks), and a batch maps
 to TRL's DataCollatorForPreference output exactly."""
@@ -78,8 +78,8 @@ def _dataset(tmp_path: Path, conversational: bool, repeat: int = 1) -> forebay.D
     src = tmp_path / "prefs.jsonl"
     with open(src, "w") as f:
         f.writelines(json.dumps(r) + "\n" for r in _records(conversational) * repeat)
-    ix = forebay.index.tokenize(
-        str(tmp_path / "prefs-tok"), str(src), _tokenizer(), column=forebay.index.Preference()
+    ix = forebay.ingest.tokenize(
+        str(tmp_path / "prefs-tok"), str(src), _tokenizer(), column=forebay.ingest.Preference()
     )
     return ix.dataset
 
@@ -135,7 +135,7 @@ def test_pairs_are_tokenized_as_trl_tokenizes_them(tmp_path: Path, conversationa
     ds = _dataset(tmp_path, conversational)
     plan = forebay.Plan(ds, global_batch_size=len(TEXT), seed=0, shuffle=forebay.Shuffle.NONE)
     ((_, b),) = list(
-        forebay.Pipeline(plan, forebay.Fields(*forebay.index.Preference.COLUMNS))
+        forebay.Pipeline(plan, forebay.Fields(*forebay.ingest.Preference.COLUMNS))
         .to_numpy()
         .epoch(0)
     )
@@ -160,7 +160,7 @@ def test_a_batch_maps_to_trls_preference_collator(tmp_path: Path) -> None:
     ds = _dataset(tmp_path, False, repeat=3)
     plan = forebay.Plan(ds, global_batch_size=4, seed=1)
     for _, b in (
-        forebay.Pipeline(plan, forebay.Fields(*forebay.index.Preference.COLUMNS))
+        forebay.Pipeline(plan, forebay.Fields(*forebay.ingest.Preference.COLUMNS))
         .to_torch("cpu")
         .epoch(0)
     ):
@@ -179,7 +179,7 @@ def test_a_pair_is_one_example_on_one_rank(tmp_path: Path) -> None:
     plan = forebay.Plan(ds, global_batch_size=len(TEXT), seed=0, shuffle=forebay.Shuffle.NONE)
     _, b0 = next(
         iter(
-            forebay.Pipeline(plan, forebay.Fields(*forebay.index.Preference.COLUMNS))
+            forebay.Pipeline(plan, forebay.Fields(*forebay.ingest.Preference.COLUMNS))
             .to_numpy()
             .epoch(0)
         )
@@ -191,7 +191,7 @@ def test_a_pair_is_one_example_on_one_rank(tmp_path: Path) -> None:
         plan = forebay.Plan(
             ds, global_batch_size=6, seed=2, world_size=2, rank=rank, last=forebay.Last.PARTIAL
         )
-        pipe = forebay.Pipeline(plan, forebay.Fields(*forebay.index.Preference.COLUMNS)).to_numpy()
+        pipe = forebay.Pipeline(plan, forebay.Fields(*forebay.ingest.Preference.COLUMNS)).to_numpy()
         for _, b in pipe.epoch(0):
             for i, pair in enumerate(_sides(b)):
                 r = int(b["row"][i])
@@ -204,6 +204,6 @@ def test_preference_takes_no_prompt_or_eos(tmp_path: Path) -> None:
     src = tmp_path / "p.jsonl"
     src.write_text(json.dumps({"prompt": "what", "chosen": "two", "rejected": "one"}) + "\n")
     with pytest.raises(ValueError, match="no prompt= or eos="):
-        forebay.index.tokenize(
-            str(tmp_path / "t"), str(src), _tokenizer(), column=forebay.index.Preference(), eos=1
+        forebay.ingest.tokenize(
+            str(tmp_path / "t"), str(src), _tokenizer(), column=forebay.ingest.Preference(), eos=1
         )

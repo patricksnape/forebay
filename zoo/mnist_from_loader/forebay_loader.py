@@ -1,5 +1,5 @@
 """MNIST from forebay: torchvision's dataset converted once with
-`forebay.index.from_loader` (its images stored as they are, uint8 [1, 28, 28]),
+`forebay.ingest.from_loader` (its images stored as they are, uint8 [1, 28, 28]),
 then read by the tensor engine and normalised as PyTorch's example does."""
 
 import numpy as np
@@ -30,7 +30,7 @@ def convert(source: object, out: str) -> forebay.index.Indexed:
         "image": writer.Tensor(forebay.DType.UINT8, (1, 28, 28)),
         "label": "int64",
     }
-    return forebay.index.from_loader(
+    return forebay.ingest.from_loader(
         out, Arrays(source), schema, names=["image", "label"], overwrite=True
     )
 

@@ -5,7 +5,7 @@
 TINYSTORIES_DIR holds `TinyStoriesV2-GPT4-train.txt` and `-valid.txt` (huggingface.co/datasets/roneneldan/
 TinyStories) and `gpt2/tokenizer.json` (huggingface.co/openai-community/gpt2). The stories (separated by
 `<|endoftext|>` lines) become OUT/train and OUT/val: each one Megatron shard, `00000.bin` / `.idx`, written by
-`forebay.index.tokenize` with GPT-2's tokenizer and its end-of-text id (50256) after every story, as nanoGPT's
+`forebay.ingest.tokenize` with GPT-2's tokenizer and its end-of-text id (50256) after every story, as nanoGPT's
 `data/openwebtext/prepare.py` writes `train.bin` (`enc.encode_ordinary(text)` then `enc.eot_token`). The
 `.bin` is byte for byte nanoGPT's `train.bin` (uint16 ids, one stream; OUT/train.bin and OUT/val.bin link to
 them, nanoGPT's layout), the shard is what Megatron-LM reads, and forebay reads either in place.
@@ -35,7 +35,7 @@ for split, name in (("train", "TinyStoriesV2-GPT4-train.txt"), ("val", "TinyStor
         if story:
             w.write(json.dumps({"text": "".join(story).strip()}) + "\n")
             n += 1
-    ix = forebay.index.tokenize(os.path.join(out, split), jsonl, os.path.join(src, "gpt2"), eos=50256,
+    ix = forebay.ingest.tokenize(os.path.join(out, split), jsonl, os.path.join(src, "gpt2"), eos=50256,
                                 shard_mb=4000)
     # nanoGPT's layout: OUT/train.bin and OUT/val.bin
     link = os.path.join(out, f"{split}.bin")

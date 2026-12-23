@@ -1,4 +1,4 @@
-"""Build a forebay dataset from an existing data loader: `forebay.index.from_loader`.
+"""Build a forebay dataset from an existing data loader: `forebay.ingest.from_loader`.
 
 A custom `Dataset` (or any indexable or iterable of samples) runs once, and each sample's values are
 written to a forebay dataset under a schema you give: tensors, images, video, audio, bytes, numbers
@@ -11,7 +11,7 @@ augmentation would be frozen into the data, so it moves to forebay's transforms,
 import forebay
 from forebay import writer
 
-indexed = forebay.index.from_loader(
+indexed = forebay.ingest.from_loader(
     "data/scans",
     MyScans(root),
     schema={
@@ -287,7 +287,7 @@ def from_loader(
         cols["id"] = str
     rows = 0
     with writer.Writer(
-        out, cols, overwrite=overwrite, builder="forebay.index.from_loader", kinds=kinds
+        out, cols, overwrite=overwrite, builder="forebay.ingest.from_loader", kinds=kinds
     ) as w:
         batch: dict[str, list[Any]] = {c: [] for c in cols}
         for i, s in enumerate(_samples(loader, mapped, workers)):
@@ -371,7 +371,7 @@ def _write_tokens(
     Raises:
         ValueError: The schema is not one tokens column and at most one loss mask, or the output is
             not local."""
-    from forebay.index._megatron import ShardWriter
+    from forebay.ingest._megatron import ShardWriter
     from forebay.index._tokens import index_tokens
 
     toks = [c for c, t in schema.items() if isinstance(t, writer.Tokens)]

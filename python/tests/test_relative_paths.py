@@ -142,7 +142,7 @@ def test_tokenize_starts_from_root_dir(tmp_path: Path, monkeypatch: pytest.Monke
     (tmp_path / "data" / "l.jsonl").write_text('{"text": "one two"}\n')
     monkeypatch.chdir(tmp_path)
     for k, paths in enumerate(("*.jsonl", ["l.jsonl"], str(tmp_path / "data" / "*.jsonl"))):
-        assert forebay.index.tokenize(f"ds{k}", paths, tok, root_dir="data").rows == 1
+        assert forebay.ingest.tokenize(f"ds{k}", paths, tok, root_dir="data").rows == 1
 
 
 @pytest.mark.parametrize("root_dir", [None, "data"])
@@ -158,4 +158,4 @@ def test_no_match_names_the_directory_searched(
         with pytest.raises(ValueError, match=where):
             index("ds", "*.nope", root_dir=root_dir)
     with pytest.raises(ValueError, match=where):
-        ix.tokenize("ds", "*.nope", "unused", root_dir=root_dir)
+        forebay.ingest.tokenize("ds", "*.nope", "unused", root_dir=root_dir)

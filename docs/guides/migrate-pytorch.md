@@ -13,7 +13,7 @@ saved enough time that converting the dataset would have cost more than it saved
 
 | torch | forebay |
 |---|---|
-| `Dataset` with `__getitem__` over files | [`forebay.index.files`][forebay.index.files] / [`forebay.index.table`][forebay.index.table] (a manifest, nothing copied); per-sample Python: [`forebay.Python`][forebay.Python]; a `Dataset` that cannot be indexed in place: convert it once with [`forebay.index.from_loader`][forebay.index.from_loader] ([Bring your own loader](custom-loaders.md#convert-an-existing-loader)) |
+| `Dataset` with `__getitem__` over files | [`forebay.index.files`][forebay.index.files] / [`forebay.index.table`][forebay.index.table] (a manifest, nothing copied); per-sample Python: [`forebay.Python`][forebay.Python]; a `Dataset` that cannot be indexed in place: convert it once with [`forebay.ingest.from_loader`][forebay.ingest.from_loader] ([Bring your own loader](custom-loaders.md#convert-an-existing-loader)) |
 | `ImageFolder(root)`, classes from folder names | `forebay.index.files(ds, "root/**/*.jpg", fields_from_path=forebay.index.IMAGE_FOLDER)` (the same classes and codes); other layouts, such as class / session / frame: [`forebay.index.Template`](ingest.md#fields-from-paths) |
 | `len(ds)`, `ds.classes`, `ds[i]` | `len(ds)` and `ds.classes` on a [`forebay.Dataset`][forebay.Dataset]; `ds[i]` is the row's record (source, label, attributes), not decoded data |
 | `sampler`, `shuffle=`, `DistributedSampler`, `set_epoch` | [`Plan(shuffle=, rank=, seed=)`][forebay.Plan] |
@@ -132,7 +132,7 @@ step. Stop when the model stays fed: a faster loader does not make a GPU-bound s
 | Starting point | Smallest useful change | Evidence for the next decision |
 |---|---|---|
 | Files, shards or a table you already have | Index them in place with [`forebay.index.files`][forebay.index.files], [`forebay.index.table`][forebay.index.table] or [`forebay.index.shards`][forebay.index.shards], keeping stable source IDs. Keep custom per-sample logic in a [`forebay.Python`][forebay.Python] source and batch post-processing in [`.map`][forebay.Pipeline.map]. | Compare IDs, labels, shapes, the last batch of an epoch and a resume with the current loader. Run [`explain()`](../concepts/explain.md) during real training. Stop if the model already stays fed. |
-| A trusted `Dataset` that builds deterministic samples | Convert it once with [`forebay.index.from_loader`][forebay.index.from_loader] ([Bring your own loader](custom-loaders.md#convert-an-existing-loader)). Move random augmentation out of `__getitem__` first. Budget disk for the written copy. | Compare samples by source ID. The randomness check reads only the first samples twice, so test later records as well. Do not write shuffled batches, and do not freeze a random crop into the data. |
+| A trusted `Dataset` that builds deterministic samples | Convert it once with [`forebay.ingest.from_loader`][forebay.ingest.from_loader] ([Bring your own loader](custom-loaders.md#convert-an-existing-loader)). Move random augmentation out of `__getitem__` first. Budget disk for the written copy. | Compare samples by source ID. The randomness check reads only the first samples twice, so test later records as well. Do not write shuffled batches, and do not freeze a random crop into the data. |
 | Expensive Python work per sample | Replace one measured bottleneck at a time with a native stage. Keep the other stages and the trainer fixed. | Compare CPU time, samples per second through the model, and the wait `explain()` reports. Deterministic outputs must be equal; random ones must match in distribution within stated tolerances. |
 | Many small reads, or the same media decoded every epoch | Inspect the plan with [`plan.view`](plan-view.md), estimate the storage, then try [priming](../concepts/priming.md) on a representative subset. | Check the mapping back to source rows and the fidelity of the primed copy. Report changes to order or augmentation separately. Retune only after measuring the layout change by itself. |
 | Samples chosen by the model within an epoch (online hard example mining, curriculum by loss) | Keep the current loader for that workload. | Revisit when the choice can be made between epochs ([Sampling steered by training](../concepts/sampling.md#sampling-steered-by-training)). |
@@ -166,7 +166,7 @@ saved about 1.4 s per 14,848 images against the fastest torch training run.
 ### Language models and fine-tuning
 
 Text training has its own route. [Supervised fine-tuning](language-models.md#supervised-fine-tuning) tokenizes
-prompt and response records once with [`forebay.index.tokenize`][forebay.index.tokenize] and packs them with
+prompt and response records once with [`forebay.ingest.tokenize`][forebay.ingest.tokenize] and packs them with
 [`DocumentPacking`][forebay.DocumentPacking]. The [TRL comparison](../examples/sft_trl.md) runs the loader of
 TRL's `SFTTrainer` next to it. Its 3.9x is packed samples delivered per second, and the two loaders differ in
 padding, packing and how they tokenize the prompt boundary. Check a conversion before trusting the speed:
@@ -402,7 +402,7 @@ replaces `__getitem__` depends on what it did:
 | opens a file, decodes an image, crops, resizes | `forebay.index.files` once, then a `forebay.Image()` source (it decodes, on native threads) |
 | reads a label or metadata from a CSV / a list | `forebay.index.table(ds, rows, file_columns=...)`: columns of the manifest, usable in `where=`, weights, `forebay.Fields(...)` ([Getting data in](ingest.md)) |
 | reads several files per sample (a pair, a camera rig) | one `forebay.index.table` row with several `forebay.index.File()` columns; one source per column |
-| builds samples in ways no index describes (generated, joined from several sources, decoded by a library) | [`forebay.index.from_loader`][forebay.index.from_loader] writes every sample once into a forebay dataset, after checking that the samples are deterministic ([Bring your own loader](custom-loaders.md#convert-an-existing-loader)) |
+| builds samples in ways no index describes (generated, joined from several sources, decoded by a library) | [`forebay.ingest.from_loader`][forebay.ingest.from_loader] writes every sample once into a forebay dataset, after checking that the samples are deterministic ([Bring your own loader](custom-loaders.md#convert-an-existing-loader)) |
 | reads video clips, audio, tensors, 3D patches | the plan's units and the matching source ([Video](video.md), [Audio](audio.md), `forebay.Tensor`, `forebay.Boxes`) |
 | calls a library on bytes or anything else | [`forebay.Python(fn)`][forebay.Python]: `fn(sample)` per sample on forebay's threads |
 

@@ -89,23 +89,7 @@ A dataset is a directory with a manifest, which records where each sample is sto
     options:
       heading_level: 3
 
-::: forebay.index.tokenize
-    options:
-      heading_level: 3
-
-::: forebay.index.Chat
-    options:
-      heading_level: 3
-
-::: forebay.index.Preference
-    options:
-      heading_level: 3
-
 ::: forebay.index.zarr
-    options:
-      heading_level: 3
-
-::: forebay.index.from_loader
     options:
       heading_level: 3
 
@@ -146,6 +130,22 @@ A dataset is a directory with a manifest, which records where each sample is sto
       heading_level: 3
 
 ::: forebay.ingest.msd_cases
+    options:
+      heading_level: 3
+
+::: forebay.ingest.tokenize
+    options:
+      heading_level: 3
+
+::: forebay.ingest.Chat
+    options:
+      heading_level: 3
+
+::: forebay.ingest.Preference
+    options:
+      heading_level: 3
+
+::: forebay.ingest.from_loader
     options:
       heading_level: 3
 

@@ -1,5 +1,5 @@
-"""Conversations with images: forebay.index.tokenize(column=forebay.index.Chat(images=...)) and the
-image_tiles decoder against SmolVLM's processor, TRL's collator and the model's loss. Skipped
+"""Conversations with images: forebay.ingest.tokenize(column=forebay.ingest.Chat(images=...)) and
+the image_tiles decoder against SmolVLM's processor, TRL's collator and the model's loss. Skipped
 without transformers, trl, torch and the processor (from the Hugging Face hub or its cache)."""
 
 from __future__ import annotations
@@ -74,8 +74,8 @@ def _batch(ds: str, n: int) -> Any:
     plan = forebay.Plan(forebay.Dataset(ds), global_batch_size=n, seed=0)
     pipe = forebay.Pipeline(
         plan,
-        forebay.Image(forebay.index.Chat.IMAGES, select=forebay.Tiles()),
-        forebay.Fields(*forebay.index.Chat.COLUMNS),
+        forebay.Image(forebay.ingest.Chat.IMAGES, select=forebay.Tiles()),
+        forebay.Fields(*forebay.ingest.Chat.COLUMNS),
     ).to_torch("cpu")
     return next(iter(pipe.epoch(0)))[1]
 
@@ -129,11 +129,11 @@ def test_ids_labels_and_pixels_match_the_processor(
             add_special_tokens=False,
         )
         max_length = len(full["input_ids"][0]) - 20
-    forebay.index.tokenize(
+    forebay.ingest.tokenize(
         str(tmp_path / "ds"),
         src,
         processor,
-        column=forebay.index.Chat(images="images", max_length=max_length),
+        column=forebay.ingest.Chat(images="images", max_length=max_length),
     )
     batch = _batch(str(tmp_path / "ds"), len(records))
     rows = batch["row"].tolist()
@@ -168,8 +168,8 @@ def test_loss_mask_counts_the_assistant_turn_only(tmp_path: Path, processor: Any
     """The mask is 1 exactly on the ids the assistant message adds (its text and end of
     utterance)."""
     src = _data(tmp_path, RECORDS[1:2])
-    forebay.index.tokenize(
-        str(tmp_path / "ds"), src, processor, column=forebay.index.Chat(images="images")
+    forebay.ingest.tokenize(
+        str(tmp_path / "ds"), src, processor, column=forebay.ingest.Chat(images="images")
     )
     batch = _batch(str(tmp_path / "ds"), 1)
     from PIL import Image
@@ -206,11 +206,11 @@ def test_a_cut_through_an_image_drops_the_image(tmp_path: Path, processor: Any) 
     fake = processor.tokenizer.convert_tokens_to_ids("<fake_token_around_image>")
     # (two images in a row: the first's closing token, then the second's opening one)
     second = next(i + 1 for i in range(len(ids) - 1) if ids[i] == ids[i + 1] == fake)
-    forebay.index.tokenize(
+    forebay.ingest.tokenize(
         str(tmp_path / "ds"),
         src,
         processor,
-        column=forebay.index.Chat(images="images", max_length=second + 10),
+        column=forebay.ingest.Chat(images="images", max_length=second + 10),
     )
     batch = _batch(str(tmp_path / "ds"), 1)
     assert batch["input_ids"].tolist() == ids[:second]
@@ -226,8 +226,8 @@ def test_a_corrupt_image_replaces_the_whole_conversation(tmp_path: Path, process
     """A failed image fails its example: the slot holds another conversation of the batch, ids and
     pixels alike."""
     src = _data(tmp_path, RECORDS[:3])
-    forebay.index.tokenize(
-        str(tmp_path / "ds"), src, processor, column=forebay.index.Chat(images="images")
+    forebay.ingest.tokenize(
+        str(tmp_path / "ds"), src, processor, column=forebay.ingest.Chat(images="images")
     )
     clean = _batch(str(tmp_path / "ds"), 3)
     blob = tmp_path / "ds" / "images.bin"
@@ -267,8 +267,8 @@ def test_the_model_loss_matches_trl_collator(tmp_path: Path, processor: Any) -> 
         pytest.skip(f"{MODEL}: {e}")
     model = model.to(device).eval()
     src = _data(tmp_path, RECORDS[:2])
-    forebay.index.tokenize(
-        str(tmp_path / "ds"), src, processor, column=forebay.index.Chat(images="images")
+    forebay.ingest.tokenize(
+        str(tmp_path / "ds"), src, processor, column=forebay.ingest.Chat(images="images")
     )
     batch = _batch(str(tmp_path / "ds"), 2)
     got = vlm_inputs(batch, pad_id=processor.tokenizer.pad_token_id)

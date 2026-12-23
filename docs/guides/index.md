@@ -13,7 +13,7 @@ working example, and then covers the variations and the limits.
 - [Audio](audio.md): how `forebay.Audio` resamples and forms fixed or budgeted batches.
 - [Text](text.md): how `forebay.Text` tokenizes captions and tags and augments them.
 - [Bring your own loader](custom-loaders.md): data no source reads, or a loader you already have: convert it once with
-  `forebay.index.from_loader`, run it per sample with `forebay.Python`, or decode whole batches of `forebay.Bytes` in a `.map`.
+  `forebay.ingest.from_loader`, run it per sample with `forebay.Python`, or decode whole batches of `forebay.Bytes` in a `.map`.
 - [Custom formats](custom-formats.md): a decoder in Rust, registered in forebay's build, that
   turns each row's bytes into fixed, ragged or nullable outputs, with point clouds as the worked example.
 - [Language models](language-models.md): how `forebay.TokenWindows` and `forebay.Tokens` read tokenized corpora (Megatron, NumPy, datatrove)

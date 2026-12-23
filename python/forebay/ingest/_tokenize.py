@@ -1,26 +1,26 @@
-"""Tokenize a text corpus into Megatron shards and index them: `forebay.index.tokenize`.
+"""Tokenize a text corpus into Megatron shards and index them: `forebay.ingest.tokenize`.
 
 The documents of JSONL (`.jsonl`, `.jsonl.gz`), Parquet or text files (`.txt`: one document per
 file) are encoded in parallel in Rust with any Hugging Face tokenizer, in file order, and written as
 Megatron `.bin` / `.idx` shards (uint16 ids when the vocabulary fits, int32 otherwise). With
 `prompt=`, each document is a prompt and its response, and a loss mask beside each shard (`.loss`,
-one byte per id) counts only the response's ids. With `column=forebay.index.Chat(...)`, each
+one byte per id) counts only the response's ids. With `column=forebay.ingest.Chat(...)`, each
 document is a conversation rendered through the tokenizer's chat template, and the loss mask counts
 only the assistant turns' ids. The result is indexed with `forebay.index.tokens`, ready for
-`Tokens`. With `column=forebay.index.Preference(...)`, each record is a preference pair (a prompt, a
-chosen and a rejected response, for DPO or ORPO), written as one row of a table: each side's ids and
-loss mask, read with `Fields`.
+`Tokens`. With `column=forebay.ingest.Preference(...)`, each record is a preference pair (a prompt,
+a chosen and a rejected response, for DPO or ORPO), written as one row of a table: each side's ids
+and loss mask, read with `Fields`.
 
 ```python
 import forebay
 
-indexed = forebay.index.tokenize(
+indexed = forebay.ingest.tokenize(
     "data/web-tok", "data/web/*.jsonl.gz", "gpt2", eos=50256
 )
 ```
 
 Also a command, with the options `[--column text] [--chat] [--eos ID]`:
-`python -m forebay.index._tokenize DATASET_DIR TEXT_PATHS TOKENIZER [OPTIONS]`.
+`python -m forebay.ingest._tokenize DATASET_DIR TEXT_PATHS TOKENIZER [OPTIONS]`.
 """
 
 from __future__ import annotations
@@ -47,7 +47,7 @@ BATCH = 4096
 
 @dataclass(frozen=True)
 class Chat:
-    """`forebay.index.tokenize(column=)` spec: conversations, rendered through a chat template.
+    """`forebay.ingest.tokenize(column=)` spec: conversations, rendered through a chat template.
 
     Each record's `column` is a list of messages, `{"role": ..., "content": ...}` dicts (the Hugging
     Face and TRL convention). A conversation is rendered by the tokenizer's chat template
@@ -74,7 +74,7 @@ class Chat:
     id or directory). Each placeholder becomes the ids the processor gives an image of that size,
     never supervised. The dataset written holds one row per conversation, so a conversation and its
     images are one example: its list columns `COLUMNS` (read with `Fields`) and its images in the
-    blob column `IMAGES`, which `forebay.Decoder("image_tiles", column=forebay.index.Chat.IMAGES)`
+    blob column `IMAGES`, which `forebay.Decoder("image_tiles", column=forebay.ingest.Chat.IMAGES)`
     turns into the processor's pixels, uint8, on the engine's threads. The processor must resize to
     a longest edge and split into square tiles, as Idefics3's does (SmolVLM, Idefics3).
 
@@ -111,7 +111,7 @@ class Chat:
 
 @dataclass(frozen=True)
 class Preference:
-    """`forebay.index.tokenize(column=)` spec: preference pairs.
+    """`forebay.ingest.tokenize(column=)` spec: preference pairs.
 
     A pair is a prompt with a chosen and a rejected response.
 
@@ -119,8 +119,8 @@ class Preference:
     example: both sides are in the same slot of the same step, on one rank. The row's list columns
     `COLUMNS` hold each side's ids, the prompt followed by the response, and its loss mask, 1 on the
     response's ids and 0 on the prompt's. Read them with
-    `forebay.Pipeline(plan, forebay.Fields(*forebay.index.Preference.COLUMNS))`: each arrives end to
-    end, beside its offsets (`B + 1`, the side's `cu_seqlens`) and lengths.
+    `forebay.Pipeline(plan, forebay.Fields(*forebay.ingest.Preference.COLUMNS))`: each arrives end
+    to end, beside its offsets (`B + 1`, the side's `cu_seqlens`) and lengths.
 
     The ids are those TRL's `DPOTrainer` makes. Text records: the response ends with the tokenizer's
     end-of-sequence token (added when it does not), the prompt and the prompt with each response are
@@ -216,7 +216,7 @@ def _tokenize_preference(
                 mask[:n] = 0
                 cols[f"{side}_loss_mask"].append(mask)
     if not cols["chosen_ids"]:
-        raise ValueError("forebay.index.tokenize: no preference pairs")
+        raise ValueError("forebay.ingest.tokenize: no preference pairs")
     return index_table(dest, cols)
 
 
@@ -255,13 +255,13 @@ def _rows(path: str, columns: Sequence[str]) -> Iterator[list[Any]]:
         try:
             import pyarrow.parquet as pq
         except ImportError as e:
-            raise ValueError("forebay.index.tokenize: reading Parquet needs pyarrow") from e
+            raise ValueError("forebay.ingest.tokenize: reading Parquet needs pyarrow") from e
         for batch in pq.ParquetFile(path).iter_batches(columns=list(columns), batch_size=BATCH):
             cols = [batch.column(c).to_pylist() for c in columns]
             yield from (list(vals) for vals in zip(*cols))
     else:
         raise ValueError(
-            f"{path}: forebay.index.tokenize reads .jsonl(.gz), .parquet and .txt files"
+            f"{path}: forebay.ingest.tokenize reads .jsonl(.gz), .parquet and .txt files"
         )
 
 
@@ -295,15 +295,15 @@ def _chat_tokenizer(source: object) -> Any:
         transformers: Any = importlib.import_module("transformers")
     except ImportError as e:
         raise ValueError(
-            "forebay.index.tokenize(column=forebay.index.Chat(...)) renders the chat template with "
-            "transformers: pip install transformers"
+            "forebay.ingest.tokenize(column=forebay.ingest.Chat(...)) renders the chat template "
+            "with transformers: pip install transformers"
         ) from e
     if isinstance(source, (str, os.PathLike)):
         return transformers.AutoTokenizer.from_pretrained(os.fspath(source))
     if hasattr(source, "to_str"):
         return transformers.PreTrainedTokenizerFast(tokenizer_object=source)
     raise TypeError(
-        f"forebay.index.tokenize: a tokenizer, a tokenizer.json path or a hub id, got {source!r}"
+        f"forebay.ingest.tokenize: a tokenizer, a tokenizer.json path or a hub id, got {source!r}"
     )
 
 
@@ -323,13 +323,13 @@ class _ChatRenderer:
         self.template = template if template is not None else getattr(tok, "chat_template", None)
         if not self.template:
             raise ValueError(
-                "forebay.index.tokenize: the tokenizer has no chat template: give "
-                "forebay.index.Chat(template=)"
+                "forebay.ingest.tokenize: the tokenizer has no chat template: give "
+                "forebay.ingest.Chat(template=)"
             )
         self.generation = _GENERATION.search(self.template) is not None
         if not self.generation and not getattr(self.tok, "is_fast", False):
             raise ValueError(
-                "forebay.index.tokenize: masking by prefixes needs a fast tokenizer (its offsets)"
+                "forebay.ingest.tokenize: masking by prefixes needs a fast tokenizer (its offsets)"
             )
         #: The special tokens, which end a turn when the template writes whitespace after them.
         self.ends = tuple(t for t in getattr(self.tok, "all_special_tokens", []) if t.strip()) or (
@@ -357,7 +357,7 @@ class _ChatRenderer:
                 raise ValueError(
                     f"{path}: the chat template does not render the first {k + 1} messages of a "
                     "conversation as a prefix of the whole: mark the assistant's output with "
-                    "{% generation %} ... {% endgeneration %} in forebay.index.Chat(template=)"
+                    "{% generation %} ... {% endgeneration %} in forebay.ingest.Chat(template=)"
                 )
             added = through[len(before) :].rstrip()
             # Whitespace after an end-of-turn token separates turns: not the assistant's output.
@@ -391,7 +391,7 @@ class _ChatWriter:
     """Renders conversations through a chat template and writes them with their assistant masks."""
 
     def __init__(self, tokenizer: object, chat: Chat, dest: str, shard_mb: int) -> None:
-        from forebay.index._megatron import ShardWriter
+        from forebay.ingest._megatron import ShardWriter
 
         self.r = _ChatRenderer(_chat_tokenizer(tokenizer), chat.template)
         dtype = np.uint16 if len(self.r.tok) <= 1 << 16 else np.int32
@@ -446,10 +446,10 @@ def tokenize(
         tokenizer: A transformers fast tokenizer, a `tokenizers.Tokenizer`, a tokenizer.json path or
             directory, or a Hugging Face hub id (as `forebay.text.Tokenizer` takes).
         column: The field of each record holding its text (its response, with `prompt`), a
-            [`forebay.index.Chat`][forebay.index.Chat] spec: a field of conversations, rendered
+            [`forebay.ingest.Chat`][forebay.ingest.Chat] spec: a field of conversations, rendered
             through the chat template, with a loss mask that counts the assistant turns' ids only,
-            or a [`forebay.index.Preference`][forebay.index.Preference] spec: preference pairs, one
-            table row each.
+            or a [`forebay.ingest.Preference`][forebay.ingest.Preference] spec: preference pairs,
+            one table row each.
         prompt: The field holding each record's prompt, for supervised fine-tuning: the loss mask
             counts the response's ids only. `None` means pretraining text, in which every id counts.
         eos: The id appended to every document. `None` appends nothing. Not allowed with `Chat`,
@@ -473,7 +473,7 @@ def tokenize(
 
     if "://" in dataset_dir:
         raise ValueError(
-            "forebay.index.tokenize writes a local directory: copy it to the store afterwards"
+            "forebay.ingest.tokenize writes a local directory: copy it to the store afterwards"
         )
     dest = location(dataset_dir)
     files = path_str(text_paths) if isinstance(text_paths, os.PathLike) else text_paths
@@ -482,36 +482,36 @@ def tokenize(
         pattern = resolve(files)
         paths = sorted(glob.glob(pattern, recursive=True))
         if not paths:
-            raise no_match("forebay.index.tokenize", files, pattern)
+            raise no_match("forebay.ingest.tokenize", files, pattern)
     else:
         paths = [resolve(path_str(f)) for f in files]
         if not paths:
-            raise ValueError("forebay.index.tokenize(text_paths=): the list is empty")
+            raise ValueError("forebay.ingest.tokenize(text_paths=): the list is empty")
     if isinstance(column, Preference):
         if prompt is not None or eos is not None:
             raise ValueError(
-                "forebay.index.tokenize: a Preference column takes no prompt= or eos=: give "
+                "forebay.ingest.tokenize: a Preference column takes no prompt= or eos=: give "
                 "Preference(prompt=, eos_token=)"
             )
         return _tokenize_preference(dest, paths, tokenizer, column)
     if isinstance(column, Chat):
         if prompt is not None or eos is not None:
             raise ValueError(
-                "forebay.index.tokenize: a Chat column takes no prompt= or eos=: the chat template "
-                "marks the turns and ends them"
+                "forebay.ingest.tokenize: a Chat column takes no prompt= or eos=: the chat "
+                "template marks the turns and ends them"
             )
         if column.images is not None:
-            from forebay.index._vision import tokenize_vision
+            from forebay.ingest._vision import tokenize_vision
 
             return tokenize_vision(dest, paths, tokenizer, column)
         if column.max_length is not None:
             raise ValueError(
-                "forebay.index.Chat(max_length=) cuts conversations with images; Tokens("
+                "forebay.ingest.Chat(max_length=) cuts conversations with images; Tokens("
                 "seq_len=) cuts text conversations"
             )
         shards = _tokenize_chat(dest, paths, tokenizer, column, shard_mb)
         if not shards:
-            raise ValueError(f"forebay.index.tokenize: no conversations in {files!r}")
+            raise ValueError(f"forebay.ingest.tokenize: no conversations in {files!r}")
         return index_tokens(dest, shards)
     w = _forebay.TokenShardWriter(
         _tokenizer_json(tokenizer),
@@ -540,19 +540,19 @@ def tokenize(
         flush()
     shards, _documents, _tokens = w.close()
     if not shards:
-        raise ValueError(f"forebay.index.tokenize: no documents in {files!r}")
+        raise ValueError(f"forebay.ingest.tokenize: no documents in {files!r}")
     return index_tokens(dest, shards)
 
 
 def main(argv: Sequence[str] | None = None) -> None:
-    """Command line: `python -m forebay.index._tokenize DATASET_DIR TEXT_PATHS TOKENIZER`."""
+    """Command line: `python -m forebay.ingest._tokenize DATASET_DIR TEXT_PATHS TOKENIZER`."""
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("dataset_dir")
     ap.add_argument("text_paths")
     ap.add_argument("tokenizer")
     ap.add_argument("--column", default="text")
     ap.add_argument(
-        "--chat", action="store_true", help="the column holds chat messages (forebay.index.Chat)"
+        "--chat", action="store_true", help="the column holds chat messages (forebay.ingest.Chat)"
     )
     ap.add_argument("--prompt")
     ap.add_argument("--eos", type=int)

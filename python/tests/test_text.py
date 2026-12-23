@@ -174,7 +174,7 @@ def test_a_corpus_tokenized_by_either_version(tmp_path, version):
     path = tmp_path / "tokenizer.json"
     path.write_text(_tokenizer_json(version))
     (tmp_path / "a.txt").write_text("a photo of a cat")
-    ix = forebay.index.tokenize(str(tmp_path / "tok"), str(tmp_path / "a.txt"), str(path), eos=1)
+    ix = forebay.ingest.tokenize(str(tmp_path / "tok"), str(tmp_path / "a.txt"), str(path), eos=1)
     plan = forebay.Plan(ix.dataset, global_batch_size=1, units=forebay.TokenWindows(5))
     pipe = forebay.Pipeline(plan, forebay.Tokens()).to_numpy()
     assert pipe.batch_at(0)["tokens"].tolist() == [[2, 3, 4, 2, 5, 1]]

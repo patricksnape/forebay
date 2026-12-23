@@ -184,7 +184,8 @@ These are decisions, not suggestions; a change that breaks one needs the maintai
 - **Rust does the work, Python is the front end.** Major functionality lives in the Rust crates; Python declares, checks and
   wraps. The path of a batch never goes from Rust to Python and back to Rust: an engine finishes its batch before Python
   sees it. User code (`.map`, `forebay.Python`, a custom sampler) is the only exception.
-- **User-facing code says `import forebay` and `forebay.X`**, never an alias. Data-in tools are `forebay.index.*`.
+- **User-facing code says `import forebay` and `forebay.X`**, never an alias. Data-in tools are `forebay.index.*`, which leave the
+  data where it is and write a manifest, and `forebay.ingest.*`, which write a new dataset.
 
 ### Documentation
 

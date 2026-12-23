@@ -7190,7 +7190,7 @@ class Pipeline:
             if not any(c in kinds for c in ("doc_lengths", "doc_ends")):
                 raise ValueError(
                     "forebay: DocumentPacking needs a document index: index Megatron .bin/.idx or "
-                    "datatrove .ds files, or tokenize with forebay.index.tokenize"
+                    "datatrove .ds files, or tokenize with forebay.ingest.tokenize"
                 )
             kw["packing"] = int(tk.packing.pad_id)
         if fim is not None:

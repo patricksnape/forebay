@@ -1,6 +1,6 @@
 """TRL's SFT packing vs forebay on trl-lib/tldr: the same records and completion masks, packed as tightly.
 
-TRL tokenizes each prompt + completion as one string; forebay.index.tokenize encodes the prompt and the
+TRL tokenizes each prompt + completion as one string; forebay.ingest.tokenize encodes the prompt and the
 completion apart (as a model meets them at inference). The check compares their ids and masks record by record,
 then the packing: how many samples an epoch takes, and that every record is in one, whole.
 python zoo/sft_trl/check.py TLDR_DIR GPT2_DIR DATA  (DATA: prepare.py's OUT)

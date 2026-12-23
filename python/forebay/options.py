@@ -380,7 +380,7 @@ class DocumentPacking:
     The plan's shuffle decides which documents can share a sample. `Shuffle.GLOBAL` packs the whole
     epoch together and reads each document separately. `Blocks(block, window)` packs `window` blocks
     at a time and reads each block at once, which is faster on slow storage. The dataset needs a
-    document index, which [`forebay.index.tokenize`][forebay.index.tokenize] writes.
+    document index, which [`forebay.ingest.tokenize`][forebay.ingest.tokenize] writes.
 
     Args:
         pad_id: The token that fills the rest of a sample."""

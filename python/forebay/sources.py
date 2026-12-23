@@ -101,8 +101,8 @@ class Tiles:
 
     This is how vision-language processors (Idefics3, SmolVLM) cut images: the tiles in row-major
     order, then the whole image resized to one tile. The column holds the containers
-    `forebay.index.tokenize(column=forebay.index.Chat(images=))` writes. Tiling does not change the
-    number of samples.
+    `forebay.ingest.tokenize(column=forebay.ingest.Chat(images=))` writes. Tiling does not change
+    the number of samples.
 
     Args:
         side: The tile's side, in pixels.

@@ -4,7 +4,7 @@ Canonical: [PyTorch's MNIST example](https://github.com/pytorch/examples/tree/ac
 torchvision's `datasets.MNIST`, which parses MNIST's own binary IDX files in Python, with `ToTensor()` and
 `Normalize((0.1307,), (0.3081,))`, in a shuffled DataLoader of 64.
 
-forebay: no engine reads IDX files, so `forebay.index.from_loader` runs torchvision's dataset once (no transform:
+forebay: no engine reads IDX files, so `forebay.ingest.from_loader` runs torchvision's dataset once (no transform:
 `(PIL image, label)` pairs) and writes its samples under a schema, the images as raw uint8 arrays
 (`forebay.writer.Tensor`) and the labels as int64. Training reads that dataset with the tensor engine and
 normalises it as the example does. The same path takes any loader: a custom

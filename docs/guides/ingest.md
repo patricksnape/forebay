@@ -22,6 +22,8 @@ the first one.
 | Columns you have in memory (decoded frames, encoded tensors) | [`forebay.writer`](#writing-a-dataset) | yes |
 | A Lance dataset, from another tool or published | [`forebay.index.lance`](#lance-datasets) | no |
 | 3D volumes for patch training | [`forebay.ingest.volumes`](#volumes) | yes (chunked FBZC) |
+| Text to tokenize, plain, as chats or as preference pairs | [`forebay.ingest.tokenize`](language-models.md) | yes (token ids) |
+| A Python dataset or loader | [`forebay.ingest.from_loader`](custom-loaders.md#convert-an-existing-loader) | yes |
 | Several indexed datasets mixed together | [`forebay.index.union`](#union-of-datasets) | no |
 | A folder of videos, with no indexing step at all | [`SourceKind.FOLDER`](#video-folders-without-ingest) | no |
 | Images for a quick local benchmark of IO shapes | [`build_pack`](#image-packs) | yes |
@@ -30,7 +32,8 @@ As a rule of thumb, start with `forebay.index.files` or `table`, which copy noth
 packed dataset when the files are many small objects on an object store, because one packed object is read with
 far fewer requests, or when you want the ingest to re-encode.
 
-Every function on this page accepts an S3 location ([Object stores](#object-stores)). They return a
+Except for token files, which are written locally, every function on this page accepts an S3 location
+([Object stores](#object-stores)). They return a
 [`forebay.index.Indexed`][forebay.index.Indexed]: the dataset as `.dataset`, ready for
 `forebay.Plan(indexed.dataset, ...)`, and the manifest version they published as `.manifest_path`.
 

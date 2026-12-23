@@ -1,4 +1,4 @@
-//! Tokenized corpora written as Megatron shards (forebay.index.tokenize): any HuggingFace tokenizer.json, whole
+//! Tokenized corpora written as Megatron shards (forebay.ingest.tokenize): any HuggingFace tokenizer.json, whole
 //! batches encoded in parallel with the GIL released, each document's ids appended to `<prefix>NNNNN.bin` with its
 //! length in the shard's `.idx` (Megatron's index, version 1), and optionally a loss mask beside it (`.loss`, one
 //! byte per token, as datatrove writes).

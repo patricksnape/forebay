@@ -1,6 +1,6 @@
-"""Chat and SFT data preparation: forebay.index.tokenize(column=forebay.index.Chat(...)), rendered
-token ids and assistant masks through forebay.index.from_loader, and the check that counts documents
-packing cuts past their answer."""
+"""Chat and SFT data preparation: forebay.ingest.tokenize(column=forebay.ingest.Chat(...)), rendered
+token ids and assistant masks through forebay.ingest.from_loader, and the check that counts the
+documents packing cuts past their answer."""
 
 from __future__ import annotations
 
@@ -69,8 +69,8 @@ def test_chat_counts_the_assistant_turns_and_their_end_of_turn(
     """TRL's assistant-only loss: in a two-turn conversation exactly `a, EOS, b, EOS` count."""
     tok = _tokenizer()
     src = _jsonl(tmp_path / "chat.jsonl", [{"messages": TWO_TURNS}])
-    forebay.index.tokenize(
-        str(tmp_path / "tok"), src, tok, column=forebay.index.Chat(template=template)
+    forebay.ingest.tokenize(
+        str(tmp_path / "tok"), src, tok, column=forebay.ingest.Chat(template=template)
     )
     ids, mask = _stored(tmp_path / "tok")
     assert [WORDS[i] for i in ids[mask == 1]] == ["a", "[EOS]", "b", "[EOS]"]
@@ -86,8 +86,8 @@ def test_chat_conversations_deliver_only_assistant_targets(tmp_path: Path) -> No
     tok = _tokenizer()
     convs = [[{"role": "system", "content": "c"}, *TWO_TURNS], TWO_TURNS[:2]] * 50
     src = _jsonl(tmp_path / "chat.jsonl", [{"messages": c, "other": 1} for c in convs])
-    ix = forebay.index.tokenize(
-        str(tmp_path / "tok"), src, tok, column=forebay.index.Chat(template=PLAIN)
+    ix = forebay.ingest.tokenize(
+        str(tmp_path / "tok"), src, tok, column=forebay.ingest.Chat(template=PLAIN)
     )
     plan = forebay.Plan(
         ix.dataset,
@@ -114,22 +114,22 @@ def test_chat_template_that_rewrites_earlier_turns_needs_markers(tmp_path: Path)
     )
     src = _jsonl(tmp_path / "chat.jsonl", [{"messages": TWO_TURNS}])
     with pytest.raises(ValueError, match="generation"):
-        forebay.index.tokenize(
-            str(tmp_path / "tok"), src, tok, column=forebay.index.Chat(template=last_only)
+        forebay.ingest.tokenize(
+            str(tmp_path / "tok"), src, tok, column=forebay.ingest.Chat(template=last_only)
         )
 
 
 def test_chat_refuses_what_is_not_a_conversation(tmp_path: Path) -> None:
     tok = _tokenizer()
-    chat = forebay.index.Chat(template=PLAIN)
+    chat = forebay.ingest.Chat(template=PLAIN)
     src = _jsonl(tmp_path / "text.jsonl", [{"messages": "x a"}])
     with pytest.raises(ValueError, match="not chat messages"):
-        forebay.index.tokenize(str(tmp_path / "t1"), src, tok, column=chat)
+        forebay.ingest.tokenize(str(tmp_path / "t1"), src, tok, column=chat)
     good = _jsonl(tmp_path / "chat.jsonl", [{"messages": TWO_TURNS}])
     with pytest.raises(ValueError, match="no prompt= or eos="):
-        forebay.index.tokenize(str(tmp_path / "t2"), good, tok, column=chat, eos=1)
+        forebay.ingest.tokenize(str(tmp_path / "t2"), good, tok, column=chat, eos=1)
     with pytest.raises(ValueError, match="no chat template"):
-        forebay.index.tokenize(str(tmp_path / "t3"), good, tok, column=forebay.index.Chat())
+        forebay.ingest.tokenize(str(tmp_path / "t3"), good, tok, column=forebay.ingest.Chat())
 
 
 def test_rendered_ids_and_assistant_masks_from_a_dataset(tmp_path: Path) -> None:
@@ -142,7 +142,7 @@ def test_rendered_ids_and_assistant_masks_from_a_dataset(tmp_path: Path) -> None
         }
     ] * 20
     schema = {"input_ids": writer.Tokens(), "assistant_masks": writer.LossMask()}
-    ix = forebay.index.from_loader(str(tmp_path / "tok"), rows, schema)
+    ix = forebay.ingest.from_loader(str(tmp_path / "tok"), rows, schema)
     plan = forebay.Plan(
         ix.dataset,
         global_batch_size=2,
@@ -170,7 +170,9 @@ def test_check_counts_documents_that_packing_cuts_past_their_answer(tmp_path: Pa
     long_prompt = {"q": " ".join(["w5"] * 40), "a": "w6 w7"}
     long_answer = {"q": "w8", "a": " ".join(["w9"] * 40)}
     src = _jsonl(tmp_path / "sft.jsonl", [short] * 30 + [long_prompt] * 2 + [long_answer])
-    ix = forebay.index.tokenize(str(tmp_path / "tok"), src, _words(), column="a", prompt="q", eos=1)
+    ix = forebay.ingest.tokenize(
+        str(tmp_path / "tok"), src, _words(), column="a", prompt="q", eos=1
+    )
     pack = forebay.DocumentPacking(pad_id=0)
     plan = forebay.Plan(
         ix.dataset, global_batch_size=4, seed=0, units=forebay.TokenWindows(16, packing=pack)
@@ -210,7 +212,7 @@ def test_the_size_of_an_image_processor_is_a_mapping_or_a_size_dict() -> None:
     """transformers gives an image processor's sizes as dicts or as its own `SizeDict`."""
     from types import SimpleNamespace
 
-    from forebay.index._vision import _Rule
+    from forebay.ingest._vision import _Rule
 
     image_utils = pytest.importorskip("transformers.image_utils")
     size_dict = getattr(image_utils, "SizeDict", dict)

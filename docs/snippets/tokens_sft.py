@@ -34,7 +34,7 @@ with open("data/sft.jsonl", "w") as f:
     ] * 500:
         f.write(json.dumps({"prompt": q, "response": a}) + "\n")
 
-indexed = forebay.index.tokenize(
+indexed = forebay.ingest.tokenize(
     "data/sft-tok",
     "data/sft.jsonl",
     tokenizer,
