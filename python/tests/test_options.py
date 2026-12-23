@@ -123,7 +123,7 @@ def test_wire_names_round_trip():
     for s in (fb.Shuffle.GLOBAL, fb.Shuffle.NONE, fb.Runs(16), fb.Blocks(8), fb.Blocks(8, 64)):
         assert shuffle_from_wire(s.value) == s
     # Explicit parsing of a wire name: configs, CLIs.
-    assert fb.Crop("center") is fb.Crop.CENTER
+    assert fb.options.Crop("center") is fb.options.Crop.CENTER
 
 
 def test_dtypes_from_libraries():

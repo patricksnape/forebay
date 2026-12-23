@@ -221,7 +221,7 @@ class Annotator:
     Add columns with the methods below. Nothing is stored until you call `commit()`.
 
     Args:
-        ds: The dataset or pack.
+        dataset: The dataset or pack.
         name: The name of the set.
         key: The dataset column that identifies rows. `None` uses `source`, or else `id`.
         columns: The columns so far, filled in by the methods.
@@ -231,7 +231,7 @@ class Annotator:
     Raises:
         ValueError: The dataset is read-only, or two rows have the same key."""
 
-    ds: _Ds
+    dataset: _Ds
     name: str
     key: str | None = None
     columns: dict[str, tuple[AttrKind, list[Any]]] = field(default_factory=dict)
@@ -239,18 +239,19 @@ class Annotator:
     interval_kinds: dict[str, AttrKind] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
-        if self.ds._root.startswith(("http://", "https://")):
+        if self.dataset._root.startswith(("http://", "https://")):
             raise ValueError(
-                f"{self.ds._root}: read-only (http): annotate a local or s3:// copy of the manifest"
+                f"{self.dataset._root}: read-only (http): annotate a local or "
+                "s3:// copy of the manifest"
             )
-        self.key, self.keys = row_keys(self.ds, self.key)
+        self.key, self.keys = row_keys(self.dataset, self.key)
         self.index = {k: i for i, k in enumerate(self.keys)}
         if len(self.index) != len(self.keys):
             raise ValueError(
                 f"row key column {self.key!r} has duplicate values: pass a unique key="
             )
         # Set when indexed from Lance; sets still match by row-key fingerprint.
-        self.version = _manifest_version(self.ds)
+        self.version = _manifest_version(self.dataset)
 
     def _rows_of(self, on_values: Sequence[Any], how: Match = Match.EXACT) -> tuple[NDArray, int]:
         rows = np.full(len(on_values), -1, np.int64)
@@ -603,7 +604,7 @@ class Annotator:
 
         Raises:
             ValueError: `fn` returns the wrong number of values."""
-        attrs = attributes(self.ds, include=False)
+        attrs = attributes(self.dataset, include=False)
         for c, (k, col) in self.columns.items():
             attrs[c] = _as_array(k, col)[0]
         v = np.asarray(fn(attrs))
@@ -620,8 +621,8 @@ class Annotator:
             Where the version is stored."""
         from forebay.tools import _manifest as M
 
-        ep = _endpoint(self.ds)
-        version = max(list_annotations(self.ds).get(self.name, [0])) + 1
+        ep = _endpoint(self.dataset)
+        version = max(list_annotations(self.dataset).get(self.name, [0])) + 1
         arrays: dict[str, NDArray] = {}
         kinds: dict[str, AttrKind] = {}
         names: dict[str, list[Any]] = {}
@@ -662,7 +663,7 @@ class Annotator:
             "name": self.name,
             "version": version,
             "created": time.strftime("%Y-%m-%dT%H:%M:%S"),
-            "dataset": self.ds._root,
+            "dataset": self.dataset._root,
             "dataset_version": self.version,
             "key": self.key,
             "rows": len(self.keys),
@@ -675,7 +676,10 @@ class Annotator:
         }
         members.update({prefix + n: b for n, b in _set_meta_tables(meta).items()})
         out = M.amend(
-            self.ds._root.rstrip("/") + "/_forebay", members, ep, remove=[f"{SETS}{self.name}/"]
+            self.dataset._root.rstrip("/") + "/_forebay",
+            members,
+            ep,
+            remove=[f"{SETS}{self.name}/"],
         )
         return f"{out}/{prefix.rstrip('/')}"
 
@@ -949,7 +953,26 @@ def carried(version: str, endpoint: str | None, columns: Mapping[str, Any]) -> d
     return out
 
 
-def annotate(ds: _Ds, name: str, key: str | None = None) -> Annotator:
+def check_dataset(dataset: _Ds, where: str) -> _Ds:
+    """Return `dataset`, checked to be a `forebay.Dataset` or a `forebay.Pack`.
+
+    Args:
+        dataset: What a caller passed.
+        where: The function, for the message.
+
+    Raises:
+        TypeError: It is neither."""
+    from forebay import Dataset, Pack
+
+    if not isinstance(dataset, (Dataset, Pack)):
+        raise TypeError(
+            f"{where}: a forebay.Dataset or forebay.Pack, not {type(dataset).__name__} "
+            "(open a directory as forebay.Dataset(dataset_dir))"
+        )
+    return dataset
+
+
+def annotate(dataset: _Ds, name: str, key: str | None = None) -> Annotator:
     """Start a new set of annotations for a dataset, or a new version of one.
 
     ```python
@@ -964,7 +987,7 @@ def annotate(ds: _Ds, name: str, key: str | None = None) -> Annotator:
     and weight by them, and `Fields` delivers them. See [Annotations](../guides/annotations.md).
 
     Args:
-        ds: The dataset or pack.
+        dataset: The dataset or pack.
         name: The name of the set. It may contain letters, digits, `_`, `.` and `-`.
         key: The dataset column that identifies rows. `None` uses `source` (the file path), or else
             `id`.
@@ -976,22 +999,24 @@ def annotate(ds: _Ds, name: str, key: str | None = None) -> Annotator:
         ValueError: `name` contains another character."""
     if not re.fullmatch(r"[A-Za-z0-9_.-]+", name):
         raise ValueError("annotation set names use letters, digits, _ . -")
-    return Annotator(ds, name, key)
+    return Annotator(check_dataset(dataset, "forebay.annotations.annotate"), name, key)
 
 
-def list_annotations(ds: _Ds) -> dict[str, list[int]]:
+def list_annotations(dataset: _Ds) -> dict[str, list[int]]:
     """List the annotation sets of a dataset.
 
     Args:
-        ds: The dataset or pack.
+        dataset: The dataset or pack.
 
     Returns:
         The versions of each set, as `{name: [versions]}`. Always empty for a dataset read over
         HTTP."""
-    if ds._root.startswith(("http://", "https://")):
+    if check_dataset(dataset, "forebay.annotations.list_annotations")._root.startswith(
+        ("http://", "https://")
+    ):
         # Read-only HTTP datasets have no annotation listing.
         return {}
-    return {k: sorted(v) for k, v in sorted(_set_versions(ds).items())}
+    return {k: sorted(v) for k, v in sorted(_set_versions(dataset).items())}
 
 
 @dataclass
@@ -1175,24 +1200,24 @@ def builtin_attributes(ds: _Ds) -> _Builtin:
 
 @overload
 def attributes(
-    ds: _Ds, sets: Mapping[str, int] | None = None, include: Literal[True] = True
+    dataset: _Ds, sets: Mapping[str, int] | None = None, include: Literal[True] = True
 ) -> Attributes: ...
 
 
 @overload
 def attributes(
-    ds: _Ds, sets: Mapping[str, int] | None, include: Literal[False]
+    dataset: _Ds, sets: Mapping[str, int] | None, include: Literal[False]
 ) -> dict[str, NDArray]: ...
 
 
 @overload
 def attributes(
-    ds: _Ds, sets: Mapping[str, int] | None = None, *, include: Literal[False]
+    dataset: _Ds, sets: Mapping[str, int] | None = None, *, include: Literal[False]
 ) -> dict[str, NDArray]: ...
 
 
 def attributes(
-    ds: _Ds, sets: Mapping[str, int] | None = None, include: bool = True
+    dataset: _Ds, sets: Mapping[str, int] | None = None, include: bool = True
 ) -> Attributes | dict[str, NDArray]:
     """Every committed annotation set of a dataset, as numpy arrays aligned to its rows.
 
@@ -1201,7 +1226,7 @@ def attributes(
     video's first sub-directory.
 
     Args:
-        ds: The dataset or pack.
+        dataset: The dataset or pack.
         sets: `{name: version}` to load. Sets not named load their latest version.
         include: `False` returns a plain dict of arrays instead of an `Attributes` (used while
             building).
@@ -1215,13 +1240,13 @@ def attributes(
     """
     from forebay.tools import _manifest as M
 
-    listed = _listed_attributes(ds)
+    listed = _listed_attributes(check_dataset(dataset, "forebay.attributes"))
     if listed is not None:
         return listed if include else listed.values
-    avail = {} if ds._root.startswith(("http://", "https://")) else _set_versions(ds)
-    ep = _endpoint(ds)
-    current = M.manifest_path(ds._root.rstrip("/") + "/_forebay", ep) if avail else ""
-    bv, bk, bn, bs = builtin_attributes(ds)
+    avail = {} if dataset._root.startswith(("http://", "https://")) else _set_versions(dataset)
+    ep = _endpoint(dataset)
+    current = M.manifest_path(dataset._root.rstrip("/") + "/_forebay", ep) if avail else ""
+    bv, bk, bn, bs = builtin_attributes(dataset)
     vals, kinds, names = dict(bv), dict(bk), dict(bn)
     ivals: dict[str, dict[str, Any]] = {}
     builtin = set(bv)
@@ -1232,7 +1257,7 @@ def attributes(
         if v not in held:
             raise ValueError(f"annotation set {name!r} has no version {v} (kept: {sorted(held)})")
         d = f"{held[v]}/{SETS}{name}/v{v}"
-        ck = (ds._root, current, name, v)
+        ck = (dataset._root, current, name, v)
         part: dict[str, Any]
         if ck in _CACHE:
             part = _CACHE[ck]
@@ -1253,7 +1278,7 @@ def attributes(
             if stored is None:
                 order = np.arange(int(meta["rows"]))
             elif _fingerprint(stored) == _fingerprint(
-                keys_cache if keys_cache is not None else (keys_cache := row_keys(ds, key)[1])
+                keys_cache if keys_cache is not None else (keys_cache := row_keys(dataset, key)[1])
             ):
                 order = np.arange(len(stored))
             else:
@@ -1263,7 +1288,7 @@ def attributes(
                 if missing:
                     raise ValueError(
                         f"annotation set {name!r} v{v} was built for another version of "
-                        f"{ds._root}: "
+                        f"{dataset._root}: "
                         f"{len(missing)} rows (e.g. {missing[0]!r}) have no annotation; re-annotate"
                     )
                 order = np.array([pos[k] for k in keys_cache])
@@ -1308,7 +1333,7 @@ def attributes(
             }
     if not include:
         return dict(vals)
-    n = n_rows or (len(next(iter(vals.values()))) if vals else dataset_rows(ds))
+    n = n_rows or (len(next(iter(vals.values()))) if vals else dataset_rows(dataset))
     return Attributes(vals, kinds, names, ivals, n, {c: v for c, v in bs.items() if c in builtin})
 
 

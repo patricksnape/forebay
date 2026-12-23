@@ -12,6 +12,7 @@ if not torch.cuda.is_available():
     pytest.skip("needs CUDA", allow_module_level=True)
 
 import forebay as fb  # noqa: E402
+from forebay.options import Crop  # noqa: E402
 
 N = 40
 
@@ -53,11 +54,11 @@ def landed(img):
 @pytest.mark.parametrize(
     "mode,resize",
     [
-        (fb.Crop.RANDOM_RESIZED, fb.ResizeOn.GPU),
-        (fb.Crop.SHORT_EDGE, fb.ResizeOn.GPU),
-        (fb.Crop.CENTER, fb.ResizeOn.GPU),
-        (fb.Crop.RANDOM_RESIZED, fb.ResizeOn.CPU),
-        (fb.Crop.CENTER, fb.ResizeOn.CPU),
+        (Crop.RANDOM_RESIZED, fb.ResizeOn.GPU),
+        (Crop.SHORT_EDGE, fb.ResizeOn.GPU),
+        (Crop.CENTER, fb.ResizeOn.GPU),
+        (Crop.RANDOM_RESIZED, fb.ResizeOn.CPU),
+        (Crop.CENTER, fb.ResizeOn.CPU),
     ],
 )
 def test_square_lands_where_crop_points_says(ds, mode, resize):
@@ -66,11 +67,11 @@ def test_square_lands_where_crop_points_says(ds, mode, resize):
     (As the GPU path does.)"""
     uri, centres = ds
     plan = fb.Plan(fb.Dataset(uri), global_batch_size=8, seed=5)
-    if mode is fb.Crop.RANDOM_RESIZED:
+    if mode is Crop.RANDOM_RESIZED:
         p = fb.Pipeline(plan, fb.Image(resize_on=resize)).transform(
             fb.RandomResizedCrop(96, scale=(0.5, 1.0)), fb.HFlip()
         )
-    elif mode is fb.Crop.SHORT_EDGE:
+    elif mode is Crop.SHORT_EDGE:
         p = fb.Pipeline(plan, fb.Image()).transform(
             fb.ResizeShortestEdge((120, 140), max_size=200, divisibility=32), fb.HFlip()
         )
@@ -105,7 +106,7 @@ def test_square_lands_where_crop_points_says(ds, mode, resize):
             break
     it.close()
     assert len(errs) >= 10 and max(errs) < 1.0, (mode, max(errs) if errs else None, len(errs))
-    if mode is not fb.Crop.CENTER:
+    if mode is not Crop.CENTER:
         # The flipped items were checked too.
         assert flips > 0
 
@@ -184,7 +185,7 @@ def test_area_reference_is_opencv_inter_area():
 
 
 @pytest.mark.parametrize("resize", [fb.ResizeOn.GPU, fb.ResizeOn.CPU])
-@pytest.mark.parametrize("crop", [fb.Crop.RANDOM_RESIZED, fb.Crop.NONE])
+@pytest.mark.parametrize("crop", [Crop.RANDOM_RESIZED, Crop.NONE])
 def test_area_matches_the_reference(tmp_path, resize, crop):
     """interpolation=fb.Interpolation.AREA: each item == the area average of its reported crop.
 
@@ -201,7 +202,7 @@ def test_area_matches_the_reference(tmp_path, resize, crop):
     area = fb.Interpolation.AREA
     ops = (
         [fb.RandomResizedCrop(96, scale=(0.3, 1.0), interpolation=area), fb.HFlip()]
-        if crop is fb.Crop.RANDOM_RESIZED
+        if crop is Crop.RANDOM_RESIZED
         else [fb.Resize((96, 96), fit=fb.Fit.CONTAIN, interpolation=area)]
     )
     p = fb.Pipeline(
@@ -216,7 +217,7 @@ def test_area_matches_the_reference(tmp_path, resize, crop):
     for j, r in enumerate(np.asarray(b["row"])):
         box = tuple(float(v) for v in np.asarray(b["crop"])[j])
         src = np.asarray(PIL.open(rows[r]["image"]).convert("RGB"))
-        ref = _area(src, box, 96, crop is fb.Crop.NONE)
+        ref = _area(src, box, 96, crop is Crop.NONE)
         if flips[j]:
             ref = ref[:, ::-1]
         got = b["image"][j].permute(1, 2, 0).cpu().numpy().astype(np.float64)

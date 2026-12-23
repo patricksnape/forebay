@@ -147,21 +147,21 @@ def infer(path_or_ext: str, offset: int = 0) -> Kind:
     return k
 
 
-def kinds(ds: "Dataset") -> dict[str, Kind]:
+def kinds(dataset: "Dataset") -> dict[str, Kind]:
     """Return the kind of each column of a dataset.
 
     forebay works them out from file extensions when it indexes a dataset. Those you record with
     [`set_kinds`][forebay.kinds.set_kinds] take precedence.
 
     Args:
-        ds: The dataset.
+        dataset: The dataset.
 
     Returns:
         `{column: Kind}`.
 
     Raises:
-        TypeError: `ds` is not a `forebay.Dataset`."""
-    return _kinds_at(_dataset(ds, "kinds").dataset_dir, ds.endpoint)
+        TypeError: `dataset` is not a `forebay.Dataset`."""
+    return _kinds_at(_dataset(dataset, "kinds").dataset_dir, dataset.endpoint)
 
 
 def _dataset(ds: object, what: str) -> "Dataset":
@@ -209,26 +209,26 @@ def _overrides(dest: str, endpoint: str | None) -> JSON:
         return {}
 
 
-def set_kinds(ds: "Dataset", mapping: Mapping[str, Kind]) -> dict[str, Kind]:
+def set_kinds(dataset: "Dataset", mapping: Mapping[str, Kind]) -> dict[str, Kind]:
     """Record the kinds of some columns with the dataset.
 
     Other columns keep theirs. The kinds are kept when the dataset is indexed again or primed.
 
     Args:
-        ds: The dataset. It must be writable, so not `http(s)://`.
+        dataset: The dataset. It must be writable, so not `http(s)://`.
         mapping: `{column: Kind}`.
 
     Returns:
         The kinds of all columns.
 
     Raises:
-        TypeError: `ds` is not a `forebay.Dataset`, or a value is not a `forebay.kinds.Kind`.
+        TypeError: `dataset` is not a `forebay.Dataset`, or a value is not a `forebay.kinds.Kind`.
         ValueError: The dataset is read-only."""
     from forebay.tools import _manifest as M
 
     from forebay import _table
 
-    uri, endpoint = _dataset(ds, "set_kinds").dataset_dir, ds.endpoint
+    uri, endpoint = _dataset(dataset, "set_kinds").dataset_dir, dataset.endpoint
     dest = uri.rstrip("/") + "/_forebay"
     for c, k in mapping.items():
         if not isinstance(k, Kind):
@@ -240,4 +240,4 @@ def set_kinds(ds: "Dataset", mapping: Mapping[str, Kind]) -> dict[str, Kind]:
     cur = _overrides(dest, endpoint)
     cur.update({c: k.as_dict() for c, k in mapping.items()})
     M.amend(dest, {M.KINDS_FILE: _table.encode(M.encode_kinds(cur))}, endpoint)
-    return kinds(ds)
+    return kinds(dataset)

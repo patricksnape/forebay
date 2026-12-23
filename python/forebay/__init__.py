@@ -85,7 +85,7 @@ from forebay.options import (
     CacheStore,
     Codec,
     Coords,
-    Crop,
+    Crop as _Crop,
     Decompress,
     Dist,
     Draws,
@@ -425,7 +425,6 @@ __all__ = [
     "RulePolicy",
     "Multi",
     "SourceKind",
-    "Crop",
     "ResizeOn",
     "ImageFormat",
     "Decompress",
@@ -2194,7 +2193,7 @@ class _Image:
     clips: FrameClips | None = None
     format: ImageFormat = ImageFormat.AUTO
     decompress: Decompress = Decompress.AUTO
-    crop: Crop = Crop.RANDOM_RESIZED
+    crop: _Crop = _Crop.RANDOM_RESIZED
     crop_resize: tuple[int, ...] | None = None
     letterbox: bool = False
     buckets: tuple[tuple[int, int], ...] | None = None
@@ -2587,7 +2586,7 @@ class Pipeline:
             clips,
             format,
             decompress,
-            Crop.NONE,
+            _Crop.NONE,
             None,
             False,
             bk,
@@ -2629,12 +2628,12 @@ class Pipeline:
             raise ValueError(f"transform: {what}: a size, or Buckets(sizes=)")
         if fused.fill is not None:
             raise ValueError(f"transform: {what}: images letterbox in black; fill= is for video")
-        if im.clips is not None and (fused.crop is not Crop.NONE or fused.letterbox):
+        if im.clips is not None and (fused.crop is not _Crop.NONE or fused.letterbox):
             raise ValueError(
                 f"transform: {what}: image clips are cropped to their units' boxes; size them with "
                 f"forebay.Resize((height, width))"
             )
-        crop = Crop.RANDOM_RESIZED if im.clips is not None else fused.crop
+        crop = _Crop.RANDOM_RESIZED if im.clips is not None else fused.crop
         return replace(
             im,
             size=size,
@@ -2658,7 +2657,7 @@ class Pipeline:
                 f"transform: {what}: video column {vd.column!r} is sized already; one chain sizes "
                 "it"
             )
-        if fused.crop is not Crop.NONE:
+        if fused.crop is not _Crop.NONE:
             raise ValueError(
                 f"transform: {what}: the video decoder resizes each clip's region to a size, so a "
                 "video chain opens with forebay.Resize((height, width)), fit=forebay.Fit.CONTAIN "
@@ -4341,7 +4340,7 @@ class Pipeline:
             )
         return (images[0],) if images else ("image",)
 
-    def mosaic(self, m: Mosaic) -> Pipeline:
+    def mosaic(self, mosaic: Mosaic) -> Pipeline:
         """Combine four images into one, as YOLO's Mosaic and RandomPerspective do.
 
         Resize the images with `ResizeShortestEdge` first, so that their long side is `imgsz`:
@@ -4368,7 +4367,7 @@ class Pipeline:
         settings.
 
         Args:
-            m: The mosaic settings.
+            mosaic: The mosaic settings.
 
         Returns:
             A pipeline with the stage.
@@ -4376,11 +4375,13 @@ class Pipeline:
         Raises:
             ValueError: The image has no boxes follower, or several, or the boxes have no companion
                 (the classes)."""
-        m = frozen(m)
+        mosaic = frozen(mosaic)
         from forebay import _declare
 
         image = self._default_columns()[0]
-        return replace(self, _maps=self._maps + (_declare.mosaic(m, self._declarations(), image),))
+        return replace(
+            self, _maps=self._maps + (_declare.mosaic(mosaic, self._declarations(), image),)
+        )
 
     def kernel(self, *kernels: Kernel) -> Pipeline:
         """Run your own Triton kernels on each batch.
@@ -4402,7 +4403,7 @@ class Pipeline:
 
         return replace(self, _maps=self._maps + (KernelStage(kernels, self.plan.seed),))
 
-    def heatmaps(self, hm: Heatmaps) -> Pipeline:
+    def heatmaps(self, heatmaps: Heatmaps) -> Pipeline:
         """Draw landmark points as Gaussian heatmaps, the targets of many landmark detectors.
 
         ```python
@@ -4424,19 +4425,21 @@ class Pipeline:
         transforms that move the points. See [`Heatmaps`][forebay.Heatmaps] for the settings.
 
         Args:
-            hm: The heatmap settings.
+            heatmaps: The heatmap settings.
 
         Returns:
             A pipeline with the stage.
 
         Raises:
             ValueError: The image has no points follower, or several."""
-        hm = frozen(hm)
+        heatmaps = frozen(heatmaps)
         from forebay import _declare
 
-        return replace(self, _maps=self._maps + (_declare.heatmaps(hm, self._declarations()),))
+        return replace(
+            self, _maps=self._maps + (_declare.heatmaps(heatmaps, self._declarations()),)
+        )
 
-    def mixup(self, mx: Mixup) -> Pipeline:
+    def mixup(self, mixup: Mixup) -> Pipeline:
         """Blend pairs of images and their labels with Mixup or CutMix, as timm does.
 
         ```python
@@ -4453,14 +4456,14 @@ class Pipeline:
         `transform`. See [`Mixup`][forebay.Mixup] for the settings.
 
         Args:
-            mx: The Mixup settings.
+            mixup: The Mixup settings.
 
         Returns:
             A pipeline with the stage."""
-        mx = frozen(mx)
+        mixup = frozen(mixup)
         from forebay.mixup import MixupStage
 
-        return replace(self, _maps=self._maps + (MixupStage(mx),))
+        return replace(self, _maps=self._maps + (MixupStage(mixup),))
 
     def _text_outputs(self) -> list[str]:
         """The token keys of this pipeline's tokenizing `Text` sources (keys in `Tuning.text`)."""
@@ -8652,7 +8655,7 @@ class Pipeline:
         def images_of(m: _Image, part: int) -> _Column:
             dtype = "uint8" if m.pixels is None or m.pixels.rgb8 else m.pixels.dtype.value
             # (a window plan sizes each batch of ResizeShortestEdge by its largest image)
-            varies = m.crop is Crop.SHORT_EDGE and self.plan.window is not None
+            varies = m.crop is _Crop.SHORT_EDGE and self.plan.window is not None
             return _Column((part, None), dtype, None if varies else m.size)
 
         by_column = {m.column: m for m in images}
@@ -8818,7 +8821,7 @@ class Pipeline:
         return (
             self._image is not None
             # (its batches say where each image is on the canvas)
-            and self._image.crop is Crop.SHORT_EDGE
+            and self._image.crop is _Crop.SHORT_EDGE
             and image is not None
             and image.dtype == "uint8"
             and image.shape == (s, s)
@@ -8972,7 +8975,7 @@ class Pipeline:
             self._check_cpu_image(im)
         args, kw = self._image_args()
         kw.update(self._image_pool_kw())
-        if im.crop is Crop.SHORT_EDGE:
+        if im.crop is _Crop.SHORT_EDGE:
             # Set from short_edge=.
             assert im.crop_resize is not None
             a = self._attributes()
@@ -8988,7 +8991,7 @@ class Pipeline:
                 short_edge=(list(im.crop_resize[:-2]), im.crop_resize[-2], im.crop_resize[-1]),
                 item_sizes=[(int(x), int(y)) for x, y in zip(se_w, se_h)],
             )
-        elif im.crop is not Crop.RANDOM_RESIZED:
+        elif im.crop is not _Crop.RANDOM_RESIZED:
             kw.update(
                 crop_mode=im.crop.value,
                 crop_resize=None if im.crop_resize is None else list(im.crop_resize),
@@ -9065,7 +9068,7 @@ class Pipeline:
             else:
                 # The size the decoder made: a stage may have cropped the batch since.
                 decoded = im.size
-                if decoded is None or im.buckets or im.crop is Crop.SHORT_EDGE:
+                if decoded is None or im.buckets or im.crop is _Crop.SHORT_EDGE:
                     decoded = (int(img.shape[-2]), int(img.shape[-1]))
                 crops, flips = self._item_crops(lane, decoded, rows, draws, lib, drawn, flip_b)
             xt: Array | None = None
@@ -9093,7 +9096,7 @@ class Pipeline:
             if im.buckets and media is None:
                 batch[ImageKey.BUCKET.value] = int(self._image_buckets()[int(rows[0])])
             # The lane's draws: each item's resized (h, w).
-            if im.crop is Crop.SHORT_EDGE:
+            if im.crop is _Crop.SHORT_EDGE:
                 batch[ImageKey.IMAGE_SIZE.value] = lib.host(
                     np.frombuffer(size_b, np.int64).reshape(-1, 2)
                 )
@@ -9242,14 +9245,21 @@ setattr(
 _DATA_BYTES: dict[str, int | None] = {}
 
 
-def row_keys(x: Pipeline | Dataset | Pack) -> list[str]:
+def _dataset_of(source: Pipeline | Dataset | Pack, where: str) -> Dataset | Pack:
+    """The dataset of a pipeline, or `source` itself."""
+    from forebay.annotations import check_dataset
+
+    return source.plan.dataset if isinstance(source, Pipeline) else check_dataset(source, where)
+
+
+def row_keys(source: Pipeline | Dataset | Pack) -> list[str]:
     """Return each row's key: its `source` (the path or URL it was indexed from), else its `id`.
 
     The keys annotations join on, and what [`Order.from_keys`][forebay.Order.from_keys] maps to
     rows.
 
     Args:
-        x: A Pipeline, Dataset or Pack.
+        source: A pipeline, dataset or pack.
 
     Returns:
         One key per row, in row order.
@@ -9258,7 +9268,7 @@ def row_keys(x: Pipeline | Dataset | Pack) -> list[str]:
         ValueError: The manifest has neither a `source` nor an `id` column."""
     from forebay.tools.union import _read_manifest
 
-    src = x.plan.dataset if isinstance(x, Pipeline) else x
+    src = _dataset_of(source, "forebay.row_keys")
     rows, _, _ = _read_manifest(src._root, getattr(src, "endpoint", None))
     for c in ("source", "id"):
         if c in rows:
@@ -9266,7 +9276,7 @@ def row_keys(x: Pipeline | Dataset | Pack) -> list[str]:
     raise ValueError(f"{src._root}: the manifest has no source or id column (have {list(rows)})")
 
 
-def source_rows(x: Pipeline | Dataset | Pack) -> I64:
+def source_rows(source: Pipeline | Dataset | Pack) -> I64:
     """Map the rows of a primed dataset to the rows of the original.
 
     Use it when a table of your own, such as boxes or landmarks, is in the order of the original
@@ -9283,7 +9293,7 @@ def source_rows(x: Pipeline | Dataset | Pack) -> I64:
     For a dataset that was not primed, each row maps to itself.
 
     Args:
-        x: A pipeline, dataset or pack.
+        source: A pipeline, dataset or pack.
 
     Returns:
         An int64 array with the original row of each row."""
@@ -9291,7 +9301,7 @@ def source_rows(x: Pipeline | Dataset | Pack) -> I64:
 
     from forebay.annotations import attributes
 
-    src = x.plan.dataset if isinstance(x, Pipeline) else x
+    src = _dataset_of(source, "forebay.source_rows")
     a = attributes(src)
     if "source_row" in a:
         return np.asarray(a["source_row"]).astype(np.int64)

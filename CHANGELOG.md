@@ -59,6 +59,9 @@ All notable changes to forebay are recorded here. The format follows
 
 ### Changed
 
+- Parameters are named in full: `heatmaps(heatmaps)`, `mixup(mixup)` and `mosaic(mosaic)` (were `hm`, `mx` and `m`),
+  `dataset` for `ds` in `forebay.attributes`, `forebay.annotations` and `forebay.kinds`, and `source` for `x` in
+  `forebay.row_keys` and `forebay.source_rows`. `Annotator.ds` is `Annotator.dataset`.
 - A `Mixture` spreads each group's share evenly over the stream of samples, so every batch holds it to within a
   sample or two (16 of a batch of 64 for a quarter), for images, video and audio as for tokens. Each group goes
   through its rows in passes of its own. `Mixture(spread=forebay.Spread.RANDOM)` places the samples at random within
@@ -153,6 +156,7 @@ All notable changes to forebay are recorded here. The format follows
 
 ### Removed
 
+- `forebay.Crop`, which no public function takes.
 - `forebay.debug(log=)`: use `forebay.log.set_level(forebay.log.Level.DEBUG)`.
 - `batch["skipped"]`: every failed sample is counted in `batch["failures"]`.
 - `position` in `state_dict()`, `start_position=` of `batch_at`, and `start_step=` and `start_position=` of `item_at`: a step

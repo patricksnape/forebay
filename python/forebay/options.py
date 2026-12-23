@@ -1150,7 +1150,6 @@ __all__ = [
     "RulePolicy",
     "Multi",
     "SourceKind",
-    "Crop",
     "ResizeOn",
     "ImageFormat",
     "Decompress",

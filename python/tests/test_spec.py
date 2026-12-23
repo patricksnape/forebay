@@ -135,7 +135,7 @@ def test_importers_parse(tmp_path, monkeypatch):
             got.append((dict(table), columns, start, end, match))
             return self
 
-    a = Fake(ds=None, name="x")
+    a = Fake(dataset=None, name="x")
     coco = {
         "images": [{"id": 1, "file_name": "a.jpg"}, {"id": 2, "file_name": "b.jpg"}],
         "annotations": [
