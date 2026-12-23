@@ -30,6 +30,7 @@ pairs share one flow file, neighbouring pairs share frames).
 
 from __future__ import annotations
 
+import collections
 import hashlib
 import os
 import pathlib
@@ -151,6 +152,7 @@ def index_table(
             past the end of its file, a file is in another store, or a `.npy` file is not a
             little-endian, C-order array of the column's first file's dtype and row shape (the
             message names the file).
+        IsADirectoryError: A path is a directory.
         FileNotFoundError: None of the files exists. When some are missing, their rows are kept and
             a warning names them."""
     rows_path = None if rows_path is None else path_str(rows_path)
@@ -433,6 +435,14 @@ def _paths(
         ValueError: There are none, or `files` is neither."""
     if isinstance(files, os.PathLike):
         files = path_str(files)
+    listed = [files] if isinstance(files, str) else [path_str(f) for f in files]
+    for path in listed:
+        at = resolve(path)
+        if "://" not in at and os.path.isdir(at):
+            raise IsADirectoryError(
+                f"{where}: {path!r} is a directory. Give a pattern of the files in it, such as "
+                f"{_pattern_in(at, path)!r}"
+            )
     if not isinstance(files, str):
         for path in map(path_str, files):
             if "*" in path and not os.path.exists(resolve(path)):
@@ -464,6 +474,19 @@ def _paths(
         f"file_paths={files!r}: not a pattern such as 'images/**/*.jpg', a list of paths, or a "
         ".txt, .lst or .list file of them. The arguments are (manifest_dir, file_paths)"
     )
+
+
+def _pattern_in(directory: str, given: str) -> str:
+    """A pattern for the files in `directory`, by the most common extension of the first ones."""
+    seen: collections.Counter[str] = collections.Counter()
+    for _, dirs, names in os.walk(directory):
+        dirs[:] = sorted(d for d in dirs if not d.startswith((".", "_forebay")))
+        seen.update(os.path.splitext(n)[1] for n in names if not n.startswith("."))
+        if seen.total() >= 1000:
+            break
+    seen.pop("", None)
+    ext = max(seen, key=lambda e: (seen[e], e)) if seen else ""
+    return os.path.join(given, "**", "*" + ext)
 
 
 #: Spellings of one format's extension.
@@ -589,14 +612,13 @@ IMAGE_EXT = (".jpg", ".jpeg", ".png", ".avif", ".webp", ".tif", ".tiff", ".jp2",
 
 
 #: The package's own frames, which warnings skip to name the caller's line.
-_OURS = (os.path.dirname(os.path.dirname(os.path.abspath(__file__))),)
+OURS = (os.path.dirname(os.path.dirname(os.path.abspath(__file__))),)
 
 
-def _image_sizes(paths: Sequence[str]) -> list[tuple[int, int]] | None:
-    """(width, height) of each local image from its header, or `None` if no header can be read.
+def header_sizes(paths: Sequence[str]) -> list[tuple[int, int] | None]:
+    """(width, height) of each local image from its header, or `None` if that cannot be read.
 
-    An image whose header cannot be read is 0 x 0. Warns, naming the first few such files; files
-    that do not exist are left to `_report_missing`.
+    A file that does not exist is 0 x 0.
 
     The first 64 KiB holds the header of almost every file (a JPEG's frame header follows its EXIF
     and ICC segments); a file whose header lies further in is read whole. Threads: the parser
@@ -619,7 +641,15 @@ def _image_sizes(paths: Sequence[str]) -> list[tuple[int, int]] | None:
             return None
 
     with ThreadPoolExecutor(max_workers=min(32, (os.cpu_count() or 4) * 2)) as ex:
-        sizes = list(ex.map(one, paths, chunksize=64))
+        return list(ex.map(one, paths, chunksize=64))
+
+
+def _image_sizes(paths: Sequence[str]) -> list[tuple[int, int]] | None:
+    """(width, height) of each local image from its header, or `None` if no header can be read.
+
+    An image whose header cannot be read is 0 x 0. Warns, naming the first few such files; files
+    that do not exist are left to `_report_missing`."""
+    sizes = header_sizes(paths)
     bad = [p for p, s in zip(paths, sizes) if s is None]
     known = [s or (0, 0) for s in sizes]
     some = any(w > 0 for w, _ in known)
@@ -633,7 +663,7 @@ def _image_sizes(paths: Sequence[str]) -> list[tuple[int, int]] | None:
         warnings.warn(
             f"forebay.index: {len(bad)} of {len(paths)} images have no readable header "
             f"({', '.join(bad[:3])}{', ...' if len(bad) > 3 else ''}). Their rows {kept}",
-            skip_file_prefixes=_OURS,
+            skip_file_prefixes=OURS,
         )
     return known if some else None
 
@@ -676,7 +706,7 @@ def _report_missing(gone: Sequence[str], of: int, dest: str | None) -> None:
         f"forebay.index: {len(gone)} of {of} files do not exist ({shown}). Their rows are kept, "
         "and their samples fail when they are read: restore the files or leave out their rows, and "
         "index again",
-        skip_file_prefixes=_OURS,
+        skip_file_prefixes=OURS,
     )
 
 
@@ -697,7 +727,7 @@ def _report_bad_videos(column: str, seen: Mapping[str, tuple[bytes, dict[str, An
         f"forebay.index: {len(bad)} of {len(seen)} videos in column {column!r} cannot be decoded "
         f"({shown}); their rows are kept, and their samples fail when they are read. Leave them "
         "out or convert them, and index again",
-        skip_file_prefixes=_OURS,
+        skip_file_prefixes=OURS,
     )
 
 

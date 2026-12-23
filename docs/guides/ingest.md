@@ -281,7 +281,7 @@ read by byte range beat millions of small objects on S3.
 
 | Function | Input | Columns |
 |---|---|---|
-| [`forebay.ingest.images`][forebay.ingest.images] | ImageFolder tree | `image` (JPEG bytes verbatim), `label`, `width`, `height`, `source` |
+| [`forebay.ingest.images`][forebay.ingest.images] | ImageFolder tree | `image` (the file's bytes verbatim), `class`, `label`, `width`, `height`, `source` |
 | [`forebay.ingest.video`][forebay.ingest.video] | video and audio files | `media` (container bytes verbatim), `media_index`, `label`, `class`, `duration_s`, `width`, `height`, `fps`, ... |
 | [`forebay.ingest.tensors`][forebay.ingest.tensors] | `.safetensors` (VAE latents, text embeddings) | one blob column per tensor of `keys=`, its dtype and shape recorded as the column's kind |
 

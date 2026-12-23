@@ -72,6 +72,12 @@ All notable changes to forebay are recorded here. The format follows
 
 ### Changed
 
+- `forebay.ingest.images` writes only the files that are images, by their headers, and warns about the others; an empty
+  or unreadable file was a row that failed when read. It also searches the directories below a class's, records the size
+  of every image format rather than of JPEG only, and writes the class names as `class`, as `forebay.index.files` does. A
+  directory without images is no class. `forebay.ingest.video` finds the audio files in a directory too.
+- `forebay.index.files`, `lines` and `tfrecord` refuse a directory and name a pattern for its files. A directory was one
+  row.
 - The functions of `forebay.ingest` take `overwrite=`, which is `False`: a dataset already at `dataset_dir` is a
   `FileExistsError`, as for `from_loader` and `forebay.writer`. They also refuse a directory that holds other files, and
   one that is, holds or is inside what they read. The files of a written dataset are named after the write:

@@ -20,6 +20,7 @@ from forebay._output import check_output, is_written
 from forebay._paths import path_str
 from forebay._typing import JSON
 from forebay.host import cores
+from forebay.index._files import AUDIO_EXT
 from forebay.ingest._common import Progress, expand, shuffled
 
 if TYPE_CHECKING:
@@ -37,7 +38,7 @@ def schema() -> dict[str, Any]:
         "id": np.int64,
         "source": str,
         "label": np.int64,
-        "class": str,
+        "class": writer.Category(),
         "media": writer.Blob(),
         "media_index": writer.Blob(),
         "format": str,
@@ -56,7 +57,7 @@ def schema() -> dict[str, Any]:
     }
 
 
-MEDIA_EXT = (".mp4", ".m4v", ".mov", ".mkv", ".webm")
+MEDIA_EXT = (".mp4", ".m4v", ".mov", ".mkv", ".webm", *AUDIO_EXT)
 
 
 def encode_video(
@@ -136,7 +137,7 @@ def collect(inputs: Iterable[str]) -> list[tuple[str, str | None]]:
             for root, dirs, files in os.walk(p, followlinks=True):
                 dirs[:] = [d for d in dirs if not is_written(root, d)]
                 for f in files:
-                    if f.lower().endswith(MEDIA_EXT):
+                    if f.lower().endswith(MEDIA_EXT) and not f.startswith("."):
                         full = os.path.join(root, f)
                         rel = os.path.relpath(full, p).split(os.sep)
                         out.append((full, rel[0] if len(rel) > 1 else None))
@@ -245,9 +246,10 @@ def video(
 
     Each row has a file's bytes as the column `media` and forebay's index of its packets as
     `media_index`, with its duration, size, frame rate, codecs and keyframe times. Directories are
-    searched recursively, and a file's first directory below them is its class: `class` has the name
-    and `label` its position in the sorted names. To
-    read the files where they are instead, use [`forebay.index.files`][forebay.index.files].
+    searched recursively for video and audio files, by their extensions, and a file's first
+    directory below them is its class: `class` has the name and `label` its position in the sorted
+    names. To read the files where they are instead, use
+    [`forebay.index.files`][forebay.index.files].
 
     ```python
     written = forebay.ingest.video("data/ds", "data/videos", gop=0.5)
@@ -306,7 +308,10 @@ def video(
     check_output("forebay.ingest.video", dataset_dir, overwrite, endpoint, given)
     found = collect(given)
     if not found:
-        raise ValueError(f"forebay.ingest.video: no media files in {media_paths!r}")
+        raise ValueError(
+            f"forebay.ingest.video: no media files in {media_paths!r}: a "
+            f"directory is searched for {', '.join(MEDIA_EXT)}"
+        )
     classes = sorted({c for _, c in found if c is not None})
     labels = {p: (classes.index(c), c) if c is not None else (-1, None) for p, c in found}
     paths = shuffled("forebay.ingest.video", [p for p, _ in found], seed)

@@ -3,6 +3,7 @@
 import json
 import struct
 import sys
+import wave
 from pathlib import Path
 
 import numpy as np
@@ -121,6 +122,64 @@ def test_errors_say_what_to_change(call, error, match, tmp_path: Path) -> None:
     with pytest.raises(error, match=match):
         call(tmp_path)
     assert not (tmp_path / "o").exists()
+
+
+def test_images_leaves_out_what_is_not_an_image(tmp_path: Path, images_dir: Path) -> None:
+    pytest.importorskip("PIL")
+    from PIL import Image
+
+    (images_dir / "a" / "deep").mkdir()
+    # An image by its content, whatever its name.
+    Image.new("RGB", (7, 5)).save(images_dir / "a" / "deep" / "pixels.bin", "PNG")
+    (images_dir / "b" / ".DS_Store").write_bytes(b"x")
+    (images_dir / ".ipynb_checkpoints").mkdir()
+    (images_dir / ".ipynb_checkpoints" / "0.jpg").write_bytes(_jpeg(8, 8))
+    ix = ingest.images(tmp_path / "ok", images_dir, seed=None)
+    assert _column(ix, "width") == [32, 7, 30, 31] and _column(ix, "height")[1] == 5
+    (images_dir / "aa").mkdir()
+    (images_dir / "aa" / "README").write_text("not an image")
+    (images_dir / "b" / "empty.jpg").write_bytes(b"")
+    (images_dir / "b" / "junk.jpg").write_bytes(b"junk" * 100)
+    with pytest.warns(UserWarning, match=r"left out 3 of 7 files.*README.*No class .* aa") as w:
+        ix = ingest.images(tmp_path / "ds", images_dir, seed=None)
+    assert w[0].filename == __file__
+    # The labels and class names are those of the images indexed in place.
+    assert _column(ix, "label") == [0, 0, 1, 1]
+    names = forebay.attributes(ix.dataset).names["class"]
+    (images_dir / "aa").rename(tmp_path / "gone")
+    there = forebay.index.files(
+        tmp_path / "m",
+        [images_dir / "a" / "2.jpg", images_dir / "b" / "0.jpg"],
+        fields_from_path=forebay.index.IMAGE_FOLDER,
+    )
+    assert list(names) == ["a", "b"] == list(forebay.attributes(there.dataset).names["class"])
+
+
+def test_images_without_any_image_is_an_error(tmp_path: Path) -> None:
+    (tmp_path / "i" / "c").mkdir(parents=True)
+    (tmp_path / "i" / "c" / "0.jpg").write_text("x")
+    with pytest.raises(ValueError, match=r"none of the 1 files .* is an image .*c/0\.jpg"):
+        ingest.images(tmp_path / "o", tmp_path / "i")
+    assert not (tmp_path / "o").exists()
+
+
+def test_video_takes_a_directory_of_audio(tmp_path: Path) -> None:
+    (tmp_path / "a" / "dog").mkdir(parents=True)
+    for name in ("0.wav", "._0.wav"):
+        with wave.open(str(tmp_path / "a" / "dog" / name), "wb") as f:
+            f.setparams((1, 2, 8000, 0, "NONE", ""))
+            f.writeframes(bytes(16000))
+    (tmp_path / "a" / "notes.txt").write_text("x")
+    ix = ingest.video(tmp_path / "o", tmp_path / "a")
+    assert ix.rows == 1 and _column(ix, "duration_s") == [1.0]
+    assert list(forebay.attributes(ix.dataset).names["class"]) == ["dog"]
+
+
+def test_index_files_of_a_directory_says_which_pattern(tmp_path: Path, images_dir: Path) -> None:
+    (images_dir / "a" / "notes.txt").write_text("x")
+    for given in (images_dir, [images_dir], str(images_dir)):
+        with pytest.raises(IsADirectoryError, match=r"images/\*\*/\*\.jpg"):
+            forebay.index.files(tmp_path / "m", given)
 
 
 def test_parquet_says_that_it_needs_pyarrow(tmp_path: Path, monkeypatch) -> None:
