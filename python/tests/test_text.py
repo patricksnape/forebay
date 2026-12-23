@@ -1,7 +1,9 @@
 """forebay.text ops: uniform / deterministic draws keyed by (draw key, op), kohya semantics."""
 
 import numpy as np
+import pytest
 
+import forebay
 from forebay.text import CaptionDropout, Choice, TagDropout, TagShuffle, apply
 
 
@@ -130,3 +132,56 @@ def test_column_rows_with_ops_match_apply():
     got = col.take_ops(rows, draws, _ops(ops))
     want = [apply(t, ops, int(d)) for t, d in zip(col.take(rows), draws)]
     assert got == want
+
+
+#: A word-level tokenizer.json as the `tokenizers` library writes it, by format version.
+_WORDS = {"[UNK]": 0, "<eos>": 1, "a": 2, "photo": 3, "of": 4, "cat": 5}
+_COMMON = {
+    "truncation": None,
+    "padding": None,
+    "added_tokens": [],
+    "normalizer": {"type": "Lowercase"},
+    "pre_tokenizer": {"type": "Whitespace"},
+    "decoder": None,
+    "model": {"type": "WordLevel", "vocab": _WORDS, "unk_token": "[UNK]"},
+}
+
+
+def _tokenizer_json(version: str) -> str:
+    import json
+
+    new = {"role_to_token": None, "piece_normalizer": None} if version == "2.0" else {}
+    return json.dumps({"version": version, **new, **_COMMON, "post_processor": None})
+
+
+@pytest.mark.parametrize("version", ["1.0", "2.0"])
+@pytest.mark.parametrize("threads", [1, 3])
+def test_tokenizer_json_of_either_version(tmp_path, version, threads):
+    """Both formats of tokenizer.json give the same ids, cut and padded to `max_length`."""
+    import pickle
+
+    path = tmp_path / "tokenizer.json"
+    path.write_text(_tokenizer_json(version))
+    t = forebay.text.Tokenizer(str(path), max_length=4, pad_id=9, threads=threads)
+    texts = ["A photo of a cat", "cat", "", "a dog"]
+    want = np.array([[2, 3, 4, 2], [5, 9, 9, 9], [9, 9, 9, 9], [2, 0, 9, 9]], np.int64)
+    assert np.array_equal(t(texts), want)
+    assert np.array_equal(pickle.loads(pickle.dumps(t))(texts), want)
+
+
+@pytest.mark.parametrize("version", ["1.0", "2.0"])
+def test_a_corpus_tokenized_by_either_version(tmp_path, version):
+    path = tmp_path / "tokenizer.json"
+    path.write_text(_tokenizer_json(version))
+    (tmp_path / "a.txt").write_text("a photo of a cat")
+    ix = forebay.index.tokenize(str(tmp_path / "tok"), str(tmp_path / "a.txt"), str(path), eos=1)
+    plan = forebay.Plan(ix.dataset, global_batch_size=1, units=forebay.TokenWindows(5))
+    pipe = forebay.Pipeline(plan, forebay.Tokens()).to_numpy()
+    assert pipe.batch_at(0)["tokens"].tolist() == [[2, 3, 4, 2, 5, 1]]
+
+
+def test_a_file_that_is_no_tokenizer(tmp_path):
+    path = tmp_path / "tokenizer.json"
+    path.write_text('{"version": "9.0"}')
+    with pytest.raises(ValueError, match="tokenizer.json: "):
+        forebay.text.Tokenizer(str(path), max_length=4)

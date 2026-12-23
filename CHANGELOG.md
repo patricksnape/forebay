@@ -222,6 +222,8 @@ All notable changes to forebay are recorded here. The format follows
   itself. `help(forebay.Pipeline)` shows `*sources`, and type checkers refuse a source
   that is not one. `dir(forebay)` lists `check`, `explain`, `kernels`, `plan_view`, `random`, `sources`, `sql`,
   `tradeoffs` and `units`, and no longer `heatmap`, `mixup`, `mosaic` and `randaugment`, which still work.
+- `forebay.text.Tokenizer` and `forebay.index.tokenize` read the `tokenizer.json` that version 1.0 of the `tokenizers`
+  library writes (format version 2.0), and still read the earlier format. They refused such files with a parse error.
 - A video in MPEG-TS, which stores packets in pieces, was delivered with damaged pictures. Indexing names such files
   and leaves them out: rewrite them as MP4 without re-encoding (`ffmpeg -i in.ts -c copy out.mp4`).
 - Closing a video loop while the GPU was behind could free a batch that a decoder was still writing, which stopped the

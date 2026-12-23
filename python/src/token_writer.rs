@@ -9,6 +9,10 @@ use std::sync::Mutex;
 
 use pyo3::exceptions::{PyRuntimeError, PyValueError};
 use pyo3::prelude::*;
+use rayon::prelude::*;
+use tokenizers::EncodeOptions;
+
+use crate::text::{encode_ids, load};
 
 const MAGIC: &[u8] = b"MMIDIDX\x00\x00";
 
@@ -126,9 +130,7 @@ impl TokenShardWriter {
         loss: bool,
         threads: usize,
     ) -> PyResult<Self> {
-        let tokenizer: tokenizers::Tokenizer = json
-            .parse()
-            .map_err(|e| PyValueError::new_err(format!("tokenizer.json: {e}")))?;
+        let tokenizer = load(json)?;
         // The largest id written: the vocabulary's (added tokens included) or `eos`.
         let vocab = tokenizer.get_vocab_size(true) as u64;
         let largest = vocab.saturating_sub(1).max(eos.map_or(0, u64::from));
@@ -204,24 +206,22 @@ impl TokenShardWriter {
         }
         let docs: Vec<(Vec<u32>, usize)> = py
             .detach(|| {
+                let (whole, bare) = (EncodeOptions::default(), EncodeOptions::no_specials());
                 self.pool.install(|| match &prompts {
-                    None => self.tokenizer.encode_batch(texts, true).map(|es| {
-                        es.into_iter()
-                            .map(|e| (e.get_ids().to_vec(), 0))
-                            .collect::<Vec<_>>()
-                    }),
-                    Some(ps) => {
-                        let pe = self.tokenizer.encode_batch(ps.clone(), true)?;
-                        let te = self.tokenizer.encode_batch(texts, false)?;
-                        Ok(pe
-                            .into_iter()
-                            .zip(te)
-                            .map(|(p, t)| {
-                                let n = p.get_ids().len();
-                                ([p.get_ids(), t.get_ids()].concat(), n)
-                            })
-                            .collect())
-                    }
+                    None => texts
+                        .par_iter()
+                        .map(|t| Ok((encode_ids(&self.tokenizer, t, &whole)?, 0)))
+                        .collect::<tokenizers::Result<Vec<_>>>(),
+                    Some(ps) => ps
+                        .par_iter()
+                        .zip(&texts)
+                        .map(|(p, t)| {
+                            let mut ids = encode_ids(&self.tokenizer, p, &whole)?;
+                            let n = ids.len();
+                            ids.extend(encode_ids(&self.tokenizer, t, &bare)?);
+                            Ok((ids, n))
+                        })
+                        .collect(),
                 })
             })
             .map_err(|e| PyValueError::new_err(format!("tokenize: {e}")))?;

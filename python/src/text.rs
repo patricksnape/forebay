@@ -7,13 +7,30 @@ use pyo3::types::PyBytes;
 
 use crate::borrowed::Borrowed;
 use forebay_plan::text::TextOp;
-use tokenizers::{PaddingParams, PaddingStrategy, TruncationParams};
+use rayon::prelude::*;
+use tokenizers::{EncodeOptions, PaddingParams, PaddingStrategy, TruncationParams};
+
+/// The tokenizer of a tokenizer.json's text, of format version 1.0 or 2.0.
+pub(crate) fn load(json: &str) -> PyResult<tokenizers::Tokenizer> {
+    tokenizers::from_str(json).map_err(|e| PyValueError::new_err(format!("tokenizer.json: {e}")))
+}
+
+/// The token ids of one text, encoded on the calling thread.
+pub(crate) fn encode_ids(
+    tokenizer: &tokenizers::Tokenizer,
+    text: &str,
+    options: &EncodeOptions,
+) -> tokenizers::Result<Vec<u32>> {
+    let encodings = tokenizer.encode(text, options).wait()?;
+    Ok(encodings.iter().flat_map(|e| e.ids()).copied().collect())
+}
 
 /// A tokenizer.json tokenizer with fixed-length output: int64 [texts, max_length] (truncated keeping
 /// the post-processor's special tokens; padded with `pad_id`).
 #[pyclass(module = "forebay._forebay", frozen)]
 pub struct Tokenizer {
     inner: tokenizers::Tokenizer,
+    options: EncodeOptions,
     max_length: usize,
     pad_id: u32,
     /// Encoding threads: None encodes on the calling thread (a pipeline maps the text stage a batch
@@ -27,19 +44,16 @@ impl Tokenizer {
     #[new]
     #[pyo3(signature = (json, *, max_length, pad_id=0, threads=1))]
     fn new(json: &str, max_length: usize, pad_id: u32, threads: usize) -> PyResult<Self> {
-        let mut t: tokenizers::Tokenizer = json
-            .parse()
-            .map_err(|e| PyValueError::new_err(format!("tokenizer.json: {e}")))?;
-        t.with_truncation(Some(TruncationParams {
-            max_length,
-            ..Default::default()
-        }))
-        .map_err(|e| PyValueError::new_err(format!("tokenizer truncation: {e}")))?;
-        t.with_padding(Some(PaddingParams {
-            strategy: PaddingStrategy::Fixed(max_length),
-            pad_id,
-            ..Default::default()
-        }));
+        let inner = load(json)?;
+        // (the parameters are non-exhaustive structs, set field by field)
+        let mut truncation = TruncationParams::default();
+        truncation.max_length = max_length;
+        let mut padding = PaddingParams::default();
+        padding.strategy = PaddingStrategy::Fixed(max_length);
+        padding.pad_id = pad_id;
+        let options = EncodeOptions::default()
+            .with_truncation(truncation)
+            .with_padding(padding);
         let pool = if threads > 1 {
             Some(
                 rayon::ThreadPoolBuilder::new()
@@ -52,7 +66,8 @@ impl Tokenizer {
             None
         };
         Ok(Tokenizer {
-            inner: t,
+            inner,
+            options,
             max_length,
             pad_id,
             pool,
@@ -68,16 +83,20 @@ impl Tokenizer {
         let n = texts.len();
         let enc = py
             .detach(|| match &self.pool {
-                Some(pool) => pool.install(|| self.inner.encode_batch(texts, true)),
+                Some(pool) => pool.install(|| {
+                    texts
+                        .par_iter()
+                        .map(|t| encode_ids(&self.inner, t, &self.options))
+                        .collect::<tokenizers::Result<Vec<_>>>()
+                }),
                 None => texts
                     .iter()
-                    .map(|t| self.inner.encode(t.as_str(), true))
-                    .collect::<tokenizers::Result<Vec<_>>>(),
+                    .map(|t| encode_ids(&self.inner, t, &self.options))
+                    .collect(),
             })
             .map_err(|e| PyValueError::new_err(format!("tokenize: {e}")))?;
         let mut out = Vec::with_capacity(n * self.max_length * 8);
-        for e in &enc {
-            let ids = e.get_ids();
+        for ids in &enc {
             for k in 0..self.max_length {
                 let id = ids.get(k).copied().unwrap_or(self.pad_id);
                 out.extend_from_slice(&(id as i64).to_le_bytes());
