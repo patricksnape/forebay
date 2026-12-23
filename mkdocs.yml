@@ -179,3 +179,4 @@ nav:
       - Options: reference/options.md
       - Kernels: reference/kernels.md
       - Native types: reference/native.md
+      - Command line: reference/cli.md

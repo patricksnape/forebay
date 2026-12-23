@@ -16,6 +16,9 @@ classifiers = ["Programming Language :: Rust", "Programming Language :: Python :
                "Programming Language :: Python :: Free Threading :: 2 - Beta"]
 
 
+[project.scripts]
+forebay = "forebay._cli:main"
+
 [project.urls]
 Documentation = "https://forebay.readthedocs.io"
 Source = "https://github.com/patricksnape/forebay"

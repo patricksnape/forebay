@@ -23,13 +23,10 @@ forebay.index.tokens(
 # datatrove
 forebay.index.tokens("data/fw", "data/fw/*.ds", dtype=forebay.DType.UINT16)
 ```
-
-Also a command: `python -m forebay.index._tokens MANIFEST_DIR PATTERN [--dtype uint16]`.
 """
 
 from __future__ import annotations
 
-import argparse
 import enum
 import os
 import struct
@@ -348,30 +345,3 @@ def index_tokens(
         kinds,
         categories=path.categories() if path is not None else (),
     )
-
-
-def main(argv: Sequence[str] | None = None) -> None:
-    """Command line: `python -m forebay.index._tokens MANIFEST_DIR PATTERN`."""
-    ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    ap.add_argument("manifest_dir")
-    ap.add_argument("file_paths")
-    ap.add_argument("--format", choices=[f.value for f in TokenFormat])
-    ap.add_argument("--dtype", choices=[d.value for d in _TOKEN_DTYPES])
-    ap.add_argument("--piece-mb", type=int, default=1024)
-    ap.add_argument("--root-dir", help="what relative paths and patterns start from")
-    ap.add_argument("--endpoint")
-    a = ap.parse_args(argv)
-    ix = index_tokens(
-        a.manifest_dir,
-        a.file_paths,
-        format=TokenFormat(a.format) if a.format else None,
-        dtype=DType(a.dtype) if a.dtype else None,
-        piece_mb=a.piece_mb,
-        root_dir=a.root_dir,
-        endpoint=a.endpoint,
-    )
-    print(f"{ix.dataset.dataset_dir}: {ix.manifest_path}")
-
-
-if __name__ == "__main__":
-    main()

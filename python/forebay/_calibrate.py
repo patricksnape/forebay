@@ -1,8 +1,5 @@
 r"""Measure this machine's decode and transfer costs for forebay.explain().
 
-    python -m forebay._calibrate [--video FILE ...] \
-        [--json-path ~/.cache/forebay/calibration.json]
-
 explain() estimates gains from per-machine constants. Without a calibration they are the defaults
 fitted on an RTX 2060 SUPER + Ryzen 5 3600; with one (for the same GPU and CPU) they are this
 machine's:
@@ -10,8 +7,8 @@ machine's:
   forebay's decoder (3 concurrent sessions, as the video engine) give the fixed cost in equivalent
   pixels (PICTURE_PX) and frames/s.
 - CPU decode: libavcodec (FFmpeg, the library forebay's CPU path uses), one thread, ns per pixel per
-  decoded frame, on `--video` files (your data: best) or else the synthetic clips.
-- NVDEC on `--video` files too (3 sessions): frames/s at their resolution and bitrate, the
+  decoded frame, on the given videos (your data: best) or else the synthetic clips.
+- NVDEC on the given videos too (3 sessions): frames/s at their resolution and bitrate, the
   reference plan_view().estimate() scales from (decode cost grows with bitrate, not only pixels: on
   K400 320p the synthetic 12 Mbit/s reference predicted 1.8x too slow).
 The synthetic clips carry film-grain noise (~12 Mbit/s at 720p): a clean test pattern decodes ~3x
@@ -349,7 +346,9 @@ def _nvcomp_gbps() -> float | None:
 
 def calibrate(videos: Sequence[str] = ()) -> JSON:
     if shutil.which("ffmpeg") is None:
-        raise SystemExit("calibrate needs ffmpeg on PATH (to make the H.264 test clips)")
+        raise FileNotFoundError(
+            "calibrate needs the ffmpeg program on PATH, to make the H.264 test clips"
+        )
     with tempfile.TemporaryDirectory() as d:
         (p1, n1), (p2, n2) = _clip(d, 640, 360), _clip(d, 1280, 720)
         px1, px2 = 640 * 360, 1280 * 720
@@ -382,44 +381,9 @@ def calibrate(videos: Sequence[str] = ()) -> JSON:
     }
 
 
-def main() -> None:
-    args = sys.argv[1:]
-    out = args[args.index("--json-path") + 1] if "--json-path" in args else DEFAULT_PATH
-    videos: list[str] = []
-    if "--video" in args:
-        i = args.index("--video") + 1
-        while i < len(args) and not args[i].startswith("--"):
-            videos.append(args[i])
-            i += 1
-    c = calibrate(videos)
-    os.makedirs(os.path.dirname(out), exist_ok=True)
-    pathlib.Path(out).write_text(json.dumps(c, indent=2))
-    pp = c["picture_px"]
-    print(f"{c['machine']['gpu']} / {c['machine']['cpu']} ({c['machine']['cores']} threads)")
-    print(
-        f"NVDEC H.264 (3 sessions): {c['nvdec_fps_360p']:.0f} fps at 360p, "
-        f"{c['nvdec_fps_720p']:.0f} at 720p; fixed cost per picture ~ {pp / 1e6:.2f} MP"
-        if pp is not None
-        else "NVDEC: could not fit the fixed cost"
-    )
-    print(
-        f"CPU (libavcodec, 1 thread): {c['cpu_decode_ns_per_px']:.1f} ns per pixel per frame "
-        f"({c['cpu_decode_source']})"
-    )
-    f = c.get("nvdec_files")
-    if f:
-        print(
-            f"NVDEC on your {f['files']} videos (3 sessions): {f['fps']:.0f} fps at "
-            f"{f['px'] / 1e3:.0f} kpx, {f['bytes_per_frame'] / 1e3:.1f} KB per frame (plan_view "
-            "estimates scale from this)"
-        )
-    nv = c["nvcomp_zstd_gbps"]
-    print(
-        f"pinned H2D {c['h2d_gbps']:.1f} GB/s; nvCOMP zstd "
-        + (f"{nv:.1f} GB/s" if nv else "not installed")
-    )
-    print(f"-> {out} (forebay.explain uses it on this machine)")
-
-
-if __name__ == "__main__":
-    main()
+def save(calibration: JSON, json_path: str = DEFAULT_PATH) -> str:
+    """Write a calibration to `json_path`, where `load` reads it. Returns the path."""
+    path = pathlib.Path(json_path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(calibration, indent=2))
+    return json_path

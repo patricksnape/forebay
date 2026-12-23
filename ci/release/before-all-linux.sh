@@ -56,7 +56,7 @@ PY=/opt/python/cp312-cp312/bin/python
 (cd "$PROJECT/python" && env -u FOREBAY_TRITON_BASELINE CARGO_PROFILE_DEV_DEBUG=0 "$PY" -m maturin build \
     --profile dev -i "$PY" --auditwheel skip -o /tmp/forebay-first)
 "$PY" -m pip install -q /tmp/forebay-first/forebay-*.whl
-(cd / && "$PY" -m forebay.kernels.aot --baseline "$BASELINE")
+(cd / && "$PY" -m forebay kernels compile "$BASELINE" --baseline)
 "$PY" -m pip uninstall -q -y forebay
 echo "baseline: $(ls "$BASELINE"/*.ptx | wc -l) kernels in $BASELINE"
 # For the Windows wheel (PTX does not depend on the host): cibuildwheel copies /output to the host's output dir.

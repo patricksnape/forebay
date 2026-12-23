@@ -8,11 +8,6 @@ the report shows the batches training will actually see.
 
     forebay.quality.compare(pipe, epochs=3, html_path="plan_report.html")
 
-    python -m forebay._plan_report DATASET_DIR [--batch 256] [--epochs 3] \
-        [--html-path plan_report.html] \
-        [--endpoint URL] [--latency-ms 25] [--bandwidth-gbps 1] [--concurrency 64] \
-        [--decode-ms 0.8 --decode-threads 10]
-
 Metrics (per strategy):
 - diversity: distinct labels per batch / the expectation for i.i.d. draws (1.0 = a true shuffle).
 - spread: how much the counts of each label vary between batches, as a multiple of i.i.d. draws'.
@@ -24,7 +19,6 @@ Metrics (per strategy):
 
 from __future__ import annotations
 
-import argparse
 import html
 import json
 import math
@@ -764,56 +758,3 @@ label.</dd>
         for r in rows
     }
     return summary
-
-
-def main(argv: Sequence[str] | None = None) -> None:
-    import forebay
-
-    ap = argparse.ArgumentParser(
-        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
-    )
-    ap.add_argument("dataset_dir")
-    ap.add_argument("--batch", type=int, default=256)
-    ap.add_argument("--epochs", type=int, default=3)
-    ap.add_argument("--html-path", default="plan_report.html")
-    ap.add_argument("--endpoint", default=None)
-    ap.add_argument("--latency-ms", type=float, default=None)
-    ap.add_argument("--bandwidth-gbps", type=float, default=None)
-    ap.add_argument("--concurrency", type=int, default=None)
-    ap.add_argument("--decode-ms", type=float, default=None)
-    ap.add_argument("--decode-threads", type=int, default=1)
-    a = ap.parse_args(argv)
-    plan = forebay.Plan(
-        forebay.Dataset(a.dataset_dir, endpoint=a.endpoint), global_batch_size=a.batch
-    )
-    pipe = forebay.Pipeline(plan, forebay.Image()).transform(
-        forebay.RandomResizedCrop(224), forebay.HFlip()
-    )
-    storage = StorageModel(
-        latency_ms=a.latency_ms, bandwidth_gbps=a.bandwidth_gbps, concurrency=a.concurrency
-    )
-    res = write_report(
-        pipe,
-        epochs=a.epochs,
-        html_path=a.html_path,
-        storage=storage,
-        decode_ms_per_sample=a.decode_ms,
-        decode_threads=a.decode_threads,
-    )
-    print(
-        json.dumps(
-            {
-                k: {
-                    kk: vv for kk, vv in v.items() if not isinstance(vv, float) or math.isfinite(vv)
-                }
-                for k, v in res.items()
-            },
-            indent=1,
-            default=str,
-        )[:2000]
-    )
-    print(f"-> {a.html_path}")
-
-
-if __name__ == "__main__":
-    main()

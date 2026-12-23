@@ -11,7 +11,7 @@ BASE=$(mktemp -d)
 trap 'rm -rf "$FIRST" "$BASE"' EXIT
 maturin build --profile wheel -i "$PY" --out "$FIRST"
 "$PY" -m pip install --force-reinstall --no-deps "$FIRST"/forebay-*.whl
-(cd / && "$PY" -m forebay.kernels.aot --baseline "$BASE")  # (not from python/: the source tree has no extension)
+(cd / && "$PY" -m forebay kernels compile "$BASE" --baseline)  # (not from python/: the source tree has no extension)
 touch src/lib.rs
 FOREBAY_TRITON_BASELINE="$BASE" maturin build --profile wheel -i "$PY" "$@"
 echo "wheel with $(ls "$BASE"/*.ptx | wc -l) baseline kernels"

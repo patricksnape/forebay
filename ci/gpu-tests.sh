@@ -15,7 +15,7 @@ export FOREBAY_GPU_TESTS=1
 # only Python can compile: write it with the installed forebay, and embed it in the test builds.
 FOREBAY_TRITON_BASELINE=$PWD/target/triton-baseline
 export FOREBAY_TRITON_BASELINE
-(cd /tmp && "$PY" -m forebay.kernels.aot --baseline "$FOREBAY_TRITON_BASELINE")
+(cd /tmp && "$PY" -m forebay kernels compile "$FOREBAY_TRITON_BASELINE" --baseline)
 cargo test --release -p forebay-gpu -p forebay-runtime -p forebay-tensor -p forebay-tokens -p forebay-audio -p forebay-boxes -p forebay-image -p forebay-video -p forebay-codec
 (cd /tmp && "$PY" -m pytest -q "$OLDPWD/python/tests")
 if "$PY" -c "import triton" 2>/dev/null; then "$PY" bench/flow/check_aug_triton.py | tail -3; fi

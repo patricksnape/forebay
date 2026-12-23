@@ -9,6 +9,11 @@ All notable changes to forebay are recorded here. The format follows
 
 ### Added
 
+- The `forebay` command, which `python -m forebay` runs too: `forebay index`, `ingest`, `info`, `calibrate`, `probe`,
+  `report` and `kernels`. Each calls one Python function, and its options have the names of the function's parameters.
+  An error is one line, with the traceback under `--traceback`. The commands `python -m forebay.tools.*` and
+  `python -m forebay.kernels.aot` are gone. `python -m forebay` alone prints the help, and `forebay info` what it
+  printed before. See the page Command line of the API reference.
 - `forebay.ingest` writes a new dataset from data you have: `images`, `video`, `tensors`, `parquet` and `volumes`.
   Images, videos and tensors had a command only. Each takes the output directory first and its options by name, takes a
   `Path`, returns a `forebay.index.Indexed` as the indexers do, and logs its progress. `seed=None` keeps the order of the
@@ -101,8 +106,8 @@ All notable changes to forebay are recorded here. The format follows
   `plan.quality()["neighbors"]`. Each had `centre` or `neighbours`.
 - Every indexer takes where to write first: `forebay.index.shards(manifest_dir, shards_dir)` and
   `forebay.index.lance(manifest_dir, lance_dir)`, which was `forebay.lance.index`. To keep the manifest beside the
-  data, pass its directory twice. Their commands take the same two: `python -m forebay.tools.index_shards
-  MANIFEST_DIR SHARDS_DIR`, `python -m forebay.tools.index_lance MANIFEST_DIR LANCE_DIR`.
+  data, pass its directory twice. Their commands take the same two: `forebay index shards
+  MANIFEST_DIR SHARDS_DIR`, `forebay index lance MANIFEST_DIR LANCE_DIR`.
 - A relative path or pattern given to `forebay.index.files`, `tokens`, `lines`, `tfrecord` or
   `forebay.ingest.tokenize`, and a relative path in a file column of `index.table`, starts from `root_dir=` (was
   `files_dir=`, and `--root-dir` was `--files-dir`), or from the working directory without it. Listed paths started

@@ -3,14 +3,9 @@ r"""Compile forebay's Triton kernels ahead of time for forebay-gpu's launcher.
 Outputs cubin / PTX plus the launch metadata (name, num_warps, shared memory, the parameter count
 including Triton's scratch pointers, the source's sha256).
 
-    # NAME.cubin / .ptx / .json for this GPU (or ARCH)
-    python -m forebay.kernels.aot OUT_DIR [ARCH]
-    # the sm_75 PTX + metadata release builds embed (FOREBAY_TRITON_BASELINE=DIR;
-    # tools/build_wheel.sh)
-    python -m forebay.kernels.aot --baseline DIR
-    # a kernel cache to ship (forebay.kernels.cache(DIR, compile=False))
-    python -m forebay.kernels.aot bundle DIR [--ptx | --arch 80 --arch 90] \
-        --kernels pkg.mod:KERNELS [--builtins]
+`forebay kernels compile` writes forebay's own, with `--baseline` for a wheel's build
+(FOREBAY_TRITON_BASELINE, tools/build_wheel.sh), and `forebay kernels bundle` a kernel cache to ship
+(forebay.kernels.cache(DIR, compile=False)).
 """
 
 from __future__ import annotations
@@ -19,7 +14,6 @@ import json
 import os
 import pathlib
 import re
-import sys
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from typing import TYPE_CHECKING
 
@@ -336,61 +330,19 @@ def bundle(
     return done
 
 
-def _bundle_cli(argv: Sequence[str]) -> None:
-    import argparse
-    import importlib
+def compile_builtins(out_dir: str, arch: int | None = None, baseline: bool = False) -> list[str]:
+    """Compile forebay's own kernels into `out_dir`, and return their names.
 
-    ap = argparse.ArgumentParser(
-        prog="python -m forebay.kernels.aot bundle", description=bundle.__doc__
-    )
-    ap.add_argument("bundle_dir")
-    ap.add_argument(
-        "--arch",
-        type=int,
-        action="append",
-        help="10 x compute capability (repeatable); default: this GPU",
-    )
-    ap.add_argument(
-        "--kernels",
-        action="append",
-        default=[],
-        metavar="MODULE:ATTR",
-        help="a forebay.Kernel or a list of them (repeatable)",
-    )
-    ap.add_argument(
-        "--builtins",
-        action="store_true",
-        help="forebay's own kernels too (they ship as PTX in the wheel)",
-    )
-    ap.add_argument("--ptx", action="store_true", help="portable PTX only (default arch: sm_75)")
-    a = ap.parse_args(argv)
-    ks: list[Kernel] = []
-    for ref in a.kernels:
-        mod, attr = ref.split(":")
-        v = getattr(importlib.import_module(mod), attr)
-        ks.extend(v if isinstance(v, (list, tuple)) else [v])
-    done = bundle(a.bundle_dir, ks, a.arch, builtins=a.builtins, ptx=a.ptx)
-    print(f"{len(done)} kernels -> {a.bundle_dir}")
-
-
-def main(out: str, arch: int | None = None, baseline: bool = False) -> None:
-    os.makedirs(out, exist_ok=True)
+    Each is written as NAME.cubin, NAME.ptx and NAME.json (the launch metadata), for `arch` (None:
+    this GPU's). `baseline`: without the cubin, for BASELINE_ARCH, as a wheel's build embeds."""
+    os.makedirs(out_dir, exist_ok=True)
     for name in KERNELS:
-        k = compile_kernel(name, arch)
+        k = compile_kernel(name, BASELINE_ARCH if baseline else arch)
         cubin, ptx = k.pop("cubin"), k.pop("ptx")
         for x in ("source", "label", "triton"):
             k.pop(x, None)
         if not baseline:
-            pathlib.Path(out, f"{name}.cubin").write_bytes(cubin)
-        pathlib.Path(out, f"{name}.ptx").write_text(ptx)
-        pathlib.Path(out, f"{name}.json").write_text(json.dumps(k, indent=1))
-        print(name, k)
-
-
-if __name__ == "__main__":
-    if sys.argv[1:2] == ["bundle"]:
-        _bundle_cli(sys.argv[2:])
-    elif sys.argv[1:2] == ["--baseline"]:
-        main(os.path.normpath(sys.argv[2]), BASELINE_ARCH, baseline=True)
-    else:
-        main(sys.argv[1], int(sys.argv[2]) if len(sys.argv) > 2 else None)
+            pathlib.Path(out_dir, f"{name}.cubin").write_bytes(cubin)
+        pathlib.Path(out_dir, f"{name}.ptx").write_text(ptx)
+        pathlib.Path(out_dir, f"{name}.json").write_text(json.dumps(k, indent=1))
+    return list(KERNELS)

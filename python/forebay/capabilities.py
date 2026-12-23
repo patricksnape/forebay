@@ -1,7 +1,7 @@
 """What this install of forebay can do on this machine.
 
 It covers the build, the NVIDIA driver, each GPU and the GPU libraries. `forebay.capabilities()`
-reports it (and `python -m forebay` prints it, for bug reports); `forebay.gpu_available()` is the
+reports it (and `forebay info` prints it, for bug reports); `forebay.gpu_available()` is the
 yes / no. Nothing here starts a pipeline: it loads the driver and the libraries, and opens each
 GPU's context.
 """

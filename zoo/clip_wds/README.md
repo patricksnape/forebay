@@ -35,7 +35,7 @@ Gaps found:
   the Lance table.
 - Parquet with embedded image bytes (Hugging Face datasets, LAION / DataComp-style tables): not
   readable as byte ranges, so ingest once: `forebay ingest parquet DATASET_DIR
-  'train-*.parquet' --blob image` (bytes verbatim into a blob column, other columns kept;
+  'train-*.parquet' --blobs image` (bytes verbatim into a blob column, other columns kept;
   test: tests/test_ingest_parquet.py). All three checked on COCO captions: captions match per row.
 
 ## Upstream

@@ -29,8 +29,8 @@ Choose the function by how the data is stored:
 Text to tokenize, Parquet with media in it and the samples of a Python loader have no place to read
 them from: `forebay.ingest` writes them.
 
-See [Getting data in](../guides/ingest.md). Some of these also run from the command line, such as
-`python -m forebay.index._files`.
+See [Getting data in](../guides/ingest.md). From the command line, run
+`forebay index`.
 """
 
 from __future__ import annotations

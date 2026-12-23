@@ -92,7 +92,7 @@ ways to read the same data: their speed, their requests and the classes in each 
 forebay.quality.compare(pipe, epochs=3, html_path="plan_report.html")
 ```
 
-`python -m forebay._plan_report data/ds` does the same for an image dataset with the default plan.
+`forebay report data/ds` does the same for an image dataset with the default plan.
 
 ## When the order is poor
 

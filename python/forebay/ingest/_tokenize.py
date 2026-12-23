@@ -18,14 +18,10 @@ indexed = forebay.ingest.tokenize(
     "data/web-tok", "data/web/*.jsonl.gz", "gpt2", eos=50256
 )
 ```
-
-Also a command, with the options `[--column text] [--chat] [--eos ID]`:
-`python -m forebay.ingest._tokenize DATASET_DIR TEXT_PATHS TOKENIZER [OPTIONS]`.
 """
 
 from __future__ import annotations
 
-import argparse
 import glob
 import gzip
 import importlib
@@ -542,35 +538,3 @@ def tokenize(
     if not shards:
         raise ValueError(f"forebay.ingest.tokenize: no documents in {files!r}")
     return index_tokens(dest, shards)
-
-
-def main(argv: Sequence[str] | None = None) -> None:
-    """Command line: `python -m forebay.ingest._tokenize DATASET_DIR TEXT_PATHS TOKENIZER`."""
-    ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    ap.add_argument("dataset_dir")
-    ap.add_argument("text_paths")
-    ap.add_argument("tokenizer")
-    ap.add_argument("--column", default="text")
-    ap.add_argument(
-        "--chat", action="store_true", help="the column holds chat messages (forebay.ingest.Chat)"
-    )
-    ap.add_argument("--prompt")
-    ap.add_argument("--eos", type=int)
-    ap.add_argument("--shard-mb", type=int, default=1024)
-    ap.add_argument("--root-dir", help="what relative paths and patterns start from")
-    a = ap.parse_args(argv)
-    ix = tokenize(
-        a.dataset_dir,
-        a.text_paths,
-        a.tokenizer,
-        column=Chat(a.column) if a.chat else a.column,
-        prompt=a.prompt,
-        eos=a.eos,
-        shard_mb=a.shard_mb,
-        root_dir=a.root_dir,
-    )
-    print(f"{ix.dataset.dataset_dir}: {ix.rows} rows, {ix.manifest_path}")
-
-
-if __name__ == "__main__":
-    main()

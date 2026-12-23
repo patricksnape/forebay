@@ -1,7 +1,7 @@
 //! Builds the NVTX shim (csrc/nvtx.c) against the CUDA toolkit's header-only NVTX3; without the
 //! headers, NVTX ranges compile to nothing (cfg forebay_no_nvtx).
 /// The Triton kernels' baseline PTX: embedded from FOREBAY_TRITON_BASELINE (a directory written by
-/// `python -m forebay.kernels.aot --baseline DIR`; tools/build_wheel.sh does both passes), else
+/// `forebay kernels compile DIR --baseline`; tools/build_wheel.sh does both passes), else
 /// none (kernels then compile when a pipeline is built). Generated files are never checked in.
 fn triton_baseline() {
     println!("cargo::rerun-if-env-changed=FOREBAY_TRITON_BASELINE");

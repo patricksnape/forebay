@@ -524,7 +524,7 @@ for stages that run on the loop's own thread (a `.map` function, or any stage wi
 | Use more decode threads (threads=N) (speed) | image, audio | the decode threads are busy while the loop waits, and cores are free | `forebay.tuning.Loader(threads=N)`, `forebay.tune` |
 | Image decode is CPU-bound / Audio decode is CPU-bound (cost) | image, audio | every hardware thread is busy decoding | [prime](priming.md) at the training size; `jpeg=GPU`; PCM instead of FLAC (about 10x cheaper to decode, for 2x the bytes); more cores |
 | Store the frames as FBZC and decompress them on the GPU (speed) | image | PNG decode binds | `format=forebay.ImageFormat.FBZC` |
-| Near-lossless video would store these frames ~20x smaller (cost) | image | PNG frames, and storage or IO binds | measure with `python -m forebay._storage_probe`, then use HEVC 4:4:4 at CRF 10 and `forebay.ingest.video` |
+| Near-lossless video would store these frames ~20x smaller (cost) | image | PNG frames, and storage or IO binds | measure with `forebay probe`, then use HEVC 4:4:4 at CRF 10 and `forebay.ingest.video` |
 | N items spilled past the batch's pinned staging (speed) | image | crops are larger than the staging assumed | `forebay.tuning.Image(staging_mb=)` |
 | Issue fewer, larger reads (a to b GETs per sample) (speed or cost) | image, audio | requests, not bandwidth, set the rate on object storage | `shuffle=forebay.Runs(k)` or `Blocks`, [prime](priming.md); the finding lists each option's GETs |
 | Bucket clips by duration (a % to b % padding) (cost) | audio | zero padding in batches | `Plan(batching=forebay.Buckets(seconds=[...]))`; the finding gives the edges |

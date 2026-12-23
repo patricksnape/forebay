@@ -5,11 +5,14 @@
 Imports forebay (with torch and JAX unimportable), checks the build flavour for the platform, indexes a few
 files and plans a pipeline (plan view: no GPU needed); iterates it too where a GPU is present. Writes a Lance
 dataset with a blob column and builds its manifest. Opens a FLAC file and an MPEG-TS video from memory, which need
-the bundled FFmpeg's demuxers (forebay.writer.Audio opens the FLAC files that it writes this way)."""
+the bundled FFmpeg's demuxers (forebay.writer.Audio opens the FLAC files that it writes this way). Runs the installed
+`forebay` command."""
 from __future__ import annotations
 
 import base64
 import os
+import shutil
+import subprocess
 import sys
 import sysconfig
 import tempfile
@@ -96,4 +99,9 @@ except RuntimeError as e:
     assert "rewrite it as MP4" in str(e), e  # (recognised, with what to do)
 else:
     raise AssertionError("an MPEG-TS video was taken, whose packets are not whole in the file")
+command = shutil.which("forebay", path=sysconfig.get_path("scripts"))
+assert command is not None, f"no forebay command in {sysconfig.get_path('scripts')}"
+for argument, want in (("--version", f"forebay {forebay.__version__}"), ("info", "optional:")):
+    done = subprocess.run([command, argument], capture_output=True, text=True, timeout=120)
+    assert done.returncode == 0 and want in done.stdout, (argument, done)
 print("ok", "(iterated on the GPU)" if gpu else "(iterated on the CPU: no GPU)")

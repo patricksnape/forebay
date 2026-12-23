@@ -3,8 +3,6 @@ r"""Index WebDataset-style tar shards (and STORED zip archives) as a forebay dat
 Shards may be local, on s3:// (listed by pattern) or http(s):// (pass the shard list);
 indexing reads only headers, with ranged reads.
 
-    python -m forebay.index._shards MANIFEST_DIR SHARDS_DIR [--pattern '*.tar'] \
-        [--image-ext EXTS]
     forebay.index.shards(MANIFEST_DIR, SHARDS_DIR, pattern="*.tar")
 
 Every shard under SHARDS_DIR matching `pattern` (recursive) is scanned once for its members' byte
@@ -13,12 +11,12 @@ its file name: `dir/abc.jpg` and `dir/abc.cls` are sample `dir/abc`); the same k
 two samples. The manifest (MANIFEST_DIR/_forebay) points straight into the
 shards, so any source reads them with ranged reads (local, s3:// or http(s):// once SHARDS_DIR is
 uploaded or served as is; the object paths are rebased onto the dataset's directory):
-- image members (--image-ext, by default jpg,jpeg,png,webp) -> blob column `image`
+- image members (`image_ext=`, by default jpg, jpeg, png and webp) -> blob column `image`
   (`forebay.Image`'s), other binary members -> a blob column per extension (e.g. `npy`,
   `seg.png`), readable by forebay.Bytes / forebay.Python / forebay.Tensor;
-- `.cls` -> integer scalar column `label`; `.txt`, `.json` and other small text members (--text-ext)
-  -> string scalar columns named by extension; `key` = the sample key, `shard` = its shard and
-  `source` = `<shard>#<key>`, unique across the dataset.
+- `.cls` -> integer scalar column `label`; `.txt`, `.json` and other small text members
+  (`text_ext=`) -> string scalar columns named by extension; `key` = the sample key,
+  `shard` = its shard and `source` = `<shard>#<key>`, unique across the dataset.
 Zip members stored uncompressed are byte ranges (zero copy). Deflated members (zip's default) get a
 virtual object (`<zip>#deflate@<offset>+<length>`): sources inflate them on read (forebay_io
 InflateTransport), so they cost one inflate per read instead of none; `zip -0` avoids it. Other
@@ -27,7 +25,6 @@ compression methods (bzip2, lzma) are refused.
 
 from __future__ import annotations
 
-import argparse
 import os
 import pathlib
 import struct
@@ -273,38 +270,3 @@ def index_shards(
         kinds,
         categories=key.categories() if key is not None else (),
     )
-
-
-def main(argv: Sequence[str] | None = None) -> None:
-    ap = argparse.ArgumentParser(
-        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
-    )
-    ap.add_argument("manifest_dir", help="where to write the manifest (SHARDS_DIR: beside them)")
-    ap.add_argument("shards_dir")
-    ap.add_argument("--pattern", default="*.tar")
-    ap.add_argument("--image-ext", default=",".join(IMAGE_EXT))
-    ap.add_argument("--text-ext", default=",".join(TEXT_EXT))
-    ap.add_argument(
-        "--shard-paths", default=None, help="text file of shard paths / URLs (an http shards_dir)"
-    )
-    ap.add_argument("--endpoint", default=None)
-    a = ap.parse_args(argv)
-    shards = (
-        [x.strip() for x in pathlib.Path(a.shard_paths).read_text().splitlines() if x.strip()]
-        if a.shard_paths
-        else None
-    )
-    out = index_shards(
-        a.manifest_dir,
-        a.shards_dir,
-        pattern=a.pattern,
-        image_ext=tuple(a.image_ext.split(",")),
-        text_ext=tuple(a.text_ext.split(",")),
-        shard_paths=shards,
-        endpoint=a.endpoint,
-    )
-    print(f"manifest: {out.manifest_path} ({out.rows} rows)")
-
-
-if __name__ == "__main__":
-    main()

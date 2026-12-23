@@ -61,7 +61,7 @@ optional: torch yes, jax no, pyarrow yes, triton yes, ffmpeg yes
 
 [`forebay.capabilities()`][forebay.capabilities.capabilities] returns the same information as data. Each
 [`Gpu`][forebay.Gpu] lists the `forebay.Jpeg`, `forebay.Decompress` and `forebay.VideoDecode`
-options that work on it, and `problems` says what is missing and how to install it. `python -m forebay`
+options that work on it, and `problems` says what is missing and how to install it. `forebay info`
 prints the report. Include it in bug reports.
 
 ## Optional dependencies
@@ -100,7 +100,7 @@ ENV NVIDIA_DRIVER_CAPABILITIES=compute,utility,video
 ```
 
 ```sh
-docker run --gpus all my-image python -m forebay
+docker run --gpus all my-image forebay info
 ```
 
 ## Building from source

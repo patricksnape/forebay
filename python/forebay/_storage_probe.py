@@ -3,10 +3,8 @@
 What `Pipeline.explain()` suggests
 for lossless image sequences such as optical-flow / depth / tracking frames stored as PNG).
 
-    python -m forebay._storage_probe FRAMES_DIR [FRAMES_DIR ...] [--frames 48] [--crf 10]
-
-Each directory is a frame sequence (sorted image files). The first --frames of each are encoded as
-HEVC 4:4:4 at --crf (keyframe every 8 frames: random access to short clips) and, for reference,
+Each directory is a frame sequence (sorted image files). The first `n` of each are encoded as
+HEVC 4:4:4 at `crf` (keyframe every 8 frames: random access to short clips) and, for reference,
 H.264 4:2:0 CRF 18; reported: size vs the source files, PSNR and per-pixel error after decoding back
 to RGB.
 
@@ -18,7 +16,6 @@ for exact data.
 
 from __future__ import annotations
 
-import argparse
 import os
 import subprocess
 import tempfile
@@ -134,33 +131,3 @@ def probe(
                 np.percentile(err, 99.9),
             )
     return len(files), src_bytes, res
-
-
-def main(argv: Sequence[str] | None = None) -> None:
-    ap = argparse.ArgumentParser(
-        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
-    )
-    ap.add_argument("dirs", nargs="+")
-    ap.add_argument("--frames", type=int, default=48)
-    ap.add_argument("--crf", type=int, default=10)
-    a = ap.parse_args(argv)
-    print(
-        "| sequence | frames | codec | smaller than source | PSNR "
-        "| mean |err| | p99.9 |err| (0-255) |"
-    )
-    print("|---|---|---|---|---|---|---|")
-    for d in a.dirs:
-        r = probe(d, a.frames, a.crf)
-        if r is None:
-            print(f"| {d} | <2 frames | | | | | |")
-            continue
-        n, _, res = r
-        for name, (ratio, psnr, mean, p999) in res.items():
-            print(
-                f"| {os.path.basename(d.rstrip('/'))} | {n} | {name} | {ratio:.1f}x "
-                f"| {psnr:.1f} dB | {mean:.2f} | {p999:.0f} |"
-            )
-
-
-if __name__ == "__main__":
-    main()

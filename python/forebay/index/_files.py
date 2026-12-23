@@ -2,15 +2,6 @@ r"""Index files as a forebay dataset, zero copy: a glob, a list of paths, or a t
 
 A table's columns are files / byte ranges.
 
-From the command line:
-
-    python -m forebay.index._files MANIFEST_DIR 'images/**/*.jpg' \
-        [--fields-from-path image-folder | '{class}/{_}' --label class]
-    # One path / URL per line:
-    python -m forebay.index._files MANIFEST_DIR paths.txt
-
-From Python:
-
 ```python
 import forebay
 
@@ -39,7 +30,6 @@ pairs share one flow file, neighbouring pairs share frames).
 
 from __future__ import annotations
 
-import argparse
 import hashlib
 import os
 import pathlib
@@ -762,57 +752,3 @@ def _media_indexes(
             cols[k].append(s.get(k, 0))
         cols["video_codec"].append(s.get("video_codec", ""))
     return cols
-
-
-def main(argv: Sequence[str] | None = None) -> None:
-    ap = argparse.ArgumentParser(
-        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
-    )
-    ap.add_argument("manifest_dir")
-    ap.add_argument(
-        "file_paths",
-        help="glob, .txt list of paths / URLs, or a .csv / .parquet / .jsonl table with "
-        "--file-column",
-    )
-    ap.add_argument("--column", default="image")
-    ap.add_argument(
-        "--fields-from-path",
-        default=None,
-        help="a path template ('{class}/**'), or image-folder / parent",
-    )
-    ap.add_argument("--label", default=None, help="the template field to label by")
-    ap.add_argument(
-        "--file-column", action="append", default=[], help="table mode: columns holding paths"
-    )
-    ap.add_argument(
-        "--root-dir",
-        default=None,
-        help="what relative paths and patterns start from (default: the working directory)",
-    )
-    ap.add_argument("--endpoint", default=None)
-    a = ap.parse_args(argv)
-    if a.file_column:
-        out = index_table(
-            a.manifest_dir,
-            file_columns={c: File() for c in a.file_column},
-            root_dir=a.root_dir,
-            endpoint=a.endpoint,
-            rows_path=a.file_paths,
-        )
-    else:
-        presets = {"image-folder": IMAGE_FOLDER, "parent": PARENT}
-        fp = a.fields_from_path
-        tpl = presets.get(fp) if fp in presets else (Template(fp, label=a.label) if fp else None)
-        out = index_files(
-            a.manifest_dir,
-            a.file_paths,
-            column=a.column,
-            fields_from_path=tpl,
-            root_dir=a.root_dir,
-            endpoint=a.endpoint,
-        )
-    print(f"manifest: {out.manifest_path} ({out.rows} rows)")
-
-
-if __name__ == "__main__":
-    main()

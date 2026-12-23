@@ -11,6 +11,8 @@ import subprocess
 import sys
 import types
 
+import pytest
+
 import forebay
 
 DOCS = os.path.join(os.path.dirname(__file__), "..", "..")
@@ -221,3 +223,31 @@ def test_what_python_code_imports_is_not_in_a_tools_package():
 def test_index_leaves_the_data_in_place_and_ingest_writes_it():
     for name in ("tokenize", "from_loader", "Chat", "Preference"):
         assert name in forebay.ingest.__all__ and not hasattr(forebay.index, name)
+
+
+def _public(module, seen):
+    """Every public object reachable from `module` through forebay's public names."""
+    for name in (n for n in dir(module) if n[0] != "_"):
+        obj = getattr(module, name, None)
+        if id(obj) in seen:
+            continue
+        seen.add(id(obj))
+        where = getattr(obj, "__module__", None) or getattr(obj, "__name__", None)
+        if isinstance(where, str) and where.startswith("forebay"):
+            yield name, where
+            if isinstance(obj, type(forebay)):
+                yield from _public(obj, seen)
+
+
+def test_no_public_name_or_page_is_in_the_tools_package():
+    found = dict(_public(forebay, set()))
+    assert len(found) > 150 and "tokenize" in found
+    assert not {n: m for n, m in found.items() if ".tools" in m or "._cli" in m}
+    repo = pathlib.Path(__file__).parents[2]
+    if not (repo / "docs").is_dir():
+        pytest.skip("needs the repository")
+    pages = [p for d in ("docs", "plugins", "zoo", "ci") for p in (repo / d).rglob("*.*")]
+    pages += [repo / "README.md", repo / "AGENTS.md"]
+    old = re.compile(r"forebay\.tools|python -m forebay\.|aot --baseline")
+    text = {p: p.read_text(errors="ignore") for p in pages if p.is_file()}
+    assert not [str(p) for p, t in text.items() if old.search(t)]

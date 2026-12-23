@@ -97,8 +97,9 @@ files exists, which usually means that the paths start from another directory.
 
 ### The command line
 
-Run `python -m forebay.index._files MANIFEST_DIR 'images/**/*.jpg' --fields-from-path image-folder`, or
-`--path '{class}/{session}/{_}' --label class` for a template of your own.
+Run `forebay index files MANIFEST_DIR 'images/**/*.jpg' --fields-from-path image-folder`, or
+`--fields-from-path '{class}/{session}/{_}' --label class` for a template of your own. The other functions have
+commands too: [Command line](../reference/cli.md) lists them.
 
 ### Fields from paths
 
@@ -200,7 +201,7 @@ directory as `manifest_dir`.
 
 Shards may be local, on `s3://` (listed by a pattern), or on `http(s)://` (given as an explicit list).
 Zip members stored uncompressed are read as byte ranges. Deflated members cost one inflate per read, which
-`zip -0` avoids. From the command line, run `python -m forebay.index._shards MANIFEST_DIR SHARDS_DIR --pattern '*.tar'`.
+`zip -0` avoids. From the command line, run `forebay index shards MANIFEST_DIR SHARDS_DIR --pattern '*.tar'`.
 [`zoo/clip_wds`](../examples/clip_wds.md) trains from shards this way.
 
 ## TFRecord and lines
@@ -350,7 +351,7 @@ media in the dataset's own files, as `forebay.index` does for a TFRecord, withou
 needs pylance (`pip install 'forebay[lance]'`).
 
 ```bash
-python -m forebay.index._lance data/cinic data/cinic_test.lance --blob image --column label
+forebay index lance data/cinic data/cinic_test.lance --blobs image --columns label
 ```
 
 The media column can be a Lance blob column, or a plain binary column (`pa.binary()`) in a dataset written

@@ -1,7 +1,6 @@
-"""`python -m forebay`: print what this install can do on this machine, for bug reports.
+"""`python -m forebay`: the `forebay` command."""
 
-It prints `forebay.capabilities()`."""
+from forebay._cli import main
 
-from forebay.capabilities import capabilities
-
-print(capabilities())
+if __name__ == "__main__":
+    raise SystemExit(main())

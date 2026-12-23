@@ -11,17 +11,11 @@ legacy format (version 0.x). Plain binary columns of newer files cannot, because
 in pages: store them as blob columns, or copy the dataset with [`forebay.prime`][forebay.prime].
 Columns of numbers, booleans and strings, and lists of them, become attributes.
 
-From the command line:
-
-    python -m forebay.index._lance MANIFEST_DIR LANCE_DIR [--blob image ...] \
-        [--column label ...] [--version N] [--endpoint URL]
-
 Needs pylance: `pip install 'forebay[lance]'`.
 """
 
 from __future__ import annotations
 
-import argparse
 import os
 import struct
 from collections.abc import Sequence
@@ -384,39 +378,3 @@ def legacy_binary_ranges(
 
 
 __all__ = ["blob_path", "index", "legacy_binary_ranges", "storage_options"]
-
-
-def main(argv: Sequence[str] | None = None) -> None:
-    """Run the command.
-
-    Args:
-        argv: Arguments; `None`: the process's."""
-    ap = argparse.ArgumentParser(
-        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
-    )
-    ap.add_argument("manifest_dir", help="where to write the manifest (LANCE_DIR: beside the data)")
-    ap.add_argument("lance_dir", help="the Lance dataset (a path or s3://...)")
-    ap.add_argument(
-        "--blob", action="append", default=None, dest="blobs", help="a media column (repeat)"
-    )
-    ap.add_argument(
-        "--column", action="append", default=None, dest="columns", help="a column to carry (repeat)"
-    )
-    ap.add_argument(
-        "--version", type=int, default=None, help="the dataset version to index (default: latest)"
-    )
-    ap.add_argument("--endpoint", default=None, help="S3 endpoint of an S3-compatible store")
-    a = ap.parse_args(argv)
-    r = index_lance(
-        a.manifest_dir,
-        a.lance_dir,
-        blobs=a.blobs,
-        columns=a.columns,
-        version=a.version,
-        endpoint=a.endpoint,
-    )
-    print(f"manifest: {r.rows} rows, columns {list(r.columns)} -> {r.manifest_path}")
-
-
-if __name__ == "__main__":
-    main()

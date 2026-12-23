@@ -54,7 +54,7 @@ SqlValue: TypeAlias = int | float | str | bool | None
 """A value as `PlanView.sql` takes and returns it."""
 
 PICTURE_PX = 0.19e6
-"""NVDEC default (RTX 2060 SUPER, 3 sessions; `python -m forebay._calibrate` measures yours):
+"""NVDEC default (RTX 2060 SUPER, 3 sessions; `forebay calibrate` measures yours):
 fixed per-picture cost in equivalent pixels."""
 NVDEC_FPS_720P = 1227.0
 """NVDEC default (RTX 2060 SUPER, 3 sessions): H.264 frames/s at 720p."""

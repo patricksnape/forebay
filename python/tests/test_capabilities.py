@@ -1,4 +1,4 @@
-"""fb.capabilities() / fb.gpu_available() / python -m forebay: what the install can do. The GPU part
+"""fb.capabilities() / fb.gpu_available() / forebay info: what the install can do. The GPU part
 needs FOREBAY_GPU_TESTS=1."""
 
 import os
@@ -53,9 +53,9 @@ def test_gpu_reported():
     assert "GPU 0:" in str(c) and set(c.optional) == {"torch", "jax", "pyarrow", "triton", "ffmpeg"}
 
 
-def test_module_prints_report():
+def test_the_info_command_prints_the_report():
     r = subprocess.run(
-        [sys.executable, "-m", "forebay"],
+        [sys.executable, "-m", "forebay", "info"],
         capture_output=True,
         text=True,
         timeout=120,

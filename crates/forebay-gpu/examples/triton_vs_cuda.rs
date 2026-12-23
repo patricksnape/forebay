@@ -1,6 +1,6 @@
 //! Crop + resize: the CUDA C kernel (crop_resize.cu, NVRTC) vs its Triton port (image_crop_resize,
 //! compiled ahead of time by
-//! `python -m forebay.kernels.aot DIR`), both launched from Rust on the same synthetic batch:
+//! `forebay kernels compile DIR`), both launched from Rust on the same synthetic batch:
 //! outputs compared, throughput timed with CUDA events.
 //!
 //!     cargo run --release -p forebay-gpu --example triton_vs_cuda -- DIR [batch] [iters]

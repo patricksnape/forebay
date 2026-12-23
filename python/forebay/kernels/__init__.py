@@ -45,7 +45,7 @@ def cache(
     compile=False: load only, nothing is compiled by Triton at run time. Your kernels must be in
     `cache_dir`: a cubin for this GPU (sm_80's also serves sm_86 / sm_89) or PTX of an older
     architecture (the driver compiles it; slower code, a warning). Build such a directory offline
-    with forebay.kernels.bundle (python -m forebay.kernels.aot bundle; ptx=True: one portable
+    with forebay.kernels.bundle (`forebay kernels bundle`; ptx=True: one portable
     bundle) and ship it with the job; a missing kernel raises `forebay.errors.KernelNotCached`.
     forebay's built-ins load from `cache_dir` too when there, else from the PTX the wheel embeds
     (with a warning); fallback=False makes that a KernelNotCached as well (native code
@@ -76,8 +76,8 @@ def bundle(
     """Build a kernel directory offline to ship to machines without a compiler.
 
     Cubins for `archs`,
-    or (ptx=True) one portable sm_75 PTX bundle (see forebay.kernels.aot.bundle; CLI: python -m
-    forebay.kernels.aot bundle)."""
+    or (ptx=True) one portable sm_75 PTX bundle (see forebay.kernels.aot.bundle; from the
+    command line, `forebay kernels bundle`)."""
     from forebay.kernels.aot import bundle as b
 
     return b(os.fspath(bundle_dir), kernels, archs, builtins, ptx)

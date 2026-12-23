@@ -4,7 +4,7 @@
 *.egg-info/
 .venv/
 /bench/data/
-# Triton baseline PTX: generated (python -m forebay.kernels.aot --baseline DIR), never checked in
+# Triton baseline PTX: generated (forebay kernels compile DIR --baseline), never checked in
 /crates/forebay-gpu/src/kernels/triton/
 /bench/modal/results/
 site/
