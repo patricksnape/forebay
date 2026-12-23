@@ -62,10 +62,11 @@ def written_to(
 def resolver(
     manifest_dir: str | os.PathLike[str], files_dir: str | os.PathLike[str] | None
 ) -> Callable[[str], str]:
-    """What makes the paths that a caller lists absolute, one at a time.
+    """What makes a caller's paths and patterns absolute, one at a time.
 
-    A relative path starts from `files_dir`, or from the working directory without it. The manifest
-    records the absolute path, so it reads the same files from any working directory.
+    An absolute path or a URL is returned as it is. A relative one starts from `files_dir`, or from
+    the working directory without it. The manifest records the absolute path, so it reads the same
+    files from any working directory.
 
     Args:
         manifest_dir: Where the manifest is written, for the messages.
@@ -84,6 +85,8 @@ def resolver(
         nonlocal checked
         if "://" in path or os.path.isabs(path):
             return path
+        if path.startswith("~"):
+            return location(path)
         if base is not None:
             return base + "/" + path
         found = location(path)
@@ -104,6 +107,19 @@ def resolver(
         return found
 
     return resolve
+
+
+def no_match(where: str, given: str, pattern: str) -> ValueError:
+    """The error for a pattern that matches no files, which names the directory searched.
+
+    Args:
+        where: The function, such as `"forebay.index.files"`.
+        given: The pattern as the caller wrote it.
+        pattern: The pattern made absolute."""
+    from forebay.tools._template import glob_root
+
+    root = glob_root(pattern.replace(os.sep, "/")).rstrip("/") or "/"
+    return ValueError(f"{where}: no files match {given!r}, searched from {root}")
 
 
 def indexed(

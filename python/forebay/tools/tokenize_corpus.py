@@ -39,7 +39,7 @@ from typing import IO, Any, ClassVar
 import numpy as np
 
 from forebay._paths import location, path_str
-from forebay.tools._indexed import Indexed
+from forebay.tools._indexed import Indexed, no_match, resolver
 
 #: Documents per batch handed to the tokenizer.
 BATCH = 4096
@@ -434,13 +434,15 @@ def tokenize(
     eos: int | None = None,
     shard_mb: int = 1024,
     threads: int = 0,
+    files_dir: str | os.PathLike[str] | None = None,
 ) -> Indexed:
     """Tokenize text files into Megatron shards under `dataset_dir`, and index them.
 
     Args:
         dataset_dir: The local directory to write the shards (`00000.bin`, `00000.idx`, ...) and
             manifest into.
-        text_paths: A glob (`**` recursive), or a list of paths in document order.
+        text_paths: A glob (`**` recursive), or a list of paths in document order. Relative ones
+            start from `files_dir`, or from the working directory without it.
         tokenizer: A transformers fast tokenizer, a `tokenizers.Tokenizer`, a tokenizer.json path or
             directory, or a Hugging Face hub id (as `forebay.text.Tokenizer` takes).
         column: The field of each record holding its text (its response, with `prompt`), a
@@ -454,6 +456,8 @@ def tokenize(
             whose template ends each turn.
         shard_mb: The size of each shard, in MiB of ids.
         threads: Tokenizer threads for text columns. 0: one per core.
+        files_dir: The directory that relative paths and patterns start from. Absolute paths ignore
+            it. With `None`, they start from the working directory.
 
     Returns:
         An `Indexed`: the dataset as `.dataset`, ready for `forebay.Plan`.
@@ -473,13 +477,16 @@ def tokenize(
         )
     dest = location(dataset_dir)
     files = path_str(text_paths) if isinstance(text_paths, os.PathLike) else text_paths
-    paths = (
-        sorted(glob.glob(files, recursive=True))
-        if isinstance(files, str)
-        else [os.fspath(f) for f in files]
-    )
-    if not paths:
-        raise ValueError(f"forebay.index.tokenize: no files from {files!r}")
+    resolve = resolver(dataset_dir, files_dir)
+    if isinstance(files, str):
+        pattern = resolve(files)
+        paths = sorted(glob.glob(pattern, recursive=True))
+        if not paths:
+            raise no_match("forebay.index.tokenize", files, pattern)
+    else:
+        paths = [resolve(path_str(f)) for f in files]
+        if not paths:
+            raise ValueError("forebay.index.tokenize(text_paths=): the list is empty")
     if isinstance(column, Preference):
         if prompt is not None or eos is not None:
             raise ValueError(
@@ -550,6 +557,7 @@ def main(argv: Sequence[str] | None = None) -> None:
     ap.add_argument("--prompt")
     ap.add_argument("--eos", type=int)
     ap.add_argument("--shard-mb", type=int, default=1024)
+    ap.add_argument("--files-dir", help="what relative paths and patterns start from")
     a = ap.parse_args(argv)
     ix = tokenize(
         a.dataset_dir,
@@ -559,6 +567,7 @@ def main(argv: Sequence[str] | None = None) -> None:
         prompt=a.prompt,
         eos=a.eos,
         shard_mb=a.shard_mb,
+        files_dir=a.files_dir,
     )
     print(f"{ix.dataset.dataset_dir}: {ix.rows} rows, {ix.manifest_path}")
 

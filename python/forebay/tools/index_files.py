@@ -50,7 +50,7 @@ from typing import TYPE_CHECKING, Any
 
 from forebay.tools import _manifest as M
 from forebay.tools import _npy
-from forebay.tools._indexed import Indexed, resolver, written_to
+from forebay.tools._indexed import Indexed, no_match, resolver, written_to
 from forebay.tools._template import IMAGE_FOLDER, PARENT, Template, canonical, common_dir, glob_root
 from forebay._paths import location, path_str
 
@@ -69,8 +69,8 @@ class File:
         offset: The bytes to skip at the start of every file, such as 12 for the header of a `.flo`
             file.
         length: The bytes to read. `None` reads to the end.
-        files_dir: The directory that relative paths start from. `None` uses the table's
-            `files_dir`.
+        files_dir: The directory, `s3://` or `http(s)://` prefix that relative paths start from.
+            Absolute paths and URLs ignore it. `None` uses the table's `files_dir`.
         kind: What the files hold. `None` infers it from the extension. A column of whole `.npy`
             files is read as their arrays' data: each header is read once, when the column is
             indexed, and the kind is rows of the arrays' dtype, the first axis ragged
@@ -138,9 +138,10 @@ def index_table(
             stay nulls. Give `rows` or `rows_path`, not both.
         file_columns: The columns that hold files. `None` or empty for a table of values only.
         scalars: The other columns to keep. `None` keeps all of them.
-        files_dir: The directory, `s3://` or `http(s)://` prefix that relative paths in the table
-            start from. All files must be in its store. With `None`, they start from the working
-            directory, and the files are in the store of `manifest_dir`.
+        files_dir: The directory, `s3://` or `http(s)://` prefix that relative paths and patterns
+            start from. Absolute paths and URLs ignore it. All files must be in its store. With
+            `None`, they start from the working directory, and the files are in the store of
+            `manifest_dir`.
         endpoint: The URL of an S3-compatible service.
         key: The column that identifies rows. `None` uses the paths of the first file column, or row
             numbers if there are no files.
@@ -417,11 +418,17 @@ def _index_table(
 
 
 def _paths(
+    where: str,
     files: str | os.PathLike[str] | Sequence[str | os.PathLike[str]],
     resolve: Callable[[str], str],
     endpoint: str | None = None,
 ) -> list[str]:
-    """The files of a pattern, or those of a list (or a file that lists them), by `resolve`."""
+    """The files of a pattern, or those of a list (or a file that lists them), by `resolve`.
+
+    `where` names the function in messages.
+
+    Raises:
+        ValueError: There are none, or `files` is neither."""
     if isinstance(files, os.PathLike):
         files = path_str(files)
     if not isinstance(files, str):
@@ -432,13 +439,18 @@ def _paths(
                     "Pass one pattern as a string, or expand each with "
                     "glob.glob(pattern, recursive=True)"
                 )
+        if not len(files):
+            raise ValueError(f"{where}(file_paths=): the list is empty")
         return [resolve(path_str(f)) for f in files]
     if any(ch in files for ch in "*?["):
-        found = [u for u, _ in M.list_files(files, endpoint)]
-        _warn_unmatched(files, found)
+        pattern = resolve(files)
+        found = [u for u, _ in M.list_files(pattern, endpoint)]
+        _warn_unmatched(files, pattern, found)
+        if not found:
+            raise no_match(where, files, pattern)
         return found
     if files.endswith((".txt", ".lst", ".list")):
-        with M.open_ranged(files, endpoint) as f:
+        with M.open_ranged(resolve(files), endpoint) as f:
             listing = f.read().decode()
         return [
             resolve(line.strip())
@@ -455,7 +467,7 @@ def _paths(
 _SPELLINGS = ((".jpg", ".jpeg", ".jpe", ".jfif"), (".tif", ".tiff"), (".jp2", ".j2k", ".j2c"))
 
 
-def _warn_unmatched(pattern: str, found: Sequence[str]) -> None:
+def _warn_unmatched(given: str, pattern: str, found: Sequence[str]) -> None:
     """Warn of local files of the pattern's format that its extension leaves out (`.JPEG`)."""
     stem, ext = os.path.splitext(pattern)
     if "://" in pattern or not stem.endswith("*") or any(c in ext for c in "*?["):
@@ -474,7 +486,7 @@ def _warn_unmatched(pattern: str, found: Sequence[str]) -> None:
 
         kinds = ", ".join(sorted({os.path.splitext(u)[1] for u in left}))
         warnings.warn(
-            f"forebay: {pattern!r} matches {len(found):,} files and leaves out {len(left):,} of "
+            f"forebay: {given!r} matches {len(found):,} files and leaves out {len(left):,} of "
             f"the same format, named {kinds}, such as {left[0]}. To index them all, pass a list of "
             "paths",
             stacklevel=4,
@@ -512,15 +524,16 @@ def index_files(
         manifest_dir: Where to write the manifest: a directory, or an `s3://` prefix. Open the
             result with `forebay.Dataset(manifest_dir)`.
         file_paths: A pattern such as `data/**/*.jpg`, a list of paths, or a `.txt`, `.lst` or
-            `.list` file with one path per line. Relative paths in a list or such a file start from
-            `files_dir`, or from the working directory without it.
+            `.list` file with one path per line. Relative ones, in a list or such a file too, start
+            from `files_dir`, or from the working directory without it.
         column: The name of the column that holds the files.
         fields_from_path: How to read labels and other columns from each path. `IMAGE_FOLDER` uses
             the first folder as the class, and `PARENT` the folder that each file is in. Write a
             [`Template`][forebay.index.Template] for other layouts.
-        files_dir: The directory, `s3://` or `http(s)://` prefix that relative paths in a list start
-            from. All files must be in its store. With `None`, they start from the working
-            directory, and the files are in the store of `manifest_dir`.
+        files_dir: The directory, `s3://` or `http(s)://` prefix that relative paths and patterns
+            start from. Absolute paths and URLs ignore it. All files must be in its store. With
+            `None`, they start from the working directory, and the files are in the store of
+            `manifest_dir`.
         endpoint: The URL of an S3-compatible service.
 
     Returns:
@@ -537,19 +550,16 @@ def index_files(
     if isinstance(file_paths, os.PathLike):
         file_paths = path_str(file_paths)
     resolve = resolver(manifest_dir, files_dir)
-    paths = _paths(file_paths, resolve, endpoint)
-    if not paths:
-        raise ValueError(f"no files from {file_paths!r}")
+    paths = _paths("forebay.index.files", file_paths, resolve, endpoint)
     rows: dict[str, list[Any]] = {column: paths}
     # (Video files: index_table writes their media indexes, under DATASET/_forebay_media/.)
     if fields_from_path is not None:
         canon = [canonical(p) for p in paths]
         glob = isinstance(file_paths, str) and any(c in file_paths for c in "*?[")
         # A local glob in `/` form, so its fixed part ends at a separator on every platform.
+        pattern = resolve(file_paths) if isinstance(file_paths, str) else ""
         root = (
-            canonical(
-                glob_root(file_paths if "://" in file_paths else file_paths.replace(os.sep, "/"))
-            )
+            canonical(glob_root(pattern if "://" in pattern else pattern.replace(os.sep, "/")))
             + "/"
             if glob and isinstance(file_paths, str)
             else common_dir(canon)
@@ -777,7 +787,7 @@ def main(argv: Sequence[str] | None = None) -> None:
     ap.add_argument(
         "--files-dir",
         default=None,
-        help="what relative paths start from (default: the working directory)",
+        help="what relative paths and patterns start from (default: the working directory)",
     )
     ap.add_argument("--endpoint", default=None)
     a = ap.parse_args(argv)

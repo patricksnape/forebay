@@ -58,9 +58,10 @@ The column argument names the blob column. The same name is the batch key, and i
 `forebay.Image("photo")` reads.
 
 !!! note "Relative paths start from the working directory"
-    A relative path in a list passed to `index.files`, or in a file column of `index.table`, starts from the
-    working directory, as a pattern does. With `files_dir=`, the paths of a list or a column start from that
-    directory or prefix. The manifest records absolute paths, so the dataset reads the same files from any
+    A relative path or pattern passed to `index.files`, `tokens`, `lines`, `tfrecord` or `tokenize`, or a relative
+    path in a file column of `index.table`, starts from the working directory. With `files_dir=`, it starts from that
+    directory or prefix instead: `forebay.index.files("data/ds", "*.jpg", files_dir="data/images")` finds
+    `data/images/*.jpg`. Absolute paths and URLs ignore `files_dir=`. The manifest records absolute paths, so the dataset reads the same files from any
     working directory. Pass `files_dir=` when the paths of a table come from a file made elsewhere, such as a
     CSV that names files relative to its own folder.
 
