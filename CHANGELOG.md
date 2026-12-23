@@ -76,6 +76,11 @@ All notable changes to forebay are recorded here. The format follows
 
 ### Changed
 
+- The functions of `forebay.index` refuse a directory that holds a dataset which `forebay.ingest`, `forebay.writer` or
+  `forebay.prime` wrote, whose place the index took without a word. `overwrite=True` replaces the dataset and deletes its files,
+  except those that the new manifest names. An indexed dataset gets a new version as before.
+- `Indexed.replaced` is the manifest version that a result took the place of. The commands print it.
+- `forebay.index.union` of one dataset raises an error.
 - `source` and `shard` of `forebay.index.shards`, `lines` and `tfrecord` have the file's whole path or URL, so the path
   opens. It lacked the leading slash, or the `s3://`. Annotations joined to such a dataset by `source` need the new keys.
 - `forebay.index.lines` refuses compressed and binary files, which gave rows of garbage.

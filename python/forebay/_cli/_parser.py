@@ -285,6 +285,7 @@ def print_indexed(args: argparse.Namespace, indexed: Indexed) -> None:
                 "rows": indexed.rows,
                 "columns": indexed.columns,
                 "manifest_path": indexed.manifest_path,
+                "replaced": indexed.replaced,
             }
         )
         return
@@ -292,3 +293,5 @@ def print_indexed(args: argparse.Namespace, indexed: Indexed) -> None:
     print(f"rows:     {indexed.rows}")
     print(f"columns:  {', '.join(indexed.columns)}")
     print(f"manifest: {indexed.manifest_path}")
+    if indexed.replaced is not None:
+        print(f"replaced: {indexed.replaced}")

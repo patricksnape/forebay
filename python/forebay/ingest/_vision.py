@@ -272,4 +272,6 @@ def tokenize_vision(
                 cols["image_index"].append(np.asarray(kept, np.int64))
     if not cols["input_ids"]:
         raise ValueError("forebay.ingest.tokenize: no conversations")
-    return dest.publish(lambda: index_table(dest.root, cols, file_columns={chat.IMAGES: File()}))
+    return dest.publish(
+        lambda: index_table(dest.root, cols, file_columns={chat.IMAGES: File()}, overwrite=True)
+    )

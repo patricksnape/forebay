@@ -355,7 +355,8 @@ def test_json_is_all_of_the_output(
     # Relative paths in, absolute ones out.
     assert _exit([*command.split(), *argv.format(out="cli", d=".").split(), "--json"]) == 0
     got = json.loads(capsys.readouterr().out)
-    assert set(got) == {"dataset_dir", "rows", "columns", "manifest_path"}
+    assert set(got) == {"dataset_dir", "rows", "columns", "manifest_path", "replaced"}
+    assert got["replaced"] is None
     assert got["rows"] == _manifest.read_manifest(str(tmp_path / "cli"))[0].num_rows
     manifest = Path(got["manifest_path"])
     assert manifest.is_absolute() and manifest.is_file()

@@ -58,6 +58,83 @@ def _leftovers(root: str) -> bool:
     )
 
 
+def _is_packed(root: str, endpoint: str | None) -> bool:
+    """Whether the current version of the dataset at `root` names files that forebay wrote there.
+
+    That is so for a dataset of `forebay.ingest`, `forebay.writer` or `forebay.prime`, and not for
+    one indexed in place."""
+    base = f"{root}/_forebay"
+    try:
+        version = M.current(base, endpoint)
+        meta = M.read_meta(version, endpoint)
+        names = [str(o) for o in _table.read(f"{version}/objects.arrow", endpoint)["path"]]
+    except (FileNotFoundError, ValueError):
+        return False
+    data = f"{M._slashes_local(root)}/data/"
+    for o in M.objects_at(names, str(meta["dataset_uri"]), root):
+        uri = M._object_uri(root, o)
+        if uri.startswith(data) and WRITTEN.match(uri[len(data) :]):
+            # (the files of a manifest written elsewhere are not here)
+            return M.sizes_of_present([uri], endpoint)[0] is not None
+    return False
+
+
+class Reindex:
+    """The place an index is written to: a new version of the dataset there, if there is one.
+
+    A dataset indexed in place gets a version more. One whose files forebay wrote would lose them
+    with its manifest, so it is refused, or with `overwrite` replaced as `Output` does: its files
+    are deleted once the new version is there, unless that names them.
+
+    Args:
+        where: The function, for messages.
+        manifest_dir: Where the manifest is written.
+        overwrite: Replace a dataset of files that forebay wrote.
+        endpoint: The URL of an S3-compatible service.
+
+    Raises:
+        FileExistsError: There is such a dataset, and `overwrite` is false."""
+
+    def __init__(
+        self,
+        where: str,
+        manifest_dir: str | os.PathLike[str],
+        overwrite: bool,
+        endpoint: str | None = None,
+    ) -> None:
+        self.root, self.endpoint = _root(manifest_dir), endpoint
+        self.packed = _is_packed(self.root, endpoint)
+        if self.packed and not overwrite:
+            raise FileExistsError(
+                f"{where}: {self.root} holds a dataset with files of its own, which "
+                "forebay.ingest, forebay.writer or forebay.prime wrote. Write the manifest to "
+                "another directory (overwrite=True replaces the dataset and deletes its files)"
+            )
+
+    def done(self, made: Indexed) -> Indexed:
+        """`made`, the index just published, with the files of the dataset it replaced deleted."""
+        if self.packed:
+            _delete_before(self.root, made.manifest_path, self.endpoint)
+        return made
+
+
+def _delete_before(root: str, version: str, endpoint: str | None) -> None:
+    """Delete the versions of a replaced dataset before `version`, and their files.
+
+    A failure to delete is logged: the new dataset is complete, and `Dataset.prune` deletes what is
+    left."""
+    from forebay import log
+
+    try:
+        M.prune(root, endpoint=endpoint, before=version)
+    except Exception as e:  # noqa: BLE001
+        log._emit(
+            log.Level.WARNING,
+            "ingest",
+            f"the dataset at {root} is replaced, but files of the old one are left: {e}",
+        )
+
+
 def swapped(where: str, dest: str | os.PathLike[str], given: str) -> str:
     """What to add to the message that `given` does not exist, when the arguments are swapped.
 
@@ -185,22 +262,9 @@ class Output:
         return made
 
     def published(self, version: str) -> None:
-        """Delete the versions before `version`, the manifest just published, and their files.
-
-        A failure to delete is logged: the new dataset is complete, and `Dataset.prune` deletes
-        what is left."""
-        from forebay import log
-
-        if not self.overwrite:
-            return
-        try:
-            M.prune(self.root, endpoint=self.endpoint, before=version)
-        except Exception as e:  # noqa: BLE001
-            log._emit(
-                log.Level.WARNING,
-                "ingest",
-                f"the dataset at {self.root} is replaced, but files of the old one are left: {e}",
-            )
+        """Delete the versions before `version`, the manifest just published, and their files."""
+        if self.overwrite:
+            _delete_before(self.root, version, self.endpoint)
 
     def discard(self) -> None:
         """Delete this write's files, unless a manifest that names them was published."""

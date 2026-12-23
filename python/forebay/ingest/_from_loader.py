@@ -35,9 +35,8 @@ import numpy as np
 
 from forebay import writer
 from forebay._paths import location, path_str
-from forebay import _manifest as M
 from forebay._output import Output, check_output
-from forebay._indexed import Indexed, indexed
+from forebay._indexed import Indexed
 
 #: Samples written per call of the writer.
 _BATCH = 256
@@ -287,10 +286,9 @@ def from_loader(
     kinds = {c: k for c, t in schema.items() if (k := writer._kind_of(c, t)) is not None}
     if key is None:
         cols["id"] = str
-    rows = 0
-    with writer.Writer(
-        out, cols, overwrite=overwrite, builder="forebay.ingest.from_loader", kinds=kinds
-    ) as w:
+
+    def batches() -> Iterator[dict[str, list[Any]]]:
+        rows = 0
         batch: dict[str, list[Any]] = {c: [] for c in cols}
         for i, s in enumerate(_samples(loader, mapped, workers)):
             rec = _encoded(_record(s, names, schema, f"sample {i}"), schema, f"sample {i}")
@@ -300,14 +298,20 @@ def from_loader(
                 batch["id"].append(str(i))
             rows = i + 1
             if rows % _BATCH == 0:
-                w.write(batch)
+                yield batch
                 batch = {c: [] for c in cols}
+        if rows == 0:
+            raise ValueError("from_loader: the loader has no samples")
         if rows % _BATCH:
-            w.write(batch)
-    if rows == 0:
-        raise ValueError("from_loader: the loader has no samples")
-    return indexed(
-        out, M.manifest_path(os.path.join(out, "_forebay")), rows, tuple(cols), None, None
+            yield batch
+
+    return writer.write(
+        out,
+        cols,
+        batches(),
+        overwrite=overwrite,
+        builder="forebay.ingest.from_loader",
+        kinds=kinds,
     )
 
 
@@ -399,4 +403,4 @@ def _write_tokens(
         files = w.close()
         if not files:
             raise ValueError("from_loader: the loader has no samples")
-        return dest.publish(lambda: index_tokens(out, files))
+        return dest.publish(lambda: index_tokens(out, files, overwrite=True))

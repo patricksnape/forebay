@@ -37,6 +37,7 @@ from typing import IO, TYPE_CHECKING, Any
 from forebay import _manifest as M
 from forebay._inputs import reading
 from forebay._indexed import Indexed, written_to
+from forebay._output import Reindex
 from forebay.index._template import Template
 from forebay._paths import location, path_str
 
@@ -148,6 +149,7 @@ def index_shards(
     shard_paths: Sequence[str | os.PathLike[str]] | None = None,
     endpoint: str | None = None,
     key: Template | None = None,
+    overwrite: bool = False,
 ) -> Indexed:
     """Index WebDataset shards in place: `.tar` or `.zip` files, with one row per sample.
 
@@ -174,17 +176,23 @@ def index_shards(
         endpoint: The URL of an S3-compatible service. `None` uses AWS.
         key: A [`Template`][forebay.index.Template] that reads more columns from each sample's key,
             such as `"{split}/{id}"`.
+        overwrite: Replace a dataset that `forebay.ingest`, `forebay.writer` or `forebay.prime`
+            wrote at `manifest_dir`, and delete those of its files that the new manifest does not
+            name. An indexed dataset gets a new version without it.
 
     Returns:
         An `Indexed`: the indexed data as `.dataset`, ready for `forebay.Plan`, and the manifest
         version written as `.manifest_path`.
 
     Raises:
+        FileExistsError: `manifest_dir` holds a dataset with files of its own, and `overwrite` is
+            false.
         ValueError: No shards match, a sample holds several images, or a `.zip` member is compressed
             with another method than deflate."""
     shards_dir = path_str(shards_dir)
     root = location(shards_dir)
     out = written_to(manifest_dir, shards_dir)[1]
+    place = Reindex("forebay.index.shards", manifest_dir, overwrite, endpoint)
     given = None if shard_paths is None else [path_str(p) for p in shard_paths]
     uris = _shards(root, pattern, given, endpoint)
     if not uris:
@@ -275,14 +283,16 @@ def index_shards(
     from forebay.kinds import infer
 
     kinds: dict[str, Kind] = {n: infer(next(e for e in blob_ext if col[e] == n)) for n in blobs}
-    return M.write_indexed(
-        root if "://" in root else os.path.abspath(root),
-        blobs,
-        scalars,
-        objects,
-        "forebay.index.shards",
-        out,
-        endpoint,
-        kinds,
-        categories=categories,
+    return place.done(
+        M.write_indexed(
+            root if "://" in root else os.path.abspath(root),
+            blobs,
+            scalars,
+            objects,
+            "forebay.index.shards",
+            out,
+            endpoint,
+            kinds,
+            categories=categories,
+        )
     )

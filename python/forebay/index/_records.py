@@ -29,6 +29,7 @@ from typing import IO, Any
 from forebay import _manifest as M
 from forebay._inputs import COMPRESSED, check_names, json_object, not_text, reading
 from forebay._indexed import Indexed, resolver, written_to
+from forebay._output import Reindex
 
 
 @dataclass(frozen=True)
@@ -216,6 +217,7 @@ def index_tfrecord(
     features: Mapping[str, Bytes | Str | Int | Float | FloatList] | None = None,
     root_dir: str | os.PathLike[str] | None = None,
     endpoint: str | None = None,
+    overwrite: bool = False,
 ) -> Indexed:
     """Index TFRecord files in place, with one row per record.
 
@@ -234,18 +236,24 @@ def index_tfrecord(
             `http(s)://` prefix. Absolute paths and URLs ignore it. `None` starts from the working
             directory. All files must be in its store, or in that of `manifest_dir` with `None`.
         endpoint: The object-store endpoint for `s3://` paths.
+        overwrite: Replace a dataset that `forebay.ingest`, `forebay.writer` or `forebay.prime`
+            wrote at `manifest_dir`, and delete those of its files that the new manifest does not
+            name. An indexed dataset gets a new version without it.
 
     Returns:
         An `Indexed`: the indexed data as `.dataset`, ready for `forebay.Plan`, and the manifest
         version written as `.manifest_path`.
 
     Raises:
+        FileExistsError: `manifest_dir` holds a dataset with files of its own, and `overwrite` is
+            false.
         ValueError: No files match `file_paths`, a file is GZIP-compressed, a feature holds
             another type than its spec reads, or a `FloatList` feature is not packed or does not
             have `prod(shape)` values."""
     from forebay.index._files import _paths
 
     dataset_uri, out = written_to(manifest_dir, root_dir)
+    place = Reindex("forebay.index.tfrecord", manifest_dir, overwrite, endpoint)
     resolve = resolver(manifest_dir, root_dir)
     uris = _paths("forebay.index.tfrecord", file_paths, resolve, endpoint, manifest_dir)
     M.check_same_store(dataset_uri, uris)
@@ -353,15 +361,17 @@ def index_tfrecord(
             kinds[spec.name] = Kind(Codec.RAW, DType.FLOAT32, spec.shape)
     if features is None:
         kinds["record"] = Kind(Codec.OPAQUE)
-    return M.write_indexed(
-        dataset_uri,
-        blobs,
-        scalars,
-        [M.object_name(u) for u in uris],
-        "forebay.index.tfrecord",
-        out,
-        endpoint,
-        kinds,
+    return place.done(
+        M.write_indexed(
+            dataset_uri,
+            blobs,
+            scalars,
+            [M.object_name(u) for u in uris],
+            "forebay.index.tfrecord",
+            out,
+            endpoint,
+            kinds,
+        )
     )
 
 
@@ -373,6 +383,7 @@ def index_lines(
     root_dir: str | os.PathLike[str] | None = None,
     endpoint: str | None = None,
     skip_header: bool = False,
+    overwrite: bool = False,
 ) -> Indexed:
     """Index text or JSONL files in place, with one row per line.
 
@@ -390,16 +401,22 @@ def index_lines(
             directory. All files must be in its store, or in that of `manifest_dir` with `None`.
         endpoint: The object-store endpoint for `s3://` paths.
         skip_header: Skip the first line of each file.
+        overwrite: Replace a dataset that `forebay.ingest`, `forebay.writer` or `forebay.prime`
+            wrote at `manifest_dir`, and delete those of its files that the new manifest does not
+            name. An indexed dataset gets a new version without it.
 
     Returns:
         An `Indexed`: the indexed data as `.dataset`, ready for `forebay.Plan`, and the manifest
         version written as `.manifest_path`.
 
     Raises:
+        FileExistsError: `manifest_dir` holds a dataset with files of its own, and `overwrite` is
+            false.
         ValueError: No files match `file_paths`, or a file is compressed or is not text."""
     from forebay.index._files import _paths
 
     dataset_uri, out = written_to(manifest_dir, root_dir)
+    place = Reindex("forebay.index.lines", manifest_dir, overwrite, endpoint)
     resolve = resolver(manifest_dir, root_dir)
     uris = _paths("forebay.index.lines", file_paths, resolve, endpoint, manifest_dir)
     M.check_same_store(dataset_uri, uris)
@@ -444,13 +461,15 @@ def index_lines(
     from forebay.kinds import Kind
     from forebay.options import Codec
 
-    return M.write_indexed(
-        dataset_uri,
-        blobs,
-        scalars,
-        [M.object_name(u) for u in uris],
-        "forebay.index.lines",
-        out,
-        endpoint,
-        {"line": Kind(Codec.UTF8)},
+    return place.done(
+        M.write_indexed(
+            dataset_uri,
+            blobs,
+            scalars,
+            [M.object_name(u) for u in uris],
+            "forebay.index.lines",
+            out,
+            endpoint,
+            {"line": Kind(Codec.UTF8)},
+        )
     )

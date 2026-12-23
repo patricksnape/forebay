@@ -39,6 +39,8 @@ the shell expanded work too.
 - `forebay index tfrecord --features image/encoded=bytes:image image/class/label=int:label` reads two features into the
   columns `image` and `label`. The types are `bytes`, `str`, `int` and `float`.
 
+A dataset that `forebay ingest` wrote at MANIFEST_DIR is an error. `--overwrite` replaces it, and deletes its files.
+
 Some arguments have no spelling on a command line, so they need Python: byte ranges and kinds of a table's files
 (`forebay.index.File`), the class names of a table's columns, lists of floats in TFRecords, and Zarr arrays.
 

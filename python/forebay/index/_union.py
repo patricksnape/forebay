@@ -37,6 +37,7 @@ from forebay._table import tolist as _pylist
 from forebay._typing import JSON
 from forebay import _manifest as M
 from forebay._indexed import Indexed
+from forebay._output import Reindex
 from forebay._indexed import indexed as _indexed
 
 if TYPE_CHECKING:
@@ -131,6 +132,7 @@ def union(
     *,
     names: Sequence[str] | None = None,
     endpoint: str | None = None,
+    overwrite: bool = False,
 ) -> Indexed:
     """Join several datasets into one, without copying their data.
 
@@ -162,15 +164,20 @@ def union(
         names: One name per dataset, the values of the `dataset` column. `None` uses the last
             component of each dataset's directory.
         endpoint: The URL of an S3-compatible service. `None` uses AWS.
+        overwrite: Replace a dataset that `forebay.ingest`, `forebay.writer` or `forebay.prime`
+            wrote at `manifest_dir`, and delete those of its files that the new manifest does not
+            name. An indexed dataset gets a new version without it.
 
     Returns:
         An [`Indexed`][forebay.index.Indexed], whose `dataset` is the union.
 
     Raises:
+        FileExistsError: `manifest_dir` holds a dataset with files of its own, and `overwrite` is
+            false.
         TypeError: A dataset is not a `forebay.Dataset`.
-        ValueError: The names are not distinct or not one per dataset, the datasets and
-            `manifest_dir` are not in one store, or some datasets have integer labels with class
-            names and others without, so their classes cannot be matched.
+        ValueError: There is one dataset, the names are not distinct or not one per dataset, the
+            datasets and `manifest_dir` are not in one store, or some datasets have integer labels
+            with class names and others without, so their classes cannot be matched.
     """
     manifest_dir = path_str(manifest_dir)
     from forebay import Dataset
@@ -184,11 +191,17 @@ def union(
             )
     if not datasets:
         raise ValueError("forebay.index.union(datasets=): the list is empty")
+    if len(datasets) == 1:
+        raise ValueError(
+            f"forebay.index.union(datasets=): only {datasets[0].dataset_dir}, which is a dataset "
+            "already. A union is of two or more"
+        )
     if names and len(names) != len(datasets):
         raise ValueError(
             f"forebay.index.union(names=): {len(names)} names for {len(datasets)} datasets: "
             f"{', '.join(d.dataset_dir for d in datasets)}"
         )
+    place = Reindex("forebay.index.union", manifest_dir, overwrite, endpoint)
     uris = [d.dataset_dir for d in datasets]
     names = (
         list(names)
@@ -279,4 +292,4 @@ def union(
         texts=texts,
     )
     n = sum(rows.num_rows for rows, _, _ in parts)
-    return _indexed(out, path, n, (*blob_cols, *scalars), None, endpoint)
+    return place.done(_indexed(out, path, n, (*blob_cols, *scalars), None, endpoint))

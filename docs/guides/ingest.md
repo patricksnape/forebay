@@ -96,6 +96,15 @@ plan = forebay.Plan(indexed.dataset, global_batch_size=256, where="width > 0")
 [`pipe.check()`][forebay.Pipeline.check] reports how many such rows a plan still holds. Indexing raises when none of the
 files exists, which usually means that the paths start from another directory.
 
+### Indexing again
+
+An index of a directory that holds an indexed dataset publishes a new version of it. `Indexed.replaced` is the version
+that it took the place of, and `forebay index` prints it. The old versions stay until
+[`Dataset.prune`][forebay.Dataset.prune]. A directory with a dataset that `forebay.ingest`, `forebay.writer` or
+`forebay.prime` wrote is refused, because the new manifest would take the place of the only record of those files. Write
+the manifest to another directory, or pass `overwrite=True`: the dataset is replaced, and its files that the new manifest
+does not name are deleted.
+
 ### The command line
 
 Run `forebay index files MANIFEST_DIR 'images/**/*.jpg' --fields-from-path image-folder`, or

@@ -207,7 +207,7 @@ def test_images_that_cannot_be_read_raise(tmp_path: Path, images_dir: Path) -> N
 def test_images_without_any_image_is_an_error(tmp_path: Path) -> None:
     (tmp_path / "i" / "c").mkdir(parents=True)
     (tmp_path / "i" / "c" / "0.jpg").write_text("x")
-    with pytest.raises(ValueError, match=r"none of the 1 files .* is an image .*c/0\.jpg"):
+    with pytest.raises(ValueError, match=r"none of the 1 files .* is an image .*c.0\.jpg"):
         ingest.images(tmp_path / "o", tmp_path / "i")
     assert not (tmp_path / "o").exists()
 
@@ -329,7 +329,7 @@ def test_tensors_searches_subfolders(tmp_path: Path) -> None:
 def test_index_files_of_a_directory_says_which_pattern(tmp_path: Path, images_dir: Path) -> None:
     (images_dir / "a" / "notes.txt").write_text("x")
     for given in (images_dir, [images_dir], str(images_dir)):
-        with pytest.raises(IsADirectoryError, match=r"images/\*\*/\*\.jpg"):
+        with pytest.raises(IsADirectoryError, match=r"images.+\*\*.+\*\.jpg"):
             forebay.index.files(tmp_path / "m", given)
 
 

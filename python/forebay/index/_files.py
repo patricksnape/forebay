@@ -46,7 +46,7 @@ from forebay.index import _npy
 from forebay._indexed import Indexed, no_match, resolver, written_to
 from forebay.index._template import IMAGE_FOLDER, PARENT, Template, canonical, common_dir, glob_root
 from forebay._inputs import IMAGE_EXT, OURS, check_names, is_image, json_rows, not_images, reading
-from forebay._output import swapped
+from forebay._output import Reindex, swapped
 from forebay._paths import location, path_str
 
 if TYPE_CHECKING:
@@ -113,6 +113,7 @@ def index_table(
     key: str | None = None,
     rows_path: str | os.PathLike[str] | None = None,
     classes: Mapping[str, Sequence[str]] | None = None,
+    overwrite: bool = False,
 ) -> Indexed:
     """Index a table in which each row refers to one or more files.
 
@@ -158,11 +159,16 @@ def index_table(
             delivers cat as 0 and dog as 1. Pass the training split's to a validation split
             (`forebay.attributes(train).names`), which may not have every class. By default the
             codes follow the sorted names that the table has.
+        overwrite: Replace a dataset that `forebay.ingest`, `forebay.writer` or `forebay.prime`
+            wrote at `manifest_dir`, and delete those of its files that the new manifest does not
+            name. An indexed dataset gets a new version without it.
 
     Returns:
         The result, as an `Indexed`. Pass its `dataset` to [`Plan`][forebay.Plan].
 
     Raises:
+        FileExistsError: `manifest_dir` holds a dataset with files of its own, and `overwrite` is
+            false.
         ValueError: Both or neither of `rows` and `rows_path` are given, a column in `file_columns`
             or `classes` is missing from the table, a name is not in its `classes`, an offset is
             past the end of its file, a file is in another store, or a `.npy` file is not a
@@ -182,21 +188,24 @@ def index_table(
             'hold files, such as {"image": forebay.index.File()}'
         )
     dataset_uri, out = written_to(manifest_dir, root_dir)
+    place = Reindex("forebay.index.table", manifest_dir, overwrite, endpoint)
     table = rows_path if rows is None else rows
     assert table is not None
-    return _index_table(
-        dataset_uri,
-        table,
-        file_columns or {},
-        scalars,
-        out,
-        endpoint,
-        key,
-        classes=classes,
-        resolvers={
-            c: resolver(manifest_dir, root_dir if spec.root_dir is None else spec.root_dir)
-            for c, spec in (file_columns or {}).items()
-        },
+    return place.done(
+        _index_table(
+            dataset_uri,
+            table,
+            file_columns or {},
+            scalars,
+            out,
+            endpoint,
+            key,
+            classes=classes,
+            resolvers={
+                c: resolver(manifest_dir, root_dir if spec.root_dir is None else spec.root_dir)
+                for c, spec in (file_columns or {}).items()
+            },
+        )
     )
 
 
@@ -547,6 +556,7 @@ def index_files(
     fields_from_path: Template | None = None,
     root_dir: str | os.PathLike[str] | None = None,
     endpoint: str | None = None,
+    overwrite: bool = False,
 ) -> Indexed:
     """Index a collection of files, with one row per file.
 
@@ -580,11 +590,16 @@ def index_files(
             `http(s)://` prefix. Absolute paths and URLs ignore it. `None` starts from the working
             directory. All files must be in its store, or in that of `manifest_dir` with `None`.
         endpoint: The URL of an S3-compatible service.
+        overwrite: Replace a dataset that `forebay.ingest`, `forebay.writer` or `forebay.prime`
+            wrote at `manifest_dir`, and delete those of its files that the new manifest does not
+            name. An indexed dataset gets a new version without it.
 
     Returns:
         The result, as an `Indexed`. Pass its `dataset` to [`Plan`][forebay.Plan].
 
     Raises:
+        FileExistsError: `manifest_dir` holds a dataset with files of its own, and `overwrite` is
+            false.
         ValueError: No files match, `file_paths` is not a pattern or a list, a path does not match
             `fields_from_path`, or a `.npy` file is not a little-endian, C-order array of the first
             file's dtype and row shape.
@@ -618,15 +633,18 @@ def index_files(
         fields, categories = fields_from_path.columns(canon, root, folders=folders)
         rows.update(fields)
     dataset_uri, out = written_to(manifest_dir, root_dir)
-    return _index_table(
-        dataset_uri,
-        rows,
-        files={column: File()},
-        out=out,
-        endpoint=endpoint,
-        categories=categories,
-        resolvers={column: resolve},
-        builder="forebay.index.files",
+    place = Reindex("forebay.index.files", manifest_dir, overwrite, endpoint)
+    return place.done(
+        _index_table(
+            dataset_uri,
+            rows,
+            files={column: File()},
+            out=out,
+            endpoint=endpoint,
+            categories=categories,
+            resolvers={column: resolve},
+            builder="forebay.index.files",
+        )
     )
 
 

@@ -2,7 +2,10 @@
 and a user's own files are never deleted."""
 
 import datetime
+import json
 import os
+import struct
+import tarfile
 from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any
@@ -72,7 +75,9 @@ def _bytes(ds: Path) -> list[bytes]:
 def _read(objects: list[str], obj: Any, off: Any, n: Any) -> list[bytes]:
     out = []
     for o, a, k in zip(np.asarray(obj), np.asarray(off), np.asarray(n)):
-        with open("/" + objects[int(o)], "rb") as f:
+        # (a local object's name lacks its leading "/"; on Windows it starts with the drive)
+        name = objects[int(o)]
+        with open(name if os.path.isabs(name) else "/" + name, "rb") as f:
             f.seek(int(a))
             data = f.read(int(k))
         assert len(data) == k
@@ -293,3 +298,97 @@ def test_a_dataset_published_during_a_write_is_not_replaced(tmp_path: Path) -> N
     with pytest.raises(FileExistsError, match="written since this write began"):
         writer.write(ds, {"x": np.int64}, batches())
     assert len(forebay.Dataset(ds)) == 3
+
+
+def _sources(d: Path) -> dict[str, Callable[..., forebay.index.Indexed]]:
+    """A call of each index function, by its name, that takes the directory of the manifest."""
+    (d / "in").mkdir()
+    (d / "in" / "a.txt").write_text("one\ntwo\n")
+    with tarfile.open(d / "in" / "a.tar", "w") as t:
+        t.add(d / "in" / "a.txt", "0.bin")
+    np.arange(64, dtype=np.uint16).tofile(d / "in" / "a.bin")
+    (d / "in" / "a.tfrecord").write_bytes(struct.pack("<Q", 4) + bytes(12))
+    z = d / "in" / "z"
+    z.mkdir()
+    codecs = [{"name": "bytes", "configuration": {"endian": "little"}}]
+    meta = {
+        "zarr_format": 3, "node_type": "array", "shape": [4], "data_type": "int16",
+        "chunk_grid": {"name": "regular", "configuration": {"chunk_shape": [4]}},
+        "chunk_key_encoding": {"name": "default"}, "fill_value": 0, "codecs": codecs,
+    }  # fmt: skip
+    (z / "zarr.json").write_text(json.dumps(meta))
+    (z / "c").mkdir()
+    np.zeros(4, np.int16).tofile(z / "c" / "0")
+    parts = [forebay.index.table(d / f"part{i}", {"y": [i]}).dataset for i in range(2)]
+    ix, raw = forebay.index, forebay.index.TokenFormat.RAW
+    return {
+        "files": lambda o, **k: ix.files(o, [d / "in" / "a.txt"], column="x", **k),
+        "table": lambda o, **k: ix.table(o, {"y": [1]}, **k),
+        "shards": lambda o, **k: ix.shards(o, d / "in", **k),
+        "tokens": lambda o, **k: ix.tokens(
+            o, [d / "in" / "a.bin"], format=raw, dtype=forebay.DType.UINT16, **k
+        ),
+        "lines": lambda o, **k: ix.lines(o, [d / "in" / "a.txt"], **k),
+        "tfrecord": lambda o, **k: ix.tfrecord(o, [d / "in" / "a.tfrecord"], **k),
+        "zarr": lambda o, **k: ix.zarr(o, d / "in", "z", **k),
+        "union": lambda o, **k: ix.union(o, parts, names=["a", "b"], **k),
+    }
+
+
+NAMES = ["files", "table", "shards", "tokens", "lines", "tfrecord", "zarr", "union"]
+
+
+@pytest.mark.parametrize("name", NAMES)
+def test_an_index_does_not_take_the_place_of_a_written_dataset(name: str, tmp_path: Path) -> None:
+    index = _sources(tmp_path)[name]
+    ds = tmp_path / "ds"
+    first = _blob(ds, 1)
+    assert first.replaced is None
+    old, before = _files(ds), _bytes(ds)
+    with pytest.raises(FileExistsError, match=rf"index\.{name}: .*holds a dataset with files"):
+        index(ds)
+    assert _files(ds) == old and _bytes(ds) == before
+    made = index(ds, overwrite=True)
+    assert not [f for f in old if (ds / f).exists()]
+    assert made.replaced == first.manifest_path and len(forebay.Dataset(ds)) == made.rows
+    # An indexed dataset gets a new version, and keeps the one before.
+    again = index(ds)
+    assert again.replaced == made.manifest_path and Path(made.manifest_path).exists()
+
+
+def test_a_primed_dataset_is_one_with_files_of_its_own(tmp_path: Path) -> None:
+    ds = _blob(tmp_path / "a", 1).dataset
+    forebay.prime(ds, str(tmp_path / "p"))
+    with pytest.raises(FileExistsError, match="holds a dataset with files of its own"):
+        forebay.index.table(tmp_path / "p", {"y": [1]})
+
+
+def test_an_index_of_a_datasets_own_files_keeps_them(tmp_path: Path) -> None:
+    ds = tmp_path / "ds"
+    _tokens(ds, 3)
+    (shard,) = ds.glob("data/tokens-*/*.bin")
+    forebay.index.tokens(ds, [shard], overwrite=True)
+    assert shard.exists() and _bytes(ds)
+    # A union into the place of one of its datasets.
+    _blob(tmp_path / "a", 1)
+    _blob(tmp_path / "b", 2)
+    parts = [forebay.Dataset(tmp_path / c) for c in "ab"]
+    want = _bytes(tmp_path / "a") + _bytes(tmp_path / "b")
+    forebay.index.union(tmp_path / "a", parts, names=["a", "b"], overwrite=True)
+    assert sorted(_bytes(tmp_path / "a")) == sorted(want)
+
+
+def test_a_manifest_of_a_written_datasets_files_elsewhere_is_only_an_index(tmp_path: Path) -> None:
+    ds = tmp_path / "ds"
+    _blob(ds, 1)
+    old = _files(ds)
+    files = sorted((ds / "data").iterdir())
+    for _ in range(2):
+        forebay.index.files(tmp_path / "m", files, column="x", root_dir=ds)
+    assert _files(ds) == old
+
+
+def test_a_union_of_one_dataset_is_an_error(tmp_path: Path) -> None:
+    ds = forebay.index.table(tmp_path / "a", {"y": [1]}).dataset
+    with pytest.raises(ValueError, match="A union is of two or more"):
+        forebay.index.union(tmp_path / "u", [ds], names=["a"])

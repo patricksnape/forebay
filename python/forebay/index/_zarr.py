@@ -12,6 +12,7 @@ import numpy as np
 
 from forebay import _manifest as M
 from forebay._indexed import Indexed
+from forebay._output import Reindex
 from forebay._paths import location, path_str
 from forebay.windows import CHUNKS, SIDECAR
 
@@ -99,7 +100,11 @@ def _fill(meta: dict[str, Any], dtype: np.dtype[Any]) -> bytes:
 
 
 def index_zarr(
-    manifest_dir: str | os.PathLike[str], store_dir: str | os.PathLike[str], array: str
+    manifest_dir: str | os.PathLike[str],
+    store_dir: str | os.PathLike[str],
+    array: str,
+    *,
+    overwrite: bool = False,
 ) -> Indexed:
     """Index a Zarr v3 array in place: one dataset row, the array.
 
@@ -118,11 +123,16 @@ def index_zarr(
         manifest_dir: The local directory to write the index into.
         store_dir: The Zarr store: a local directory.
         array: The array's path in the store (`""`: the store is the array).
+        overwrite: Replace a dataset that `forebay.ingest`, `forebay.writer` or `forebay.prime`
+            wrote at `manifest_dir`, and delete those of its files that the new manifest does not
+            name. An indexed dataset gets a new version without it.
 
     Returns:
         An `Indexed`: the array as `.dataset`, ready for `forebay.Plan`.
 
     Raises:
+        FileExistsError: `manifest_dir` holds a dataset with files of its own, and `overwrite` is
+            false.
         ValueError: The store is not local or not Zarr v3, or its data type, chunk grid or codecs
             are ones the engine does not read (sharding, `transpose`, codecs other than `zstd` and
             `blosc` with LZ4 or Zstandard and byte or no shuffle)."""
@@ -135,6 +145,7 @@ def index_zarr(
 
     if "://" in store_dir or "://" in manifest_dir:
         raise ValueError("forebay.index.zarr reads a local store into a local index")
+    place = Reindex("forebay.index.zarr", manifest_dir, overwrite)
     path = os.path.abspath(os.path.join(store_dir, array))
     meta = _zarr_meta(path)
     dt = meta.get("data_type")
@@ -168,13 +179,13 @@ def index_zarr(
     dest = location(manifest_dir)
     os.makedirs(dest, exist_ok=True)
     name = os.path.basename(path.rstrip("/")) or "array"
-    ix = index_table(dest, {"source": [path]})
+    ix = index_table(dest, {"source": [path]}, overwrite=True)
     # (the array's kind routes a Tensor of it under a Grid to the box engine)
     set_kinds(
         Dataset(dest),
         {name: Kind(Codec.ZARR, dtype=dtype_of(dtype, "index.zarr"), shape=tuple(shape))},
     )
-    ix = replace(ix, manifest_path=M.current(os.path.join(dest, "_forebay")))
+    ix = place.done(replace(ix, manifest_path=M.current(os.path.join(dest, "_forebay"))))
     np.save(os.path.join(dest, CHUNKS), lens)
     side = {
         "array": path,

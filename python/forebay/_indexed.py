@@ -27,12 +27,25 @@ class Indexed:
             path or a URL.
         rows: The number of rows.
         columns: The manifest's columns: the media columns, then the attributes.
+        replaced: The manifest version that this one took the place of, or `None` when the directory
+            held no dataset. It is deleted if the dataset it was of was overwritten.
     """
 
     dataset: Dataset
     manifest_path: str
     rows: int
     columns: tuple[str, ...]
+    replaced: str | None = None
+
+
+def version_before(manifest_path: str, endpoint: str | None) -> str | None:
+    """The newest manifest version before `manifest_path`, in its directory, or `None`."""
+    from forebay import _manifest as M
+
+    directory, _, name = manifest_path.rpartition("/")
+    number = int(name.removeprefix("v").partition(".")[0])
+    older = [v for v in M.versions(directory, endpoint) if v < number]
+    return M.version_path(directory, older[-1]) if older else None
 
 
 def written_to(
@@ -147,4 +160,10 @@ def indexed(
             else o
         )
     log._emit(log.Level.INFO, "index", f"{int(rows):,} rows indexed in {root}")
-    return Indexed(Dataset(root, endpoint=endpoint), manifest_path, int(rows), tuple(columns))
+    return Indexed(
+        Dataset(root, endpoint=endpoint),
+        manifest_path,
+        int(rows),
+        tuple(columns),
+        version_before(manifest_path, endpoint),
+    )

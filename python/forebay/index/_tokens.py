@@ -39,6 +39,7 @@ from forebay.options import DType
 from forebay import _manifest as M
 from forebay.index import _npy
 from forebay._indexed import Indexed, no_match, resolver, written_to
+from forebay._output import Reindex
 from forebay.index._template import Template, canonical, common_dir, glob_root
 from forebay._paths import location, path_str
 
@@ -145,6 +146,7 @@ def index_tokens(
     piece_mb: int = 1024,
     root_dir: str | os.PathLike[str] | None = None,
     endpoint: str | None = None,
+    overwrite: bool = False,
 ) -> Indexed:
     """Index token files in place, one stream in path order, and write the dataset's manifest.
 
@@ -163,15 +165,21 @@ def index_tokens(
             `http(s)://` prefix. Absolute paths and URLs ignore it. `None` starts from the working
             directory. All files must be in its store, or in that of `manifest_dir` with `None`.
         endpoint: The URL of an S3-compatible service. `None` uses AWS.
+        overwrite: Replace a dataset that `forebay.ingest`, `forebay.writer` or `forebay.prime`
+            wrote at `manifest_dir`, and delete those of its files that the new manifest does not
+            name. An indexed dataset gets a new version without it.
 
     Returns:
         An `Indexed`: the dataset as `.dataset`, ready for `forebay.Plan`, and the manifest version
         written as `.manifest_path`.
 
     Raises:
+        FileExistsError: `manifest_dir` holds a dataset with files of its own, and `overwrite` is
+            false.
         ValueError: No files match, a header is not one `format` reads, the dtype is missing or
             differs between files, or a file is not a whole number of ids."""
     dataset_uri, out = written_to(manifest_dir, root_dir)
+    place = Reindex("forebay.index.tokens", manifest_dir, overwrite, endpoint)
     dataset_uri = location(dataset_uri)
     files = path_str(file_paths) if isinstance(file_paths, os.PathLike) else file_paths
     path = fields_from_path
@@ -337,14 +345,16 @@ def index_tokens(
         "tokens": Kind(Codec.RAW, dtype=found),
         **{c: Kind(Codec.RAW, dtype=doc_dtypes[c]) for c in blobs if c != "tokens"},
     }
-    return M.write_indexed(
-        dataset_uri,
-        blobs,
-        scalars,
-        objects,
-        "forebay.index.tokens",
-        out,
-        endpoint,
-        kinds,
-        categories=categories,
+    return place.done(
+        M.write_indexed(
+            dataset_uri,
+            blobs,
+            scalars,
+            objects,
+            "forebay.index.tokens",
+            out,
+            endpoint,
+            kinds,
+            categories=categories,
+        )
     )

@@ -27,6 +27,7 @@ from forebay._paths import location, path_str
 from forebay import _manifest as M
 from forebay._inputs import check_names
 from forebay._indexed import Indexed, written_to
+from forebay._output import Reindex
 
 #: Lance blob v2 descriptor kinds (lance-core `BlobKind`).
 _INLINE, _PACKED, _DEDICATED, _EXTERNAL = 0, 1, 2, 3
@@ -72,6 +73,7 @@ def index_lance(
     version: int | None = None,
     endpoint: str | None = None,
     batch_rows: int = 65536,
+    overwrite: bool = False,
 ) -> Indexed:
     """Index a Lance dataset in place.
 
@@ -95,12 +97,17 @@ def index_lance(
         version: The Lance version to index (default: the latest).
         endpoint: The S3 endpoint for an S3-compatible store.
         batch_rows: Rows per scan batch.
+        overwrite: Replace a dataset that `forebay.ingest`, `forebay.writer` or `forebay.prime`
+            wrote at `manifest_dir`, and delete those of its files that the new manifest does not
+            name. An indexed dataset gets a new version without it.
 
     Returns:
         An `Indexed`: the Lance dataset as `.dataset`, ready for `forebay.Plan`, and the manifest
         version written as `.manifest_path`.
 
     Raises:
+        FileExistsError: `manifest_dir` holds a dataset with files of its own, and `overwrite` is
+            false.
         ValueError: A media column is neither a blob column nor a plain binary column of a legacy
             data file, or it is a blob column of an older kind than `lance.blob.v2`.
     """
@@ -110,6 +117,7 @@ def index_lance(
     lance = _pylance()
     uri = location(lance_dir)
     out = written_to(manifest_dir, lance_dir)[1]
+    place = Reindex("forebay.index.lance", manifest_dir, overwrite, endpoint)
     if "://" not in uri:
         uri = os.path.abspath(uri)
     so = storage_options(uri, endpoint)
@@ -287,17 +295,19 @@ def index_lance(
         )
     rows = len(loc[media[0]][0]) if media else ds.count_rows()
     names = [M.object_name(p) for p in objects]
-    return M.write_indexed(
-        uri,
-        {c: (v[0], v[1], v[2]) for c, v in loc.items()},
-        scalars,
-        names,
-        f"forebay.index.lance (pylance {lance.__version__})",
-        out,
-        endpoint,
-        None,
-        int(ds.version),
-        rows,
+    return place.done(
+        M.write_indexed(
+            uri,
+            {c: (v[0], v[1], v[2]) for c, v in loc.items()},
+            scalars,
+            names,
+            f"forebay.index.lance (pylance {lance.__version__})",
+            out,
+            endpoint,
+            None,
+            int(ds.version),
+            rows,
+        )
     )
 
 

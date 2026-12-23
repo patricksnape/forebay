@@ -37,7 +37,7 @@ from forebay._output import Output
 from forebay._paths import location, path_str
 from forebay.options import BlobFilter, Codec, DType, Encoder, Gop, Role, X264Preset, check_option
 from forebay import _manifest as M
-from forebay._indexed import Indexed
+from forebay._indexed import Indexed, version_before
 
 if TYPE_CHECKING:
     from forebay import Pipeline
@@ -929,6 +929,7 @@ class Writer:
             texts=[c for c, t in types.items() if isinstance(t, Text)],
             extra=self._extra,
         )
+        replaced = version_before(path, self.endpoint)
         self._output.published(path)
         from forebay import Dataset
 
@@ -937,6 +938,7 @@ class Writer:
             path,
             self.rows,
             (*blobs, *scalars),
+            replaced,
         )
 
     def _write_all(self, batches: Iterable[Mapping[str, Any]]) -> Indexed:

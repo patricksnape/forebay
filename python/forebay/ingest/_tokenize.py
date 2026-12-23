@@ -219,7 +219,7 @@ def _tokenize_preference(
                 cols[f"{side}_loss_mask"].append(mask)
     if not cols["chosen_ids"]:
         raise ValueError("forebay.ingest.tokenize: no preference pairs")
-    return out.publish(lambda: index_table(out.root, cols))
+    return out.publish(lambda: index_table(out.root, cols, overwrite=True))
 
 
 #: A chat template that marks the assistant's output (`{% generation %}`).
@@ -559,7 +559,7 @@ def tokenize(
             shards = _tokenize_chat(out.path("tokens", ""), paths, tokenizer, column, shard_mb)
             if not shards:
                 raise ValueError(f"forebay.ingest.tokenize: no conversations in {files!r}")
-            return out.publish(lambda: index_tokens(out.root, shards))
+            return out.publish(lambda: index_tokens(out.root, shards, overwrite=True))
         columns = [column] if prompt is None else [prompt, column]
         shards = _tokenize_text(
             _forebay.TokenShardWriter(
@@ -575,4 +575,4 @@ def tokenize(
         )
         if not shards:
             raise ValueError(f"forebay.ingest.tokenize: no documents in {files!r}")
-        return out.publish(lambda: index_tokens(out.root, shards))
+        return out.publish(lambda: index_tokens(out.root, shards, overwrite=True))
