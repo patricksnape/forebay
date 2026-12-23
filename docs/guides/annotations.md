@@ -166,8 +166,8 @@ weights and rules apply per span, and the plan draws each clip inside its span. 
 (4, 8, 3, 64, 64) starts (s): [0.31, 0.88, 0.0, 1.19]
 ```
 
-`forebay.Clips(within=set, tile=forebay.Tile(seconds, stride))` cuts fixed windows over each span, and
-`forebay.Clips(tile=forebay.Tile(seconds, stride))` over each whole video. See [Video](video.md).
+`forebay.Clips(within=set, tile=forebay.Tile(seconds, stride=stride))` cuts fixed windows over each span, and
+`forebay.Clips(tile=forebay.Tile(seconds, stride=stride))` over each whole video. See [Video](video.md).
 
 ## Regions of images
 

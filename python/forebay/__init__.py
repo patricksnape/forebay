@@ -33,7 +33,7 @@ import warnings
 import weakref
 from collections.abc import Callable, Generator, Iterable, Iterator, Mapping, Sequence
 import dataclasses
-from dataclasses import dataclass, field, replace
+from dataclasses import KW_ONLY, dataclass, field, replace
 from typing import (
     TYPE_CHECKING,
     Any,
@@ -1194,6 +1194,7 @@ class Dataset:
     def __init__(
         self,
         dataset_dir: str | os.PathLike[str],
+        *,
         endpoint: str | None = None,
         region: str = "us-east-1",
         kind: SourceKind = SourceKind.MANIFEST,
@@ -1406,6 +1407,7 @@ class Pack:
     def __init__(
         self,
         pack_dir: str | os.PathLike[str],
+        *,
         endpoint: str | None = None,
         region: str = "us-east-1",
         kind: SourceKind = SourceKind.PACK,
@@ -1737,6 +1739,7 @@ class Plan:
             another sampling option."""
 
     dataset: Dataset | Pack
+    _: KW_ONLY
     global_batch_size: int = 256
     seed: int = 0
     shuffle: "Shuffle | Runs | Blocks" = Shuffle.GLOBAL

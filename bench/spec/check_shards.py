@@ -75,7 +75,7 @@ with zipfile.ZipFile(os.path.join(zroot, "a.zip"), "w", zipfile.ZIP_STORED) as z
     for i in range(N):
         z.writestr(f"s{i:06d}.jpg", open(t["source"][i], "rb").read())
         z.writestr(f"s{i:06d}.cls", str(t["label"][i]))
-fb.index.shards(zroot, "*.zip")
+fb.index.shards(zroot, pattern="*.zip")
 zb = batches(zroot)
 assert all(torch.equal(a[0], b[0]) for a, b in zip(ref, zb)), "zip shards != lance"
 print("stored zip: == Lance copy")
@@ -86,7 +86,7 @@ with zipfile.ZipFile(os.path.join(droot, "b.zip"), "w", zipfile.ZIP_DEFLATED) as
     for i in range(N):
         z.writestr(f"s{i:06d}.jpg", open(t["source"][i], "rb").read())
         z.writestr(f"s{i:06d}.cls", str(t["label"][i]))
-fb.index.shards(droot, "*.zip")  # deflated members: virtual objects, inflated on read
+fb.index.shards(droot, pattern="*.zip")  # deflated members: virtual objects, inflated on read
 db = batches(droot)
 assert all(torch.equal(a[0], b[0]) for a, b in zip(ref, db)), "deflated zip shards != lance"
 print("deflated zip: == Lance copy (members inflated on read)")
@@ -114,7 +114,7 @@ if os.environ.get("AWS_ACCESS_KEY_ID"):
     s3.upload_file(os.path.join(zroot, "a.zip"), "bench", "check-shards/zip/a.zip")
     ep = "http://localhost:9000"
     fb.index.shards("s3://bench/check-shards/tar", endpoint=ep)
-    fb.index.shards("s3://bench/check-shards/zip", "*.zip", endpoint=ep)
+    fb.index.shards("s3://bench/check-shards/zip", pattern="*.zip", endpoint=ep)
     for sub in ("tar", "zip"):
         rb = batches(f"s3://bench/check-shards/{sub}", endpoint=ep)
         assert all(torch.equal(a[0], b[0]) for a, b in zip(ref, rb)), f"s3 {sub} != lance"

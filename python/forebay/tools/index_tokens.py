@@ -141,6 +141,7 @@ def _npy_header(uri: str, endpoint: str | None) -> tuple[DType, int]:
 def index_tokens(
     manifest_dir: str | os.PathLike[str],
     file_paths: str | os.PathLike[str] | Sequence[str | os.PathLike[str]],
+    *,
     format: TokenFormat | None = None,
     dtype: DType | None = None,
     fields_from_path: Template | None = None,
@@ -357,8 +358,8 @@ def main(argv: Sequence[str] | None = None) -> None:
     ix = index_tokens(
         a.manifest_dir,
         a.file_paths,
-        TokenFormat(a.format) if a.format else None,
-        DType(a.dtype) if a.dtype else None,
+        format=TokenFormat(a.format) if a.format else None,
+        dtype=DType(a.dtype) if a.dtype else None,
         piece_mb=a.piece_mb,
         endpoint=a.endpoint,
     )

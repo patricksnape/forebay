@@ -36,7 +36,7 @@ def test_index_table(tmp_path: Path) -> None:
     in_dir = forebay.index.File(files_dir=tmp_path / "x")
     relative = forebay.index.table(tmp_path / "b", names, file_columns={"x": in_dir})
     both = forebay.index.table(
-        tmp_path / "c", names, {"x": forebay.index.File()}, files_dir=tmp_path / "x"
+        tmp_path / "c", names, file_columns={"x": forebay.index.File()}, files_dir=tmp_path / "x"
     )
     assert by_value.rows == relative.rows == both.rows == 4
     for ix in (by_value, relative, both):

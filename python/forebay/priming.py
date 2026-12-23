@@ -552,6 +552,7 @@ def _image_job(data: bytes, spec: writer.Image, role: Role) -> tuple[bytes, dict
 def prime(
     source: "Dataset | Pack",
     dataset_dir: str | os.PathLike[str],
+    *,
     order: "PrimeOrder | str | Sequence[int] | NDArray | Pipeline" = PrimeOrder.STORAGE,
     columns: Sequence[str] | None = None,
     transcode: "Mapping[str, writer.Image | Video] | None" = None,
@@ -564,7 +565,6 @@ def prime(
     verify: int = 0,
     workers: int | None = None,
     passes: int | None = None,
-    *,
     sources: "Sequence[Source]" = (),
     _shard_only: bool = False,
 ) -> PrimeReport:
@@ -721,7 +721,7 @@ def prime(
                 )
             gop_report = choose_gop(
                 pipe,
-                v,
+                spec=v,
                 source=src,
                 temp_dir=temp_dir,
                 endpoint=endpoint,
@@ -1667,6 +1667,7 @@ def _read_columns(pipe: "Pipeline") -> list[str] | None:
 def choose_frames(
     pipe: "Pipeline",
     specs: "Mapping[str, writer.Image | Video]",
+    *,
     candidates: Sequence[int] = (2, 4, 8, 16),
     sample: int = 1600,
     budget: float = 1.03,
@@ -1713,7 +1714,7 @@ def choose_frames(
                 for c, sp in specs.items()
             }
             r = prime(pipe.plan.dataset, out, rows=rows, transcode=tr, temp_dir=temp_dir)
-            p = _for_measuring(primed_pipeline(pipe, out, Codec.FBZC))
+            p = _for_measuring(primed_pipeline(pipe, out, codec=Codec.FBZC))
             steps = max(4, len(rows) // pipe.plan.local_batch_size)
             rate = max(
                 measure(p, None, batches=max(2, steps - 4), warmup=min(4, steps // 2))[0]
@@ -1740,6 +1741,7 @@ def _page_cache_bytes() -> int | None:
 
 def choose_codec(
     pipe: "Pipeline",
+    *,
     candidates: Sequence[Codec] = (Codec.JPEG, Codec.FBZC),
     sample: int = 4096,
     batches: int = 30,
@@ -1803,7 +1805,7 @@ def choose_codec(
                 temp_dir=temp_dir,
                 endpoint=endpoint if remote else None,
             )
-            p = primed_pipeline(pipe, dest, codec, endpoint=endpoint if remote else None)
+            p = primed_pipeline(pipe, dest, codec=codec, endpoint=endpoint if remote else None)
             p = _for_measuring(p)
             rate = max(
                 measure(p, None, batches=batches, warmup=5, min_seconds=2.0)[0] for _ in range(2)
@@ -1823,11 +1825,11 @@ def choose_codec(
 def prime_for(
     pipe: "Pipeline",
     dataset_dir: str | os.PathLike[str],
+    *,
     codec: Codec | None = None,
     verify: int = 16,
     frames: int | None = None,
     store: PrimeStore = PrimeStore.COMPACT,
-    *,
     _shard_only: bool = False,
     **kw: Unpack[PrimeKwargs],
 ) -> PrimeReport:
@@ -1961,7 +1963,7 @@ def prime_for(
     published = M.manifest_path(location(dataset_dir).rstrip("/") + "/_forebay", kw.get("endpoint"))
     try:
         rep.pipeline = primed_pipeline(
-            pipe, dataset_dir, codec, endpoint=kw.get("endpoint"), store=store
+            pipe, dataset_dir, codec=codec, endpoint=kw.get("endpoint"), store=store
         )
         failed = _check_loader(pipe, rep, specs, store, verify) if verify else None
     except BaseException:
@@ -2261,10 +2263,10 @@ def shard(
     else:
         prime(source, dataset_dir, _shard_only=True, **kw)
         ds = source
-    return pending(dataset_dir, kw.get("endpoint") or getattr(ds, "endpoint", None))
+    return pending(dataset_dir, endpoint=kw.get("endpoint") or getattr(ds, "endpoint", None))
 
 
-def pending(dataset_dir: str | os.PathLike[str], endpoint: str | None = None) -> list[Shard]:
+def pending(dataset_dir: str | os.PathLike[str], *, endpoint: str | None = None) -> list[Shard]:
     """Return the tasks that can run now, for a prime started with [`shard`][forebay.priming.shard].
 
     The tasks can run at the same time. With two passes, call this again after the first round. An
@@ -2287,7 +2289,7 @@ def pending(dataset_dir: str | os.PathLike[str], endpoint: str | None = None) ->
 
 
 def run(
-    shard: Shard, workers: int | None = None, temp_dir: str | os.PathLike[str] | None = None
+    shard: Shard, *, workers: int | None = None, temp_dir: str | os.PathLike[str] | None = None
 ) -> int:
     """Run one task of a prime.
 
@@ -2328,7 +2330,7 @@ def run(
     return _shards.run_shard(spec, shard.index, workers, temp_dir)
 
 
-def commit(dataset_dir: str | os.PathLike[str], endpoint: str | None = None) -> "Dataset":
+def commit(dataset_dir: str | os.PathLike[str], *, endpoint: str | None = None) -> "Dataset":
     """Publish a primed dataset, once all of its tasks have run.
 
     It first checks that every file is complete and that the source has not changed. Until it
@@ -2473,6 +2475,7 @@ def describe_prime_plan(bp: "tuple[StorageWindow | None, TradeoffRow, Mapping[st
 def primed_pipeline(
     pipe: "Pipeline",
     dataset_dir: str | os.PathLike[str],
+    *,
     codec: Codec | None = None,
     endpoint: str | None = None,
     store: PrimeStore | None = None,

@@ -62,6 +62,12 @@ All notable changes to forebay are recorded here. The format follows
 
 ### Changed
 
+- Optional arguments of the declarations and of the data-in functions are given by name. A call takes by position only
+  the arguments it needs, or its first when it needs none: `forebay.Plan(dataset, global_batch_size=256)`,
+  `forebay.Clips(16, stride=4)`, `forebay.Tensor("depth", dtype=...)`, `forebay.prime(source, dataset_dir, columns=...)`.
+  This covers `Plan`, `Dataset`, `Pack`, every source and unit, `Buckets`, `Budget`, `forebay.index.*`,
+  `forebay.writer.*`, `forebay.prime`, `forebay.priming` and `forebay.gop.choose_gop`. `forebay.index.table(dir, rows)`
+  and `forebay.writer.Tensor(dtype, shape)` also take their second.
 - `Plan(...)` raises where it is built if `global_batch_size`, `seed`, `world_size` or `rank` is not a whole number, the
   seed is negative or `window` is not a `StorageWindow`; these failed at the first batch. `RandAugment(ops=)`,
   the `max_failures=`, `max_failure_rate=` and `tuning=` of every `to_*` method, `load_state_dict` and negative epochs,

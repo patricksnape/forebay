@@ -24,7 +24,7 @@ import os
 import json
 import struct
 from collections.abc import Iterator, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import KW_ONLY, dataclass
 from typing import IO, Any
 
 from forebay.tools import _manifest as M
@@ -68,6 +68,7 @@ class FloatList:
     variable-length lists. The index then records each list's element count."""
 
     name: str
+    _: KW_ONLY
     shape: tuple[int, ...] | None = None
 
 
@@ -191,6 +192,7 @@ def _records(f: IO[bytes]) -> Iterator[tuple[int, int]]:
 def index_tfrecord(
     manifest_dir: str | os.PathLike[str],
     file_paths: str | os.PathLike[str] | Sequence[str | os.PathLike[str]],
+    *,
     features: Mapping[str, Bytes | Str | Int | Float | FloatList] | None = None,
     files_dir: str | os.PathLike[str] | None = None,
     endpoint: str | None = None,
@@ -329,6 +331,7 @@ def index_tfrecord(
 def index_lines(
     manifest_dir: str | os.PathLike[str],
     file_paths: str | os.PathLike[str] | Sequence[str | os.PathLike[str]],
+    *,
     fields: Sequence[str] | None = None,
     files_dir: str | os.PathLike[str] | None = None,
     endpoint: str | None = None,

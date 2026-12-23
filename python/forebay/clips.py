@@ -4,7 +4,7 @@
 units = ClipUnits(
     first=[0, 120], rows=[120, 80], box=[(10, 20, 110, 140), (0, 0, 64, 64)]
 )
-p.image(clips=forebay.Clips(8, units, jitter=(0.1, 0.05))).transform(
+p.image(clips=forebay.Clips(8, stride=units, jitter=(0.1, 0.05))).transform(
     forebay.Resize((256, 256))
 )
 ```

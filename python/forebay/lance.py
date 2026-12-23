@@ -64,6 +64,7 @@ def _pylance() -> Any:
 
 def index(
     lance_dir: str | os.PathLike[str],
+    *,
     blobs: Sequence[str] | None = None,
     columns: Sequence[str] | None = None,
     manifest_dir: str | os.PathLike[str] | None = None,

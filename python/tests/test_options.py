@@ -91,7 +91,8 @@ def test_strings_are_rejected_with_the_member_to_pass():
     _rejects(lambda: fb.Out("y", "float32", (1,)), "forebay.DType.FLOAT32")
     _rejects(lambda: fb.Dataset("/d", kind="folder"), "forebay.SourceKind.FOLDER")
     _rejects(
-        lambda: fb.writer.encode_blob(np.zeros(4, np.uint8), "none"), "forebay.BlobFilter.NONE"
+        lambda: fb.writer.encode_blob(np.zeros(4, np.uint8), filter="none"),
+        "forebay.BlobFilter.NONE",
     )
     _rejects(
         lambda: fb.geometric.crop_points(np.zeros((1, 2)), np.zeros(4), 8, "index"),

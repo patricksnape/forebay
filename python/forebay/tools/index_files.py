@@ -45,7 +45,7 @@ import os
 import pathlib
 import warnings
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import KW_ONLY, dataclass
 from typing import TYPE_CHECKING, Any
 
 from forebay.tools import _manifest as M
@@ -79,6 +79,7 @@ class File:
             path."""
 
     offset: int = 0
+    _: KW_ONLY
     length: int | None = None
     files_dir: str | os.PathLike[str] | None = None
     kind: "Kind | None" = None
@@ -99,6 +100,7 @@ def _resolve(v: str, root: str) -> str:
 def index_table(
     manifest_dir: str | os.PathLike[str],
     rows: "list[dict[str, Any]] | Mapping[str, Sequence[Any]] | ArrowStream | None" = None,
+    *,
     file_columns: Mapping[str, File] | None = None,
     scalars: Sequence[str] | None = None,
     files_dir: str | os.PathLike[str] | None = None,
@@ -476,6 +478,7 @@ def _warn_unmatched(pattern: str, found: Sequence[str]) -> None:
 def index_files(
     manifest_dir: str | os.PathLike[str],
     file_paths: str | os.PathLike[str] | Sequence[str | os.PathLike[str]],
+    *,
     column: str = "image",
     fields_from_path: Template | None = None,
     files_dir: str | os.PathLike[str] | None = None,
@@ -778,7 +781,14 @@ def main(argv: Sequence[str] | None = None) -> None:
         presets = {"image-folder": IMAGE_FOLDER, "parent": PARENT}
         fp = a.fields_from_path
         tpl = presets.get(fp) if fp in presets else (Template(fp, label=a.label) if fp else None)
-        out = index_files(a.manifest_dir, a.file_paths, a.column, tpl, a.files_dir, a.endpoint)
+        out = index_files(
+            a.manifest_dir,
+            a.file_paths,
+            column=a.column,
+            fields_from_path=tpl,
+            files_dir=a.files_dir,
+            endpoint=a.endpoint,
+        )
     print(f"manifest: {out.manifest_path} ({out.rows} rows)")
 
 

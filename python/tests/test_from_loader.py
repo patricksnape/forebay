@@ -619,7 +619,7 @@ def test_audio_rejects_a_bad_rate_and_codec() -> None:
     with pytest.raises(ValueError, match="rate"):
         writer.Audio(0)
     with pytest.raises(TypeError):
-        writer.Audio(8000, "flac")  # type: ignore[arg-type]
+        writer.Audio(8000, codec="flac")  # type: ignore[arg-type]
 
 
 @needs_ffmpeg

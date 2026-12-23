@@ -128,6 +128,7 @@ def _shards(
 
 def index(
     shards_dir: str | os.PathLike[str],
+    *,
     pattern: str = "*.tar",
     image_ext: Collection[str] = IMAGE_EXT,
     text_ext: Collection[str] = TEXT_EXT,
@@ -293,12 +294,12 @@ def main(argv: Sequence[str] | None = None) -> None:
     )
     out = index(
         a.shards_dir,
-        a.pattern,
-        tuple(a.image_ext.split(",")),
-        tuple(a.text_ext.split(",")),
-        a.manifest_dir,
-        shards,
-        a.endpoint,
+        pattern=a.pattern,
+        image_ext=tuple(a.image_ext.split(",")),
+        text_ext=tuple(a.text_ext.split(",")),
+        manifest_dir=a.manifest_dir,
+        shard_paths=shards,
+        endpoint=a.endpoint,
     )
     print(f"manifest: {out.manifest_path} ({out.rows} rows)")
 

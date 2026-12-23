@@ -70,8 +70,8 @@ def _write(out: Path, n: int = 30, codec: Codec = Codec.RAW, bad: int | None = N
         cols["t5"].append(_text(r))
     schema = {k: np.int64 for k in ("width", "height", "frames")}
     schema |= {
-        "latent": writer.Tensor(DType.FLOAT16, (C, None, None, None), codec),
-        "t5": writer.Tensor(DType.FLOAT16, (None, T5), codec),
+        "latent": writer.Tensor(DType.FLOAT16, (C, None, None, None), codec=codec),
+        "t5": writer.Tensor(DType.FLOAT16, (None, T5), codec=codec),
     }
     writer.write(str(out), schema, [cols])
     return str(out)

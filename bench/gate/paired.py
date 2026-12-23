@@ -149,7 +149,7 @@ def make_data(data: Path, images: Path) -> None:
         writer.write(str(data / "tensor-offsets"), schema, acted(), group_rows=group)
     if not (data / "tensor-fbzc" / "_forebay").exists():
         # (smooth float16 fields of 4 x 64 x 64, quantised: compress about 3x with the byte-shuffle filter)
-        schema = {"latent": writer.Tensor(forebay.DType.FLOAT16, (4, 64, 64), forebay.Codec.FBZC)}
+        schema = {"latent": writer.Tensor(forebay.DType.FLOAT16, (4, 64, 64), codec=forebay.Codec.FBZC)}
         y, x = np.mgrid[0:64, 0:64].astype(np.float32) / 64
 
         def smooth() -> Iterator[dict[str, Any]]:
@@ -343,7 +343,7 @@ def _make_images(data: Path, images: Path) -> None:
     if not (data / "pack" / "images.idx").exists():
         # (the image folder's JPEGs back to back in images.pack, in a random order fixed by the seed; the pack's
         # root is the directory of the class directories)
-        writer.build_pack(str(data / "pack"), str(jpegs[0].parent.parent), 0)
+        writer.build_pack(str(data / "pack"), str(jpegs[0].parent.parent), shuffle_seed=0)
 
 
 def _make_failing(data: Path, images: Path) -> None:
@@ -545,7 +545,7 @@ def _patches(name: str, data: Path, tokens: Path, tokens_small: Path) -> Any:
     # replaced, whole, in its batch)
     forebay._forebay.inject_failures(decode_rows=list(range(3, 32, 8)) if name == "patches-replace" else [])
     plan = forebay.Plan(forebay.Dataset(str(data / "volumes")), global_batch_size=8, seed=0,
-                        units=forebay.Boxes(size=(64, 64, 64), per_row=4, centre=forebay.Foreground("label", 0.5)))
+                        units=forebay.Boxes(size=(64, 64, 64), per_row=4, centre=forebay.Foreground("label", fraction=0.5)))
     return (forebay.Pipeline(plan, forebay.Tensor("image", role=forebay.Role.IMAGE),
                              forebay.Tensor("label", role=forebay.Role.MASK, belongs_to="image"))
             .to_torch("cuda:0", **_lost_steps(forebay)))
@@ -746,7 +746,7 @@ def _patches_cpu(name: str, data: Path, tokens: Path, tokens_small: Path) -> Any
     # (patches on a CPU pipeline)
     forebay._forebay.inject_failures(decode_rows=[])
     plan = forebay.Plan(forebay.Dataset(str(data / "volumes")), global_batch_size=8, seed=0,
-                        units=forebay.Boxes(size=(64, 64, 64), per_row=4, centre=forebay.Foreground("label", 0.5)))
+                        units=forebay.Boxes(size=(64, 64, 64), per_row=4, centre=forebay.Foreground("label", fraction=0.5)))
     return forebay.Pipeline(plan, forebay.Tensor("image", role=forebay.Role.IMAGE),
                             forebay.Tensor("label", role=forebay.Role.MASK, belongs_to="image")).to_numpy()
 

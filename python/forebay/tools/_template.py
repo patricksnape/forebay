@@ -5,7 +5,7 @@ from __future__ import annotations
 import os
 import re
 from collections.abc import Sequence
-from dataclasses import dataclass, field
+from dataclasses import KW_ONLY, dataclass, field
 from typing import Any
 
 from forebay._paths import path_str
@@ -46,6 +46,7 @@ class Template:
     """
 
     pattern: str
+    _: KW_ONLY
     label: str | None = None
     classes: Sequence[str] | None = None
     relative_to_dir: str | os.PathLike[str] | None = None

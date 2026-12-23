@@ -31,9 +31,9 @@ def _ragged(i: int) -> np.ndarray:
 
 def _write(out: Path, codec: Codec) -> str:
     schema = {
-        "fixed": writer.Tensor(DType.FLOAT32, (4, 12), codec),
-        "rag": writer.Tensor(DType.INT16, (None, 3), codec),
-        "bytes": writer.Tensor(DType.UINT8, (6,), codec),
+        "fixed": writer.Tensor(DType.FLOAT32, (4, 12), codec=codec),
+        "rag": writer.Tensor(DType.INT16, (None, 3), codec=codec),
+        "bytes": writer.Tensor(DType.UINT8, (6,), codec=codec),
     }
     batch = {
         "fixed": [_ramp(i) for i in range(ROWS)],
@@ -116,7 +116,7 @@ def test_an_axis_past_the_first_varies_with_its_lengths_recorded(tmp_path: Path)
 @pytest.mark.parametrize("codec", [Codec.JPEG, Codec.NPY])
 def test_other_codecs_are_refused(codec: Codec) -> None:
     with pytest.raises(ValueError):
-        writer.Tensor(DType.FLOAT32, (2,), codec)
+        writer.Tensor(DType.FLOAT32, (2,), codec=codec)
 
 
 def test_compressed_tensors_round_trip_on_the_cpu(tmp_path: Path) -> None:
@@ -181,9 +181,9 @@ def test_multi_chunk_and_ragged_items_decode_the_same_on_the_gpu(
         "u8": writer.Tensor(DType.UINT8, (30001,)),
     }
     schema_z = {
-        "big": writer.Tensor(DType.FLOAT32, (96, 128), Codec.FBZC),
-        "rag": writer.Tensor(DType.FLOAT32, (None, 4000), Codec.FBZC),
-        "u8": writer.Tensor(DType.UINT8, (30001,), Codec.FBZC),
+        "big": writer.Tensor(DType.FLOAT32, (96, 128), codec=Codec.FBZC),
+        "rag": writer.Tensor(DType.FLOAT32, (None, 4000), codec=Codec.FBZC),
+        "u8": writer.Tensor(DType.UINT8, (30001,), codec=Codec.FBZC),
     }
     batch = {
         "big": [_big(i) for i in range(n)],
@@ -261,7 +261,9 @@ def test_compressible_data_is_stored_smaller(tmp_path: Path) -> None:
     sizes = {}
     for codec in (Codec.RAW, Codec.FBZC):
         out = tmp_path / codec.value
-        writer.write(str(out), {"t": writer.Tensor(DType.FLOAT32, (64, 64), codec)}, [{"t": data}])
+        writer.write(
+            str(out), {"t": writer.Tensor(DType.FLOAT32, (64, 64), codec=codec)}, [{"t": data}]
+        )
         sizes[codec] = sum(
             p.stat().st_size
             for p in out.rglob("*")
@@ -278,9 +280,9 @@ REPLACED = [0, 2, 2, 5, 5, 5, 0, 0]
 def _corrupt_dataset(tmp_path: Path, shape: tuple[int, ...]) -> tuple[str, list[np.ndarray]]:
     n = int(np.prod(shape))
     good = [np.arange(n, dtype=np.float32).reshape(shape) * 0.5 + i + 1 for i in range(8)]
-    blobs = [writer.encode_blob(a, BlobFilter.SHUFFLE) for a in good]
+    blobs = [writer.encode_blob(a, filter=BlobFilter.SHUFFLE) for a in good]
     # The wrong size.
-    blobs[1] = writer.encode_blob(np.ones(n - 1, np.float32), BlobFilter.SHUFFLE)
+    blobs[1] = writer.encode_blob(np.ones(n - 1, np.float32), filter=BlobFilter.SHUFFLE)
     # Cut short.
     blobs[3] = blobs[3][: len(blobs[3]) // 2]
     blobs[4] = b"not an fbzc blob at all, but long enough"

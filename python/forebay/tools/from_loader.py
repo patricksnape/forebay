@@ -215,6 +215,7 @@ def from_loader(
     dataset_dir: str | os.PathLike[str],
     loader: Any,
     schema: Mapping[str, Any],
+    *,
     names: Sequence[str] | None = None,
     key: str | None = None,
     workers: int = 0,

@@ -38,7 +38,14 @@ def main(argv: Sequence[str] | None = None) -> None:
     )
     ap.add_argument("--endpoint", default=None, help="S3 endpoint of an S3-compatible store")
     a = ap.parse_args(argv)
-    r = lance.index(a.lance_dir, a.blobs, a.columns, a.manifest_dir, a.version, a.endpoint)
+    r = lance.index(
+        a.lance_dir,
+        blobs=a.blobs,
+        columns=a.columns,
+        manifest_dir=a.manifest_dir,
+        version=a.version,
+        endpoint=a.endpoint,
+    )
     print(f"manifest: {r.rows} rows, columns {list(r.columns)} -> {r.manifest_path}")
 
 

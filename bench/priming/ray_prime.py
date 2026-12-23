@@ -38,7 +38,7 @@ def prime_with_ray(pipe: forebay.Pipeline, out: str, endpoint: str, passes: int 
     priming.shard(pipe, out, endpoint=endpoint, passes=passes, file_mb=file_mb, codec=forebay.Codec.JPEG)
     times = {"shard": time.perf_counter() - t0}
     wave = 0
-    while todo := priming.pending(out, endpoint):
+    while todo := priming.pending(out, endpoint=endpoint):
         t = time.perf_counter()
         kind = "stage" if todo[0].stage else "write"
         refs, written = [], 0
@@ -51,7 +51,7 @@ def prime_with_ray(pipe: forebay.Pipeline, out: str, endpoint: str, passes: int 
         times[f"wave {wave} ({len(todo)} {kind})"] = time.perf_counter() - t
         wave += 1
     t = time.perf_counter()
-    priming.commit(out, endpoint)
+    priming.commit(out, endpoint=endpoint)
     times["commit"] = time.perf_counter() - t
     times["total"] = time.perf_counter() - t0
     return times

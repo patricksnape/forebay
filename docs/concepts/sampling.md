@@ -32,9 +32,9 @@ one video, so which *clips* are drawn is a second question. The plan's `units` a
 | `units=` | an item is | use |
 |---|---|---|
 | `forebay.Clips(frames)` | a whole video (a random clip inside it) | one clip per video per epoch |
-| `forebay.Clips(frames, tile=forebay.Tile(len, stride))` | a `len`-second span every `stride` seconds of every video | long videos weigh more |
+| `forebay.Clips(frames, tile=forebay.Tile(len, stride=stride))` | a `len`-second span every `stride` seconds of every video | long videos weigh more |
 | `forebay.Clips(frames, within=set)` | a span of an annotation set (`start`, `end`, and its columns) | scenes, events, captions, actions, tracks |
-| `forebay.Clips(frames, within=set, tile=forebay.Tile(seconds, stride))` | fixed windows over each span of a set | windows of annotated actions |
+| `forebay.Clips(frames, within=set, tile=forebay.Tile(seconds, stride=stride))` | fixed windows over each span of a set | windows of annotated actions |
 | `forebay.Clips(frames, group=col, tile=forebay.Tile(frames=n, stride=k))` | a window of `n` frame rows every `k` rows of each run of `col` ([frames stored as rows](../guides/clips.md)) | every pair of consecutive frames (optical flow) |
 | `forebay.Clips(frames, per_row=k, align=forebay.Align.EVEN, views=forebay.ThreeCrop(short))` | `k` evenly placed clips per video, times three spatial views | test-time multi-view |
 

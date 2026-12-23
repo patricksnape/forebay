@@ -33,7 +33,7 @@ from __future__ import annotations
 
 import os
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass, fields
+from dataclasses import KW_ONLY, dataclass, fields
 from typing import TYPE_CHECKING, Any, TypeAlias
 
 from forebay.options import (
@@ -164,6 +164,7 @@ class Image:
         ValueError: `jpeg_share` is outside `[0, 1]`, or the role and `belongs_to` disagree."""
 
     column: str = "image"
+    _: KW_ONLY
     name: str | None = None
     role: Role = Role.IMAGE
     belongs_to: str | None = None
@@ -229,6 +230,7 @@ class ClipAudio:
         ValueError: A value is not positive."""
 
     rate: int = 16000
+    _: KW_ONLY
     mono: bool = True
     seconds: float | None = None
 
@@ -273,6 +275,7 @@ class Video:
         TypeError: An option has the wrong type."""
 
     column: str = "media"
+    _: KW_ONLY
     name: str | None = None
     decode: VideoDecode = VideoDecode.AUTO
     audio: ClipAudio | None = None
@@ -314,6 +317,7 @@ class Audio:
         ValueError: The rate is not positive."""
 
     column: str = "audio"
+    _: KW_ONLY
     name: str | None = None
     rate: int = 16000
     mono: bool = True
@@ -354,6 +358,7 @@ class Tokens:
             combined."""
 
     name: str | None = None
+    _: KW_ONLY
     dtype: DType = DType.INT64
     documents: Documents | None = None
     fim: FIM | None = None
@@ -441,6 +446,7 @@ class Tensor:
             with another option than `name`."""
 
     column: str
+    _: KW_ONLY
     name: str | None = None
     dtype: DType | None = None
     shape: tuple[int | None, ...] | None = None
@@ -701,6 +707,7 @@ class Python:
         TypeError: An option has the wrong type."""
 
     fn: Callable[..., Any]
+    _: KW_ONLY
     columns: Sequence[str] | None = None
     collate: Callable[[list[Any]], Any] | None = None
     device: Any = None
@@ -744,6 +751,7 @@ class Target:
         ValueError: The role and `belongs_to` disagree."""
 
     role: Role = Role.NONE
+    _: KW_ONLY
     belongs_to: str | None = None
 
     def __post_init__(self) -> None:

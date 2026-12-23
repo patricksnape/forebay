@@ -186,7 +186,7 @@ class Data:
     @staticmethod
     def _codec(d: Path, codec: Codec) -> str:
         """Row i: a (2, 3) ragged float32 tensor of i + 1 (corrupt for BAD) and a uid."""
-        schema = {"t": writer.Tensor(DType.FLOAT32, (None, 3), codec), "uid": np.int64}
+        schema = {"t": writer.Tensor(DType.FLOAT32, (None, 3), codec=codec), "uid": np.int64}
         with corrupt_arrays("t", BAD):
             writer.write(
                 str(d),

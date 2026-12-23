@@ -52,7 +52,7 @@ indexed = forebay.index.tokenize(
     "data/chat-tok",
     "data/chat.jsonl",
     tokenizer,
-    column=forebay.index.Chat("messages", template),
+    column=forebay.index.Chat("messages", template=template),
 )
 plan = forebay.Plan(
     indexed.dataset,

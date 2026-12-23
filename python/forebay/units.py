@@ -26,7 +26,7 @@ plan.view(steps=100).sql("SELECT row, COUNT(*) FROM samples GROUP BY row")
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import KW_ONLY, dataclass, field
 from enum import Enum
 from typing import TYPE_CHECKING, Any, TypeAlias
 
@@ -103,6 +103,7 @@ class Tile:
             positive."""
 
     seconds: float | None = None
+    _: KW_ONLY
     stride: float | None = None
     min_tail: float | None = None
     frames: int | None = None
@@ -147,6 +148,7 @@ class RowOffsets:
 
     deltas: tuple[int, ...]
     group: str
+    _: KW_ONLY
     order: str | None = None
 
     def __post_init__(self) -> None:
@@ -197,6 +199,7 @@ class Rows:
         ValueError: `within=` without `crop=`, or a jitter below 0."""
 
     within: str | None = None
+    _: KW_ONLY
     crop: str | None = None
     jitter: tuple[float, float] = (0.0, 0.0)
 
@@ -273,6 +276,7 @@ class Clips:
         ValueError: A count is below 1, or options that exclude each other are combined."""
 
     frames: int | tuple[int, ...] = 16
+    _: KW_ONLY
     stride: int | None = None
     fps: float | None = None
     offsets: tuple[float, ...] | None = None
@@ -415,6 +419,7 @@ class Spans:
         ValueError: A length is not positive."""
 
     seconds: float | None = None
+    _: KW_ONLY
     max_seconds: float = 30.0
 
     def __post_init__(self) -> None:
@@ -445,6 +450,7 @@ class Foreground:
         ValueError: `fraction` is outside `[0, 1]`."""
 
     column: str = "label"
+    _: KW_ONLY
     fraction: float = 0.5
 
     def __post_init__(self) -> None:
@@ -467,6 +473,7 @@ class ByClass:
         ValueError: No weight is given, or one is negative."""
 
     column: str = "label"
+    _: KW_ONLY
     weights: tuple[float, ...] = ()
 
     def __post_init__(self) -> None:
@@ -504,6 +511,7 @@ class Boxes:
         ValueError: The size does not have 3 entries, or a count is below 1."""
 
     size: tuple[int, ...] | int = (96, 96, 96)
+    _: KW_ONLY
     per_row: int = 4
     centre: Anywhere | Foreground | ByClass = field(default_factory=Anywhere)
 
@@ -549,6 +557,7 @@ class TokenWindows:
         ValueError: `n` is below 1, or packing is combined with shuffled documents."""
 
     n: int
+    _: KW_ONLY
     packing: DocumentPacking | None = None
     order: DocumentOrder = DocumentOrder.STORAGE
     column: str = "tokens"
@@ -592,6 +601,7 @@ class Grid:
         ValueError: An entry is below 1."""
 
     column: str
+    _: KW_ONLY
     size: tuple[int | None, ...] = ()
     stride: tuple[int | None, ...] | None = None
 
@@ -661,6 +671,7 @@ class Buckets:
             or a batch size is below 1."""
 
     sizes: tuple[tuple[int, ...], ...] | None = None
+    _: KW_ONLY
     seconds: tuple[float, ...] | None = None
     of: Sequence[int] | str | None = None
     batch: Mapping[tuple[int, int, int], int] | None = None
@@ -738,6 +749,7 @@ class Budget:
         ValueError: The budget is not positive."""
 
     seconds: float
+    _: KW_ONLY
     buckets: tuple[float, ...] | None = None
     quadratic: float | None = None
     bucket_seconds: tuple[float, ...] | None = None

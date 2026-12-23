@@ -103,7 +103,7 @@ class Data:
 
     @staticmethod
     def _codec(d: Path, codec: Codec) -> str:
-        schema = {"t": writer.Tensor(DType.FLOAT32, (2, 3), codec), "uid": np.int64}
+        schema = {"t": writer.Tensor(DType.FLOAT32, (2, 3), codec=codec), "uid": np.int64}
         writer.write(
             str(d),
             schema,

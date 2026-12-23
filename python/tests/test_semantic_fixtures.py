@@ -81,8 +81,8 @@ def _tensor_ds(root: Path, codec: Codec, corrupt: bool = False) -> forebay.Datas
 
     With `corrupt`, the ragged arrays of 4 and 5 rows are garbage."""
     schema = {
-        "fixed": writer.Tensor(DType.FLOAT32, (4, 12), codec),
-        "rag": writer.Tensor(DType.INT16, (None, 3), codec),
+        "fixed": writer.Tensor(DType.FLOAT32, (4, 12), codec=codec),
+        "rag": writer.Tensor(DType.INT16, (None, 3), codec=codec),
     }
     batch = {
         "fixed": [_ramp(i) for i in range(TENSOR_ROWS)],

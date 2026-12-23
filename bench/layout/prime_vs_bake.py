@@ -72,7 +72,7 @@ def main() -> None:
     for _ in range(a.repeats):
         for reads in (forebay.Reads.ITEMS, forebay.Reads.BLOCKS):
             for name, out in outs.items():
-                p = primed_pipeline(pipe, out, forebay.Codec.JPEG, reads=reads, **kw)
+                p = primed_pipeline(pipe, out, codec=forebay.Codec.JPEG, reads=reads, **kw)
                 runs.setdefault((name, reads.value), []).append(rate(p, a.batches))
     for (name, reads), v in runs.items():
         print(f"{name:46s} {reads:6s} {np.median(v):8.0f} samples/s  runs {np.round(v).astype(int).tolist()}")

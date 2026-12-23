@@ -33,7 +33,7 @@ import json
 import os
 import re
 from collections.abc import Iterator, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import KW_ONLY, dataclass
 from typing import IO, Any, ClassVar
 
 import numpy as np
@@ -90,6 +90,7 @@ class Chat:
     """
 
     column: str = "messages"
+    _: KW_ONLY
     template: str | None = None
     images: str | None = None
     max_length: int | None = None
@@ -141,6 +142,7 @@ class Preference:
     """
 
     prompt: str = "prompt"
+    _: KW_ONLY
     chosen: str = "chosen"
     rejected: str = "rejected"
     eos_token: str | None = None
@@ -426,6 +428,7 @@ def tokenize(
     dataset_dir: str | os.PathLike[str],
     text_paths: str | os.PathLike[str] | Sequence[str | os.PathLike[str]],
     tokenizer: object,
+    *,
     column: str | Chat | Preference = "text",
     prompt: str | None = None,
     eos: int | None = None,
@@ -552,10 +555,10 @@ def main(argv: Sequence[str] | None = None) -> None:
         a.dataset_dir,
         a.text_paths,
         a.tokenizer,
-        Chat(a.column) if a.chat else a.column,
-        a.prompt,
-        a.eos,
-        a.shard_mb,
+        column=Chat(a.column) if a.chat else a.column,
+        prompt=a.prompt,
+        eos=a.eos,
+        shard_mb=a.shard_mb,
     )
     print(f"{ix.dataset.dataset_dir}: {ix.rows} rows, {ix.manifest_path}")
 

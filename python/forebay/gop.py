@@ -286,6 +286,7 @@ def _write_sample(
 
 def choose_gop(
     pipe: "Pipeline",
+    *,
     spec: Video | None = None,
     source: "Dataset | Pack | None" = None,
     temp_dir: str | os.PathLike[str] | None = None,
@@ -301,7 +302,7 @@ def choose_gop(
 
     ```python
     spec = forebay.writer.Video(gop=forebay.options.Gop.AUTO)
-    report = forebay.gop.choose_gop(pipe, spec)
+    report = forebay.gop.choose_gop(pipe, spec=spec)
     print(report.text())
     ```
 

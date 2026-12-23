@@ -98,6 +98,7 @@ def _common_dtype(column: str, arrays: Sequence[np.ndarray]) -> np.dtype[Any]:
 def union(
     manifest_dir: str | os.PathLike[str],
     datasets: Sequence["Dataset"],
+    *,
     names: Sequence[str] | None = None,
     endpoint: str | None = None,
 ) -> Indexed:

@@ -25,7 +25,7 @@ from __future__ import annotations
 import os
 import tempfile
 from collections.abc import Callable, Iterable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import KW_ONLY, dataclass
 from typing import TYPE_CHECKING, Any
 
 import numpy as np
@@ -108,6 +108,7 @@ class Tensor:
 
     dtype: Any
     shape: tuple[int | None, ...] = ()
+    _: KW_ONLY
     codec: Codec = Codec.RAW
 
     def __post_init__(self) -> None:
@@ -160,6 +161,7 @@ class Image:
     """
 
     codec: Codec = Codec.PNG
+    _: KW_ONLY
     quality: int = 90
     chunk_kb: int = 8
     short_side: int | None = None
@@ -278,6 +280,7 @@ class Video:
     """
 
     fps: float | None = None
+    _: KW_ONLY
     gop: "float | Gop | dict[int, float] | None" = Gop.AUTO
     short_side: int | None = None
     crf: int = 20
@@ -315,7 +318,7 @@ class Audio:
 
     ```python
     forebay.writer.Audio(16000)                        # lossless FLAC
-    forebay.writer.Audio(44100, forebay.Codec.AAC)
+    forebay.writer.Audio(44100, codec=forebay.Codec.AAC)
     ```
 
     Args:
@@ -329,6 +332,7 @@ class Audio:
     """
 
     rate: int
+    _: KW_ONLY
     codec: Codec = Codec.FLAC
     ffmpeg: str = "ffmpeg"
 
@@ -369,6 +373,7 @@ class Volume:
         level: The zstd compression level."""
 
     label: bool = False
+    _: KW_ONLY
     chunk: int = 32
     level: int = 3
 
@@ -437,7 +442,7 @@ def _tensor_bytes(name: str, t: Tensor, v: Any) -> bytes:
         )
     a = np.ascontiguousarray(a, dt)
     if t.codec is Codec.FBZC:
-        return encode_blob(a, BlobFilter.SHUFFLE if dt.itemsize > 1 else BlobFilter.NONE)
+        return encode_blob(a, filter=BlobFilter.SHUFFLE if dt.itemsize > 1 else BlobFilter.NONE)
     return a.tobytes()
 
 
@@ -646,6 +651,7 @@ class Writer:
         self,
         dataset_dir: str | os.PathLike[str],
         schema: Mapping[str, ColumnType],
+        *,
         endpoint: str | None = None,
         group_rows: int = 64,
         file_mb: int = 1024,
@@ -896,6 +902,7 @@ def write(
     dataset_dir: str | os.PathLike[str],
     schema: Mapping[str, ColumnType],
     batches: Iterable[Mapping[str, Any]],
+    *,
     endpoint: str | None = None,
     group_rows: int = 64,
     file_mb: int = 1024,
@@ -920,7 +927,16 @@ def write(
         The number of rows written."""
     if isinstance(batches, Mapping):
         raise TypeError("write(batches=): an iterable of batches; for one batch, pass [batch]")
-    w = Writer(dataset_dir, schema, endpoint, group_rows, file_mb, overwrite, builder, kinds)
+    w = Writer(
+        dataset_dir,
+        schema,
+        endpoint=endpoint,
+        group_rows=group_rows,
+        file_mb=file_mb,
+        overwrite=overwrite,
+        builder=builder,
+        kinds=kinds,
+    )
     for b in batches:
         w.write(b)
     return w.finish()
@@ -982,6 +998,7 @@ __all__ = [
 def build_pack(
     pack_dir: str | os.PathLike[str],
     images_dir: str | os.PathLike[str],
+    *,
     shuffle_seed: int | None = 0,
 ) -> int:
     """Copy a folder of images, with one subfolder per class, into a single file with an index.
@@ -1002,7 +1019,7 @@ def build_pack(
 
 
 def encode_blob(
-    data: ArrayLike, filter: BlobFilter | None = None, chunk: int = 32 << 10, level: int = 3
+    data: ArrayLike, *, filter: BlobFilter | None = None, chunk: int = 32 << 10, level: int = 3
 ) -> bytes:
     """Compress an array in forebay's lossless format, FBZC, which a GPU can decompress.
 

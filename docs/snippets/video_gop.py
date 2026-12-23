@@ -38,7 +38,7 @@ spec = forebay.writer.Video(
     sample=4,
     steps=20,
 )
-print(forebay.gop.choose_gop(pipe, spec).text())
+print(forebay.gop.choose_gop(pipe, spec=spec).text())
 
 # Prime with the chosen GOP, here a fixed 0.5 s. The media column is re-encoded
 # and its index rebuilt.
