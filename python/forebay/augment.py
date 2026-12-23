@@ -373,12 +373,25 @@ _COLUMN_SALT = 1000
 _B, _C, _S, _H, _NONE = 0, 1, 2, 3, 4
 
 
+def _not_a_transform(o: object) -> str:
+    """The message for something passed to `.transform` that is not one of forebay's transforms."""
+    if isinstance(o, (list, tuple)):
+        return "transform: pass the transforms one by one, .transform(a, b), not in a list"
+    if isinstance(o, type):
+        return f"transform: {o.__name__} is a class: pass an instance, {o.__name__}(...)"
+    return (
+        f"transform: {o!r} is not a forebay transform (forebay.HFlip(), forebay.Normalize(...), "
+        "...). Run a function of the batch with .map(fn), and one of each sample with a "
+        "forebay.Python(fn) source"
+    )
+
+
 def _check(ops: Sequence[AugOp]) -> None:
     rank: list[int] = []
     for o in ops:
         r = next((i for i, ts in enumerate(_ORDER) if isinstance(o, ts)), None)
         if r is None:
-            raise TypeError(f"augment: unknown op {o!r}")
+            raise TypeError(_not_a_transform(o))
         rank.append(r)
     if rank != sorted(rank):
         raise ValueError(

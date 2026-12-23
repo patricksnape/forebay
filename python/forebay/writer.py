@@ -918,6 +918,8 @@ def write(
 
     Returns:
         The number of rows written."""
+    if isinstance(batches, Mapping):
+        raise TypeError("write(batches=): an iterable of batches; for one batch, pass [batch]")
     w = Writer(dataset_dir, schema, endpoint, group_rows, file_mb, overwrite, builder, kinds)
     for b in batches:
         w.write(b)

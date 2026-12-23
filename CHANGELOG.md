@@ -62,6 +62,11 @@ All notable changes to forebay are recorded here. The format follows
 
 ### Changed
 
+- `Plan(...)` raises where it is built if `global_batch_size`, `seed`, `world_size` or `rank` is not a whole number, the
+  seed is negative or `window` is not a `StorageWindow`; these failed at the first batch. `RandAugment(ops=)`,
+  the `max_failures=`, `max_failure_rate=` and `tuning=` of every `to_*` method, `load_state_dict` and negative epochs,
+  steps and positions are checked too. `pipe.epoch(e)` raises when it is called, not at its first batch. The messages
+  for these, for what is not a transform and for a missing GPU say what to pass.
 - Parameters are named in full: `heatmaps(heatmaps)`, `mixup(mixup)` and `mosaic(mosaic)` (were `hm`, `mx` and `m`),
   `dataset` for `ds` in `forebay.attributes`, `forebay.annotations` and `forebay.kinds`, and `source` for `x` in
   `forebay.row_keys` and `forebay.source_rows`. `Annotator.ds` is `Annotator.dataset`.

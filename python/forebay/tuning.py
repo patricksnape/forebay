@@ -413,7 +413,8 @@ class Tuning:
     def get(self, knob: str) -> Any:
         """Return the value of `knob`, or `None` when it is not set.
 
-        `knob` is a dotted name, like `"loader.threads"` or `"text.caption.workers"`."""
+        Args:
+            knob: Its dotted name, such as `"loader.threads"` or `"text.caption.workers"`."""
         parts = knob.split(".")
         if parts[0] == "text":
             t = self.text.get(parts[1])
@@ -423,7 +424,12 @@ class Tuning:
     def with_knob(self, knob: str, value: Any) -> Tuning:
         """Return this tuning with `knob` set to `value`.
 
-        `knob` is a dotted name, like `"loader.threads"` or `"text.caption.workers"`."""
+        Args:
+            knob: Its dotted name, such as `"loader.threads"` or `"text.caption.workers"`.
+            value: The value.
+
+        Raises:
+            ValueError: There is no such knob."""
         parts = knob.split(".")
         if parts[0] == "text":
             text = dict(self.text)
@@ -957,7 +963,10 @@ def tune(
         The report. Its `tuning` holds the best settings.
 
     Raises:
+        TypeError: `pipe` is not a `Pipeline`.
         RuntimeError: A run failed for another reason than a full GPU."""
+    if not hasattr(pipe, "tuned"):
+        raise TypeError(f"forebay.tune(pipe): a forebay.Pipeline, not {type(pipe).__name__}")
     if getattr(pipe, "_device", None) is None and not getattr(pipe, "_devices", ()):
         from forebay.capabilities import gpu_available
 

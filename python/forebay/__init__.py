@@ -160,6 +160,7 @@ from forebay.sources import (
     Video,
 )
 from forebay._decode import Decoder
+from forebay._checks import at_least, fraction, from_zero, whole
 from forebay._paths import location
 from forebay._typing import Array, Batch, I64, JSON, NDArray
 
@@ -1568,12 +1569,39 @@ def _bucket_of(b: Mapping[str, Any], key: str = ImageKey.BUCKET.value) -> set[in
     return set(v) if isinstance(v, (list, tuple)) else {int(v)}
 
 
+def _check_tuning(tuning: object, where: str) -> None:
+    """Raise TypeError, naming the fix, for a `tuning=` that is not a `Tuning`."""
+    from forebay.tuning import SECTIONS
+
+    if tuning is None or isinstance(tuning, Tuning):
+        return
+    section = next((n for n, t in SECTIONS.items() if isinstance(tuning, t)), None)
+    fix = f": pass forebay.Tuning({section}=...)" if section is not None else ""
+    raise TypeError(f"{where}: expected a forebay.Tuning, not {type(tuning).__name__}{fix}")
+
+
+def _check_gpus(devices: Sequence[int]) -> None:
+    """Raise RuntimeError, naming the fix, when no GPU is visible or a device index has none."""
+    here = getattr(_forebay, "HAS_CUDA", False) and _forebay.cuda_driver_present()
+    n = _forebay.cuda_device_count() if here else 0
+    missing = [d for d in devices if d >= n]
+    if not missing:
+        return
+    why = f"this machine has {n} visible GPU(s)" if n else "; ".join(capabilities().problems)
+    raise RuntimeError(
+        f"the pipeline's output is on cuda:{missing[0]}, and {why}. To run on the CPU, choose a "
+        'host output: .to_torch("cpu") or .to_numpy()'
+    )
+
+
 def _check_source(source: object) -> None:
     """Raise TypeError naming the fix for a `Plan` source that is not a `Dataset` or `Pack`."""
     if isinstance(source, (Dataset, Pack)):
         return
     if isinstance(source, (str, os.PathLike)):
         raise TypeError(f"Plan(dataset={str(source)!r}): pass forebay.Dataset({str(source)!r})")
+    if isinstance(source, index.Indexed):
+        raise TypeError("Plan(dataset=): pass the indexing result's dataset: indexed.dataset")
     root = getattr(source, "root", None)
     if isinstance(root, (str, os.PathLike)):
         raise TypeError(
@@ -1583,7 +1611,7 @@ def _check_source(source: object) -> None:
         )
     raise TypeError(
         f"Plan(dataset=): expected a forebay.Dataset or forebay.Pack, got {type(source).__name__}. "
-        "Index the data once with forebay.index (files, shards or records) and pass "
+        "Index the data once with forebay.index (files, table, shards, ...) and pass "
         "forebay.Dataset(manifest_dir)"
     )
 
@@ -1738,10 +1766,15 @@ class Plan:
         check_option(self.draws, (Draws,), "Plan(draws=)")
         check_option(self.units, _units_mod.UNITS, "Plan(units=)")
         check_option(self.batching, (Buckets, Budget, type(None)), "Plan(batching=)")
+        check_option(self.window, (StorageWindow, type(None)), "Plan(window=)")
+        for name in ("global_batch_size", "seed", "world_size", "rank"):
+            whole(getattr(self, name), f"Plan({name}=)")
         if self.global_batch_size < 1:
             raise ValueError(
                 f"Plan(global_batch_size={self.global_batch_size}): the batch must be positive"
             )
+        if not 0 <= self.seed < 1 << 64:
+            raise ValueError(f"Plan(seed={self.seed}): from 0 to 2**64 - 1")
         size, r = self.world_size, self.rank
         if size < 1 or not 0 <= r < size:
             raise ValueError(
@@ -3776,7 +3809,36 @@ class Pipeline:
                 [`forebay.tune`][forebay.tune] measures good values. `None` keeps the current ones.
 
         Returns:
-            A pipeline that delivers PyTorch tensors."""
+            A pipeline that delivers PyTorch tensors.
+
+        Raises:
+            TypeError: `tuning` or `on_failure` has the wrong type.
+            ValueError: `device` is not a device, `max_failures` is negative, or `max_failure_rate`
+                is not from 0 to 1."""
+        return self._output(
+            "to_torch",
+            device,
+            max_failures=max_failures,
+            max_failure_rate=max_failure_rate,
+            on_failure=on_failure,
+            tuning=tuning,
+        )
+
+    def _output(
+        self,
+        method: str,
+        device: _DeviceArg | list[_DeviceArg] | tuple[_DeviceArg, ...],
+        max_failures: int | None,
+        max_failure_rate: float | None,
+        on_failure: OnFailure | None,
+        tuning: Tuning | None,
+    ) -> Pipeline:
+        """This pipeline with the settings that every `to_*` takes; errors name `method`."""
+        _check_tuning(tuning, f"{method}(tuning=)")
+        if max_failures is not None:
+            at_least(max_failures, 0, f"{method}(max_failures=)")
+        if max_failure_rate is not None:
+            fraction(max_failure_rate, f"{method}(max_failure_rate=)")
         tuning = self._tuning if tuning is None else tuning
         knobs: dict[str, Any] = tuning.pipeline_overrides() if tuning is not None else {}
         fail: dict[str, Any] = dict(
@@ -3786,7 +3848,7 @@ class Pipeline:
             else max_failure_rate,
             _on_failure=self._on_failure
             if on_failure is None
-            else OnFailure.of(on_failure, "to_torch(on_failure=)"),
+            else OnFailure.of(on_failure, f"{method}(on_failure=)"),
             _tuning=tuning,
         )
         if isinstance(device, (list, tuple)):
@@ -3794,7 +3856,7 @@ class Pipeline:
             devs = tuple(d for d in idx if d is not None)
             if len(devs) != len(idx):
                 raise ValueError(
-                    "to_torch(device=[...]): a list of CUDA devices (one CPU pipeline: "
+                    f"{method}(device=[...]): a list of CUDA devices (one CPU pipeline: "
                     "device='cpu')"
                 )
             return replace(
@@ -3836,7 +3898,8 @@ class Pipeline:
 
         Returns:
             A pipeline that delivers JAX arrays."""
-        p = self.to_torch(
+        p = self._output(
+            "to_jax",
             device,
             max_failures=max_failures,
             max_failure_rate=max_failure_rate,
@@ -3887,7 +3950,8 @@ class Pipeline:
 
         Returns:
             A pipeline that delivers forebay tensors."""
-        p = self.to_torch(
+        p = self._output(
+            "to_dlpack",
             "cpu" if device is None else device,
             max_failures=max_failures,
             max_failure_rate=max_failure_rate,
@@ -3931,16 +3995,15 @@ class Pipeline:
             RuntimeError: The pipeline runs on the CPU but uses a GPU-only feature, such as NVDEC or
                 a Triton kernel.
             TypeError: An array is bfloat16, which NumPy does not have."""
-        return replace(
-            self.to_dlpack(
-                device,
-                max_failures=max_failures,
-                max_failure_rate=max_failure_rate,
-                on_failure=on_failure,
-                tuning=tuning,
-            ),
-            _library="numpy",
+        p = self._output(
+            "to_numpy",
+            "cpu" if device is None else device,
+            max_failures=max_failures,
+            max_failure_rate=max_failure_rate,
+            on_failure=on_failure,
+            tuning=tuning,
         )
+        return replace(replace(p, _library="dlpack")._finalized(), _library="numpy")
 
     @property
     def _lib(self) -> Library:
@@ -3963,6 +4026,7 @@ class Pipeline:
 
         Returns:
             A pipeline with the settings."""
+        _check_tuning(tuning, "tuned(tuning=)")
         overrides: dict[str, Any] = tuning.pipeline_overrides() if tuning is not None else {}
         return replace(self, _tuning=tuning, **overrides)
 
@@ -5171,8 +5235,14 @@ class Pipeline:
 
         Raises:
             ValueError: The state belongs to another plan or dataset (the message lists the
-                differences), comes from an incompatible forebay version, or was saved on another
-                world size under a `Budget`."""
+                differences), comes from an incompatible forebay version, was saved on another world
+                size under a `Budget`, or is not a pipeline's state."""
+        if "step" not in state:
+            hint = " (a forebay.Epochs state: load it with Epochs)" if "pipe" in state else ""
+            raise ValueError(
+                f"load_state_dict: not a state from Pipeline.state_dict{hint}: it has no 'step' "
+                f"(its keys: {sorted(state)})"
+            )
         if "plan" in state and not (
             self.plan.order is not None and callable(self.plan.order.source)
         ):
@@ -5335,7 +5405,11 @@ class Pipeline:
             step: The step.
 
         Returns:
-            The batch, on the same device as in training."""
+            The batch, on the same device as in training.
+
+        Raises:
+            ValueError: `step` is negative."""
+        from_zero(step, "batch_at(step)")
         it = self._iter_from(step)
         try:
             got, batch = next(it)
@@ -5433,6 +5507,7 @@ class Pipeline:
             TypeError: The batches are not dicts (a `.map` or `Python` function returns tuples)."""
         import numpy as np
 
+        from_zero(position, "item_at(position)")
         p = self.plan
         size, rank = p.world_size, p.rank
         if self._media is None and self._positional():
@@ -5587,6 +5662,7 @@ class Pipeline:
             buffers."""
         if start_step is None:
             return self.__iter__()
+        from_zero(start_step, "steps(start_step=)")
         return self._iter_from(start_step, progress=True)
 
     def stats(self) -> PipelineStats:
@@ -6036,8 +6112,8 @@ class Pipeline:
         self._state["_refused"] = step
         raise StepFailed(
             f"forebay: every sample of step {step} failed, {why}. "
-            "to_torch(on_failure=forebay.OnFailure.REPLACE_OR_ZERO) delivers such a step with its "
-            "samples zeroed and batch['valid'] False",
+            f"to_{self._library}(on_failure=forebay.OnFailure.REPLACE_OR_ZERO) delivers such a "
+            "step with its samples zeroed and batch['valid'] False",
             self._failed(step, step + 1),
             step,
         ) from cause
@@ -6104,9 +6180,9 @@ class Pipeline:
                 became = "was replaced by another sample of the batch"
             warnings.warn(
                 f"forebay: {new} sample(s) of step {step} failed to read or decode, and each "
-                f"{became} (to_torch(on_failure=)). pipe.failed_samples() lists every failure, and "
-                "to_torch(max_failures=0) raises instead. Warned once per loop."
-                + listing(self._failed(step, step + 1)),
+                f"{became} (to_{self._library}(on_failure=)). pipe.failed_samples() lists every "
+                f"failure, and to_{self._library}(max_failures=0) raises instead. Warned "
+                "once per loop." + listing(self._failed(step, step + 1)),
                 RuntimeWarning,
                 skip_file_prefixes=(os.path.dirname(os.path.abspath(__file__)),),
             )
@@ -6121,7 +6197,7 @@ class Pipeline:
             st["failures_warned"] = True
             warnings.warn(
                 f"forebay: {rate:.2%} of the last {recent:,} samples failed to read or decode. The "
-                f"run stops above {limit:.0%} (to_torch(max_failure_rate=)). "
+                f"run stops above {limit:.0%} (to_{self._library}(max_failure_rate=)). "
                 "pipe.failed_samples() lists them.",
                 RuntimeWarning,
                 skip_file_prefixes=(os.path.dirname(os.path.abspath(__file__)),),
@@ -6348,11 +6424,13 @@ class Pipeline:
             self._shared_window_plan()
         if self._device is None and not self._devices:
             self._check_cpu()
-        elif getattr(_forebay, "HAS_CUDA", False):
+        else:
             # Compile the Triton kernels for this GPU before a lane loads them (else baseline PTX).
             from forebay.kernels import ensure_compiled
 
-            for d in self._devices or ((self._device,) if self._device is not None else ()):
+            devices = self._devices or ((self._device,) if self._device is not None else ())
+            _check_gpus(devices)
+            for d in devices:
                 ensure_compiled(d)
         log._emit(log.Level.INFO, "pipeline", self._summary(), once=True)
         lanes: list[_Lane] = []
@@ -8164,12 +8242,13 @@ class Pipeline:
         Args:
             epoch: The epoch, counted from 0.
 
-        Yields:
-            A `(step, batch)` pair for each step.
+        Returns:
+            A generator of `(step, batch)` pairs.
 
         Raises:
-            ValueError: The epoch holds no whole batch, and the plan drops partial ones
-                (`forebay.Last.DROP`)."""
+            ValueError: `epoch` is negative, or it holds no whole batch and the plan drops partial
+                ones (`forebay.Last.DROP`)."""
+        from_zero(epoch, "epoch(epoch)")
         a, b = self._epoch_bounds(epoch)
         if a == b and self.plan.last is Last.DROP:
             raise ValueError(
@@ -8177,6 +8256,12 @@ class Pipeline:
                 "lower Plan(global_batch_size=), or keep the short last batch with "
                 "Plan(last=forebay.Last.PARTIAL)"
             )
+        return self._epoch_steps(epoch, a, b)
+
+    def _epoch_steps(self, epoch: int, a: int, b: int) -> _Gen:
+        """The batches of `epoch`, whose steps are `a` to `b`.
+
+        The loaded state is read when the loop starts."""
         sub = replace(self)
         for k in ("_planner", "_window_plan", "_token_plan", "_order", "_order_errors"):
             if k in self._state:
@@ -9242,6 +9327,7 @@ class Epochs:
         advance: bool = True,
         length: EpochLength = EpochLength.WHOLE,
     ) -> None:
+        check_option(pipe, (Pipeline,), "Epochs(pipe)")
         check_option(length, (EpochLength,), "Epochs(length=)")
         self.pipe, self.epoch, self.advance, self.length = pipe, epoch, advance, length
         self._resume: int | None = None
@@ -9276,6 +9362,11 @@ class Epochs:
 
         Args:
             state: What `state_dict()` returned."""
+        if "pipe" not in state or "epoch" not in state:
+            raise ValueError(
+                "Epochs.load_state_dict: not a state from Epochs.state_dict: it has no 'epoch' and "
+                f"'pipe' (its keys: {sorted(state)})"
+            )
         self.pipe.load_state_dict(state["pipe"])
         self.epoch, self._resume = int(state["epoch"]), int(state["pipe"]["step"])
         # (saved after an epoch's last batch: the next epoch starts at the saved step)

@@ -92,6 +92,9 @@ class RandAugment:
             the image. timm uses the ImageNet mean, `(124, 116, 104)`.
         translate_pct: The largest translation of `TranslateXRel` and `TranslateYRel` at full
             magnitude, as a fraction of the image's size. timm uses 0.45.
+
+    Raises:
+        ValueError: `ops` is empty, or holds a name that is not in `NAMES`.
     """
 
     m: float = 9.0
@@ -102,6 +105,11 @@ class RandAugment:
     ops: tuple[str, ...] = NAMES
     fill: tuple[int, ...] = (124, 116, 104)
     translate_pct: float = 0.45
+
+    def __post_init__(self) -> None:
+        unknown = [op for op in self.ops if op not in NAMES]
+        if unknown or not self.ops:
+            raise ValueError(f"RandAugment(ops=): {unknown or 'empty'}: choose from {NAMES}")
 
 
 def decisions(
