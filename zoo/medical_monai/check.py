@@ -59,7 +59,7 @@ mf, mair, mh = stats(mon)
 _v = forebay_loader.pipeline(os.path.join(data, "spleen8-thr")).plan.view(steps=200).samples
 drawn_fg = float((_v["class"] > 0).mean())
 air_drawn = np.mean([vols[int(rw)][0][d, h, w] <= -57 for rw, d, h, w, c in
-                     zip(_v["row"], _v["centre_d"], _v["centre_h"], _v["centre_w"], _v["class"]) if c == 0])
+                     zip(_v["row"], _v["center_d"], _v["center_h"], _v["center_w"], _v["class"]) if c == 0])
 r.check("drawn centres: foreground share = pos / (pos + neg), no background centre in air",
         abs(drawn_fg - 0.5) < 0.04 and air_drawn == 0, foreground=drawn_fg, background_in_air=float(air_drawn))
 fc, view = forebay_centres(os.path.join(data, "spleen8-thr"))

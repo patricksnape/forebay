@@ -182,7 +182,7 @@ span boxes   [[0.0, 0.0, 64.0, 64.0], [64.0, 64.0, 64.0, 64.0]]
   `box_x0`, `box_y0`, `box_x1`, `box_y1`, in source pixels.
 - **A box per span**, `Clips(within="tracks", crop="box")`, reads the box from the columns of an
   [annotation set](annotations.md) of spans, such as face tracks or objects. Multi-view crops are
-  `Clips(views=forebay.ThreeCrop(short))` ([below](#spans-and-windows-what-an-epoch-is-made-of)).
+  `Clips(views=forebay.ThreeViews(short))` ([below](#spans-and-windows-what-an-epoch-is-made-of)).
 - **Jitter**, `Clips(crop=..., jitter=(scale, shift))`, perturbs the box by fractions of its size, using the
   planner's keys. A box is first expanded to the output's aspect ratio. Boxes that reach past the frame are padded
   with `Resize(fill=)`, which by default repeats the nearest edge pixel.
@@ -330,7 +330,7 @@ multiview 36 units; batch rows [0, 0, 0, 0, 0, 0]
   into windows.
 - **`Clips(frames=F, cover=True)`** makes back-to-back clips that cover every frame of every video once
   ([below](#every-frame-of-every-video-evaluation)).
-- **`Clips(per_row=K, align=forebay.Align.EVEN, views=forebay.ThreeCrop(short))`** sets up test-time
+- **`Clips(per_row=K, align=forebay.Align.EVEN, views=forebay.ThreeViews(short))`** sets up test-time
   multi-view evaluation, as mmaction2's `SampleFrames(test_mode)` with `ThreeCrop` does. It places `K` clips
   at the centres of equal parts of each video, each with three square views: first, last and centre along
   the long side. `forebay.CenterView(short)` gives one central view. Samples run in video order and each

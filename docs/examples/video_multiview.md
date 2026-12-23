@@ -8,7 +8,7 @@
 --8<-- "zoo/video_multiview/forebay_loader.py"
 ```
 
-- `Plan(units=forebay.Clips(per_row=5, align=forebay.Align.EVEN, views=forebay.ThreeCrop(224)))` places 5 clips per video at the centres of equal parts, each with 3 square views. Each clip is exactly (frames - 1) x stride + 1 frames long.
+- `Plan(units=forebay.Clips(per_row=5, align=forebay.Align.EVEN, views=forebay.ThreeViews(224)))` places 5 clips per video at the centres of equal parts, each with 3 square views. Each clip is exactly (frames - 1) x stride + 1 frames long.
 - A [`forebay.Plan`][forebay.Plan] without shuffling, and with a batch that is a multiple of 15, puts whole videos in each batch. `batch["row"]` and `batch["view"]` group the views.
 - [`forebay.Video`][forebay.Video] crops each view to its box and resizes it on the GPU. The decode mode, [`forebay.VideoDecode`][forebay.options.VideoDecode], picks NVDEC, CPU or HYBRID.
 

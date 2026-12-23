@@ -443,10 +443,10 @@ User kernels (`.kernel`) are Triton code and need a GPU. The throughputs below a
 ## Boxes of volumes (3D)
 
 For volumes, boxes are the plan's units, not an augmentation: `Plan(units=forebay.Boxes(size, per_row=n,
-centre=...))` samples boxes the way MONAI's `RandCropByPosNegLabeld` does. With
-`centre=forebay.Foreground("label", fraction=f)`, a share `f` of the boxes is centred on a foreground voxel and
+center=...))` samples boxes the way MONAI's `RandCropByPosNegLabeld` does. With
+`center=forebay.Foreground("label", fraction=f)`, a share `f` of the boxes is centred on a foreground voxel and
 the rest on a background voxel, then shifted to lie inside the volume (`fraction=0.5` is MONAI's
-`pos=1, neg=1`). `centre=forebay.ByClass("label", weights=...)` picks the centre's class from per-class weights,
+`pos=1, neg=1`). `center=forebay.ByClass("label", weights=...)` picks the centre's class from per-class weights,
 as `RandCropByLabelClasses` does, and the default, `forebay.Anywhere()`, centres boxes on uniform random voxels.
 The volumes are `forebay.Tensor` sources: `forebay.Tensor("image", role=forebay.Role.IMAGE)` and
 `forebay.Tensor("label", role=forebay.Role.MASK, belongs_to="image")`, both cut by the same box.
@@ -460,7 +460,7 @@ and start, before a byte is read. A box reads only the chunks it touches. Volume
 ```
 
 ```text
-planned: {'row': [5, 4, 5, 2], 'class': [0, 1, 1, 0], 'centre_d': [16, 23, 49, 41], 'start_d': [0, 7, 32, 25]}
+planned: {'row': [5, 4, 5, 2], 'class': [0, 1, 1, 0], 'center_d': [16, 23, 49, 41], 'start_d': [0, 7, 32, 25]}
 image torch.float32 (4, 1, 32, 32, 32)  label torch.uint8 (4, 1, 32, 32, 32)
 class [0, 1, 1, 0]  foreground share 0.00 0.13 0.25 0.04
 ```

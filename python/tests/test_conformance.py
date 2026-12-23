@@ -502,7 +502,7 @@ UNITS: dict[str, Any] = {
     "tokens": forebay.TokenWindows(16),
     "audio": forebay.Spans(seconds=0.25),
     "video": forebay.Clips(frames=2),
-    "patches": forebay.Boxes(size=(8, 8, 8), per_row=1, centre=forebay.Foreground("label")),
+    "patches": forebay.Boxes(size=(8, 8, 8), per_row=1, center=forebay.Foreground("label")),
 }
 MEDIA = {"audio", "video"}
 CASES = [

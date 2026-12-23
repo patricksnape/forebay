@@ -70,7 +70,7 @@ CASES = {
     ],
     "occlude_fill": [
         fb.Normalize(),
-        fb.Occlude(p=1.0, count=(1, 3), size=(0.1, 0.4), relative=True, centred=True, fill=0),
+        fb.Occlude(p=1.0, count=(1, 3), size=(0.1, 0.4), relative=True, centered=True, fill=0),
     ],
     "geometric": [fb.RandomScaleCrop((48, 64), scale=(-0.2, 0.4)), fb.HFlip(0.5), fb.VFlip(0.3)],
     "affine": [

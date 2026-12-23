@@ -94,7 +94,7 @@ UNITS = (
     "Grid",
     "TokenWindows",
     "Tile",
-    "ThreeCrop",
+    "ThreeViews",
     "CenterView",
     "RowOffsets",
     "Anywhere",
@@ -105,6 +105,7 @@ BATCHING = ("Buckets", "BucketMetric", "Budget")
 #: Names the plan's units and the sources replace: none of them is reachable as `forebay.X`.
 GONE = (
     "CentreCrop",
+    "ThreeCrop",
     "Crop",
     "Segments",
     "UnitTable",
@@ -169,3 +170,25 @@ def test_a_failed_check_pickles_with_its_report():
     report = CheckReport([Issue(forebay.options.Severity.ERROR, "title", "detail", "fix")])
     e = pickle.loads(pickle.dumps(forebay.errors.CheckFailed(report)))
     assert e.report == report and "title" in str(e)
+
+
+def test_public_names_have_us_spelling():
+    """The names, arguments, fields and enum values of the public modules."""
+    british = re.compile(r"centre|colour|grey|neighbour|normalis|behaviour|licence", re.I)
+    names = set(forebay.__all__)
+    for m in dir(forebay):
+        mod = getattr(forebay, m)
+        for owner in vars(mod).values() if isinstance(mod, types.ModuleType) else (mod,):
+            if not getattr(owner, "__module__", "").startswith("forebay") or not callable(owner):
+                continue
+            names.add(getattr(owner, "__name__", m))
+            members = vars(owner) if isinstance(owner, type) else {}
+            names |= set(getattr(owner, "__annotations__", {})) | set(members)
+            names |= {
+                str(getattr(v, "value", "")) for v in getattr(owner, "__members__", {}).values()
+            }
+            for f in (owner, *members.values()):
+                if inspect.isfunction(f):
+                    names |= set(inspect.signature(f).parameters)
+    names |= {v.value for v in forebay.keys.PatchKey}
+    assert not {n for n in names if british.search(n) and not n.startswith("_")}

@@ -69,7 +69,7 @@ print("  lane hits:", ha, "plan", hits_in_range(v, ha, NA, 40))
 # Patches: 4 patches per volume per epoch, window reuse 4 (a volume read once), CPU decompression.
 def patches():
     return fb.Pipeline(fb.Plan(fb.Dataset(vol_uri), global_batch_size=2, seed=5, window=fb.StorageWindow(reuse=4),
-                               units=fb.Boxes(size=(96, 96, 96), per_row=4, centre=fb.Foreground("label", fraction=0.5))),
+                               units=fb.Boxes(size=(96, 96, 96), per_row=4, center=fb.Foreground("label", fraction=0.5))),
                        fb.Tensor("image", role=fb.Role.IMAGE, decompress=fb.Decompress.CPU),
                        fb.Tensor("label", role=fb.Role.MASK, belongs_to="image"))
 

@@ -141,7 +141,7 @@ from forebay.units import (
     RowOffsets,
     Rows,
     Spans,
-    ThreeCrop,
+    ThreeViews,
     Tile,
     TokenWindows,
 )
@@ -392,7 +392,7 @@ __all__ = [
     "Grid",
     "TokenWindows",
     "Tile",
-    "ThreeCrop",
+    "ThreeViews",
     "CenterView",
     "RowOffsets",
     "RowAt",
@@ -1978,7 +1978,7 @@ class Plan:
         - `order`: whether the order follows the storage order;
         - `mixing`: how much the counts of each label vary between batches, as a multiple of what a
           true shuffle gives. 1 is a true shuffle, and 3 means three times its variation;
-        - `neighbours`: how often rows stored next to each other share a batch.
+        - `neighbors`: how often rows stored next to each other share a batch.
 
         A true shuffle is a new uniformly random order each epoch, as `torch.randperm` gives. See
         [Can you trust the order?](../guides/plan-quality.md).
@@ -3558,7 +3558,7 @@ class Pipeline:
                 Meta.POSITION.value: np.frombuffer(pos_b, np.int64),
                 Meta.EPOCH.value: np.frombuffer(epoch_b, np.int64),
                 PatchKey.CLASS.value: lib.host(np.frombuffer(class_b, np.int64)),
-                PatchKey.CENTRE.value: lib.host(np.frombuffer(centre_b, np.int64).reshape(-1, 3)),
+                PatchKey.CENTER.value: lib.host(np.frombuffer(centre_b, np.int64).reshape(-1, 3)),
                 PatchKey.START.value: lib.host(np.frombuffer(start_b, np.int64).reshape(-1, 3)),
                 Meta.FAILURES.value: failures,
                 PatchKey.REPLACED.value: replaced,
@@ -8553,8 +8553,9 @@ class Pipeline:
             patch_planner = _forebay.PatchPlanner(*patch_args, **patch_kw)
             patch_samples, steps_t = patch_planner.tables(steps, start=start or 0)
             columns: dict[str, Sequence[Any] | NDArray] = dict(patch_samples)
-            for k in ("centre", "start"):
-                a = np.asarray(columns.pop(k), np.int64).reshape(-1, 3)
+            # (the planner's name for each, and the view's)
+            for native, k in (("centre", "center"), ("start", "start")):
+                a = np.asarray(columns.pop(native), np.int64).reshape(-1, 3)
                 for i, ax in enumerate("dhw"):
                     columns[f"{k}_{ax}"] = a[:, i]
             return PlanView(

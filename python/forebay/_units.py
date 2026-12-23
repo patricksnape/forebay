@@ -16,7 +16,7 @@ from typing import TYPE_CHECKING, Any
 import numpy as np
 
 from forebay.options import Align
-from forebay.units import CenterView, Clips, RowAt, RowOffsets, Rows, ThreeCrop, Tile, box_columns
+from forebay.units import CenterView, Clips, RowAt, RowOffsets, Rows, ThreeViews, Tile, box_columns
 
 if TYPE_CHECKING:
     from forebay import Dataset, Pack, _UnitTable
@@ -69,14 +69,14 @@ def _spans(
 
 
 def _view_boxes(
-    views: ThreeCrop | CenterView, w: int, h: int
+    views: ThreeViews | CenterView, w: int, h: int
 ) -> list[tuple[float, float, float, float]]:
     """The views' boxes in source pixels of a `w` x `h` frame."""
     short = views.short
     sc = short / min(w, h)
     rw, rh = int(w * sc + 0.5), int(h * sc + 0.5)
     step = ((rw if rh == short else rh) - short) // 2
-    along = [0, 2 * step, step] if isinstance(views, ThreeCrop) else [step]
+    along = [0, 2 * step, step] if isinstance(views, ThreeViews) else [step]
     out = []
     for d in along:
         x, y = (d, 0) if rh == short else (0, d)
@@ -445,7 +445,7 @@ __all__: Sequence[str] = (
     "row_offsets",
     "box_columns",
     "CenterView",
-    "ThreeCrop",
+    "ThreeViews",
     "Rows",
     "Clips",
     "RowOffsets",

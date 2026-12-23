@@ -15,7 +15,7 @@ if not torch.cuda.is_available():
 import forebay as fb  # noqa: E402
 from forebay import augment as A  # noqa: E402
 
-RWSA = fb.Occlude(0.4, (1, 1), (0.1, 0.4), relative=True, aspect_jitter=0.1, centred=True, fill=0)
+RWSA = fb.Occlude(0.4, (1, 1), (0.1, 0.4), relative=True, aspect_jitter=0.1, centered=True, fill=0)
 CASES = {
     "box_blur": [fb.BoxBlur((0.0, 9.0), p=0.8)],
     "noise_uniform": [fb.RandomNoise((0.0, 0.5), p=0.7)],

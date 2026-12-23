@@ -27,7 +27,7 @@ entries need the packages in `requirements-llm.txt`, in an environment of their 
 | clip_wds | open_clip webdataset | text column + ops, compressed manifests |
 | medical_monai | MONAI RandCropByPosNegLabeld | background image_threshold |
 | flow_raft | RAFT FlowAugmentor | asymmetric jitter, Occlude |
-| video_multiview | mmaction2 5 clips x 3 crops | Clips(per_row=, align=EVEN, views=ThreeCrop) |
+| video_multiview | mmaction2 5 clips x 3 crops | Clips(per_row=, align=EVEN, views=ThreeViews) |
 | image_cls_timm | timm RandAugment + RandomErasing + Mixup | RandomAffine, RandAugment (PIL-exact, Triton), erasing modes, Mixup |
 | sd_kohya | kohya sd-scripts buckets / repeats / captions | Resize(fit=forebay.Fit.COVER); partial batches (budget flush) |
 | faces_star | STAR on 300VW | HFlip pairs, normal affine, video points, pixel-index points |

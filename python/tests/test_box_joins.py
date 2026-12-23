@@ -83,7 +83,7 @@ def _patches(
     **plan: Any,
 ) -> forebay.Pipeline:
     """Boxes of the volumes (half centred on the foreground), and `sources` beside them."""
-    units = forebay.Boxes(size=SIZE, per_row=2, centre=forebay.Foreground("label", fraction=0.5))
+    units = forebay.Boxes(size=SIZE, per_row=2, center=forebay.Foreground("label", fraction=0.5))
     p = forebay.Plan(forebay.Dataset(ds), global_batch_size=batch, seed=3, units=units, **plan)
     return forebay.Pipeline(
         p,
@@ -161,7 +161,7 @@ def test_patches_join_their_rows_tensor_and_bytes(
             "position",
             "epoch",
             "start",
-            "centre",
+            "center",
             "class",
             "image",
             "label",

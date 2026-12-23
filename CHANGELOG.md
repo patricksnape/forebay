@@ -80,8 +80,11 @@ All notable changes to forebay are recorded here. The format follows
   `CheckFailed` and `VerifyFailed` can be pickled.
 - `forebay.writer.write` and `Writer.finish` return an `Indexed`, as `forebay.index.*` do: `.dataset` goes straight
   into `forebay.Plan`, and `.rows` is the number of rows they returned before.
-- `forebay.CenterView(short)` replaces `forebay.CentreCrop(short)`, the central view of `Clips(views=)`: it differed
-  from the transform `forebay.CenterCrop(size)` by one letter.
+- The clip views are `forebay.CenterView(short)` (was `CentreCrop`, one letter from the transform `CenterCrop`) and
+  `forebay.ThreeViews(short)` (was `ThreeCrop`).
+- Public names have US spelling: `forebay.Boxes(center=)`, `forebay.Occlude(centered=)`, `batch["center"]` of a pipeline of
+  boxes (`forebay.keys.PatchKey.CENTER`), its plan view's columns `center_d`, `center_h` and `center_w`, and the measure
+  `plan.quality()["neighbors"]`. Each had `centre` or `neighbours`.
 - Every indexer takes where to write first: `forebay.index.shards(manifest_dir, shards_dir)` and
   `forebay.index.lance(manifest_dir, lance_dir)`, which was `forebay.lance.index`. To keep the manifest beside the
   data, pass its directory twice. Their commands take the same two: `python -m forebay.tools.index_shards

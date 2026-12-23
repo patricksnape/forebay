@@ -485,7 +485,7 @@ CASES: dict[str, Case] = {
         [],
         inject=BAD,
         units=forebay.Boxes(
-            size=(8, 8, 8), per_row=1, centre=forebay.Foreground("label", fraction=0.5)
+            size=(8, 8, 8), per_row=1, center=forebay.Foreground("label", fraction=0.5)
         ),
     ),
 }

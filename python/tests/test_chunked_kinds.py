@@ -45,7 +45,7 @@ def _box_of(vol: np.ndarray, image: np.ndarray) -> tuple[int, int, int]:
     return int(z), int(y), int(x)
 
 
-BOXES = forebay.Boxes(size=SIZE, per_row=2, centre=forebay.Foreground("label"))
+BOXES = forebay.Boxes(size=SIZE, per_row=2, center=forebay.Foreground("label"))
 IMAGE = forebay.Tensor("image", role=forebay.Role.IMAGE)
 LABEL = forebay.Tensor("label", role=forebay.Role.MASK, belongs_to="image")
 
@@ -215,11 +215,11 @@ def test_anywhere_centres_boxes_on_any_voxel(vols: str) -> None:
         forebay.Dataset(vols),
         global_batch_size=4,
         seed=3,
-        units=forebay.Boxes(size=SIZE, per_row=8, centre=forebay.Anywhere()),
+        units=forebay.Boxes(size=SIZE, per_row=8, center=forebay.Anywhere()),
     )
     v = plan.view(steps=plan.steps(0)).samples
     classes = set()
-    for r, c, z, y, x in zip(v["row"], v["class"], v["centre_d"], v["centre_h"], v["centre_w"]):
+    for r, c, z, y, x in zip(v["row"], v["class"], v["center_d"], v["center_h"], v["center_w"]):
         _, lab = _volume(int(r))
         assert int(c) == int(lab[z, y, x])
         classes.add(int(c))

@@ -19,7 +19,7 @@ landmarks into the crop (`forebay.geometric.crop_points(..., coords=forebay.Coor
 `.transform(HFlip(0.5, pairs=FLIP_WFLW), RandomAffine(18, scale=0.1, translate=(0.05, 0.05),
 dist=forebay.Dist.NORMAL), RandomGrayscale(0.2), RandomGamma(((0.25, 1), (1, 4)), 0.2), BoxBlur((0, 12.8),
 0.3), RandomNoise((0, 0.5), 0.2), Normalize(0.5, 0.5, bgr=True), Occlude(0.4, (1, 1), (0.1, 0.4),
-relative=True, aspect_jitter=0.1, centred=True, fill=0))` and
+relative=True, aspect_jitter=0.1, centered=True, fill=0))` and
 `.heatmaps(Heatmaps(sigma=1.5, stride=4, snap=True))` (the landmarks' role gives their pixel-index coordinates). Optionally contour heatmaps
 (`Heatmaps(sigma=0.75, along=0.5, contours=CONTOURS)`) in place of edge maps.
 

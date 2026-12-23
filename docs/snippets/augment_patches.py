@@ -8,7 +8,7 @@ plan = forebay.Plan(
     units=forebay.Boxes(
         size=(32, 32, 32),
         per_row=4,
-        centre=forebay.Foreground("label", fraction=0.5),
+        center=forebay.Foreground("label", fraction=0.5),
     ),
 )
 pipe = forebay.Pipeline(
@@ -24,7 +24,7 @@ print(
     "planned:",
     {
         k: view.samples[k][:4].tolist()
-        for k in ("row", "class", "centre_d", "start_d")
+        for k in ("row", "class", "center_d", "start_d")
     },
 )
 

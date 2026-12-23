@@ -203,14 +203,14 @@ def _mmaction(
     return out
 
 
-@pytest.mark.parametrize("views", [forebay.ThreeCrop(32), forebay.CenterView(32)])
+@pytest.mark.parametrize("views", [forebay.ThreeViews(32), forebay.CenterView(32)])
 def test_even_clips_and_views_are_mmaction_test_sampling(videos: str, views: Any) -> None:
     """video_multiview: per_row clips at the centres of equal parts, each cut into views, as
     mmaction2 samples them at test time."""
     ds = forebay.Dataset(videos)
     clips = forebay.Clips(4, stride=2, per_row=3, align=forebay.Align.EVEN, views=views)
     got = _units.unit_table(ds, clips)
-    crops = 3 if isinstance(views, forebay.ThreeCrop) else 1
+    crops = 3 if isinstance(views, forebay.ThreeViews) else 1
     ref = [
         (i, *u)
         for i, (n, w, h) in enumerate(VIDEOS)
@@ -230,7 +230,7 @@ def test_even_clips_and_views_are_mmaction_test_sampling(videos: str, views: Any
 
 def test_clips_refuse_a_crop_and_views_together() -> None:
     with pytest.raises(ValueError, match="not both"):
-        forebay.Clips(4, crop="box", views=forebay.ThreeCrop(32))
+        forebay.Clips(4, crop="box", views=forebay.ThreeViews(32))
 
 
 def test_a_missing_set_or_box_is_named(videos: str) -> None:

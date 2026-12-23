@@ -14,7 +14,7 @@ import forebay
 BOXES = forebay.Boxes(
     size=(96, 96, 96),
     per_row=4,
-    centre=forebay.Foreground("label", fraction=0.5),
+    center=forebay.Foreground("label", fraction=0.5),
 )
 #: The CT volume scaled as ScaleIntensityRange(-57, 164, 0, 1), and its label
 #: cut by the same boxes.

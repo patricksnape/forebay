@@ -46,7 +46,7 @@ assert quality.ok, str(quality)
 | `epochs` | Does each epoch have a new order? | correlation near 0 |
 | `order` | Does the order follow the storage order? | correlation near 0 |
 | `mixing` | How much do the counts of each class vary from batch to batch? | 1.00x |
-| `neighbours` | How often do rows stored next to each other share a batch? | 1.00x |
+| `neighbors` | How often do rows stored next to each other share a batch? | 1.00x |
 
 A true shuffle is a new, uniformly random order each epoch, as `torch.randperm` gives. Each line ends in one of three
 verdicts:

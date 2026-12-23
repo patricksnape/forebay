@@ -8,7 +8,7 @@ num_samples 4, image_key image, image_threshold 0).
 
 Data: `python zoo/medical_monai/prepare.py Task09_Spleen OUT`: 8 cases, ingested with
 `image_threshold=-57` (stored HU, i.e. > 0 after the tutorial's scaling) and without.
-forebay: `forebay.Plan(units=forebay.Boxes(size=(96,)*3, per_row=4, centre=forebay.Foreground("label",
+forebay: `forebay.Plan(units=forebay.Boxes(size=(96,)*3, per_row=4, center=forebay.Foreground("label",
 fraction=0.5)))` with `forebay.Tensor("image", role=forebay.Role.IMAGE, intensity=(-57, 164, 0, 1))` and
 `forebay.Tensor("label", role=forebay.Role.MASK, belongs_to="image")`.
 

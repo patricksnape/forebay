@@ -314,12 +314,12 @@ class Occlude:
     with `relative=True`. Its width is drawn the same way and independently, unless `aspect_jitter`
     is set; then the width is the height's value plus a uniform draw from
     `[-aspect_jitter, aspect_jitter]`, which keeps boxes close to square. A box is placed by a
-    uniform top-left corner, or by a uniform centre with `centred=True`, and clipped at the image's
+    uniform top-left corner, or by a uniform centre with `centered=True`, and clipped at the image's
     edges. It is filled with the image's mean colour, or with `fill`.
 
     RAFT's eraser is `Occlude(0.5, (1, 2), (50, 100), columns=("img2",))`. STAR's and RwSa's
     occlusion is
-    `Occlude(0.4, (1, 1), (0.1, 0.4), relative=True, aspect_jitter=0.1, centred=True, fill=0)`.
+    `Occlude(0.4, (1, 1), (0.1, 0.4), relative=True, aspect_jitter=0.1, centered=True, fill=0)`.
 
     Args:
         p: The probability of occluding a sample.
@@ -331,7 +331,7 @@ class Occlude:
             widths.
         aspect_jitter: The largest difference between a box's width and its height, in the units of
             `size`. `None` draws the width independently.
-        centred: Place each box by its centre rather than its top-left corner.
+        centered: Place each box by its center rather than its top-left corner.
         fill: A constant fill in the input's 0 to 255 units, passed through `Normalize` when there
             is one, so `0` is black. One number, or one per channel. `None` fills with the image's
             mean colour.
@@ -349,7 +349,7 @@ class Occlude:
     columns: tuple[str, ...] | None = None
     relative: bool = False
     aspect_jitter: float | None = None
-    centred: bool = False
+    centered: bool = False
     fill: float | tuple[float, ...] | None = None
 
     def __post_init__(self) -> None:
@@ -510,7 +510,7 @@ def _native_aug(ops: Sequence[AugOp]) -> _forebay.AugSpec:
             size=f2(oc.size),
             relative=bool(oc.relative),
             aspect_jitter=None if oc.aspect_jitter is None else float(oc.aspect_jitter),
-            centred=bool(oc.centred),
+            centred=bool(oc.centered),
             fill=oc.fill3,
         ),
         normalize=None
@@ -730,7 +730,7 @@ def params_reference(
                     if aj is not None
                     else int(s0) + np.floor(ux * (s1 - s0)).astype(np.int64)
                 )
-            y0, x0 = (py - dy // 2, px - dx // 2) if oc.centred else (py, px)
+            y0, x0 = (py - dy // 2, px - dx // 2) if oc.centered else (py, px)
             use = on & (t < cnt) & (dy > 0) & (dx > 0)
             boxes[:, t] = np.where(use[:, None], np.stack([y0, x0, dy, dx], 1), 0)
     out["occlude"] = boxes

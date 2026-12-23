@@ -93,7 +93,7 @@ plan = forebay.Plan(
         stride=2,
         per_row=2,
         align=forebay.Align.EVEN,
-        views=forebay.ThreeCrop(64),
+        views=forebay.ThreeViews(64),
     ),
 )
 pipe = (

@@ -577,7 +577,7 @@ def _patches(uri, **kw):
         fb.Dataset(uri),
         global_batch_size=4,
         seed=3,
-        units=fb.Boxes(size=(24, 20, 16), per_row=2, centre=fb.Foreground("label", fraction=0.5)),
+        units=fb.Boxes(size=(24, 20, 16), per_row=2, center=fb.Foreground("label", fraction=0.5)),
     )
     return fb.Pipeline(
         plan,
@@ -601,7 +601,7 @@ def test_patches_on_cpu_match_the_volumes(vols):
             vi, vl = cases[r][0], cases[r][1]
             sl = tuple(slice(int(s[k]), int(s[k]) + n) for k, n in enumerate((24, 20, 16)))
             assert np.array_equal(img[i, 0], vi[sl]) and np.array_equal(lab[i, 0], vl[sl])
-            assert vl[tuple(b["centre"][i])] == b["class"][i]
+            assert vl[tuple(b["center"][i])] == b["class"][i]
     # intensity= on NumPy (MONAI ScaleIntensityRange, clipped).
     x = _take(_patches(uri, intensity=(-500.0, 500.0, 0.0, 1.0)), 1)[0]["image"]
     assert x.dtype == np.float32 and x.min() >= 0.0 and x.max() <= 1.0 and 0.0 < x.mean() < 1.0
@@ -617,7 +617,7 @@ def test_patches_no_cuda(vols):
         import numpy as np
         import forebay as fb
         plan = fb.Plan(fb.Dataset({uri!r}), global_batch_size=4, seed=3,
-                       units=fb.Boxes(size=(24, 20, 16), per_row=2, centre=fb.Foreground("label", fraction=0.5)))
+                       units=fb.Boxes(size=(24, 20, 16), per_row=2, center=fb.Foreground("label", fraction=0.5)))
         p = fb.Pipeline(plan, fb.Tensor("image", role=fb.Role.IMAGE, intensity=(-500.0, 500.0, 0.0, 1.0)),
                         fb.Tensor("label", role=fb.Role.MASK, belongs_to="image"))
         it = iter(p)

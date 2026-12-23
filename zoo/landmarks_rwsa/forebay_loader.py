@@ -46,7 +46,7 @@ TEXTURE = (
         (0.1, 0.4),
         relative=True,
         aspect_jitter=0.1,
-        centred=True,
+        centered=True,
         fill=0,
     ),
 )

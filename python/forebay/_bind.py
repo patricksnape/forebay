@@ -646,7 +646,7 @@ def _boxes(p: Pipeline, plan: Plan, sources: Sequence[Any]) -> Pipeline:
             "role=forebay.Role.MASK, belongs_to='image'))"
         )
     main = next((t for t in arrays if t.column == "image"), arrays[0])
-    c = u.centre
+    c = u.center
     pos = neg = 1.0
     ratios = None
     uniform = isinstance(c, Anywhere)

@@ -24,7 +24,7 @@ is. "Primed + tuned" is forebay after [`prime_for`][forebay.priming.prime_for] a
 | [clip_wds](clip_wds.md) | open_clip webdataset | [`forebay.Text`][forebay.Text], [`Tokenizer`][forebay.text.Tokenizer], [`Choice`][forebay.text.Choice], tar shards in place | x4.7 / x14.8 |
 | [medical_monai](medical_monai.md) | MONAI RandCropByPosNegLabeld | [`Boxes`][forebay.Boxes] with [`Foreground`][forebay.Foreground], background above an image threshold | x74.3 / x65.5 |
 | [flow_raft](flow_raft.md) | RAFT FlowAugmentor | asymmetric [`ColorJitter`][forebay.ColorJitter], [`Occlude`][forebay.Occlude] on chosen columns, vector-field targets | x11.1 / x14.9 |
-| [video_multiview](video_multiview.md) | mmaction2 5 clips x 3 crops | [`Clips`][forebay.Clips] with [`ThreeCrop`][forebay.ThreeCrop], [`Video`][forebay.Video], hybrid decode | x0.3 / x1.8 |
+| [video_multiview](video_multiview.md) | mmaction2 5 clips x 3 crops | [`Clips`][forebay.Clips] with [`ThreeViews`][forebay.ThreeViews], [`Video`][forebay.Video], hybrid decode | x0.3 / x1.8 |
 | [image_cls_timm](image_cls_timm.md) | timm RandAugment + RandomErasing + Mixup / CutMix | [`RandAugment`][forebay.RandAugment], [`RandomErasing`][forebay.RandomErasing], [`Pipeline.mixup`][forebay.Pipeline.mixup] | x7.3 / x14.1 |
 | [sd_kohya](sd_kohya.md) | kohya sd-scripts buckets, repeats, captions | aspect buckets, cover crop, integer repeats, [`CaptionDropout`][forebay.text.CaptionDropout], [`TagShuffle`][forebay.text.TagShuffle], [`TagDropout`][forebay.text.TagDropout] | x9.3 / x10.5 |
 | [faces_star](faces_star.md) | STAR on 300VW | video face-track units with boxes, [`HFlip`][forebay.HFlip] with landmark pairs, normal [`RandomAffine`][forebay.RandomAffine], point targets | x1.4 / x12.8 |

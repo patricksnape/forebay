@@ -31,7 +31,7 @@ def test_a_global_shuffle_is_as_good_as_a_true_one(by_class):
     for ranks in (1, 4):
         q = _plan(by_class, world_size=ranks).quality()
         assert q.ok and not q.poor, str(q)
-        assert {"coverage", "epochs", "order", "mixing", "neighbours"} <= {m.name for m in q}
+        assert {"coverage", "epochs", "order", "mixing", "neighbors"} <= {m.name for m in q}
         assert ("ranks" in {m.name for m in q}) == (ranks > 1)
 
 

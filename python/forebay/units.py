@@ -47,7 +47,7 @@ def box_columns(crop: str) -> tuple[str, ...]:
 
 
 @dataclass(frozen=True)
-class ThreeCrop:
+class ThreeViews:
     """Three square views per clip, for `Clips(views=)`.
 
     Each is the size of the short side after scaling it to `short`: the first, last and centre
@@ -221,7 +221,7 @@ class Clips:
     # Two clips per annotated action, evenly placed (test-time evaluation), three views each.
     clips = forebay.Clips(
         frames=16, per_row=2, align=forebay.Align.EVEN, within="actions",
-        views=forebay.ThreeCrop(224),
+        views=forebay.ThreeViews(224),
     )
     plan = forebay.Plan(ds, global_batch_size=6, shuffle=forebay.Shuffle.NONE, units=clips)
     ```
@@ -260,7 +260,7 @@ class Clips:
             clip that ends at the run's end).
         crop: A box, as four numeric columns `<crop>_x0` .. `<crop>_y1` in source pixels (of the
             span set with `within=`, else of the dataset): each clip is cropped to it.
-        views: Spatial views ([`ThreeCrop`][forebay.ThreeCrop] or
+        views: Spatial views ([`ThreeViews`][forebay.ThreeViews] or
             [`CenterView`][forebay.CenterView]): each clip becomes one sample per view.
         jitter: With `crop=`, a random change of each box: `(scale, shift)`, drawn per sample.
         at: A column of each row's time in its video, in seconds: one clip per row, its frames at
@@ -289,7 +289,7 @@ class Clips:
     tile: Tile | None = None
     cover: bool = False
     crop: str | None = None
-    views: ThreeCrop | CenterView | None = None
+    views: ThreeViews | CenterView | None = None
     jitter: tuple[float, float] = (0.0, 0.0)
     at: str | None = None
     clamp: str | None = None
@@ -306,7 +306,7 @@ class Clips:
         if self.offsets is not None:
             s(self, "offsets", tuple(float(x) for x in self.offsets))
         check_option(self.tile, (Tile, type(None)), "Clips(tile=)")
-        check_option(self.views, (ThreeCrop, CenterView, type(None)), "Clips(views=)")
+        check_option(self.views, (ThreeViews, CenterView, type(None)), "Clips(views=)")
         if min(self.tiers) < 1 or (self.stride is not None and self.stride < 1) or self.per_row < 1:
             raise ValueError(
                 f"Clips(frames={self.frames}, stride={self.stride}, "
@@ -431,12 +431,12 @@ class Spans:
 
 @dataclass(frozen=True)
 class Anywhere:
-    """Centre each box on a uniform random voxel, for `Boxes(centre=)` (the default)."""
+    """Centre each box on a uniform random voxel, for `Boxes(center=)` (the default)."""
 
 
 @dataclass(frozen=True)
 class Foreground:
-    """Centre a share of the boxes on the foreground of a label column, for `Boxes(centre=)`.
+    """Centre a share of the boxes on the foreground of a label column, for `Boxes(center=)`.
 
     `fraction` of the boxes are centred on a voxel whose label is above 0 and the rest on background
     (MONAI's `RandCropByPosNegLabel`: its `pos=1, neg=1` is `fraction=0.5`). The centres are drawn
@@ -460,7 +460,7 @@ class Foreground:
 
 @dataclass(frozen=True)
 class ByClass:
-    """Centre boxes on the classes of a label column, drawn with weights, for `Boxes(centre=)`.
+    """Centre boxes on the classes of a label column, drawn with weights, for `Boxes(center=)`.
 
     A class is drawn with `weights`, indexed by label value (0 = background), then a voxel of that
     class (MONAI's `RandCropByLabelClasses` with `ratios=`). Classes a volume lacks are left out.
@@ -482,7 +482,7 @@ class ByClass:
             raise ValueError("ByClass(weights=): one weight of at least 0 per label value")
 
 
-Centre: TypeAlias = "Anywhere | Foreground | ByClass"
+Center: TypeAlias = "Anywhere | Foreground | ByClass"
 
 
 @dataclass(frozen=True)
@@ -492,8 +492,8 @@ class Boxes:
     ```python
     plan = forebay.Plan(ds, global_batch_size=8, seed=0,
                         units=forebay.Boxes(size=(96, 96, 96), per_row=4,
-                                            centre=forebay.Foreground("label", fraction=0.5)))
-    plan.view(steps=10).sql("SELECT row, centre_d, centre_h, centre_w, class FROM samples")
+                                            center=forebay.Foreground("label", fraction=0.5)))
+    plan.view(steps=10).sql("SELECT row, center_d, center_h, center_w, class FROM samples")
     ```
 
     Each box is a sample. Its centre is drawn when planning, from the label index written at ingest,
@@ -504,7 +504,7 @@ class Boxes:
         size: The box, one entry per axis in the order of the volume's shape (depth, height, width),
             or one number for a cube.
         per_row: Boxes per row in each epoch.
-        centre: Where boxes are centred: [`Anywhere`][forebay.Anywhere],
+        center: Where boxes are centered: [`Anywhere`][forebay.Anywhere],
             [`Foreground`][forebay.Foreground] or [`ByClass`][forebay.ByClass].
 
     Raises:
@@ -513,12 +513,12 @@ class Boxes:
     size: tuple[int, ...] | int = (96, 96, 96)
     _: KW_ONLY
     per_row: int = 4
-    centre: Anywhere | Foreground | ByClass = field(default_factory=Anywhere)
+    center: Anywhere | Foreground | ByClass = field(default_factory=Anywhere)
 
     def __post_init__(self) -> None:
         sz = (self.size,) * 3 if isinstance(self.size, int) else tuple(int(x) for x in self.size)
         object.__setattr__(self, "size", sz)
-        check_option(self.centre, (Anywhere, Foreground, ByClass), "Boxes(centre=)")
+        check_option(self.center, (Anywhere, Foreground, ByClass), "Boxes(center=)")
         if len(sz) != 3 or min(sz) < 1 or self.per_row < 1:
             raise ValueError(
                 f"Boxes(size={self.size}, per_row={self.per_row}): "
@@ -778,7 +778,7 @@ __all__ = [
     "Grid",
     "TokenWindows",
     "Tile",
-    "ThreeCrop",
+    "ThreeViews",
     "CenterView",
     "RowOffsets",
     "RowAt",

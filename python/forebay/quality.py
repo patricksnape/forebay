@@ -448,7 +448,7 @@ def quality(pipe: Pipeline, epochs: int = 2, by: str | None = None) -> PlanQuali
                 )
                 if mixed is None:
                     fix = "name a column that should mix, such as quality(by='source')"
-            out.append(Measure("neighbours", verdict, near, 1.0, detail, fix))
+            out.append(Measure("neighbors", verdict, near, 1.0, detail, fix))
     if plan.shuffle is Shuffle.NONE and plan.window is None:
         title += " (storage order: for evaluation)"
     return PlanQuality(out, title)

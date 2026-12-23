@@ -35,7 +35,7 @@ def crop(a, start, pad):
 
 
 def pipe(start=0, **plan):
-    boxes = fb.Boxes(size=SIZE, per_row=S, centre=fb.Foreground("label", fraction=0.5))
+    boxes = fb.Boxes(size=SIZE, per_row=S, center=fb.Foreground("label", fraction=0.5))
     p = (fb.Pipeline(fb.Plan(fb.Dataset(uri, **kw), global_batch_size=B, units=boxes, **plan), fb.Tensor("image", role=fb.Role.IMAGE),
                      fb.Tensor("label", role=fb.Role.MASK, belongs_to="image"))
          .to_torch("cuda:0", tuning=fb.Tuning(loader=fb.tuning.Loader(threads=8, lookahead=4))))
@@ -49,7 +49,7 @@ def check(name, steps=8, **plan):
     # Centres: the class drawn is the label there.
     for i in np.argsort(sm["row"], kind="stable"):
         lab = vol(int(sm["row"][i]))[1]
-        c = (sm["centre_d"][i], sm["centre_h"][i], sm["centre_w"][i])
+        c = (sm["center_d"][i], sm["center_h"][i], sm["center_w"][i])
         assert (lab[c] > 0) == (sm["class"][i] > 0), (i, lab[c], sm["class"][i])
     print(f"{name}: centres ok", flush=True)
     n = 0

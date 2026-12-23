@@ -220,7 +220,7 @@ def main():
         got, dt, dc = run(it, a.batches, a.warmup, size_of=sizes, sync=False)
     elif a.workload == "patches":
         warm(files_of(os.path.join(a.data, "data")))
-        boxes = fb.Boxes(centre=fb.Foreground("label", fraction=0.5))
+        boxes = fb.Boxes(center=fb.Foreground("label", fraction=0.5))
         it = fb.Pipeline(fb.Plan(fb.Dataset(a.data), global_batch_size=a.batch, shuffle=a.shuffle, units=boxes),
                          fb.Tensor("image", role=fb.Role.IMAGE), fb.Tensor("label", role=fb.Role.MASK, belongs_to="image")).to_torch("cuda:0", **tt)
         got, dt, dc = run(it, a.batches, a.warmup)

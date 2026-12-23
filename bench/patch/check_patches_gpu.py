@@ -11,7 +11,7 @@ uri = sys.argv[1]
 
 
 def pipe(dec, size, pad, seed):
-    boxes = fb.Boxes(size=size, centre=fb.Foreground("label", fraction=0.5))
+    boxes = fb.Boxes(size=size, center=fb.Foreground("label", fraction=0.5))
     return fb.Pipeline(fb.Plan(fb.Dataset(uri), global_batch_size=2, seed=seed, units=boxes),
                        fb.Tensor("image", role=fb.Role.IMAGE, pad_value=pad, decompress=dec), fb.Tensor("label", role=fb.Role.MASK, belongs_to="image")).to_torch("cuda:0")
 

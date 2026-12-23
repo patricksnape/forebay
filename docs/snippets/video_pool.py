@@ -14,7 +14,7 @@ plan = forebay.Plan(
         frames=8,
         stride=2,
         align=forebay.Align.EVEN,
-        views=forebay.ThreeCrop(64),
+        views=forebay.ThreeViews(64),
     ),
 )
 pipe = forebay.Pipeline(plan, forebay.Video()).transform(
