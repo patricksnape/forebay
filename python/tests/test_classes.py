@@ -112,6 +112,9 @@ def test_a_union_of_numbers_keeps_them_and_refuses_a_mix(tmp_path: Path) -> None
     with pytest.raises(ValueError, match=r"labels of 'n' have class names and those of 'b' have"):
         union(tmp_path / "v", [named, b], names=["n", "b"])
     union(tmp_path / "w", [named, none], names=["n", "o"])
+    text = _labeled(tmp_path / "t", {"label": ["x", "x"]})
+    with pytest.raises(ValueError, match="'label' holds text in 't' and numbers in 'a'"):
+        union(tmp_path / "x", [a, text], names=["a", "t"])
 
 
 def test_classes_says_why_free_text_has_none(tmp_path: Path) -> None:

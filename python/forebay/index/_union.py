@@ -92,6 +92,11 @@ def _label_names(rows: Mapping[str, Any], declared: Sequence[str] | None) -> lis
     return [of.get(i, "") for i in range(max(of) + 1)] if of else []
 
 
+def _is_text(column: Any) -> bool:
+    """Whether a column's first value that is there is a string."""
+    return isinstance(next((x for x in _pylist(column) if x is not None), None), str)
+
+
 def _join_labels(
     parts: Sequence[tuple[dict[str, Any], Sequence[str] | None]], names: Sequence[str]
 ) -> list[str]:
@@ -176,7 +181,8 @@ def union(
             false.
         TypeError: A dataset is not a `forebay.Dataset`.
         ValueError: There is one dataset, the names are not distinct or not one per dataset, the
-            datasets and `manifest_dir` are not in one store, or some datasets have integer labels
+            datasets and `manifest_dir` are not in one store, a column is text in one and numbers in
+            another, or some datasets have integer labels
             with class names and others without, so their classes cannot be matched.
     """
     manifest_dir = path_str(manifest_dir)
@@ -243,6 +249,13 @@ def union(
     for c in scalar_cols:
         vs = [rows.get(c) for rows, _, _ in parts]
         arrays = [v for v in vs if isinstance(v, np.ndarray) and v.dtype.kind in "biuf"]
+        text = [n for n, v in zip(names, vs) if v is not None and _is_text(v)]
+        if arrays and text:
+            raise ValueError(
+                f"forebay.index.union: column {c!r} holds text in {text[0]!r} and numbers in "
+                f"{next(n for n, v in zip(names, vs) if any(v is a for a in arrays))!r}: index one "
+                "of them again with the other's type"
+            )
         if arrays and len(arrays) == sum(v is not None for v in vs):
             dt = _common_dtype(c, arrays)
             if dt.kind == "f":
