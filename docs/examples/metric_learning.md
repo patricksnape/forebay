@@ -7,7 +7,7 @@ Each batch holds `batch / m` classes, taken from a class rotation that is shuffl
 Each class contributes `m` members, taken from a per-class rotation. Each sample is used about equally often, and a batch has no repeats while a class has at least `m` rows.
 An epoch is long enough to cover the largest class.
 
-## The forebay pipeline
+## The Forebay pipeline
 ```python
 --8<-- "zoo/metric_learning/forebay_loader.py"
 ```
@@ -20,7 +20,7 @@ An epoch is long enough to cover the largest class.
 ## Checked against the canonical loader
 `python zoo/metric_learning/check.py <image lance with a label column>` runs the check. Here it ran on ImageNet val with `m = 4` at batch 64.
 
-| | MPerClassSampler | forebay |
+| | MPerClassSampler | Forebay |
 |---|---|---|
 | batches exactly P x m | 100% | 99.6% |
 | repeated rows within a batch | 0 | 48 of 52,032 uses (0.09%) |
@@ -28,18 +28,18 @@ An epoch is long enough to cover the largest class.
 | delivered rows == plan view | - | yes |
 
 ## Throughput
-The workload is ImageNet-500 with 64 classes x 4 at batch 256. Figures are samples/s in steady state, the median of alternating runs, on an A100-SXM4-80GB with 16 CPU cores and 64 GiB of RAM (Modal) and the data in the page cache. "As-is" is forebay on the data as it is, indexed in place with default settings. "Primed + tuned" is forebay on data prepared with [`prime_for`][forebay.priming.prime_for], with settings from [`tune`][forebay.tune]. [Performance](../performance/index.md) describes the method.
+The workload is ImageNet-500 with 64 classes x 4 at batch 256. Figures are samples/s in steady state, the median of alternating runs, on an A100-SXM4-80GB with 16 CPU cores and 64 GiB of RAM (Modal) and the data in the page cache. "As-is" is Forebay on the data as it is, indexed in place with default settings. "Primed + tuned" is Forebay on data prepared with [`prime_for`][forebay.priming.prime_for], with settings from [`tune`][forebay.tune]. [Performance](../performance/index.md) describes the method.
 
 | loader | rate | vs canonical | RAM added | VRAM added | first batch |
 |---|---|---|---|---|---|
 | PML + ImageFolder (workers 12) | 2,615/s |  | 5.8 GB | 0.3 GB | 1.97 s |
-| forebay as-is (JPEG folder) | 28,986/s | x11.1 | 1.6 GB | 0.7 GB | 1.51 s |
-| forebay primed + tuned | 33,014/s | x12.6 | 1.5 GB | 0.4 GB | 0.53 s |
+| Forebay as-is (JPEG folder) | 28,986/s | x11.1 | 1.6 GB | 0.7 GB | 1.51 s |
+| Forebay primed + tuned | 33,014/s | x12.6 | 1.5 GB | 0.4 GB | 0.53 s |
 
 JPEG decode on the CPU is the limit: as-is and primed, the loader uses all 16 cores, with the GPU about half busy.
 
 ## Caveats
-- forebay composes batches inside resident windows, while the reference rotates endlessly with random access. A few remainders at window boundaries are therefore relaxed. They account for the 0.4% of batches that are not exactly P x m, and for the repeated rows above.
+- Forebay composes batches inside resident windows, while the reference rotates endlessly with random access. A few remainders at window boundaries are therefore relaxed. They account for the 0.4% of batches that are not exactly P x m, and for the repeated rows above.
 
 ## Upstream
 [KevinMusgrave/pytorch-metric-learning](https://github.com/KevinMusgrave/pytorch-metric-learning/tree/0e0a963a047c4c3e92c262d49f6ae41553338f8b) at commit `0e0a963a047c4c3e92c262d49f6ae41553338f8b` (3.0.4, installed; 3.0.6 is current).

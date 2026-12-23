@@ -3,7 +3,7 @@
 ## What the canonical loader does
 `reference.py` uses timm's own classes. The transform is `create_transform(224, is_training=True, auto_augment='rand-m9-mstd0.5-inc1', re_prob=0.25, re_mode='pixel', interpolation='bicubic')`: RandomResizedCrop and flip, RandAugment, ToTensor, Normalize and RandomErasing. On the batch, `Mixup(mixup_alpha=0.8, cutmix_alpha=1.0, label_smoothing=0.1)` follows.
 
-## The forebay pipeline
+## The Forebay pipeline
 ```python
 --8<-- "zoo/image_cls_timm/forebay_loader.py"
 ```
@@ -16,7 +16,7 @@
 ## Checked against the canonical loader
 `python zoo/image_cls_timm/check.py IMAGE_LANCE` compares every random decision with the one timm recorded, and compares the pixels.
 
-| | timm | forebay |
+| | timm | Forebay |
 |---|---|---|
 | RandAugment op choice (15 ops) | | TV 0.009 |
 | ops applied (p 0.5) | 0.502 | 0.494 |
@@ -28,21 +28,21 @@
 | soft targets | | `[B, 1000]`, rows sum to 1 |
 
 ## Throughput
-The workload is ImageNet-500 with RandAugment, erasing and mixup at batch 256. Figures are samples/s in steady state, the median of alternating runs, on an A100-SXM4-80GB with 16 CPU cores and 64 GiB of RAM (Modal) and the data in the page cache. "As-is" is forebay on the data as it is, indexed in place with default settings. "Primed + tuned" is forebay on data prepared with [`prime_for`][forebay.priming.prime_for], with settings from [`tune`][forebay.tune]. [Performance](../performance/index.md) describes the method.
+The workload is ImageNet-500 with RandAugment, erasing and mixup at batch 256. Figures are samples/s in steady state, the median of alternating runs, on an A100-SXM4-80GB with 16 CPU cores and 64 GiB of RAM (Modal) and the data in the page cache. "As-is" is Forebay on the data as it is, indexed in place with default settings. "Primed + tuned" is Forebay on data prepared with [`prime_for`][forebay.priming.prime_for], with settings from [`tune`][forebay.tune]. [Performance](../performance/index.md) describes the method.
 
 | loader | rate | vs canonical | RAM added | VRAM added | first batch |
 |---|---|---|---|---|---|
 | timm DataLoader (workers 12) | 2,069/s |  | 6.2 GB | 0.4 GB | 2.34 s |
-| forebay as-is (JPEG folder) | 15,102/s | x7.3 | 0.6 GB | 1.1 GB | 0.40 s |
-| forebay primed | 29,454/s | x14.2 | 0.9 GB | 0.4 GB | 0.26 s |
-| forebay primed + tuned | 29,179/s | x14.1 | 0.9 GB | 0.6 GB | 0.89 s |
+| Forebay as-is (JPEG folder) | 15,102/s | x7.3 | 0.6 GB | 1.1 GB | 0.40 s |
+| Forebay primed | 29,454/s | x14.2 | 0.9 GB | 0.4 GB | 0.26 s |
+| Forebay primed + tuned | 29,179/s | x14.1 | 0.9 GB | 0.6 GB | 0.89 s |
 
 JPEG decode on the CPU is the limit: as-is the decode threads use 9 of the 16 cores, primed all of them, with the GPU 65% busy.
 
 ## Caveats
-- timm picks bilinear or bicubic at random for each geometric RandAugment op. forebay uses bilinear.
-- The RandomResizedCrop pixels differ. timm resizes the decoded image with PIL bicubic, while forebay decodes at a reduced DCT scale and resizes on the GPU. The crop distribution is the same, but the pixels are not.
-- Pillow 10 and later reject `PosterizeIncreasing` at magnitude 10 (0 bits). There timm raises an error and forebay outputs black.
+- timm picks bilinear or bicubic at random for each geometric RandAugment op. Forebay uses bilinear.
+- The RandomResizedCrop pixels differ. timm resizes the decoded image with PIL bicubic, while Forebay decodes at a reduced DCT scale and resizes on the GPU. The crop distribution is the same, but the pixels are not.
+- Pillow 10 and later reject `PosterizeIncreasing` at magnitude 10 (0 bits). There timm raises an error and Forebay outputs black.
 
 ## Upstream
 [huggingface/pytorch-image-models](https://github.com/huggingface/pytorch-image-models/tree/43b549bfe9d680bc94284cfd0b611152d18e97d7) at commit `43b549bfe9d680bc94284cfd0b611152d18e97d7` (v1.0.31, installed).

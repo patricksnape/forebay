@@ -74,7 +74,7 @@ A PyTorch sampler yields indices in sequence. A Forebay plan can tell you which 
 to any step without visiting earlier steps. To change the order, set the sampling options on the
 plan. To iterate over a particular epoch, pass its number to `pipe.epoch(e)`.
 
-| torch | forebay |
+| torch | Forebay |
 |---|---|
 | `shuffle=True`, a new order per epoch via `sampler.set_epoch(e)` | the default; every epoch is another permutation, a function of `(seed, epoch)`: nothing to call |
 | `shuffle=False` | `Plan(shuffle=forebay.Shuffle.NONE)`: storage order every epoch |
@@ -88,17 +88,17 @@ plan. To iterate over a particular epoch, pass its number to `pipe.epoch(e)`.
 
 ## Transforms
 
-forebay's image ops run on the GPU, on the whole batch, after decode; the crop runs during decode. The
+Forebay's image ops run on the GPU, on the whole batch, after decode; the crop runs during decode. The
 table maps the common ones. "Same" means that the op's docstring states those semantics, and that the op is
 checked against the library's own functional implementation. `forebay.augment.reference` is the oracle that
 the fused path must match ([Transforms](https://forebay.readthedocs.io/en/latest/guides/augment/#the-op-catalogue)). "Closest" means a comparable op
-that was not compared parameter by parameter. The draws always come from forebay, not from the library's
+that was not compared parameter by parameter. The draws always come from Forebay, not from the library's
 RNG. The parameters are in the [API reference](https://forebay.readthedocs.io/en/latest/reference/augment/).
 
-| from | forebay | exactness |
+| from | Forebay | exactness |
 |---|---|---|
-| torchvision `RandomResizedCrop(size, scale, ratio)` | `forebay.RandomResizedCrop(size, scale, ratio)` | same distribution of boxes; forebay's footprint-averaged bilinear resample (or `interpolation=forebay.Interpolation.BICUBIC`, PIL's antialiased bicubic) |
-| `Resize(n)` + `CenterCrop(m)` | `forebay.Resize(n)`, `forebay.CenterCrop(m)` | same region, up to rounding: forebay centres the crop exactly, while torchvision rounds the resized size and the crop offset to whole pixels, so the two crops can sit up to half an output pixel apart |
+| torchvision `RandomResizedCrop(size, scale, ratio)` | `forebay.RandomResizedCrop(size, scale, ratio)` | same distribution of boxes; Forebay's footprint-averaged bilinear resample (or `interpolation=forebay.Interpolation.BICUBIC`, PIL's antialiased bicubic) |
+| `Resize(n)` + `CenterCrop(m)` | `forebay.Resize(n)`, `forebay.CenterCrop(m)` | same region, up to rounding: Forebay centres the crop exactly, while torchvision rounds the resized size and the crop offset to whole pixels, so the two crops can sit up to half an output pixel apart |
 | `Resize((h, w))` | `forebay.Resize((h, w))` | squashes; `fit=forebay.Fit.CONTAIN` keeps the aspect with black bars |
 | `RandomHorizontalFlip`, `RandomVerticalFlip` | `forebay.HFlip`, `forebay.VFlip` (an `HFlip` right after a `RandomResizedCrop` runs in the decoder) | same |
 | `ColorJitter` | `forebay.ColorJitter` | same as v2 on tensors (functional arithmetic, per-sample random order); v1 on PIL images rounds each step to whole levels, about one level away |
@@ -126,7 +126,7 @@ occlusion. Listing them out of order is an error. A `Compose` that puts a colour
 affine cannot be written that way, because the geometric op runs first. The [zoo](https://forebay.readthedocs.io/en/latest/examples/)
 pipelines are checked to deliver the same batches as their canonical loaders.
 
-## What has no forebay equivalent
+## What has no Forebay equivalent
 
 - **A `Dataset` object you index in Python at run time.** `ds[i]` on a `forebay.Dataset` returns the row's
   manifest record, not decoded data. There is no `random_split` over objects, and no `ConcatDataset` of

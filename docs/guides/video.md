@@ -305,7 +305,7 @@ re-encode on the way into a packed dataset instead, run
 
 `forebay.Dataset("videos/", kind=forebay.SourceKind.FOLDER)` reads a plain folder of video files, local or
 `s3://`, with no ingest step. The examples above use it. `forebay.Fields("label")` delivers each video's first
-sub-directory as its label. The first time a video is touched, forebay reads its packet table, builds its media
+sub-directory as its label. The first time a video is touched, Forebay reads its packet table, builds its media
 index (keyframes, frame timeline and byte offsets), and caches it in `~/.cache/forebay/index`. An S3 object is downloaded whole,
 once, to do this. `explain()` reports the cost and what ingesting would save:
 
@@ -454,7 +454,7 @@ every video file column in place. In the zoo, `lerobot_pusht` and `av2_cbgs` use
 Robot policies and sequence models want inputs such as the image 0.1 s ago and now, the state one step ago
 and now, and the next 16 actions. LeRobot calls these `delta_timestamps`. In LeRobot's layout the dataset has
 one row per frame: a column names the shared video, `timestamp` is the frame's time in it, and
-`episode_index` groups the rows into episodes. forebay has two halves that share the plan:
+`episode_index` groups the rows into episodes. Forebay has two halves that share the plan:
 
 - `Clips(offsets=[...], at="timestamp", clamp="episode_index")` makes one clip per row, with frames at these
   *seconds* from the row's time. A frame before its episode's first row or after its last repeats the edge
@@ -524,7 +524,7 @@ pipe = (
 | `caption_emb_len` | The number of caption rows delivered for each item, up to 512. Short captions are zero-padded. |
 
 `start` is the presentation time of the clip's first frame, in seconds, and the audio and feature windows
-start there too. For feature windows with a frame stride, give `seconds` explicitly. forebay reads the stored
+start there too. For feature windows with a frame stride, give `seconds` explicitly. Forebay reads the stored
 bytes as the dtype and row shape you declare, so declare the ones the column was written with. [Priming](../concepts/priming.md) carries these columns into the prepared
 dataset. The [TalkVerse recipe](../examples/s2v_talkverse.md) combines video, synchronized audio
 and a variable-length caption embedding in a training batch.

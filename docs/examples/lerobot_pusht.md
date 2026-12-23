@@ -3,8 +3,8 @@
 ## What the canonical loader does
 `reference.py` ports the `huggingface/lerobot` datasets. `delta_timestamps` become delta indices `round(s x fps)`. The query rows are `anchor + delta`, clamped to the episode's rows, with a `{key}_is_pad` flag. Video frames are decoded at the queried rows' timestamps plus the episode's `from_timestamp`, because all 206 episodes live in one AV1 mp4. The deltas are (-0.1, 0) s for image and state, and (-0.1 ... 1.4) s for action (16 steps).
 
-## The forebay pipeline
-forebay reads the dataset as it is. `forebay.index.files(DIR, [the mp4], column="media")` writes a sidecar media index under `DIR` and leaves the video untouched ([`forebay.index.files`][forebay.index.files]).
+## The Forebay pipeline
+Forebay reads the dataset as it is. `forebay.index.files(DIR, [the mp4], column="media")` writes a sidecar media index under `DIR` and leaves the video untouched ([`forebay.index.files`][forebay.index.files]).
 
 ```python
 --8<-- "zoo/lerobot_pusht/forebay_loader.py"
@@ -28,13 +28,13 @@ forebay reads the dataset as it is. `forebay.index.files(DIR, [the mp4], column=
 | two cameras (video columns) in one pipeline, synchronised | yes |
 
 ## Throughput
-The workload is pusht with 2 x 96^2 frames, state and 16-step actions, at batch 64. Figures are samples/s in steady state, the median of alternating runs, on an A100-SXM4-80GB with 16 CPU cores and 64 GiB of RAM (Modal) and the data in the page cache. "As-is" is forebay on the data as it is, indexed in place with default settings. "Primed + tuned" is forebay on data prepared with [`prime_for`][forebay.priming.prime_for], with settings from [`tune`][forebay.tune]. [Performance](../performance/index.md) describes the method.
+The workload is pusht with 2 x 96^2 frames, state and 16-step actions, at batch 64. Figures are samples/s in steady state, the median of alternating runs, on an A100-SXM4-80GB with 16 CPU cores and 64 GiB of RAM (Modal) and the data in the page cache. "As-is" is Forebay on the data as it is, indexed in place with default settings. "Primed + tuned" is Forebay on data prepared with [`prime_for`][forebay.priming.prime_for], with settings from [`tune`][forebay.tune]. [Performance](../performance/index.md) describes the method.
 
 | loader | rate | vs canonical | RAM added | VRAM added | first batch |
 |---|---|---|---|---|---|
 | LeRobot __getitem__ path, ported (workers 8) | 828/s |  | 1.2 GB | 0.0 GB | 1.15 s |
-| forebay (AV1 in place, CPU decode, offsets) | 20,482/s | x24.7 | 0.3 GB | 0.0 GB | 0.12 s |
-| forebay tuned | 24,356/s | x29.4 | 0.0 GB | 0.0 GB | 0.07 s |
+| Forebay (AV1 in place, CPU decode, offsets) | 20,482/s | x24.7 | 0.3 GB | 0.0 GB | 0.12 s |
+| Forebay tuned | 24,356/s | x29.4 | 0.0 GB | 0.0 GB | 0.07 s |
 
 The loader is CPU-bound on AV1 decode with libdav1d.
 

@@ -5,9 +5,9 @@ The canonical loader is `core/utils/augmentor.py` from princeton-vl/RAFT, with i
 
 - `color_transform` gives each frame its own `ColorJitter(0.4, 0.4, 0.4, 0.5/3.14)` draw with probability 0.2. Otherwise it applies one draw to the stacked pair.
 - `eraser_transform` runs with probability 0.5. It draws 1 or 2 boxes with sides of 50-99 on the second image and fills them with that image's mean colour.
-- The spatial part (scale, stretch, crop and flips) uses forebay's geometric ops, which `bench/spec/check_sintel.py` checks.
+- The spatial part (scale, stretch, crop and flips) uses Forebay's geometric ops, which `bench/spec/check_sintel.py` checks.
 
-## The forebay pipeline
+## The Forebay pipeline
 ```python
 --8<-- "zoo/flow_raft/forebay_loader.py"
 ```
@@ -19,7 +19,7 @@ The canonical loader is `core/utils/augmentor.py` from princeton-vl/RAFT, with i
 ## Checked against the canonical loader
 `python zoo/flow_raft/check.py SINTEL_VIEW SINTEL_ROOT` runs the check.
 
-| | RAFT | forebay |
+| | RAFT | Forebay |
 |---|---|---|
 | asymmetric share | 0.201 | 0.199 |
 | eraser applied | 0.502 | 0.503 |
@@ -28,20 +28,20 @@ The canonical loader is `core/utils/augmentor.py` from princeton-vl/RAFT, with i
 | Sintel batches: symmetric samples share one jitter, boxes only in img2 with one colour, img1 untouched | | yes |
 
 ## Throughput
-The workload is Sintel pairs with flow at batch 6. Figures are samples/s in steady state, the median of alternating runs, on an A100-SXM4-80GB with 16 CPU cores and 64 GiB of RAM (Modal) and the data in the page cache. "As-is" is forebay on the data as it is, indexed in place with default settings. "Primed + tuned" is forebay on data prepared with [`prime_for`][forebay.priming.prime_for], with settings from [`tune`][forebay.tune]. [Performance](../performance/index.md) describes the method.
+The workload is Sintel pairs with flow at batch 6. Figures are samples/s in steady state, the median of alternating runs, on an A100-SXM4-80GB with 16 CPU cores and 64 GiB of RAM (Modal) and the data in the page cache. "As-is" is Forebay on the data as it is, indexed in place with default settings. "Primed + tuned" is Forebay on data prepared with [`prime_for`][forebay.priming.prime_for], with settings from [`tune`][forebay.tune]. [Performance](../performance/index.md) describes the method.
 
 | loader | rate | vs canonical | RAM added | VRAM added | first batch |
 |---|---|---|---|---|---|
 | RAFT FlowDataset (workers 12) | 108/s |  | 2.1 GB | 0.1 GB | 1.29 s |
-| forebay as-is (PNG + .flo) | 1,200/s | x11.1 | 0.5 GB | 0.3 GB | 0.33 s |
-| forebay primed | 1,633/s | x15.1 | 0.5 GB | 0.3 GB | 0.25 s |
-| forebay primed + tuned | 1,612/s | x14.9 | 0.5 GB | 0.3 GB | 0.50 s |
+| Forebay as-is (PNG + .flo) | 1,200/s | x11.1 | 0.5 GB | 0.3 GB | 0.33 s |
+| Forebay primed | 1,633/s | x15.1 | 0.5 GB | 0.3 GB | 0.25 s |
+| Forebay primed + tuned | 1,612/s | x14.9 | 0.5 GB | 0.3 GB | 0.50 s |
 
 As-is, PNG decode on the CPU (14 of 16 cores) and the GPU (75%) both run near their limits. Primed to FBZC, the GPU sets the pace (91% busy, 8.9 GB/s over PCIe).
 
 ## Caveats
-- In symmetric samples RAFT jitters the stacked pair, so its contrast uses the pair's mean. forebay applies the same factors to each frame, so its contrast uses each frame's own mean.
-- RAFT erases before the spatial transform, placing boxes in source pixels that are then scaled. forebay erases after the crop.
+- In symmetric samples RAFT jitters the stacked pair, so its contrast uses the pair's mean. Forebay applies the same factors to each frame, so its contrast uses each frame's own mean.
+- RAFT erases before the spatial transform, placing boxes in source pixels that are then scaled. Forebay erases after the crop.
 - KITTI, with sparse 16-bit flow, a valid mask and `SparseFlowAugmentor`, is not covered.
 
 ## Upstream

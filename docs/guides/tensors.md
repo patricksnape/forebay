@@ -9,7 +9,7 @@ shape=(512,))`.
 
 ## Fixed-size vectors
 
-Run this example in a fresh directory with forebay and NumPy installed. It writes two three-element
+Run this example in a fresh directory with Forebay and NumPy installed. It writes two three-element
 vectors, reads them in storage order and delivers a `float32` array of shape `(2, 3)` on the CPU.
 
 ```python

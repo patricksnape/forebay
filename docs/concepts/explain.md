@@ -214,7 +214,7 @@ Under Nsight Systems the engine's spans appear as NVTX ranges in the `forebay` d
 
 ### With the PyTorch profiler
 
-`torch.profiler` shows forebay's GPU kernels and uploads beside the model's. While it records, the loop's wait for a
+`torch.profiler` shows Forebay's GPU kernels and uploads beside the model's. While it records, the loop's wait for a
 batch (`forebay.wait`) and your `.map` stages (`forebay.map.<Stage>`) are ranges too, so they are in its trace and in
 `key_averages()`. This needs no setting.
 

@@ -1,6 +1,6 @@
 # Logging
 
-forebay logs to standard error from level `INFO` up. `INFO` is a few lines per run: what a pipeline reads and on which
+Forebay logs to standard error from level `INFO` up. `INFO` is a few lines per run: what a pipeline reads and on which
 device, the cache of remote reads, a dataset that was indexed, a resume. Nothing is logged per step or per sample at this
 level. Your script can change the level and the destination at any time:
 
@@ -51,7 +51,7 @@ its share is near zero, training is not limited by data. Percentiles are to with
 - a function, called with each [`Record`][forebay.log.Record].
 - `None`: nowhere.
 
-With `Logger()`, set forebay's own level to `DEBUG` and choose what to keep with `logging`:
+With `Logger()`, set Forebay's own level to `DEBUG` and choose what to keep with `logging`:
 
 ```python
 --8<-- "snippets/log_logging.py"

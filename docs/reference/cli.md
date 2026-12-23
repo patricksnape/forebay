@@ -1,6 +1,6 @@
 # Command line
 
-Installing forebay installs the `forebay` command. `python -m forebay` runs the same command, for an environment whose
+Installing Forebay installs the `forebay` command. `python -m forebay` runs the same command, for an environment whose
 programs are not on the path. Each subcommand calls one Python function, does what it does and prints the result.
 
 ```bash
@@ -19,7 +19,7 @@ dashes: `root_dir=` is `--root-dir`. An option that takes a list takes its value
 
 ## Datasets where the data is { #forebay-index }
 
-These write a manifest and leave the data in place. Quote a glob that forebay should expand, as `**` needs. Files that
+These write a manifest and leave the data in place. Quote a glob that Forebay should expand, as `**` needs. Files that
 the shell expanded work too.
 
 | Command | Calls |
@@ -80,7 +80,7 @@ These copy the data into a new dataset.
 | Command | What it does |
 |---|---|
 | `forebay kernels bundle BUNDLE_DIR --kernels MODULE:NAME` | Compiles kernels to ship with your code, as `forebay.kernels.bundle` does. |
-| `forebay kernels compile OUT_DIR` | Compiles forebay's own kernels, for a build of forebay from source. |
+| `forebay kernels compile OUT_DIR` | Compiles Forebay's own kernels, for a build of Forebay from source. |
 
 ## Errors
 

@@ -9,15 +9,15 @@ they run as written.
 
 ## The model: a ready event and a stream
 
-forebay writes every tensor it produces on one of its own CUDA streams, and then records a **ready event**
+Forebay writes every tensor it produces on one of its own CUDA streams, and then records a **ready event**
 on that stream. This holds for a source's batch, for an executor's output such as `.transform` or `.kernel`, and
-for a decoded frame. Taking a tensor out of forebay is a single, once-only act: you hand it to a consumer on
+for a decoded frame. Taking a tensor out of Forebay is a single, once-only act: you hand it to a consumer on
 a stream you name.
 
-1. **In:** forebay calls `cuStreamWaitEvent(your_stream, ready)`. Work that you queue on your stream
-   afterwards runs after forebay's writes. This is a wait on the device, so the CPU does not block and
+1. **In:** Forebay calls `cuStreamWaitEvent(your_stream, ready)`. Work that you queue on your stream
+   afterwards runs after Forebay's writes. This is a wait on the device, so the CPU does not block and
    nothing is synchronised.
-2. **Out:** when you let go, forebay records an event **on your stream** and returns the buffer to its
+2. **Out:** when you let go, Forebay records an event **on your stream** and returns the buffer to its
    pool. You let go when the `with` block ends, when you call `release()`, or when your DLPack consumer's
    deleter runs. The pool's next writer waits for that event, so the buffer is reused only after the work
    you queued on that stream *up to that moment*.
@@ -41,7 +41,7 @@ Consumers call `t.__dlpack__(stream=...)` themselves. `cupy.from_dlpack(t)`, `to
 | any other positive int | a `CUstream` handle |
 | `None` or `-1` | no wait, and no event on the way out: you synchronise yourself, and the buffer may be reused as soon as the capsule is dropped |
 
-`copy=True` raises `ValueError`, because forebay exports without copying. `max_version` and `dl_device` are
+`copy=True` raises `ValueError`, because Forebay exports without copying. `max_version` and `dl_device` are
 accepted and ignored. The tensor is `kDLCUDA` on its device ordinal. It is row-major unless `t.strides`
 says otherwise; `None` means contiguous, and strides are counted in elements.
 
@@ -82,7 +82,7 @@ ValueError: bfloat16 has no __cuda_array_interface__ typestr: use DLPack (GpuTen
 ```
 
 Use a view as a `with` block. Leaving the block calls `release()`, which is idempotent and also runs when
-the view is garbage collected. A view you forget therefore keeps its buffer out of forebay's pool until it
+the view is garbage collected. A view you forget therefore keeps its buffer out of Forebay's pool until it
 is collected.
 
 Numba, CuPy and PyCUDA read `__cuda_array_interface__`. Its `stream` entry tells a consumer on another
@@ -95,7 +95,7 @@ must go through DLPack. A `GpuTensor` is a device tensor, not an array; to copy 
 When a library wants a bare address, the pointer and the stream handle are all it needs. The example below
 first launches a CuPy `RawKernel` that takes a `const unsigned char*`. It then makes a plain `ctypes` call
 into the driver API with the same two values. The device's primary context is current in this thread
-because CuPy made it so, and forebay, torch and CuPy all use the primary context.
+because CuPy made it so, and Forebay, torch and CuPy all use the primary context.
 
 ```python
 --8<-- "snippets/dlpack_rawkernel.py"
@@ -105,7 +105,7 @@ because CuPy made it so, and forebay, torch and CuPy all use the primary context
 driver call returned 0 | kernel counted 148195 | host copy counts 148195
 ```
 
-The launch and the copy are both queued on the export stream, so both run after forebay wrote the batch and
+The launch and the copy are both queued on the export stream, so both run after Forebay wrote the batch and
 before the buffer goes back. The wait at the end is `forebay._forebay.cuda_synchronize(device)`. It waits,
 with the GIL released, for all the work queued on that device, across the primary context and every
 stream. It exists for callers without an array library; for a single stream, `stream.synchronize()` is
@@ -113,7 +113,7 @@ enough.
 
 ## Letting go: release ordering
 
-The buffer returns to forebay's pool after the work queued so far on the **export stream**. The release
+The buffer returns to Forebay's pool after the work queued so far on the **export stream**. The release
 does not cover work on any other stream, or work you queue on the export stream *after* you released. With
 two streams, make the export stream wait for the other one before the block ends:
 
@@ -175,4 +175,4 @@ RuntimeError: tensor already exported
 - **Calling `cuda_synchronize` on a missing device** raises `RuntimeError` (`invalid device ordinal`).
 
 See also [`GpuTensor`][forebay._forebay.GpuTensor] in the reference, and
-[Custom kernels and .map](kernels.md) for kernels that forebay launches for you.
+[Custom kernels and .map](kernels.md) for kernels that Forebay launches for you.

@@ -8,7 +8,7 @@
 - `AspectRatioGroupedDataset` gives each batch one orientation: either `w > h` or not.
 - The mapper applies `ResizeShortestEdge`, with the short side drawn from 640..800 and the long side at most 1333, then a flip. `ImageList.from_tensors(size_divisibility=32)` pads each batch to its largest image.
 
-## The forebay pipeline
+## The Forebay pipeline
 `python zoo/detection_lvis/prepare.py COCO_VAL2017 LVIS_V1_VAL_JSON OUT` prepares the data: the val2017 part of LVIS v1 val, 4,752 annotated images. The categories become an annotation set `lvis` of [`Tags`][forebay.annotations.Tags].
 
 ```python
@@ -23,7 +23,7 @@
 ## Checked against the canonical loader
 `python zoo/detection_lvis/check.py OUT` runs the check over 4 epochs at batch 16.
 
-| | detectron2 | forebay |
+| | detectron2 | Forebay |
 |---|---|---|
 | repeat factors | mean 1.078 | identical (max diff 0) |
 | mean uses per image per epoch | 1.078 | 1.081 |
@@ -38,19 +38,19 @@
 | box / polygon transform vs detectron2 | | equal to 6e-5 px (1,353 polygons) |
 
 ## Throughput
-The workload is repeat-factor sampling with aspect grouping at batch 16. Figures are samples/s in steady state, the median of alternating runs, on an A100-SXM4-40GB with 16 CPU cores and 64 GiB of RAM (Modal) and the data in the page cache. "As-is" is forebay on the data as it is, indexed in place with default settings. "Primed + tuned" is forebay on data prepared with [`prime_for`][forebay.priming.prime_for], with settings from [`tune`][forebay.tune]. [Performance](../performance/index.md) describes the method.
+The workload is repeat-factor sampling with aspect grouping at batch 16. Figures are samples/s in steady state, the median of alternating runs, on an A100-SXM4-40GB with 16 CPU cores and 64 GiB of RAM (Modal) and the data in the page cache. "As-is" is Forebay on the data as it is, indexed in place with default settings. "Primed + tuned" is Forebay on data prepared with [`prime_for`][forebay.priming.prime_for], with settings from [`tune`][forebay.tune]. [Performance](../performance/index.md) describes the method.
 
 | loader | rate | vs canonical | RAM added | VRAM added | first batch |
 |---|---|---|---|---|---|
 | detectron2 mapper (workers 12) | 851/s |  | 1.9 GB | 0.1 GB | 0.97 s |
-| forebay as-is (JPEGs in place) | 7,532/s | x8.9 | 1.0 GB | 0.8 GB | 0.38 s |
-| forebay primed + tuned | 9,740/s | x11.4 | 1.0 GB | 0.8 GB | 0.40 s |
+| Forebay as-is (JPEGs in place) | 7,532/s | x8.9 | 1.0 GB | 0.8 GB | 0.38 s |
+| Forebay primed + tuned | 9,740/s | x11.4 | 1.0 GB | 0.8 GB | 0.40 s |
 
 The cores set the pace: decoding the JPEGs at full size keeps all 16 busy, while the GPU is at 56% as-is and 75% primed. COCO's images are mostly smaller than the 800-pixel short side, so priming stores them at about their size, and it gains less here (+29%) than in entries whose training resolution is smaller than their images.
 
 ## Caveats
 - Polygons move with the image but are not rasterised. Masks are the model's job.
-- The pixel comparison is against PIL bilinear on the decoded image. forebay decodes at a reduced DCT scale and resizes on the GPU.
+- The pixel comparison is against PIL bilinear on the decoded image. Forebay decodes at a reduced DCT scale and resizes on the GPU.
 
 ## Upstream
 [facebookresearch/detectron2](https://github.com/facebookresearch/detectron2/tree/8b61e102e7708427e039ecd9691bf159f4d34e5d) at commit `8b61e102e7708427e039ecd9691bf159f4d34e5d` (commit of 2026-12-18, the current head; the last release, v0.6, is from 2021).

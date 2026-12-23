@@ -269,7 +269,7 @@ their spans and regions (`Clips(within=)`, `Rows(within=)`). See the
 
 ## Column kinds { #forebay.kinds }
 
-A column's kind says how to decode its bytes, and whether it follows an image's crops and flips. forebay infers kinds
+A column's kind says how to decode its bytes, and whether it follows an image's crops and flips. Forebay infers kinds
 from file extensions. Set them yourself for masks, flow, boxes and the like.
 
 ::: forebay.kinds.Kind

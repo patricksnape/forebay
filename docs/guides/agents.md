@@ -1,7 +1,7 @@
 # Coding agents
 
-A coding agent can do the two jobs that most forebay adoptions start with: moving an existing loader to
-forebay, and making a forebay loader faster. forebay ships both as written procedures, called skills, that the
+A coding agent can do the two jobs that most Forebay adoptions start with: moving an existing loader to
+Forebay, and making a Forebay loader faster. Forebay ships both as written procedures, called skills, that the
 agent follows step by step. Each skill ends with evidence you can check: a script that compares the old loader
 with the new one, or a table of measured speed-ups with what each one changes about the data.
 
@@ -19,17 +19,17 @@ This adds two skills:
 
 | Skill | What it does |
 |---|---|
-| `/forebay:convert-loader` | Turns an existing loader into a forebay pipeline and proves that both deliver the same data. |
-| `/forebay:optimize-loader` | Makes a forebay pipeline faster by measurement, and shows you what each speed-up changes about the data. |
+| `/forebay:convert-loader` | Turns an existing loader into a Forebay pipeline and proves that both deliver the same data. |
+| `/forebay:optimize-loader` | Makes a Forebay pipeline faster by measurement, and shows you what each speed-up changes about the data. |
 
 You do not have to name a skill. Claude Code picks the right one when your request matches it, for example
-"port the loader in `train.py` to forebay". Type the name when you want to be sure.
+"port the loader in `train.py` to Forebay". Type the name when you want to be sure.
 
-The agent needs forebay installed in the environment it works in. If forebay is missing, the convert skill
+The agent needs Forebay installed in the environment it works in. If Forebay is missing, the convert skill
 installs it with pip.
 
 For other coding agents, point the agent at [`AGENTS.md`](https://github.com/patricksnape/forebay/blob/main/AGENTS.md)
-in the forebay repository. It summarises the model and the rules that prevent most mistakes, and links to both
+in the Forebay repository. It summarises the model and the rules that prevent most mistakes, and links to both
 skills' instructions.
 
 ## Convert an existing loader
@@ -46,7 +46,7 @@ Convert the training and evaluation loaders in train.py to forebay.
 The job runs on 8 GPUs with a batch size of 128 per GPU.
 ```
 
-The number of GPUs matters because forebay's `Plan(global_batch_size=)` is the batch over all GPUs, while torch's
+The number of GPUs matters because Forebay's `Plan(global_batch_size=)` is the batch over all GPUs, while torch's
 `batch_size` is per GPU. The agent reads this from the code when it can, but the code does not always say.
 
 ### What the agent does
@@ -55,7 +55,7 @@ The number of GPUs matters because forebay's `Plan(global_batch_size=)` is the b
    the sampler, the batch, and every transform with all its parameters, each with the file and line it came
    from.
 2. It indexes your data where it is. Indexing copies nothing and takes seconds.
-3. It writes the forebay plan and pipeline.
+3. It writes the Forebay plan and pipeline.
 4. It writes a check script, `check_forebay.py`, that runs both loaders on the same data and compares them.
 5. It measures both loaders the same way, giving your original loader its best number of workers.
 
@@ -72,7 +72,7 @@ The check script tests what can be tested exactly, and tests the rest against st
 |---|---|
 | Rows, labels, class names and splits | Exactly. |
 | Pixels, with random augmentation off | Image by image. Expect about one level of difference (on a 0 to 255 scale), because resize filters differ. |
-| Random augmentation | By distribution, over thousands of samples. forebay draws its randomness differently from torch, so the two loaders never draw the same crop for the same sample. |
+| Random augmentation | By distribution, over thousands of samples. Forebay draws its randomness differently from torch, so the two loaders never draw the same crop for the same sample. |
 | Shapes, data types, devices and batch keys | Exactly. |
 | Failed or skipped samples | Must be zero. |
 
@@ -81,10 +81,10 @@ away from torchvision's, which rounds to whole pixels. `ColorJitter` matches tor
 tensors, but sits about one level from v1 on PIL images. Any other difference is a finding to resolve, not a
 tolerance to widen.
 
-### When forebay does not fit
+### When Forebay does not fit
 
 The agent says so rather than forcing a port. The usual reasons are a stream of unknown length with no index,
-a sampler that changes within an epoch based on the model's loss, and a few augmentations forebay has no
+a sampler that changes within an epoch based on the model's loss, and a few augmentations Forebay has no
 built-in op for. [Coming from torch DataLoader](migrate-pytorch.md#what-has-no-forebay-equivalent) lists the
 details.
 
@@ -157,7 +157,7 @@ The skills produce evidence so that you do not have to trust the agent's summary
 - Re-run one measurement from the report on your machine, with nothing else running.
 - For a primed dataset, check its size and the pixel comparison in the report before you train on it.
 
-## Working on forebay itself
+## Working on Forebay itself
 
-`AGENTS.md` also has a second part for agents that change the forebay repository: its layout, how to build and
+`AGENTS.md` also has a second part for agents that change the Forebay repository: its layout, how to build and
 test it, what CI checks, and the design rules a change must follow.

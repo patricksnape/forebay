@@ -6,7 +6,7 @@ shuffles the documents of the `.bin` / `.idx` shard, concatenates them, cuts sam
 and shuffles the samples. With `--reset-position-ids --eod-mask-loss`, a sample's positions restart after each
 end-of-document id, and the loss is 0 where the input is that id. A torch DataLoader batches the samples.
 
-## The forebay pipeline
+## The Forebay pipeline
 ```python
 --8<-- "zoo/lm_megatron/forebay_loader.py"
 ```
@@ -20,9 +20,9 @@ end-of-document id, and the loss is 0 where the input is that id. A torch DataLo
 `python zoo/lm_megatron/check.py OUT` runs the check on the TinyStories shard that `zoo/lm_nanogpt/prepare.py`
 writes.
 
-| | Megatron | forebay |
+| | Megatron | Forebay |
 |---|---|---|
-| position ids | reset after each end-of-document id | equal for every window: Megatron's own function on forebay's inputs (1,600 windows, 8,237 resets) |
+| position ids | reset after each end-of-document id | equal for every window: Megatron's own function on Forebay's inputs (1,600 windows, 8,237 resets) |
 | loss mask | `--eod-mask-loss` | equal |
 | an epoch | every id of the corpus once | every id once |
 
@@ -30,13 +30,13 @@ writes.
 Batches of 8 x 1024 ids with position ids and loss mask to the GPU, the data in the page cache, on a Ryzen 5 3600
 with an RTX 2060 SUPER. To reproduce, run `python zoo/lm_megatron/bench.py OUT`.
 
-| Megatron `GPTDataset` (12 workers) | forebay as-is |
+| Megatron `GPTDataset` (12 workers) | Forebay as-is |
 |---|---|
 | 6,188/s | 20,894/s (x3.4) |
 
 ## Caveats
 Megatron shuffles the documents before it cuts samples, so the documents next to each other in a sample change
-from epoch to epoch. forebay cuts windows from the stream as it is stored and shuffles the windows.
+from epoch to epoch. Forebay cuts windows from the stream as it is stored and shuffles the windows.
 
 ## Upstream
 [NVIDIA/Megatron-LM](https://github.com/NVIDIA/Megatron-LM/tree/f7aa73b2d9cdda75421be7067d221a5cb90e0f43) at commit `f7aa73b2d9cdda75421be7067d221a5cb90e0f43` (core_v0.20.1, installed).

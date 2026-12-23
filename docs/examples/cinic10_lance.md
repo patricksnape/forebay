@@ -8,13 +8,13 @@ which trains on CINIC-10 stored as a Lance dataset. Its `CustomImageDataset` rea
 Lance's `take`, decodes the PNG with PIL, and applies torchvision's resize to 32 x 32, a random horizontal
 flip and normalisation. A torch DataLoader shuffles and batches 64 images.
 
-## The forebay pipeline
+## The Forebay pipeline
 
 ```python
 --8<-- "zoo/cinic10_lance/forebay_loader.py"
 ```
 
-- forebay reads the same Lance dataset without converting it. Its images are a plain binary column in
+- Forebay reads the same Lance dataset without converting it. Its images are a plain binary column in
   Lance's legacy file format, which stores each value as raw bytes, so the
   [manifest](../concepts/manifest.md) records every PNG as a byte range in the Lance file
   ([Lance datasets written elsewhere](../guides/ingest.md#lance-datasets)). Building it for
@@ -26,10 +26,10 @@ flip and normalisation. A torch DataLoader shuffles and batches 64 images.
 
 ## Checked against the canonical loader
 
-`python zoo/cinic10_lance/check.py cinic_test.lance` runs the check. For every row forebay delivers, the
+`python zoo/cinic10_lance/check.py cinic_test.lance` runs the check. For every row Forebay delivers, the
 recipe's own dataset class provides the label and the pixels.
 
-| | recipe | forebay |
+| | recipe | Forebay |
 |---|---|---|
 | labels | `CLASSES.index(label)` | equal for all 2,560 rows |
 | pixels, test transform | ToTensor, Resize, Normalize | largest difference 4.8e-7 |
@@ -39,23 +39,23 @@ recipe's own dataset class provides the label and the pixels.
 
 The workload is the 90,000-image test split of the Lance release at the recipe's batch of 64. Figures are
 samples/s in steady state, the median of alternating runs, on an A100-SXM4-80GB with 16 CPU cores and 64 GiB of RAM (Modal) and the data in the page cache. Other work was running on the machine at the time, at
-a load average of about 6. "As-is" is forebay on the Lance dataset indexed in place with default settings.
-"Primed + tuned" is forebay on data prepared with [`prime_for`][forebay.priming.prime_for], with settings from
+a load average of about 6. "As-is" is Forebay on the Lance dataset indexed in place with default settings.
+"Primed + tuned" is Forebay on data prepared with [`prime_for`][forebay.priming.prime_for], with settings from
 [`tune`][forebay.tune]. [Performance](../performance/index.md) describes the method.
 
 | loader | rate | vs canonical | RAM added | VRAM added | first batch |
 |---|---|---|---|---|---|
 | recipe (Lance take + PIL, workers 12) | 14,671/s |  | 0.8 GB | 0.0 GB | 0.53 s |
-| forebay as-is (Lance, in place) | 59,696/s | x4.1 | 0.0 GB | 0.0 GB | 0.06 s |
-| forebay primed + tuned | 61,635/s | x4.2 | 0.0 GB | 0.0 GB | 0.06 s |
+| Forebay as-is (Lance, in place) | 59,696/s | x4.1 | 0.0 GB | 0.0 GB | 0.06 s |
+| Forebay primed + tuned | 61,635/s | x4.2 | 0.0 GB | 0.0 GB | 0.06 s |
 
-The images are 32 x 32 PNGs of about 2.8 KB, so decoding is cheap. At batch 64, forebay is limited by its
+The images are 32 x 32 PNGs of about 2.8 KB, so decoding is cheap. At batch 64, Forebay is limited by its
 per-batch host time: the stages on the training thread take about a third of its wait, and the GPU is 5% (as-is) to 44% (primed) busy.
 A larger batch would raise its rate further.
 
 ## Caveats
 
-- The recipe's loader needs `pylance`; forebay reads the dataset with its own built-in Lance support.
+- The recipe's loader needs `pylance`; Forebay reads the dataset with its own built-in Lance support.
 
 ## Upstream
 [lancedb/lance-deeplearning-recipes](https://github.com/lancedb/lance-deeplearning-recipes/tree/27ddd608177205cc6f6fc9302f38b2d9df6dd56c) at commit `27ddd608177205cc6f6fc9302f38b2d9df6dd56c` (commit of 2025-06-09, the current head; no releases).

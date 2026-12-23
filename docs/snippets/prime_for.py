@@ -1,6 +1,6 @@
 import forebay
 
-# The pipeline from "Your first pipeline", reading the indexed JPEGs in place.
+# The pipeline from "Read your first batch", reading the indexed JPEGs in place.
 pipe = (
     forebay.Pipeline(
         forebay.Plan(forebay.Dataset("data/ds"), global_batch_size=64, seed=0),

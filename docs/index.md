@@ -3,11 +3,11 @@ hide:
   - navigation
 ---
 
-# forebay { .fb-title }
+# Forebay { .fb-title }
 
 <div class="fb-hero" markdown>
 
-![forebay](assets/forebay-wordmark.png){ .fb-wordmark }
+![Forebay](assets/forebay-wordmark.png){ .fb-wordmark }
 
 Forebay is a Python library for loading training data. It plans which samples go into
 each batch so it can read, decode and transform the next batch while your model trains.

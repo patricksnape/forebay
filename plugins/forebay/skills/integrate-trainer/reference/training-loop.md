@@ -3,7 +3,7 @@
 Extracted from "A complete training loop" (https://forebay.readthedocs.io/en/latest/examples/train/) by `build_references.py`, with the example script written out in full (in forebay's repository: `docs/snippets/train_loop.py`, run by the test suite; the DDP section is not run). The online page is the current version.
 
 Train a small convolutional network on the 256 JPEGs from
-[Your first pipeline](https://forebay.readthedocs.io/en/latest/getting-started/first-pipeline/). After three epochs, restart from
+[Read your first batch](https://forebay.readthedocs.io/en/latest/getting-started/first-pipeline/). After three epochs, restart from
 a checkpoint partway through the second epoch and check that the model sees the same images
 in the same order.
 

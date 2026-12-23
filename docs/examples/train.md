@@ -1,7 +1,7 @@
 # A complete training loop
 
 Train a small convolutional network on the 256 JPEGs from
-[Your first pipeline](../getting-started/first-pipeline.md). After three epochs, restart from
+[Read your first batch](../getting-started/first-pipeline.md). After three epochs, restart from
 a checkpoint partway through the second epoch and check that the model sees the same images
 in the same order.
 

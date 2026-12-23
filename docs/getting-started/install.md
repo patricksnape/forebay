@@ -97,7 +97,6 @@ Install these packages with pip as you need them. For example, run
 ### FFmpeg
 
 Forebay bundles the FFmpeg libraries it needs to index and decode video.
-If you use version 0.1.0rc3, video indexing also requires `ffprobe` on your `PATH`.
 
 For x264 encoding or `--transcode-audio`, install the `ffmpeg` program with your
 system package manager (`apt install ffmpeg`, `brew install ffmpeg` or

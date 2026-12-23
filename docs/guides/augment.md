@@ -249,7 +249,7 @@ pipe = (
 
 That is the zoo's `image_cls_timm` pipeline. On the repository's benchmark box (Ryzen 5 3600, RTX 2060
 SUPER), with an ImageNet-500 subset and batch 256, it runs at 11,228 images/s, against 1,358/s for timm's
-own loader with 12 workers. forebay's number is bound by JPEG decode on the CPU, not by augmentation
+own loader with 12 workers. Forebay's number is bound by JPEG decode on the CPU, not by augmentation
 (`zoo/README.md`); `pipe.explain()` shows which.
 
 ## Mixup and CutMix

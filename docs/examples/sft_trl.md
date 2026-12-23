@@ -8,7 +8,7 @@ where the two diverge. It packs the records best fit decreasing over each batch 
 than `max_length`. Its collator concatenates a batch's packed rows into one row, with position ids that restart in
 each record and labels of -100 outside the completions.
 
-## The forebay pipeline
+## The Forebay pipeline
 ```python
 --8<-- "zoo/sft_trl/forebay_loader.py"
 ```
@@ -23,7 +23,7 @@ each record and labels of -100 outside the completions.
 ## Checked against the canonical loader
 `python zoo/sft_trl/check.py TLDR_DIR GPT2_DIR OUT` runs the check on the `train` split (116,722 records).
 
-| | TRL | forebay |
+| | TRL | Forebay |
 |---|---|---|
 | a record's ids | tokenized as one string | the same ids for the 5,000 records compared |
 | completion mask | the completion and its end id | equal |
@@ -35,14 +35,14 @@ Batches of 8 packed samples of up to 1,024 ids, with the loss mask and position 
 with an RTX 2060 SUPER. To reproduce, run `python zoo/sft_trl/bench.py TLDR_DIR GPT2_DIR OUT`. Tokenizing the
 records takes 12 s with `forebay.ingest.tokenize`; TRL's own preparation takes 36 s with 6 processes.
 
-| TRL `SFTTrainer` dataloader (8 workers) | forebay (pools of 1,000) | forebay (whole epoch) |
+| TRL `SFTTrainer` dataloader (8 workers) | Forebay (pools of 1,000) | Forebay (whole epoch) |
 |---|---|---|
 | 5,047/s | 19,454/s (x3.9) | 15,504/s (x3.1) |
 
 ## Caveats
-- TRL's collator concatenates a batch's packed rows into one row, so its batches hold no padding. forebay pads
+- TRL's collator concatenates a batch's packed rows into one row, so its batches hold no padding. Forebay pads
   each sample to `max_length`: 4.6% of the ids on tldr, which the loss mask leaves out.
-- TRL tokenizes the prompt and completion as one string, so tokens can merge across the boundary. forebay
+- TRL tokenizes the prompt and completion as one string, so tokens can merge across the boundary. Forebay
   tokenizes them apart, as a model meets them at inference. On tldr the ids are the same.
 
 ## Upstream

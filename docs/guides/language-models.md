@@ -172,10 +172,10 @@ Each conversation is rendered with the tokenizer's chat template, or with the on
 document. Only the assistant's turns count in the loss, including the token that ends each turn. This matches TRL's
 `assistant_only_loss`.
 
-How forebay finds the assistant's turns depends on the template:
+How Forebay finds the assistant's turns depends on the template:
 
 - **A template with `{% generation %}` markers** says itself which parts count.
-- **For other templates**, forebay renders the conversation up to each assistant message, and compares. This works only if
+- **For other templates**, Forebay renders the conversation up to each assistant message, and compares. This works only if
   the start of a conversation is rendered the same however it continues. A template that, for example, drops the reasoning
   of earlier turns raises a `ValueError`. Add the markers to such a template and pass it as `template=`.
 
@@ -368,8 +368,8 @@ each document piece is a read of its own, as under `Shuffle.GLOBAL` with packing
 
 | Loader (`bench/tokens/bench.py`, warm) | `DocumentOrder.STORAGE` | `DocumentOrder.SHUFFLED` |
 |---|---|---|
-| forebay, `Shuffle.GLOBAL` | 213,028 | 131,031 |
-| forebay, `Blocks(255, 64)` | 191,217 | 168,555 |
+| Forebay, `Shuffle.GLOBAL` | 213,028 | 131,031 |
+| Forebay, `Blocks(255, 64)` | 191,217 | 168,555 |
 
 Windows of 2049 int64 ids per second delivered to the host, batches of 32, on the corpus of
 [Performance](#performance) (2.2 million documents), each the median of three runs measured one after the other.
@@ -465,7 +465,7 @@ With `loss_mask=True`, count the targets as the mask's sum.
 ## Performance
 
 `bench/tokens/bench.py` measures windows of 2049 ids per second (`seq_len=2048`, batches of 32) delivered to the
-host by each loader in the way its project trains, forebay's as int64 ids (its default). The corpus is
+host by each loader in the way its project trains, Forebay's as int64 ids (its default). The corpus is
 `bench/tokens/corpus.py`'s 4 GiB of uint16 ids (2.1 billion ids in 2.2 million documents), with each loader reading
 its own format. The torch loaders run 6
 workers. "Cold" evicts the corpus and caps the page cache at 1 GiB (`bench/cold.py`), as for a corpus larger than
@@ -477,12 +477,12 @@ memory. Machine: AMD Ryzen 5 3600 (6 cores), 32 GB, Crucial MX500 SATA SSD under
 | Megatron-Core `GPTDataset` (no attention mask) | 2.9 s | 23,784 | 7,884 |
 | LitData `TokensLoader` | 1.2 s | 71,350 | 52,057 |
 | Mosaic Streaming (MDS samples) | 3.0 s | 21,753 | 14,837 |
-| forebay, `Shuffle.GLOBAL` | 0.2 s | 213,028 | 51,323 |
-| forebay, `Blocks(255, 64)` (1 MiB blocks) | 0.2 s | 191,217 | 86,523 |
+| Forebay, `Shuffle.GLOBAL` | 0.2 s | 213,028 | 51,323 |
+| Forebay, `Blocks(255, 64)` (1 MiB blocks) | 0.2 s | 191,217 | 86,523 |
 
-The loaders shuffle differently. nanoGPT draws random offsets, and Megatron and forebay's `Shuffle.GLOBAL`
+The loaders shuffle differently. nanoGPT draws random offsets, and Megatron and Forebay's `Shuffle.GLOBAL`
 permute every window of the corpus. LitData shuffles its 64 MB chunks and the windows within the chunks that a
-worker holds, and Mosaic shuffles its shards and the samples within blocks of shards. forebay's `Blocks` shuffles
+worker holds, and Mosaic shuffles its shards and the samples within blocks of shards. Forebay's `Blocks` shuffles
 the windows of 64 blocks of 1 MiB. A random window costs one small read, so the cold rates of the global
-shuffles depend on how many reads a loader keeps in flight: forebay's scheduler keeps the SSD's queue full, and
+shuffles depend on how many reads a loader keeps in flight: Forebay's scheduler keeps the SSD's queue full, and
 nanoGPT's page faults come one at a time.

@@ -1,6 +1,6 @@
 # Before you train
 
-A forebay plan is a function of its arguments and the step, and every random draw comes from the seed and the
+A Forebay plan is a function of its arguments and the step, and every random draw comes from the seed and the
 sample ([The model](../concepts/model.md#the-plan-is-a-function)). So the whole run is known before it starts:
 which rows each step reads, how each sample will be cropped and augmented, and what the pipeline will hold. You can
 ask about any of it, at any step, before the first one runs. None of these calls trains or reads more than the

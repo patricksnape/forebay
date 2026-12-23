@@ -1,15 +1,15 @@
 # Custom formats
 
 A custom format is a decoder: Rust code that turns one row's bytes into that row's part of a batch. You do not write
-a source: a [`forebay.Tensor`][forebay.Tensor] source of the column names the decoder, and forebay does the rest: it
+a source: a [`forebay.Tensor`][forebay.Tensor] source of the column names the decoder, and Forebay does the rest: it
 plans the steps, reads the bytes, runs the decoder on its threads, replaces a sample that fails to decode, and
 resumes and previews the batches as for every built-in format. This page builds the point-cloud decoder in
 `crates/forebay-pointcloud` as the worked example.
 
-!!! warning "Unstable until forebay 0.1"
+!!! warning "Unstable until Forebay 0.1"
     The extension point (the `decoder` module of `forebay-source`) and `forebay.Decoder` may change in any release
-    before 0.1. Decoders are linked into forebay's own build and registered by name; separately built plugins are not
-    supported. A decoder is the only way to add a format: sources and engines are forebay's own.
+    before 0.1. Decoders are linked into Forebay's own build and registered by name; separately built plugins are not
+    supported. A decoder is the only way to add a format: sources and engines are Forebay's own.
 
 Its types can grow without breaking a decoder: build them with their constructors (`Registration::new`,
 `Item::new`, `Output::ragged`, `Spec::new`), and give a `match` on `Codec`, `DType`, `Value` or `DecodeError` an arm
@@ -55,7 +55,7 @@ built, and the error lists the names or options there are.
 
 ## What a decoder provides
 
-A decoder implements one trait from the `decoder` module of the `forebay-source` crate, forebay's neutral source
+A decoder implements one trait from the `decoder` module of the `forebay-source` crate, Forebay's neutral source
 interface. Its extension crate depends on `forebay-source` alone, never on the engine:
 
 ```rust

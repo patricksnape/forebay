@@ -172,16 +172,16 @@ three ways:
 ## The plan's working set
 
 A later run of the same plan starts faster. Compiling `where`, `rows` and the weight terms gives every row
-its expected uses per epoch, one float64 per row. forebay caches that result per plan and dataset version,
+its expected uses per epoch, one float64 per row. Forebay caches that result per plan and dataset version,
 so the next run skips loading every attribute ([Sampling and balance](sampling.md#the-working-set)). Any
 change to the dataset or its annotations compiles it again.
 
 ## Compared with FFCV
 
-FFCV is the loader closest to forebay's approach: it also stores a dataset in a layout made for training.
-Its reuse, read from its source, against forebay's:
+FFCV is the loader closest to Forebay's approach: it also stores a dataset in a layout made for training.
+Its reuse, read from its source, against Forebay's:
 
-| level | forebay | FFCV |
+| level | Forebay | FFCV |
 |---|---|---|
 | the plan | `weights=`, `Balance`, `Mixture`, `RepeatFactor`; `plan.view()` shows each row's uses | no oversampling built in |
 | a resident window | `StorageWindow(reuse=k)`: one read serves up to `k` uses while the row is resident | `OrderOption.QUASI_RANDOM` draws each batch from a buffer of 6 pages, so fewer pages are read; each sample is still read once per use (not available in distributed mode) |

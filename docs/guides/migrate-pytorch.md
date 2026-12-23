@@ -6,7 +6,7 @@ Start by loading the same images with both libraries. Check which samples reach 
 
 ## Load the same images two ways { #the-same-recipe-twice }
 
-Use the 256 JPEGs and the `data/ds` index from [Your first pipeline](../getting-started/first-pipeline.md).
+Use the 256 JPEGs and the `data/ds` index from [Read your first batch](../getting-started/first-pipeline.md).
 These examples need PyTorch, torchvision and a CUDA GPU. Save each example as a Python file and run
 it from the directory that contains `data/` so the PyTorch workers can import the script.
 
@@ -143,7 +143,7 @@ If the time saved is zero or negative, conversion has no payback.
 
 For [MNIST](../examples/mnist_from_loader.md), `from_loader` wrote 60,000 images in 4.32 s (52 MB).
 At the [measured training rates](../performance/pytorch.md#throughput-and-the-trainers-wait) on a Ryzen 5 3600 with an RTX 2060 SUPER,
-forebay takes about 2.53 s per 60,000 samples. The estimates use unrounded steady-state rates and exclude
+Forebay takes about 2.53 s per 60,000 samples. The estimates use unrounded steady-state rates and exclude
 startup.
 
 | torch loader | time per pass | saved per pass | passes to break even |
@@ -159,7 +159,7 @@ startup.
 With four workers, the reference takes 2.77 s per pass. The small remaining saving would take about
 18 passes to cover the conversion, more than the example's 14 epochs.
 
-The image workload needs only an in-place index. Building it took 1.3 s. At steady state, forebay
+The image workload needs only an in-place index. Building it took 1.3 s. At steady state, Forebay
 saved about 1.4 s per 14,848 images against the fastest torch training run.
 
 ### Language models and fine-tuning
@@ -270,7 +270,7 @@ A PyTorch sampler yields indices in sequence. A Forebay plan can tell you which 
 to any step without visiting earlier steps. To change the order, set the sampling options on the
 plan. To iterate over a particular epoch, pass its number to `pipe.epoch(e)`.
 
-| torch | forebay |
+| torch | Forebay |
 |---|---|
 | `shuffle=True`, a new order per epoch via `sampler.set_epoch(e)` | the default; every epoch is another permutation, a function of `(seed, epoch)`: nothing to call |
 | `shuffle=False` | `Plan(shuffle=forebay.Shuffle.NONE)`: storage order every epoch |
@@ -400,7 +400,7 @@ configurations with several GPUs per machine.
 With a plain `DataLoader`, one way to resume is to recreate the epoch and skip the batches already trained on.
 A stateful sampler or `torchdata`'s `StatefulDataLoader` can save progress instead. Check how your transforms
 restore their randomness. [The resume comparison](../performance/pytorch.md#resume-in-the-middle-of-an-epoch) tests both approaches
-against forebay. Save the pipeline state alongside the model and optimizer.
+against Forebay. Save the pipeline state alongside the model and optimizer.
 
 ```python
 torch.save(
@@ -444,26 +444,26 @@ step `s`'s items directly. Duration buckets and budgets group items by scanning 
 resume replays that scan from step 0 to the saved step. The replay is planning only, with no reads, but its
 time grows with the step.
 
-The batches repeat exactly only as far as their draws come from forebay. Built-in transforms draw from each
+The batches repeat exactly only as far as their draws come from Forebay. Built-in transforms draw from each
 sample's draw key. A `forebay.Python(fn)` source or `.map(fn)` that draws from Python's `random`, NumPy's or torch's global
 generator, or from state kept between calls (a counter, a cache, an RNG held by the function), gets other
-draws after a resume, and other draws on another thread count, because forebay runs a `forebay.Python` source on several
+draws after a resume, and other draws on another thread count, because Forebay runs a `forebay.Python` source on several
 threads in no fixed order. Draw from `sample["draw"]` or `batch["draw"]` with `forebay.random.uniform(draw,
 op, k)` and keep the function free of state that carries from one call to the next.
 
 ## Transforms
 
-forebay's image ops run on the GPU, on the whole batch, after decode; the crop runs during decode. The
+Forebay's image ops run on the GPU, on the whole batch, after decode; the crop runs during decode. The
 table maps the common ones. "Same" means that the op's docstring states those semantics, and that the op is
 checked against the library's own functional implementation. `forebay.augment.reference` is the oracle that
 the fused path must match ([Transforms](augment.md#the-op-catalogue)). "Closest" means a comparable op
-that was not compared parameter by parameter. The draws always come from forebay, not from the library's
+that was not compared parameter by parameter. The draws always come from Forebay, not from the library's
 RNG. The parameters are in the [API reference](../reference/augment.md).
 
-| from | forebay | exactness |
+| from | Forebay | exactness |
 |---|---|---|
-| torchvision `RandomResizedCrop(size, scale, ratio)` | `forebay.RandomResizedCrop(size, scale, ratio)` | same distribution of boxes; forebay's footprint-averaged bilinear resample (or `interpolation=forebay.Interpolation.BICUBIC`, PIL's antialiased bicubic) |
-| `Resize(n)` + `CenterCrop(m)` | `forebay.Resize(n)`, `forebay.CenterCrop(m)` | same region, up to rounding: forebay centres the crop exactly, while torchvision rounds the resized size and the crop offset to whole pixels, so the two crops can sit up to half an output pixel apart |
+| torchvision `RandomResizedCrop(size, scale, ratio)` | `forebay.RandomResizedCrop(size, scale, ratio)` | same distribution of boxes; Forebay's footprint-averaged bilinear resample (or `interpolation=forebay.Interpolation.BICUBIC`, PIL's antialiased bicubic) |
+| `Resize(n)` + `CenterCrop(m)` | `forebay.Resize(n)`, `forebay.CenterCrop(m)` | same region, up to rounding: Forebay centres the crop exactly, while torchvision rounds the resized size and the crop offset to whole pixels, so the two crops can sit up to half an output pixel apart |
 | `Resize((h, w))` | `forebay.Resize((h, w))` | squashes; `fit=forebay.Fit.CONTAIN` keeps the aspect with black bars |
 | `RandomHorizontalFlip`, `RandomVerticalFlip` | `forebay.HFlip`, `forebay.VFlip` (an `HFlip` right after a `RandomResizedCrop` runs in the decoder) | same |
 | `ColorJitter` | `forebay.ColorJitter` | same as v2 on tensors (functional arithmetic, per-sample random order); v1 on PIL images rounds each step to whole levels, about one level away |
@@ -491,7 +491,7 @@ occlusion. Listing them out of order is an error. A `Compose` that puts a colour
 affine cannot be written that way, because the geometric op runs first. The [zoo](../examples/index.md)
 pipelines are checked to deliver the same batches as their canonical loaders.
 
-## What has no forebay equivalent
+## What has no Forebay equivalent
 
 - **A `Dataset` object you index in Python at run time.** `ds[i]` on a `forebay.Dataset` returns the row's
   manifest record, not decoded data. There is no `random_split` over objects, and no `ConcatDataset` of

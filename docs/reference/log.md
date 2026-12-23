@@ -1,6 +1,6 @@
 # Logging
 
-What forebay logs, how much of it, and where it goes. [Logging](../guides/logging.md) is the guide.
+What Forebay logs, how much of it, and where it goes. [Logging](../guides/logging.md) is the guide.
 
 ::: forebay.log
     options:

@@ -7,7 +7,7 @@ The canonical loader is ultralytics 8.x `data/augment.py`, whose own classes `ch
 - `RandomPerspective(translate=0.1, scale=0.5, size=640)` composes `M = T S R C` and warps with `cv2.warpAffine` (border 114). It maps box corners through `M` and clips them. `box_candidates` then keeps boxes with w and h > 2, area > 10% of the scaled box and aspect < 100.
 - `RandomHSV(0.015, 0.7, 0.4)` and `RandomFlip(0.5)` follow.
 
-## The forebay pipeline
+## The Forebay pipeline
 ```python
 --8<-- "zoo/detection_yolo/forebay_loader.py"
 ```
@@ -21,20 +21,20 @@ The canonical loader is ultralytics 8.x `data/augment.py`, whose own classes `ch
 
 | | result |
 |---|---|
-| mosaic + perspective + RandomHSV + RandomFlip vs ultralytics replayed with forebay's draws | 0.0006 levels mean |
+| mosaic + perspective + RandomHSV + RandomFlip vs ultralytics replayed with Forebay's draws | 0.0006 levels mean |
 | kept boxes per image / boxes and classes | identical |
 | centre / scale / translation draws | U[320, 960) / U(0.5, 1.5) / 640 x U(0.4, 0.6) |
 
 ## Throughput
-The workload is LVIS val2017 at imgsz 640 and batch 16. Prepare it with `python zoo/detection_yolo/prepare.py LVIS_INDEX LVIS_JSON YOLO_DIR`, then run `bench.py YOLO_DIR`. Figures are samples/s in steady state, the median of alternating runs, on an A100-SXM4-80GB with 16 CPU cores and 64 GiB of RAM (Modal) and the data in the page cache. "As-is" is forebay on the data as it is, indexed in place with default settings. "Primed + tuned" is forebay on data prepared with [`prime_for`][forebay.priming.prime_for], with settings from [`tune`][forebay.tune]. [Performance](../performance/index.md) describes the method.
+The workload is LVIS val2017 at imgsz 640 and batch 16. Prepare it with `python zoo/detection_yolo/prepare.py LVIS_INDEX LVIS_JSON YOLO_DIR`, then run `bench.py YOLO_DIR`. Figures are samples/s in steady state, the median of alternating runs, on an A100-SXM4-80GB with 16 CPU cores and 64 GiB of RAM (Modal) and the data in the page cache. "As-is" is Forebay on the data as it is, indexed in place with default settings. "Primed + tuned" is Forebay on data prepared with [`prime_for`][forebay.priming.prime_for], with settings from [`tune`][forebay.tune]. [Performance](../performance/index.md) describes the method.
 
-The forebay rows were measured with a loader that attached the boxes in a `Pipeline.map`, not with the one above.
+The Forebay rows were measured with a loader that attached the boxes in a `Pipeline.map`, not with the one above.
 
 | loader | rate | vs canonical | RAM added | VRAM added | first batch |
 |---|---|---|---|---|---|
 | ultralytics YOLODataset (workers 12) | 1,167/s |  | 2.4 GB | 0.0 GB | 0.92 s |
-| forebay (`forebay.Image` + mosaic kernel) | 2,363/s | x2.0 | 0.1 GB | 0.1 GB | 0.09 s |
-| forebay primed + tuned | 6,266/s | x5.4 | 0.4 GB | 0.2 GB | 0.09 s |
+| Forebay (`forebay.Image` + mosaic kernel) | 2,363/s | x2.0 | 0.1 GB | 0.1 GB | 0.09 s |
+| Forebay primed + tuned | 6,266/s | x5.4 | 0.4 GB | 0.2 GB | 0.09 s |
 
 As-is, neither the cores (6 of 16) nor the GPU (18%) is busy, so decode is not the limit; the limiting stage has not been identified. Primed, the GPU sets the pace (90% busy on mosaic and resize).
 

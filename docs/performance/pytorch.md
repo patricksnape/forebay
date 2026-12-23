@@ -20,10 +20,10 @@ Crucial MX500 SATA SSD. The data was in the page cache. Both workloads come from
 | data | ImageNet-500/100's train folder: 14,959 JPEGs, at most 500 px on the longer side | MNIST's 60,000 training images |
 | torch loader | [image_cls_timm](../examples/image_cls_timm.md)'s timm transform in an `ImageFolder`: bicubic `RandomResizedCrop(224)`, flip, RandAugment m9, `Normalize` and `RandomErasing(0.25)`, in batches of 256 float32 images (154 MB) | [mnist_from_loader](../examples/mnist_from_loader.md)'s PyTorch example: torchvision's `MNIST` with `ToTensor` and `Normalize`, in batches of 64 |
 | `DataLoader` settings | shuffled, `pin_memory=True`, `drop_last=True`; with workers, `persistent_workers=True` and `prefetch_factor=4`, as the zoo's benchmark sets them | shuffled, `pin_memory=True`; with workers, `persistent_workers=True` and `prefetch_factor=2` |
-| forebay | the zoo pipeline without Mixup, on the folder indexed in place | the zoo pipeline, on the dataset `from_loader` wrote |
+| Forebay | the zoo pipeline without Mixup, on the folder indexed in place | the zoo pipeline, on the dataset `from_loader` wrote |
 | training step | ResNet-18, channels-last, fp16 autocast, SGD: 1,320 samples/s on a batch already on the GPU | the example's network with Adadelta: 28,829 samples/s on a batch already on the GPU |
 
-**Epoch boundaries.** These runs used forebay's default `Last.WRAP`, which fills the last batch from the
+**Epoch boundaries.** These runs used Forebay's default `Last.WRAP`, which fills the last batch from the
 next epoch. The torch image loader drops 111 images per epoch. The torch MNIST loader ends with 32 images.
 The rates below measure samples per second over continuous iteration. For matching epoch coverage in a
 new comparison, set `last=forebay.Last.DROP` on the image plan and `last=forebay.Last.PARTIAL` on the MNIST
@@ -60,12 +60,12 @@ used eight workers when the loader ran alone and six when it trained ResNet-18.
 | torch, 4 workers | 943 (928 to 946) | 3.0 s | 1,016 (995 to 1,023) | 16% | 508 ms |
 | torch, 6 workers | 1,258 (1,248 to 1,276) | 3.5 s | 1,116 (1,113 to 1,128) | 6% | 174 ms |
 | torch, 8 workers | 1,363 (1,353 to 1,374) | 4.5 s | 1,087 (1,072 to 1,104) | 9% | 302 ms |
-| forebay, 1 thread | 2,215 (2,213 to 2,218) | 0.6 s | | | |
-| forebay, 2 threads | 4,326 (4,325 to 4,372) | 0.6 s | | | |
-| forebay, 4 threads | 8,417 (8,348 to 8,474) | 0.5 s | | | |
-| forebay, 6 threads | 12,026 (11,907 to 12,156) | 0.5 s | | | |
-| forebay, 8 threads | 13,928 (13,880 to 14,097) | 0.6 s | | | |
-| forebay, default (12 threads) | 16,664 (16,648 to 16,751) | 0.5 s | 1,252 (1,251 to 1,254) | 0% | 2.6 ms |
+| Forebay, 1 thread | 2,215 (2,213 to 2,218) | 0.6 s | | | |
+| Forebay, 2 threads | 4,326 (4,325 to 4,372) | 0.6 s | | | |
+| Forebay, 4 threads | 8,417 (8,348 to 8,474) | 0.5 s | | | |
+| Forebay, 6 threads | 12,026 (11,907 to 12,156) | 0.5 s | | | |
+| Forebay, 8 threads | 13,928 (13,880 to 14,097) | 0.6 s | | | |
+| Forebay, default (12 threads) | 16,664 (16,648 to 16,751) | 0.5 s | 1,252 (1,251 to 1,254) | 0% | 2.6 ms |
 
 Forebay decodes JPEG crops at reduced resolution on native threads and runs RandAugment,
 normalisation and erasing on the GPU. The PyTorch pipeline applies Pillow and torchvision
@@ -93,8 +93,8 @@ PyTorch loader has four workers.
 | torch, 4 workers | 28,009 (27,605 to 28,296) | 1.0 s | 21,662 (21,658 to 21,680) | 7% | 0.7 ms |
 | torch, 6 workers | 34,801 (34,762 to 34,864) | 1.0 s | 21,670 (21,292 to 21,785) | 7% | 0.4 ms |
 | torch, 8 workers | 40,524 (40,336 to 40,648) | 1.1 s | 21,417 (21,050 to 21,518) | 8% | 0.4 ms |
-| forebay, 1 thread | 124,410 (123,831 to 125,686) | 0.25 s | | | |
-| forebay, default (12 threads) | 175,344 (174,900 to 176,463) | 0.25 s | 23,676 (23,621 to 23,918) | 14% | 0.5 ms |
+| Forebay, 1 thread | 124,410 (123,831 to 125,686) | 0.25 s | | | |
+| Forebay, default (12 threads) | 175,344 (174,900 to 176,463) | 0.25 s | 23,676 (23,621 to 23,918) | 14% | 0.5 ms |
 
 With four to eight workers, PyTorch reached 90–92% of Forebay's training rate. The best
 PyTorch run processed 21,670 samples/s and Forebay processed 23,676. With the batch already
@@ -116,12 +116,12 @@ processes and the trainer counts their shared pages once.
 | torch, 4 workers | 5.6 GB | 3.3 GB | 3.7 GB | 4.3 GB |
 | torch, 6 workers | 7.9 GB | 5.4 GB | 5.7 GB | 4.3 GB |
 | torch, 8 workers | 10.0 GB | 7.4 GB | 7.7 GB | 4.3 GB |
-| forebay, default | 2.2 GB | 0.2 GB | 0.4 GB | 5.3 GB |
+| Forebay, default | 2.2 GB | 0.2 GB | 0.4 GB | 5.3 GB |
 
 The categories overlap and do not add up. CUDA allocates pinned host memory as shared memory, so the rise in the
 machine's shared memory (`Shmem` in `/proc/meminfo`) counts the pinned buffers as well as the workers' batches. The
 pinned figure is the peak that torch's caching host allocator held, or what
-[`resources()`][forebay.Pipeline.resources] reports for forebay.
+[`resources()`][forebay.Pipeline.resources] reports for Forebay.
 
 With eight workers and `prefetch_factor=4`, PyTorch can prepare 32 batches of 154 MB each.
 A worker builds each batch in shared memory. The pinning thread copies it into pinned memory,
@@ -148,7 +148,7 @@ The first three batches of `image` were compared across worker counts, sample by
 | torch, 0 workers against 1, 2, 4 and 8 | the same | 0 of 768 samples equal |
 | torch, 4 workers, two runs | the same | 768 of 768 equal |
 | torch with draws keyed by sample, 0 workers against 2 and 8 | the same | 768 of 768 equal |
-| forebay, 1 thread against 2, 8 and 12 | the same | 768 of 768 equal |
+| Forebay, 1 thread against 2, 8 and 12 | the same | 768 of 768 equal |
 
 The sampler runs in the main process, so the sample order stays fixed. PyTorch seeds each
 worker from a base seed and the worker's ID. Changing the number of workers can change
@@ -171,42 +171,42 @@ Resume time includes constructing the loader and hashing the first batch's pixel
 | torch `DataLoader`, 6 workers: start the epoch again with the same seed and skip 20 batches | none | | 5.0 s | the same samples and pixels |
 | torchdata `StatefulDataLoader`, 0 workers | 6,953 bytes | 0.2 ms | 1.0 s | the same samples, other pixels |
 | torchdata `StatefulDataLoader`, 6 workers | 7,337 bytes | 0.02 ms | 1.7 s | the same samples, other pixels |
-| forebay `state_dict()` | 1,837 bytes | 0.01 ms | 0.7 s | the same samples and pixels |
+| Forebay `state_dict()` | 1,837 bytes | 0.01 ms | 0.7 s | the same samples and pixels |
 
 - Restarting with the same seed and worker configuration reproduced the pixels here. Replaying the first
   20 batches also repeated their decoding and augmentation.
 - `StatefulDataLoader` restored sample order. This dataset did not checkpoint the random generators used
   for augmentation, so the pixels changed. The [keyed example](#do-the-batches-depend-on-the-worker-count)
   shows how to make the draws independent of worker state.
-- forebay restored the step and position. The plan and draw keys reproduced the samples and pixels.
+- Forebay restored the step and position. The plan and draw keys reproduced the samples and pixels.
 
 ## Where the DataLoader is enough
 
-- **Short training runs.** With 4 to 8 workers, the MNIST reference trained at 90–92% of forebay's
+- **Short training runs.** With 4 to 8 workers, the MNIST reference trained at 90–92% of Forebay's
   rate. [Conversion would take 16 to 18 passes to pay back](../guides/migrate-pytorch.md#does-a-conversion-pay-for-itself).
   The example trains for 14 epochs.
 - **Host memory on small samples.** The MNIST reference used 1.29 to 1.38 GB of host memory against
-  forebay's 1.44 GB.
+  Forebay's 1.44 GB.
 - **Resume without random augmentation.** MNIST's transforms draw nothing. `StatefulDataLoader` reproduced
   the next four batches and reached the first verified batch in 0.04 s with zero workers, against 0.10 s
-  for forebay.
+  for Forebay.
 - **Online sampling.** If the model chooses the next examples during an epoch, keep the current loader.
-  A forebay plan needs those choices ahead of time.
+  A Forebay plan needs those choices ahead of time.
 
-## Why forebay does not run a Dataset each epoch
+## Why Forebay does not run a Dataset each epoch
 
 A generic worker adapter would keep the decisions that matter for scheduling inside user code.
-In the image comparison, three choices explain why forebay takes a different route.
+In the image comparison, three choices explain why Forebay takes a different route.
 
 - **Expose the reads.** Index files once so the scheduler can see adjacent byte ranges and plan ahead.
   When each sample lives in a separate file, [changing the layout](../concepts/priming.md) can reduce
   the request count.
 - **Choose where the batch becomes float32.** The image reference collates float32 tensors in shared
-  memory and copies them into pinned memory. forebay transfers 8-bit crops and forms the float batch
+  memory and copies them into pinned memory. Forebay transfers 8-bit crops and forms the float batch
   on the GPU. At the fastest training settings the process trees used 7.9 GB and 2.2 GB of host memory
   respectively. Forebay used more [GPU memory](#memory).
 - **Make draws reproducible across workers.** The reference reproduced pixels after replay with the same
-  workers. A sample key also lets it reproduce them across worker counts. forebay supplies a draw key
+  workers. A sample key also lets it reproduce them across worker counts. Forebay supplies a draw key
   for each sample use, including for [custom Python stages](../guides/migrate-pytorch.md#dataset-and-__getitem__).
 
 Keep the parts of the existing loader you trust. [Convert deterministic samples once](../guides/custom-loaders.md#convert-an-existing-loader)

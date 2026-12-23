@@ -3,7 +3,7 @@
 ## What the canonical loader does
 `reference.py` ports ZhenglinZhou/STAR and applies it per clip. `Flip` mirrors the clip with probability 0.5, using 300W's 68-point flip mapping. The face crop matrix is then composed with `GetRandomGeometryMatrix`, which uses normal draws about the output centre: rotation sigma 18 degrees, scale sigma 0.1 and shift sigma 0.05 x size. One cv2 warp by the composed matrix moves the images and the landmarks.
 
-## The forebay pipeline
+## The Forebay pipeline
 The data is 300VW converted to videos in Lance, with 2 s face tracks (spans with boxes) and `landmarks.npz`. `convert_300vw` in `bench/loadbench` does the conversion.
 
 ```python
@@ -21,7 +21,7 @@ Two variants are there for speed. `pipeline_precrop` reads each track pre-cut as
 ## Checked against the canonical loader
 `python zoo/faces_star/check.py w7/lance w7` runs the check.
 
-| | STAR | forebay |
+| | STAR | Forebay |
 |---|---|---|
 | flip rate | 0.496 | 0.502 |
 | rotation / scale / shift (KS vs STAR's draws) | | 0.014 / 0.011 / 0.006 (< 0.016) |
@@ -30,15 +30,15 @@ Two variants are there for speed. `pipeline_precrop` reads each track pre-cut as
 | right eye corner left of left (upright faces) | 1.0 | 1.0 with pairs; 0.54 without |
 
 ## Throughput
-The workload is 300VW as 8-frame 256^2 clips at batch 8. Figures are samples/s in steady state, the median of alternating runs, on an A100-SXM4-40GB with 16 CPU cores and 64 GiB of RAM (Modal) and the data in the page cache. "As-is" is forebay on the data as it is, indexed in place with default settings. "Primed + tuned" is forebay on data prepared with [`prime_for`][forebay.priming.prime_for], with settings from [`tune`][forebay.tune]. [Performance](../performance/index.md) describes the method.
+The workload is 300VW as 8-frame 256^2 clips at batch 8. Figures are samples/s in steady state, the median of alternating runs, on an A100-SXM4-40GB with 16 CPU cores and 64 GiB of RAM (Modal) and the data in the page cache. "As-is" is Forebay on the data as it is, indexed in place with default settings. "Primed + tuned" is Forebay on data prepared with [`prime_for`][forebay.priming.prime_for], with settings from [`tune`][forebay.tune]. [Performance](../performance/index.md) describes the method.
 
 | loader | rate | vs canonical | RAM added | VRAM added | first batch |
 |---|---|---|---|---|---|
 | STAR clip loader (workers 12) | 195/s |  | 2.5 GB | 0.1 GB | 1.23 s |
-| forebay (videos, NVDEC) | 411/s | x2.1 | 0.3 GB | 0.7 GB | 0.44 s |
-| forebay (videos, hybrid NVDEC + CPU) | 693/s | x3.5 | 0.2 GB | 0.7 GB | 0.39 s |
-| forebay primed: per-track cropped videos (hybrid) | 2,322/s | x11.9 | 0.3 GB | 0.5 GB | 0.35 s |
-| forebay on STAR's JPEG frames (image clips) | 3,220/s | x16.5 | 0.4 GB | 0.0 GB | 0.13 s |
+| Forebay (videos, NVDEC) | 411/s | x2.1 | 0.3 GB | 0.7 GB | 0.44 s |
+| Forebay (videos, hybrid NVDEC + CPU) | 693/s | x3.5 | 0.2 GB | 0.7 GB | 0.39 s |
+| Forebay primed: per-track cropped videos (hybrid) | 2,322/s | x11.9 | 0.3 GB | 0.5 GB | 0.35 s |
+| Forebay on STAR's JPEG frames (image clips) | 3,220/s | x16.5 | 0.4 GB | 0.0 GB | 0.13 s |
 
 As-is, NVDEC is the limit: the default of one session per engine keeps the A100's five engines about 84% busy. The hybrid path adds CPU decoders, and the per-track cropped videos and the JPEG frames decode far less.
 
@@ -64,5 +64,5 @@ As-is, NVDEC is the limit: the default of one session per engine keeps the A100'
 Where our loader differs from upstream's:
 
 - 8 consecutive 300VW frames under one draw, from frames stored as JPEG files
-- STAR's flip, crop and random similarity, without its texture augmentation, heatmaps and edge maps: forebay's batch has none
+- STAR's flip, crop and random similarity, without its texture augmentation, heatmaps and edge maps: Forebay's batch has none
 - pinned batches and persistent workers

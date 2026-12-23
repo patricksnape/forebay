@@ -168,7 +168,7 @@ store:
 tuning = forebay.Tuning(io=forebay.tuning.IO(cache_mb=200_000))
 ```
 
-A cache smaller than the dataset serves about its share of each epoch. `pipe.resources()` suggests a size. forebay never
+A cache smaller than the dataset serves about its share of each epoch. `pipe.resources()` suggests a size. Forebay never
 turns the cache on by itself, because it takes disk or memory ([Reuse](https://forebay.readthedocs.io/en/latest/concepts/reuse/#the-cache-remote-data-kept-locally)).
 
 These numbers come only from a local S3-compatible store with added latency. They leave out the CPU cost of
@@ -188,23 +188,23 @@ tuning = forebay.Tuning.load("tuning.json")
 pipe = pipe.to_torch("cuda:0", tuning=tuning)
 ```
 
-Batches that your loop keeps alive, such as a list of tensors, hold their buffers, and forebay then allocates more
+Batches that your loop keeps alive, such as a list of tensors, hold their buffers, and Forebay then allocates more
 ([Memory](https://forebay.readthedocs.io/en/latest/concepts/memory/#what-holding-batches-costs)).
 
 ## Several GPUs, one process per GPU (torchrun)
 
 Every process builds the same plan with its own rank, and reads its share of each global batch
 ([Multi-GPU](https://forebay.readthedocs.io/en/latest/guides/multi-gpu/)). The processes share nothing else, so they compete for the machine's cores. How
-forebay divides these depends on how the processes are started:
+Forebay divides these depends on how the processes are started:
 
 | each process sees | decode threads by default | what to do |
 |---|---|---|
 | all GPUs of the machine, as under `torchrun` | the machine's cores divided by the number of ranks on it | nothing |
-| only its own GPU (`CUDA_VISIBLE_DEVICES` per rank) | **all** cores, because forebay cannot count the ranks | set the threads |
+| only its own GPU (`CUDA_VISIBLE_DEVICES` per rank) | **all** cores, because Forebay cannot count the ranks | set the threads |
 | only its own GPU, pinned to its own cores, as by SLURM's `--cpu-bind` | its own cores | nothing |
 | all GPUs, but pinned to its own cores | its own cores, divided again | set the threads |
 
-To set the threads, pass them in the tuning, or tell forebay which cores the process owns with
+To set the threads, pass them in the tuning, or tell Forebay which cores the process owns with
 `forebay.host.limits(cores=...)`:
 
 ```python
@@ -243,11 +243,11 @@ ResNet-18 training, with DDP on more than one GPU:
 
 | loader | 1 GPU | 2 GPUs | 4 GPUs | slowest waits (p99) |
 |---|---|---|---|---|
-| forebay | 11,439 | 20,571 | 39,154 | under 2 ms |
-| forebay, primed | 11,410 | 20,234 | 38,983 | under 5 ms |
+| Forebay | 11,439 | 20,571 | 39,154 | under 2 ms |
+| Forebay, primed | 11,410 | 20,234 | 38,983 | under 5 ms |
 | torch DataLoader, 8 workers per rank | 4,533 | 8,533 | 14,403 | 0.33 to 0.43 s |
 
-The GPUs set forebay's pace here, so priming adds nothing. Its 86 % scaling from 1 to 4 GPUs is lost in
+The GPUs set Forebay's pace here, so priming adds nothing. Its 86 % scaling from 1 to 4 GPUs is lost in
 DDP's gradient exchange, not in waiting for data. The torch DataLoader is the limit throughout.
 
 The loader alone, with no model, shows the cores each GPU needs:
@@ -258,10 +258,10 @@ The loader alone, with no model, shows the cores each GPU needs:
   35 % less per core. Up to 16 busy cores the rate per core held. Why it drops is not yet measured.
 - **One pinned process per GPU delivered most.** On all 32 cores, four pinned processes delivered 35.0k. One
   process driving all four GPUs (`to_torch([0, 1, 2, 3])`) delivered 30.6k. Four unpinned ranks taking
-  forebay's default share of the cores delivered 29.9k. On 16 cores, one process for four GPUs was 6 to 7 %
+  Forebay's default share of the cores delivered 29.9k. On 16 cores, one process for four GPUs was 6 to 7 %
   behind four pinned processes.
 
-RAM is per process. On the desktop, a process with torch, forebay and a CUDA context held about 0.5 GB
+RAM is per process. On the desktop, a process with torch, Forebay and a CUDA context held about 0.5 GB
 before any loading. The loader itself added about 0.8 GB per GPU at 256 images per step, about the same as
 the torch DataLoader with 6 workers (0.75 GB), while delivering 3.5 times the images. One process driving two
 GPUs used 1.8 GB against 2.5 GB for two ranks, because it pays the per-process part once. [Memory](https://forebay.readthedocs.io/en/latest/concepts/memory/)

@@ -83,7 +83,7 @@ t = forebay.Tuning.load("~/.config/forebay/tuning-gpu0.json")
 
 The file is JSON: one object per section with its set fields, plus a free-text note. The output above shows
 one. `load` raises on sections and keys it does not know, so a file from another version fails loudly.
-forebay reads a file only when you call `load`. There is no environment variable and no implicit config
+Forebay reads a file only when you call `load`. There is no environment variable and no implicit config
 directory.
 
 There are two ways to apply a tuning, and the snippet above uses both:

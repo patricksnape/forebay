@@ -5,7 +5,7 @@ Argoverse 2 stands in for nuScenes because it is public and needs no account.
 ## What the canonical loader does
 `reference.py` ports mmdet3d's `CBGSDataset._get_sample_indices`. For each class it collects the samples that contain it, `D` samples in total over all classes. Every class then draws `int(D / C)` samples with replacement from its own list, so a sample counts once for each class it holds.
 
-## The forebay pipeline
+## The Forebay pipeline
 The data is 4 Argoverse 2 Sensor val logs. `prepare.py` writes one row per annotated lidar sweep (628 rows), each with the nearest frames of the 7 ring cameras, indexed in place. The 14 categories become an annotation set of [`Tags`][forebay.annotations.Tags].
 
 ```python
@@ -17,9 +17,9 @@ The data is 4 Argoverse 2 Sensor val logs. `prepare.py` writes one row per annot
 - [`forebay.Fields`][forebay.Fields] with [`forebay.RowOffsets`][forebay.RowOffsets] reads the timestamps of the previous 5 sweeps within the same log as `batch["timestamp_ns"]`. At the start of a log the missing sweeps are flagged in `batch[forebay.keys.is_pad_of("timestamp_ns")]`.
 
 ## Checked against the canonical loader
-`python zoo/av2_cbgs/check.py DATA` compares 40 forebay epochs with 40 CBGS draws.
+`python zoo/av2_cbgs/check.py DATA` compares 40 Forebay epochs with 40 CBGS draws.
 
-| | CBGS | forebay |
+| | CBGS | Forebay |
 |---|---|---|
 | epoch length | 3,332 | 3,332 |
 | uses per sample vs expected (mean abs) | 0.294 (its draws) | 0.068 |
@@ -29,18 +29,18 @@ The data is 4 Argoverse 2 Sensor val logs. `prepare.py` writes one row per annot
 | previous sweeps within the log | | yes |
 
 ## Throughput
-The workload is AV2 val with the 7 ring cameras at 256 x 512, CBGS sampling and batch 4. Figures are samples/s in steady state, the median of alternating runs, on an A100-SXM4-80GB with 16 CPU cores and 64 GiB of RAM (Modal) and the data in the page cache. "As-is" is forebay on the data as it is, indexed in place with default settings. "Primed + tuned" is forebay on data prepared with [`prime_for`][forebay.priming.prime_for], with settings from [`tune`][forebay.tune]. [Performance](../performance/index.md) describes the method.
+The workload is AV2 val with the 7 ring cameras at 256 x 512, CBGS sampling and batch 4. Figures are samples/s in steady state, the median of alternating runs, on an A100-SXM4-80GB with 16 CPU cores and 64 GiB of RAM (Modal) and the data in the page cache. "As-is" is Forebay on the data as it is, indexed in place with default settings. "Primed + tuned" is Forebay on data prepared with [`prime_for`][forebay.priming.prime_for], with settings from [`tune`][forebay.tune]. [Performance](../performance/index.md) describes the method.
 
 | loader | rate | vs canonical | RAM added | VRAM added | first batch |
 |---|---|---|---|---|---|
 | mmdet3d path ported: CBGS + cv2 multi-view load (workers 12) | 70/s |  | 1.2 GB | 0.0 GB | 1.33 s |
-| forebay (7 image sources, DCT-scaled decode) | 381/s | x5.5 | 0.9 GB | 0.2 GB | 0.29 s |
+| Forebay (7 image sources, DCT-scaled decode) | 381/s | x5.5 | 0.9 GB | 0.2 GB | 0.29 s |
 
 The loader is CPU-bound on the seven large camera JPEGs per sample (13 of 16 cores, the GPU 14% busy).
 
 ## Caveats
-- Lidar sweep point clouds are not read, and they are not ego-motion compensated as `LoadPointsFromMultiSweeps` does. forebay gathers the sweep rows; loading them would be a custom map stage. At the start of a log mmdet3d uses fewer sweeps, while forebay repeats the first sweep and flags it in `*_is_pad`.
-- CBGS draws its list once for all epochs. forebay draws once per epoch, with the same expectation.
+- Lidar sweep point clouds are not read, and they are not ego-motion compensated as `LoadPointsFromMultiSweeps` does. Forebay gathers the sweep rows; loading them would be a custom map stage. At the start of a log mmdet3d uses fewer sweeps, while Forebay repeats the first sweep and flags it in `*_is_pad`.
+- CBGS draws its list once for all epochs. Forebay draws once per epoch, with the same expectation.
 - Camera intrinsics and extrinsics under geometric augmentation are not covered.
 
 ## Upstream
@@ -61,4 +61,4 @@ Where our loader differs from upstream's:
 
 - Argoverse 2 ring cameras in place of nuScenes; the sampling, the BGR images and the channel swap on the GPU are upstream's
 - images are read by OpenCV, mmcv's default backend, and resized to 256 x 512 in the worker as uint8 (upstream resizes in each project's own transform)
-- the previous sweeps are given as rows, not read as point clouds: forebay's batch has none
+- the previous sweeps are given as rows, not read as point clouds: Forebay's batch has none

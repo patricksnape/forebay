@@ -1,6 +1,6 @@
 # Audio
 
-forebay decodes audio into zero-padded `float32` batches in two ways: as the audio track of each
+Forebay decodes audio into zero-padded `float32` batches in two ways: as the audio track of each
 [video](video.md) clip, with `forebay.Video(audio=forebay.ClipAudio(...))`, or on its own for a dataset of audio
 files such as speech utterances or sound events, with the [`forebay.Audio`][forebay.Audio] source. Audio is decoded on the CPU, downmixed and resampled to the
 output rate, and then moved to the GPU. On the CPU path, [without a GPU](../getting-started/outputs.md),
@@ -117,7 +117,7 @@ global batch size varies. Budget batching applies to `forebay.Audio`; images and
 `zoo/asr_lhotse` checks budget batching against Lhotse on LibriSpeech train-clean-100 (28,539 utterances,
 200 s budget, 10 duration bins). It gives 2,035 batches per epoch against 2,038, a mean batch size of
 14.02 against 14.0, and a padding overhead of 7.8% against 7.9%. On 100 h of 16 kHz FLAC on a Ryzen 5 3600 (12 threads),
-Lhotse (`collate_audio`, 12 workers) reaches 1,030 clips/s, forebay 2,477 clips/s as it is, and 2,613
+Lhotse (`collate_audio`, 12 workers) reaches 1,030 clips/s, Forebay 2,477 clips/s as it is, and 2,613
 clips/s tuned (`zoo/README.md`).
 
 ## Limits
@@ -129,5 +129,5 @@ clips/s tuned (`zoo/README.md`).
   it. Audio on S3 needs the column in the table.
 - With video, the audio is always one window per clip. Variable-length audio next to a fixed clip is not
   available.
-- Codecs forebay cannot decode, such as AC-3, are flagged at ingest.
+- Codecs Forebay cannot decode, such as AC-3, are flagged at ingest.
   `forebay.ingest.video(transcode_audio=forebay.Codec.FLAC)` encodes them again ([Getting data in](ingest.md)).

@@ -11,7 +11,7 @@ The canonical loader is RwSa's `data/dataset.AlignmentDataset` with its WFLW dat
 
 The labels are 98 Gaussian heatmaps (sigma 1.5, 64^2) and 9 edge maps. They come from RwSa's bit-exact fast labels (`OLPCR_FAST_LABELS=1`), with one OpenCV thread per worker.
 
-## The forebay pipeline
+## The Forebay pipeline
 The WFLW images are ingested as they are with `forebay.ingest.images`, giving 6,551 rows. `prepare.py` turns RwSa's `train.tsv` into 7,500 face units, each with an image row, a crop box and landmarks.
 
 ```python
@@ -28,7 +28,7 @@ The outputs are `batch["image"]` as `float32 [B, 3, 256, 256]`, `batch["lmk"]` a
 ## Checked against the canonical loader
 `python zoo/landmarks_rwsa/check.py DATASET META RWSA_REPO TRAIN_TSV IMAGE_DIR` runs the check.
 
-| | RwSa | forebay |
+| | RwSa | Forebay |
 |---|---|---|
 | flip / occlusion / grayscale rate | 0.503 / 0.405 / 0.2 | 0.502 / 0.400 / 0.200 |
 | rotation / scale (KS vs RwSa's draws) | | 0.014 / 0.011 (< 0.016) |
@@ -40,21 +40,21 @@ The outputs are `batch["image"]` as `float32 [B, 3, 256, 256]`, `batch["lmk"]` a
 | contour heatmaps vs RwSa's edge maps (union, cosine) | | 0.80 |
 
 ## Throughput
-The workload is WFLW faces at 256^2 with 98 heatmaps, batch 32. Figures are samples/s in steady state, the median of alternating runs, on an A100-SXM4-80GB with 16 CPU cores and 64 GiB of RAM (Modal) and the data in the page cache. "As-is" is forebay on the data as it is, indexed in place with default settings. "Primed + tuned" is forebay on data prepared with [`prime_for`][forebay.priming.prime_for], with settings from [`tune`][forebay.tune]. [Performance](../performance/index.md) describes the method.
+The workload is WFLW faces at 256^2 with 98 heatmaps, batch 32. Figures are samples/s in steady state, the median of alternating runs, on an A100-SXM4-80GB with 16 CPU cores and 64 GiB of RAM (Modal) and the data in the page cache. "As-is" is Forebay on the data as it is, indexed in place with default settings. "Primed + tuned" is Forebay on data prepared with [`prime_for`][forebay.priming.prime_for], with settings from [`tune`][forebay.tune]. [Performance](../performance/index.md) describes the method.
 
 | loader | rate | vs canonical | RAM added | VRAM added | first batch |
 |---|---|---|---|---|---|
 | RwSa AlignmentDataset, heatmaps + edge maps (workers 12) | 988/s |  | 3.9 GB | 0.2 GB | 1.24 s |
 | RwSa AlignmentDataset, heatmaps only (workers 12) | 993/s | x1.0 | 4.3 GB | 0.2 GB | 1.29 s |
-| forebay (face box decode, fused augment, GPU heatmaps) | 19,107/s | x19.3 | 0.3 GB | 0.3 GB | 0.10 s |
-| forebay + contour heatmaps | 16,480/s | x16.7 | 0.4 GB | 0.2 GB | 0.08 s |
-| forebay tuned | 20,933/s | x21.2 | 0.0 GB | 0.0 GB | 0.08 s |
+| Forebay (face box decode, fused augment, GPU heatmaps) | 19,107/s | x19.3 | 0.3 GB | 0.3 GB | 0.10 s |
+| Forebay + contour heatmaps | 16,480/s | x16.7 | 0.4 GB | 0.2 GB | 0.08 s |
+| Forebay tuned | 20,933/s | x21.2 | 0.0 GB | 0.0 GB | 0.08 s |
 
 There is no primed column, because the face boxes are in source pixels and priming with downscaling would move them. JPEG decode is the limit.
 
 ## Caveats
 - Edge maps are not implemented. Contour heatmaps stretch each landmark along its face part with straight segments, where RwSa fits splines. Their cosine similarity to RwSa's edge maps is 0.80.
-- The texture ops run in a different order. RwSa applies occlusion, blur, gamma, noise and grayscale in uint8. forebay applies grayscale, gamma, blur and noise in float, and occlusion last.
+- The texture ops run in a different order. RwSa applies occlusion, blur, gamma, noise and grayscale in uint8. Forebay applies grayscale, gamma, blur and noise in float, and occlusion last.
 
 ## Upstream
 [ca-joe-yang/regression-without-softarg](https://github.com/ca-joe-yang/regression-without-softarg/tree/b391d21aae976fdeecbc22285aae8702faecd00e) at commit `b391d21aae976fdeecbc22285aae8702faecd00e` (commit of 2025-07-31, the current head; no releases).
@@ -74,5 +74,5 @@ There is no primed column, because the face boxes are in source pixels and primi
 
 Where our loader differs from upstream's:
 
-- without the edge-map labels, which forebay's batch does not hold; the bench has an extra row with them
+- without the edge-map labels, which Forebay's batch does not hold; the bench has an extra row with them
 - one OpenCV thread for each worker, and persistent workers

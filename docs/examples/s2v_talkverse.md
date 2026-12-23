@@ -16,7 +16,7 @@ TalkVerse trains a Wan2.2-S2V-style model on clips of people talking. Its datase
 
 The entry imports this class from a clone of the TalkVerse repository, in `reference.py`.
 
-## The forebay pipeline
+## The Forebay pipeline
 ```python
 --8<-- "zoo/s2v_talkverse/forebay_loader.py"
 ```
@@ -34,7 +34,7 @@ The entry imports this class from a clone of the TalkVerse repository, in `refer
 
 ## Checked against the canonical loader
 `python zoo/s2v_talkverse/check.py DATASET_DIR TALKVERSE_REPO` runs TalkVerse's `__getitem__` on each clip that
-forebay delivers, with TalkVerse's random start forced to forebay's. The data is a stand-in in TalkVerse's
+Forebay delivers, with TalkVerse's random start forced to Forebay's. The data is a stand-in in TalkVerse's
 layout: 64 Kinetics-400 clips with audio, at three aspect ratios, with synthetic embeddings.
 
 | | result |
@@ -59,10 +59,10 @@ page cache. [Performance](../performance/index.md) describes the method.
 | loader | rate | vs canonical | RAM added | VRAM added | first batch |
 |---|---|---|---|---|---|
 | TalkVerse dataset (3 workers) | 0.60/s |  | 22.8 GB | 2.9 GB | 6.86 s |
-| forebay (NVDEC) | 7.33/s | x12.1 | 0.3 GB | 8.0 GB | 0.38 s |
-| forebay (CPU) | 6.98/s | x11.6 | 0.2 GB | 4.9 GB | 0.57 s |
-| forebay primed (NVDEC) | 7.57/s | x12.5 | 0.3 GB | 6.9 GB | 0.38 s |
-| forebay primed (CPU) | 7.41/s | x12.3 | 0.2 GB | 5.0 GB | 0.57 s |
+| Forebay (NVDEC) | 7.33/s | x12.1 | 0.3 GB | 8.0 GB | 0.38 s |
+| Forebay (CPU) | 6.98/s | x11.6 | 0.2 GB | 4.9 GB | 0.57 s |
+| Forebay primed (NVDEC) | 7.57/s | x12.5 | 0.3 GB | 6.9 GB | 0.38 s |
+| Forebay primed (CPU) | 7.41/s | x12.3 | 0.2 GB | 5.0 GB | 0.57 s |
 
 Decoding sets the pace: one NVDEC session, or the CPU decoders. The bench keeps NVDEC at one session, which
 is what fits an 8 GB GPU with these clips; on the A100 the NVDEC path takes 8.0 GB of VRAM.
@@ -78,7 +78,7 @@ the float copy of each clip, 1.5 GB, fragments PyTorch's allocator until the dec
 
 ## Caveats
 - The resamplers differ near the Nyquist frequency. torchaudio's default kernel, with 6 zero crossings and a
-  cutoff of 0.99, rolls off from about 6 kHz. forebay's, with 16 zero crossings, keeps the band up to 8 kHz.
+  cutoff of 0.99, rolls off from about 6 kHz. Forebay's, with 16 zero crossings, keeps the band up to 8 kHz.
 - A 145-frame clip at 720p takes about 375 MiB as uint8 on the GPU, and the loader holds several. On the
   8 GB desktop GPU, the loader alone added 6.9 GB at its default (hybrid decode, 3 NVDEC sessions), 3.6 GB
   with `forebay.tuning.Video(sessions=1)` and 2.7 GB with `decode=forebay.VideoDecode.CPU`. The default fits

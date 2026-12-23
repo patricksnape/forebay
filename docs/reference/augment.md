@@ -118,7 +118,7 @@ Pass this as [`forebay.Image(pixels=)`][forebay.Image] to read other channels or
 
 ## Move your own annotations
 
-Use these in a `.map` function, to apply a batch's crops and flips to data that forebay did not read.
+Use these in a `.map` function, to apply a batch's crops and flips to data that Forebay did not read.
 
 ::: forebay.geometric.crop_points
     options:

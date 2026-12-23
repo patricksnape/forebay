@@ -8,7 +8,7 @@ The canonical loader is kohya-ss/sd-scripts at commit 88ff6b5. `reference.py` po
 - `make_buckets` repeats each image `num_repeats` times and cuts each bucket into `ceil(n / B)` chunks, the last one partial. The chunk order is shuffled per epoch.
 - `process_caption` applies `caption_dropout`, `keep_tokens`, `shuffle_caption` and `caption_tag_dropout`, and `flip_aug` flips the images.
 
-## The forebay pipeline
+## The Forebay pipeline
 `prepare.py` indexes COCO val2017 (4,752 images with LVIS labels) in place. It writes a tag caption for each image, `"zoo_style, "` followed by its LVIS categories, and two subsets: `focus` with `num_repeats` 3 and `base` with 1.
 
 ```python
@@ -16,13 +16,13 @@ The canonical loader is kohya-ss/sd-scripts at commit 88ff6b5. `reference.py` po
 ```
 
 - Repeats are integer weights on the [`forebay.Plan`][forebay.Plan]. Each image gets that many uses per epoch, and the epoch size is their sum.
-- `Plan(batching=forebay.Buckets(sizes=...))` takes kohya's resolutions as aspect buckets, read by [`forebay.Image`][forebay.Image], and `forebay.Resize(None, fit=forebay.Fit.COVER)` opens the transform chain. It resizes each image to cover its bucket, trims it at the centre on kohya's whole-pixel grid, and flips it horizontally at random. Passing `Buckets(of=)` gives kohya's own assignment. Without it, forebay picks the bucket by log aspect distance.
+- `Plan(batching=forebay.Buckets(sizes=...))` takes kohya's resolutions as aspect buckets, read by [`forebay.Image`][forebay.Image], and `forebay.Resize(None, fit=forebay.Fit.COVER)` opens the transform chain. It resizes each image to cover its bucket, trims it at the centre on kohya's whole-pixel grid, and flips it horizontally at random. Passing `Buckets(of=)` gives kohya's own assignment. Without it, Forebay picks the bucket by log aspect distance.
 - [`forebay.Text`][forebay.Text] applies [`CaptionDropout`][forebay.text.CaptionDropout], [`TagShuffle`][forebay.text.TagShuffle] and [`TagDropout`][forebay.text.TagDropout] in kohya's order, each keyed by the plan seed.
 
 ## Checked against the canonical loader
 `python zoo/sd_kohya/check.py DATA` runs the check.
 
-| | kohya | forebay |
+| | kohya | Forebay |
 |---|---|---|
 | bucket assignment | | 99.2% native (log aspect), 100% with `of=` |
 | batches single-bucket | yes | yes |
@@ -30,26 +30,26 @@ The canonical loader is kohya-ss/sd-scripts at commit 88ff6b5. `reference.py` po
 | batches / epoch | 988 (11 partial) | 977 (all full) |
 | batches per bucket (TV) | | 0.007 |
 | pixels, shrinking (cv2 area) | | 0.59 mean abs levels (worst 1.6) |
-| pixels, enlarging (Lanczos) | | 1.98 (worst 5.3; forebay uses bilinear) |
+| pixels, enlarging (Lanczos) | | 1.98 (worst 5.3; Forebay uses bilinear) |
 | caption dropout | 0.049 | 0.050 |
 | tags kept per caption | 6.30 | 6.30 |
 | which tag leads after shuffle (TV) | | 0.006 |
 
 ## Throughput
-The workload is COCO with LVIS tags in 13 buckets, at batch 8. Figures are samples/s in steady state, the median of alternating runs, on an A100-SXM4-80GB with 16 CPU cores and 64 GiB of RAM (Modal) and the data in the page cache. "As-is" is forebay on the data as it is, indexed in place with default settings. "Primed + tuned" is forebay on data prepared with [`prime_for`][forebay.priming.prime_for], with settings from [`tune`][forebay.tune]. [Performance](../performance/index.md) describes the method.
+The workload is COCO with LVIS tags in 13 buckets, at batch 8. Figures are samples/s in steady state, the median of alternating runs, on an A100-SXM4-80GB with 16 CPU cores and 64 GiB of RAM (Modal) and the data in the page cache. "As-is" is Forebay on the data as it is, indexed in place with default settings. "Primed + tuned" is Forebay on data prepared with [`prime_for`][forebay.priming.prime_for], with settings from [`tune`][forebay.tune]. [Performance](../performance/index.md) describes the method.
 
 | loader | rate | vs canonical | RAM added | VRAM added | first batch |
 |---|---|---|---|---|---|
 | kohya dataset (workers 12) | 606/s |  | 1.5 GB | 0.0 GB | 1.05 s |
-| forebay as-is (JPEGs in place) | 5,635/s | x9.3 | 1.2 GB | 0.2 GB | 0.34 s |
-| forebay primed + tuned | 6,369/s | x10.5 | 0.3 GB | 0.0 GB | 0.08 s |
+| Forebay as-is (JPEGs in place) | 5,635/s | x9.3 | 1.2 GB | 0.2 GB | 0.34 s |
+| Forebay primed + tuned | 6,369/s | x10.5 | 0.3 GB | 0.0 GB | 0.08 s |
 
 JPEG decode on the CPU is the limit as-is (12 of 16 cores); primed, the GPU is 74% busy.
 
 ## Caveats
-- kohya emits each bucket's last partial batch. forebay keeps batches full and carries the leftovers into the next epoch.
+- kohya emits each bucket's last partial batch. Forebay keeps batches full and carries the leftovers into the next epoch.
 - Enlarging uses bilinear, where kohya uses Lanczos. `random_crop` (a random trim) is not implemented.
-- forebay's native bucket choice uses log aspect distance, where kohya's is linear. Pass `Buckets(of=)` for kohya's exact assignment.
+- Forebay's native bucket choice uses log aspect distance, where kohya's is linear. Pass `Buckets(of=)` for kohya's exact assignment.
 
 ## Upstream
 [kohya-ss/sd-scripts](https://github.com/kohya-ss/sd-scripts/tree/88ff6b5391e89822d0463df8769591273d0d28b1) at commit `88ff6b5391e89822d0463df8769591273d0d28b1` (v0.13.1).

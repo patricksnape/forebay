@@ -57,7 +57,7 @@ stored bytes read per byte of window delivered.
 
 ## Performance
 
-`bench/zarr/windows.py` compares forebay's window reads with xarray and dask on the same windows in the same order: a
+`bench/zarr/windows.py` compares Forebay's window reads with xarray and dask on the same windows in the same order: a
 synthetic store of one float32 variable, 2920 x 181 x 360 in chunks of 24 x 91 x 90, and windows of 24 x 64 x 64 at
 strides of 12 x 32 x 32, in batches of 32, delivered on the host from a warm page cache. xarray opens the store with
 dask arrays on its chunks, and each batch's windows are computed together with `dask.compute` on the threaded
@@ -66,13 +66,13 @@ scheduler, so the batch's shared chunks are read once. On a Ryzen 5 3600 (12 thr
 | Loader | Codec | Decoded pool | Windows/s | Chunks read per window | Stored bytes read per window byte |
 |---|---|---|---:|---:|---:|
 | xarray + dask | Zstandard | | 179 | | |
-| forebay | Zstandard | off | 1,403 | 3.40 | 5.37 |
-| forebay | Zstandard | 128 MB | 2,267 | 1.73 | 2.73 |
-| forebay | Zstandard | 512 MB | 6,246 | 0.31 | 0.50 |
-| forebay | Zstandard | 2 GB (the whole array, 761 MB decoded) | 10,699 | 0.002 | 0.002 |
+| Forebay | Zstandard | off | 1,403 | 3.40 | 5.37 |
+| Forebay | Zstandard | 128 MB | 2,267 | 1.73 | 2.73 |
+| Forebay | Zstandard | 512 MB | 6,246 | 0.31 | 0.50 |
+| Forebay | Zstandard | 2 GB (the whole array, 761 MB decoded) | 10,699 | 0.002 | 0.002 |
 | xarray + dask | Blosc (LZ4, shuffle) | | 180 | | |
-| forebay | Blosc (LZ4, shuffle) | off | 1,397 | 3.39 | 4.08 |
-| forebay | Blosc (LZ4, shuffle) | 2 GB | 11,884 | 0.001 | 0.002 |
+| Forebay | Blosc (LZ4, shuffle) | off | 1,397 | 3.39 | 4.08 |
+| Forebay | Blosc (LZ4, shuffle) | 2 GB | 11,884 | 0.001 | 0.002 |
 
 Each window overlaps 3.6 chunks. In a shuffled plan the windows of one batch rarely share a chunk, so reading each
 chunk once per step saves about 6% of the reads; the pool, which reuses chunks across steps, saves the rest. With no

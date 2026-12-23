@@ -63,7 +63,7 @@ def _inline(text: str) -> str:
             end = f"# --8<-- [end:{section}]"
             i = source.index(start) + len(start)
             source = source[i:source.index(end, i)]
-        source = re.sub(r"^ *# --8<-- \[(?:start|end):\w+\]\n", "", source, flags=re.M)
+        source = re.sub(r"^ *# --8<-- \[(?:start|end):\w+\]\n", "", source, flags=re.MULTILINE)
         return m.group(1) + source.rstrip() + "\n```"
 
     return re.sub(r"(```python\n)--8<-- \"([^\"]+)\"\n```", code, text)
@@ -75,7 +75,7 @@ def mapping() -> str:
     parts = [_section(src, "## Where to start, and when to stop", "### Does a conversion"),
              _section(src, "## DataLoader arguments"), _section(src, "## Dataset and `__getitem__`", "```python"),
              _section(src, "## Samplers, shuffling, epochs", "```python"), _section(src, "## Transforms"),
-             _section(src, "## What has no forebay equivalent")]
+             _section(src, "## What has no Forebay equivalent")]
     head = (f"# Mapping an existing loader to forebay\n\nExtracted from the PyTorch migration guide ({BASE}{page}/) by "
             "`build_references.py`, which the online page keeps current; that page also runs both versions on toy "
             "data. `help(...)` on the installed package gives exact signatures.\n\nThe data-in calls are "

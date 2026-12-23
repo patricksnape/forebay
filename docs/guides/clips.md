@@ -78,10 +78,10 @@ frames of 256², batch 8, RTX 2060 SUPER, 12 threads; [zoo/README.md](../example
 | path | clips/s |
 |---|---|
 | STAR's own loader (frame JPEGs, 12 workers) | 116 |
-| forebay, original videos, NVDEC | 146 |
-| forebay, original videos, hybrid NVDEC + CPU | 334 |
-| forebay, JPEG frames as clips (box decoded only) | 1,256 |
-| forebay, per-track cropped videos, primed | 1,674 |
+| Forebay, original videos, NVDEC | 146 |
+| Forebay, original videos, hybrid NVDEC + CPU | 334 |
+| Forebay, JPEG frames as clips (box decoded only) | 1,256 |
+| Forebay, per-track cropped videos, primed | 1,674 |
 
 Frames read as clips are far faster than decoding the original large frames, because each clip decodes
 only the face box and has no lead-in. A video cut into small cropped files per track, each holding the

@@ -23,7 +23,7 @@ to produce floating-point inputs for the model.
 
 ### Compare five ways to resize a photo
 
-Use the JPEGs from [Your first pipeline](../getting-started/first-pipeline.md). The examples
+Use the JPEGs from [Read your first batch](../getting-started/first-pipeline.md). The examples
 need Pillow, PyTorch and a CUDA GPU. Run this setup once to create `data/sized`. It records the
 image dimensions and adds two columns for the [image pairs](#several-image-columns) example.
 
@@ -101,7 +101,7 @@ small amount.
 | | `GPU` | the decode threads decode only the crop, and a kernel resizes it on the source's stream |
 | | `CPU` | the decode threads also resize, flip and lay out the image, and the GPU receives a copy (on the CPU path there is no copy). Every sizing chain works: letterbox bars and `ResizeShortestEdge` canvases are black where the box leaves the image, with its edge pixels weighted as the GPU kernel weighs them, and clip boxes past the frame repeat its edge |
 | `dct_scaling=` | `True` (default) | the CPU decode uses 1/2 to 1/8 IDCT scaling when the crop is much larger than the output |
-| `interpolation=` of the sizing transform ([`forebay.Interpolation`][forebay.Interpolation]) | `BILINEAR` (default) | forebay's footprint-averaged bilinear |
+| `interpolation=` of the sizing transform ([`forebay.Interpolation`][forebay.Interpolation]) | `BILINEAR` (default) | Forebay's footprint-averaged bilinear |
 | | `BICUBIC` | PIL and torchvision antialiased bicubic, the default of open_clip and torchvision |
 | | `AREA` | OpenCV's `INTER_AREA`: each output pixel averages the source pixels under it, weighted by overlap. It is how `forebay.prime` downscales, and the downscale of albumentations and many OpenCV pipelines |
 
@@ -222,7 +222,7 @@ SHORT_EDGE: (8, 3, 192, 192) image_size (h, w): [[110, 96], [96, 162], [105, 96]
 ```
 
 `Buckets(of=)` replaces the nearest-aspect choice with your own assignment, either a bucket index per row or
-the name of an attribute. `sd_kohya` passes kohya's own assignment. forebay's nearest-aspect rule agrees
+the name of an attribute. `sd_kohya` passes kohya's own assignment. Forebay's nearest-aspect rule agrees
 with kohya's on 99.2% of images, and with `of=` the agreement is 100%. The nearest bucket is by log aspect
 ratio by default; `Buckets(metric=forebay.BucketMetric.ASPECT)` takes the nearest width over height instead, as
 musubi-tuner does.

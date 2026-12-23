@@ -3,7 +3,7 @@
 ## What the canonical loader does
 `reference.py` runs Lhotse directly. `estimate_duration_buckets` splits the cuts into 10 bins of equal total duration, and `DynamicBucketingSampler(max_duration=200, quadratic_duration=None or 30, shuffle=True, drop_last=False)` batches them. Each batch holds cuts from one bucket, and a batch is complete when its padded size (cuts x longest cut) reaches the budget.
 
-## The forebay pipeline
+## The Forebay pipeline
 ```python
 --8<-- "zoo/asr_lhotse/forebay_loader.py"
 ```
@@ -15,7 +15,7 @@
 ## Checked against the canonical loader
 `python zoo/asr_lhotse/check.py LIBRISPEECH_LANCE` runs the check on train-clean-100 (28,539 utterances).
 
-| | Lhotse | forebay |
+| | Lhotse | Forebay |
 |---|---|---|
 | batches / epoch (linear / quadratic 30) | 2,038 / 3,004 | 2,035 / 3,009 |
 | batch size | mean 14.0 / 9.50 | 14.02 / 9.49 (KS 0.007 / 0.004) |
@@ -26,20 +26,20 @@
 | delivered == plan view; 2 ranks disjoint, covering the epoch | | yes |
 
 ## Throughput
-The workload is LibriSpeech 100 h at 16 kHz in 200 s budget batches. Figures are samples/s in steady state, the median of alternating runs, on an A100-SXM4-80GB with 16 CPU cores and 64 GiB of RAM (Modal) and the data in the page cache. "As-is" is forebay on the data as it is, indexed in place with default settings. "Primed + tuned" is forebay on data prepared with [`prime_for`][forebay.priming.prime_for], with settings from [`tune`][forebay.tune]. [Performance](../performance/index.md) describes the method. To reproduce, run `python zoo/asr_lhotse/bench.py LIBRISPEECH_LANCE LIBRISPEECH_DIR`.
+The workload is LibriSpeech 100 h at 16 kHz in 200 s budget batches. Figures are samples/s in steady state, the median of alternating runs, on an A100-SXM4-80GB with 16 CPU cores and 64 GiB of RAM (Modal) and the data in the page cache. "As-is" is Forebay on the data as it is, indexed in place with default settings. "Primed + tuned" is Forebay on data prepared with [`prime_for`][forebay.priming.prime_for], with settings from [`tune`][forebay.tune]. [Performance](../performance/index.md) describes the method. To reproduce, run `python zoo/asr_lhotse/bench.py LIBRISPEECH_LANCE LIBRISPEECH_DIR`.
 
 | loader | rate | vs canonical | RAM added | VRAM added | first batch |
 |---|---|---|---|---|---|
 | Lhotse DynamicBucketingSampler + collate_audio (workers 12) | 1,561/s |  | 1.4 GB | 0.0 GB | 0.60 s |
-| forebay (`forebay.Audio`, budget batches) | 5,722/s | x3.7 | 0.2 GB | 0.1 GB | 0.06 s |
-| forebay tuned | 6,479/s | x4.2 | 0.2 GB | 0.1 GB | 0.06 s |
+| Forebay (`forebay.Audio`, budget batches) | 5,722/s | x3.7 | 0.2 GB | 0.1 GB | 0.06 s |
+| Forebay tuned | 6,479/s | x4.2 | 0.2 GB | 0.1 GB | 0.06 s |
 
 FLAC decode on the CPU is the limit (15 of 16 cores), and [`tune`][forebay.tune] sweeps the audio decode threads. PCM storage decodes about 10x more cheaply but takes about 2x the bytes.
 
 ## Caveats
 - Budget batching works on `forebay.Audio` only. Images and video use a fixed batch size.
-- Lhotse can overshoot `max_duration` when a batch's last cut is its longest. forebay's budget is a hard ceiling, which gives a fixed memory bound.
-- Lhotse picks a random ready bucket from a buffer of 20k cuts. forebay emits each bucket's batch as soon as it fills in the shuffled stream. The statistics agree (see the table above), but the order does not.
+- Lhotse can overshoot `max_duration` when a batch's last cut is its longest. Forebay's budget is a hard ceiling, which gives a fixed memory bound.
+- Lhotse picks a random ready bucket from a buffer of 20k cuts. Forebay emits each bucket's batch as soon as it fills in the shuffled stream. The statistics agree (see the table above), but the order does not.
 
 ## Upstream
 [lhotse-speech/lhotse](https://github.com/lhotse-speech/lhotse/tree/d72ceb0ed13ef61e9bccef8daba6992688387e4c) at commit `d72ceb0ed13ef61e9bccef8daba6992688387e4c` (v1.33.0, installed).

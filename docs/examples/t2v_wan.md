@@ -15,7 +15,7 @@ these steps:
 
 The entry imports these rules from a clone of musubi-tuner, in `reference.py`.
 
-## The forebay pipeline
+## The Forebay pipeline
 ```python
 --8<-- "zoo/t2v_wan/forebay_loader.py"
 ```
@@ -66,8 +66,8 @@ one sample, 20 s runs after a warm-up, median of 3):
 | | samples/s | RAM added / VRAM added | first batch |
 |---|---|---|---|
 | musubi-tuner decode and resize (8 workers, one sample per batch) | 16 | +1.7 / +0.0 GB | 0.23 s |
-| forebay pixel path | 492 (x30) | +0.5 / +3.6 GB | 0.12 s |
-| forebay latent path (cached rows, ~1 MB each) | 7,114 | +0.3 / +0.2 GB | 0.15 s |
+| Forebay pixel path | 492 (x30) | +0.5 / +3.6 GB | 0.12 s |
+| Forebay latent path (cached rows, ~1 MB each) | 7,114 | +0.3 / +0.2 GB | 0.15 s |
 
 musubi's number is the work of its cache step per sample; its training reads per-item `.safetensors` caches,
 which this entry does not write.

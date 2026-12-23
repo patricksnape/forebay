@@ -1,6 +1,6 @@
 # Options
 
-Most options are enum members, such as `jpeg=forebay.Jpeg.GPU`. This page lists them by the part of forebay that they
+Most options are enum members, such as `jpeg=forebay.Jpeg.GPU`. This page lists them by the part of Forebay that they
 belong to. Those used most are also available directly under `forebay`.
 
 ## The plan

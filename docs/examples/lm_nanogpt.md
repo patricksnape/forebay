@@ -6,7 +6,7 @@ GPT-2 ids as uint16 in one stream, with the end-of-text id after every document.
 `np.memmap`, draws `batch_size` offsets uniformly with replacement, stacks `block_size + 1` ids from each as int64
 inputs and targets, and copies them from pinned memory to the GPU on the training thread.
 
-## The forebay pipeline
+## The Forebay pipeline
 ```python
 --8<-- "zoo/lm_nanogpt/forebay_loader.py"
 ```
@@ -21,7 +21,7 @@ inputs and targets, and copies them from pinned memory to the GPU on the trainin
 `python zoo/lm_nanogpt/check.py OUT` runs the check on TinyStories tokenized with GPT-2 by `zoo/lm_nanogpt/prepare.py`
 (541,469,600 ids).
 
-| | nanoGPT | forebay |
+| | nanoGPT | Forebay |
 |---|---|---|
 | encoding | `tiktoken` GPT-2 | `train.bin` equals it for the first 500 stories |
 | windows | `data[i:i+1024]`, `data[i+1:i+1025]` | every window equals nanoGPT's `x` and `y` at its offset |
@@ -33,7 +33,7 @@ inputs and targets, and copies them from pinned memory to the GPU on the trainin
 Batches of 12 x 1024 ids to the GPU, the data in the page cache, on a Ryzen 5 3600 with an RTX 2060 SUPER. To
 reproduce, run `python zoo/lm_nanogpt/bench.py OUT`.
 
-| nanoGPT `get_batch` | forebay as-is (`Shuffle.GLOBAL`) | forebay `Blocks` |
+| nanoGPT `get_batch` | Forebay as-is (`Shuffle.GLOBAL`) | Forebay `Blocks` |
 |---|---|---|
 | 24,528/s | 63,924/s (x2.6) | 48,162/s (x2.0) |
 
@@ -41,7 +41,7 @@ For a corpus that does not fit in memory, [Language models](../guides/language-m
 the loaders cold.
 
 ## Caveats
-nanoGPT starts windows at any offset. forebay's windows start at multiples of `block_size`, and an epoch reads
+nanoGPT starts windows at any offset. Forebay's windows start at multiples of `block_size`, and an epoch reads
 each one once.
 
 ## Upstream

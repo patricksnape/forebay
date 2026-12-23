@@ -59,7 +59,7 @@ The output may be a local directory or an `s3://` prefix, with `endpoint=` for t
 ## When it pays
 
 Each zoo entry's `bench.py` compares three ways of loading its data, on an A100-SXM4-80GB with 16 CPU cores: the
-framework's own loader, forebay on the data as it is, and forebay on data primed with `prime_for` and tuned with
+framework's own loader, Forebay on the data as it is, and Forebay on data primed with `prime_for` and tuned with
 [`forebay.tune`](tuning.md). The table gives samples per second, from [Performance](../performance/index.md).
 
 | Entry | Forebay as-is | Primed + tuned | What the primed dataset did |
@@ -228,7 +228,7 @@ byte range.
 
 ### Shared values in the Arrow files
 
-This matters only if you read the media files without forebay. They are ordinary Arrow IPC files, which any
+This matters only if you read the media files without Forebay. They are ordinary Arrow IPC files, which any
 Arrow reader opens. A null slot does not mean a missing value: it means the row uses a value stored earlier,
 possibly in another file, and the manifest records where. For example, rows 0 and 200 of a prime with
 64-row groups share one image:
@@ -292,7 +292,7 @@ geometry from the pipeline, so you rarely write one.
 
 [`forebay.writer.Video`][forebay.writer.Video] re-encodes H.264 with a keyframe every `gop` seconds and rebuilds the media
 index. A random clip start decodes from the keyframe before it, so a short GOP cuts decode work. It also
-adds bytes, because there are more intra frames. The balance depends on the clips, so forebay measures it.
+adds bytes, because there are more intra frames. The balance depends on the clips, so Forebay measures it.
 
 With `forebay.options.Gop.AUTO`, the primed dataset re-encodes a sample of videos at each candidate GOP and plans the
 pipeline's clips over each one with exact decoded-frame counts. It takes the cheapest decode whose bytes

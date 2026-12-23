@@ -78,7 +78,7 @@ forebay.Plan(ds, where="split == 'train' and quality > 0.3")
 forebay.Plan(ds, where="kind in ['dog', 'fox'] or 'ball' in objects")
 ```
 
-The expression is compiled to SQL and run by DataFusion, forebay's SQL engine, with NumPy's semantics: a
+The expression is compiled to SQL and run by DataFusion, Forebay's SQL engine, with NumPy's semantics: a
 missing number (NaN) fails every comparison but `!=`.
 
 ### Rows selected elsewhere: `rows`
@@ -100,7 +100,7 @@ forebay.Plan(ds, rows=ds.sql("SELECT _row FROM labels WHERE label < 500"))
 
 A rerun of the same plan starts without loading every attribute. Compiling `where`, `rows` and the
 weight terms gives every row its expected uses per epoch, one float64 per row. This is the plan's working
-set, and forebay caches it in `~/.cache/forebay/working`. A later run of the same plan maps the cached
+set, and Forebay caches it in `~/.cache/forebay/working`. A later run of the same plan maps the cached
 table instead.
 
 The cache key is those plan fields plus the dataset's identity: the sizes and times of its manifest files,
@@ -376,7 +376,7 @@ epoch before measured instead ([below](#sampling-steered-by-training)).
 
 The entries are rows: positions in the manifest, as `batch["row"]` and the plan view show them.
 [`forebay.row_keys`][forebay.row_keys] gives each row's key, which is the path it was indexed from or its
-`id`. `forebay.Order.from_keys` takes keys instead of rows, for orders made outside forebay, and a key that
+`id`. `forebay.Order.from_keys` takes keys instead of rows, for orders made outside Forebay, and a key that
 names no row raises `KeyError`.
 
 On a plan with units, the entries are unit ids: the spans of `Clips(within=)`, or its tiles. An order does not
@@ -464,7 +464,7 @@ instead of carrying into the next epoch.
 
 Batch sizes vary per step and per rank, because each rank takes its own batch of a step. The plan is as
 deterministic and resumable as any other. The budget is a hard ceiling, which makes it a memory bound.
-Lhotse can overshoot when the last clip added is the longest, and forebay does not.
+Lhotse can overshoot when the last clip added is the longest, and Forebay does not.
 [asr_lhotse](../examples/asr_lhotse.md) checks the result against Lhotse's own sampler.
 
 Budgets are audio-only, because image and video batches have a fixed size. `plan.epoch_bounds(e)`,

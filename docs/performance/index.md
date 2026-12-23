@@ -22,9 +22,9 @@ It follows two workloads from the first batch through training and a mid-epoch r
   second. The reported rates are medians of three runs after warm-up, alternating loaders between runs.
 - Data is warm in the page cache where it fits. The harness reads it in first, and says so when it does not
   fit. Steady numbers need that warm-up to finish before timing starts. Comparing loaders on different datasets
-  (forebay against FFCV's format, say) that together exceed the RAM, warm each dataset right before its loader
+  (Forebay against FFCV's format, say) that together exceed the RAM, warm each dataset right before its loader
   and run that loader's repeats back to back. Alternating between them left the kernel reclaiming pages during
-  the next run: on the desktop, forebay's rate then varied from 8k to 18k images/s, against 17.3k to 17.9k back
+  the next run: on the desktop, Forebay's rate then varied from 8k to 18k images/s, against 17.3k to 17.9k back
   to back.
 - The machine is a Modal container with an A100-SXM4-80GB (5 NVDEC engines, a hardware JPEG engine, PCIe 4),
   16 CPU cores and 64 GiB of RAM. The data is copied to the container's local disk first. Every entry ran once,
@@ -43,28 +43,28 @@ It follows two workloads from the first batch through training and a mid-epoch r
 
 ## Throughput
 
-| entry | canonical | forebay as-is | primed + tuned |
+| entry | canonical | Forebay as-is | primed + tuned |
 |---|---|---|---|
-| [image_cls_timm](../examples/image_cls_timm.md) (ImageNet-500, RandAugment + erasing + mixup) | 2,069/s (timm DataLoader (workers 12)) | 15,102/s (x7.3) | 29,179/s (x14.1) (forebay primed + tuned) |
-| [clip_wds](../examples/clip_wds.md) (COCO wds, B 256) | 1,578/s (open_clip wds (workers 12)) | 7,419/s (x4.7) | 23,300/s (x14.8) (forebay primed + tuned) |
-| [metric_learning](../examples/metric_learning.md) (ImageNet-500, 64 x 4, B 256) | 2,615/s (PML + ImageFolder (workers 12)) | 28,986/s (x11.1) | 33,014/s (x12.6) (forebay primed + tuned) |
-| [detection_lvis](../examples/detection_lvis.md) (RFS + aspect grouping, B 16) | 851/s (detectron2 mapper (workers 12)) | 7,532/s (x8.9) | 9,740/s (x11.4) (forebay primed + tuned) |
-| [sd_kohya](../examples/sd_kohya.md) (COCO + LVIS tags, 13 buckets, B 8) | 606/s (kohya dataset (workers 12)) | 5,635/s (x9.3) | 6,369/s (x10.5) (forebay primed + tuned) |
-| [landmarks_rwsa](../examples/landmarks_rwsa.md) (WFLW faces, 256^2 + 98 heatmaps, B 32) | 988/s (RwSa AlignmentDataset, heatmaps + edge maps (workers 12)) | 19,107/s (x19.3) | 20,933/s (x21.2) (forebay tuned) |
-| [cinic10_lance](../examples/cinic10_lance.md) (CINIC-10 test, Lance in place, B 64) | 14,671/s (recipe (Lance take + PIL, workers 12)) | 59,696/s (x4.1) | 61,635/s (x4.2) (forebay primed + tuned) |
-| [flickr8k_clip](../examples/flickr8k_clip.md) (Flickr8k images + captions, Lance, B 32) | 1,216/s (recipe (Lance take + OpenCV, workers 12)) | 8,972/s (x7.4) | 10,402/s (x8.6) (forebay primed + tuned) |
-| [flow_raft](../examples/flow_raft.md) (Sintel pairs + flow, B 6) | 108/s (RAFT FlowDataset (workers 12)) | 1,200/s (x11.1) | 1,612/s (x14.9) (forebay primed + tuned) |
-| [medical_monai](../examples/medical_monai.md) (MSD spleen, 96^3 x 4 per volume, B 8) | 29/s (MONAI CacheDataset (workers 8)) | 2,163/s (x74.3) | 1,906/s (x65.5) (forebay + window plan) |
-| [video_multiview](../examples/video_multiview.md) (K400 val, 5 clips x 3 crops, views/s) | 552/s (mmaction-style decord (workers 12)) | 290/s (x0.5) | 946/s (x1.7) (forebay ingested + pool + hybrid decode) |
-| [faces_star](../examples/faces_star.md) (300VW, 8 x 256^2 clips, B 8) | 195/s (STAR clip loader (workers 12)) | 411/s (x2.1) | 3,220/s (x16.5) (forebay on STAR's JPEG frames (image clips)) |
-| [lerobot_pusht](../examples/lerobot_pusht.md) (pusht, 2 x 96^2 frames + state + 16-step actions, B 64) | 828/s (LeRobot __getitem__ path, ported (workers 8)) | 20,482/s (x24.7) | 24,356/s (x29.4) (forebay tuned) |
-| [s2v_talkverse](../examples/s2v_talkverse.md) (145 x 720p-bucket frames + 16 kHz audio + text embedding + reference frame, B 1) | 0.60/s (TalkVerse dataset (3 workers)) | 7.33/s (x12.1) | 7.41/s (x12.3) (forebay primed (CPU)) |
-| [asr_lhotse](../examples/asr_lhotse.md) (LibriSpeech 100 h, 16 kHz, 200 s budget batches) | 1,561/s (Lhotse DynamicBucketingSampler + collate_audio (workers 12)) | 5,722/s (x3.7) | 6,479/s (x4.2) (forebay tuned) |
+| [image_cls_timm](../examples/image_cls_timm.md) (ImageNet-500, RandAugment + erasing + mixup) | 2,069/s (timm DataLoader (workers 12)) | 15,102/s (x7.3) | 29,179/s (x14.1) (Forebay primed + tuned) |
+| [clip_wds](../examples/clip_wds.md) (COCO wds, B 256) | 1,578/s (open_clip wds (workers 12)) | 7,419/s (x4.7) | 23,300/s (x14.8) (Forebay primed + tuned) |
+| [metric_learning](../examples/metric_learning.md) (ImageNet-500, 64 x 4, B 256) | 2,615/s (PML + ImageFolder (workers 12)) | 28,986/s (x11.1) | 33,014/s (x12.6) (Forebay primed + tuned) |
+| [detection_lvis](../examples/detection_lvis.md) (RFS + aspect grouping, B 16) | 851/s (detectron2 mapper (workers 12)) | 7,532/s (x8.9) | 9,740/s (x11.4) (Forebay primed + tuned) |
+| [sd_kohya](../examples/sd_kohya.md) (COCO + LVIS tags, 13 buckets, B 8) | 606/s (kohya dataset (workers 12)) | 5,635/s (x9.3) | 6,369/s (x10.5) (Forebay primed + tuned) |
+| [landmarks_rwsa](../examples/landmarks_rwsa.md) (WFLW faces, 256^2 + 98 heatmaps, B 32) | 988/s (RwSa AlignmentDataset, heatmaps + edge maps (workers 12)) | 19,107/s (x19.3) | 20,933/s (x21.2) (Forebay tuned) |
+| [cinic10_lance](../examples/cinic10_lance.md) (CINIC-10 test, Lance in place, B 64) | 14,671/s (recipe (Lance take + PIL, workers 12)) | 59,696/s (x4.1) | 61,635/s (x4.2) (Forebay primed + tuned) |
+| [flickr8k_clip](../examples/flickr8k_clip.md) (Flickr8k images + captions, Lance, B 32) | 1,216/s (recipe (Lance take + OpenCV, workers 12)) | 8,972/s (x7.4) | 10,402/s (x8.6) (Forebay primed + tuned) |
+| [flow_raft](../examples/flow_raft.md) (Sintel pairs + flow, B 6) | 108/s (RAFT FlowDataset (workers 12)) | 1,200/s (x11.1) | 1,612/s (x14.9) (Forebay primed + tuned) |
+| [medical_monai](../examples/medical_monai.md) (MSD spleen, 96^3 x 4 per volume, B 8) | 29/s (MONAI CacheDataset (workers 8)) | 2,163/s (x74.3) | 1,906/s (x65.5) (Forebay + window plan) |
+| [video_multiview](../examples/video_multiview.md) (K400 val, 5 clips x 3 crops, views/s) | 552/s (mmaction-style decord (workers 12)) | 290/s (x0.5) | 946/s (x1.7) (Forebay ingested + pool + hybrid decode) |
+| [faces_star](../examples/faces_star.md) (300VW, 8 x 256^2 clips, B 8) | 195/s (STAR clip loader (workers 12)) | 411/s (x2.1) | 3,220/s (x16.5) (Forebay on STAR's JPEG frames (image clips)) |
+| [lerobot_pusht](../examples/lerobot_pusht.md) (pusht, 2 x 96^2 frames + state + 16-step actions, B 64) | 828/s (LeRobot __getitem__ path, ported (workers 8)) | 20,482/s (x24.7) | 24,356/s (x29.4) (Forebay tuned) |
+| [s2v_talkverse](../examples/s2v_talkverse.md) (145 x 720p-bucket frames + 16 kHz audio + text embedding + reference frame, B 1) | 0.60/s (TalkVerse dataset (3 workers)) | 7.33/s (x12.1) | 7.41/s (x12.3) (Forebay primed (CPU)) |
+| [asr_lhotse](../examples/asr_lhotse.md) (LibriSpeech 100 h, 16 kHz, 200 s budget batches) | 1,561/s (Lhotse DynamicBucketingSampler + collate_audio (workers 12)) | 5,722/s (x3.7) | 6,479/s (x4.2) (Forebay tuned) |
 | [av2_cbgs](../examples/av2_cbgs.md) (AV2 val, 7 ring cameras at 256 x 512, CBGS, B 4) | 70/s (mmdet3d path ported: CBGS + cv2 multi-view load (workers 12)) | 381/s (x5.5) |  |
-| [ava256](../examples/ava256.md) (8 cameras of one capture, B 16) | 20/s (official loader (workers 4)) | 698/s (x35.3) | 2,802/s (x141.6) (forebay primed + tuned) |
-| [detection_yolo](../examples/detection_yolo.md) (LVIS val2017, imgsz 640, Mosaic + perspective + HSV + flip, B 16) | 1,167/s (ultralytics YOLODataset (workers 12)) | 2,363/s (x2.0) | 6,266/s (x5.4) (forebay primed + tuned) |
+| [ava256](../examples/ava256.md) (8 cameras of one capture, B 16) | 20/s (official loader (workers 4)) | 698/s (x35.3) | 2,802/s (x141.6) (Forebay primed + tuned) |
+| [detection_yolo](../examples/detection_yolo.md) (LVIS val2017, imgsz 640, Mosaic + perspective + HSV + flip, B 16) | 1,167/s (ultralytics YOLODataset (workers 12)) | 2,363/s (x2.0) | 6,266/s (x5.4) (Forebay primed + tuned) |
 
-ava256's official loader reads the 40,110 (frame, camera) samples whose files exist, as forebay's index does:
+ava256's official loader reads the 40,110 (frame, camera) samples whose files exist, as Forebay's index does:
 the published capture lists 5 frames with no mesh, texture or head pose, and 31 camera images its zips do not
 hold. At 4 workers the official loader adds 8.8 GB of RAM.
 
@@ -79,7 +79,7 @@ loader. VRAM is the peak of the GPU's used memory, also as added; the bench is t
 as a median. The bench reports the first run in a process, which includes worker start-up and kernel
 compiles, as "cold".
 
-| entry | canonical: RAM / VRAM / first batch | forebay as-is | forebay, the last row of the throughput table |
+| entry | canonical: RAM / VRAM / first batch | Forebay as-is | Forebay, the last row of the throughput table |
 |---|---|---|---|
 | image_cls_timm | +6.2 / +0.4 / 2.34 s | +0.6 / +1.1 / 0.40 s | +0.9 / +0.6 / 0.89 s |
 | clip_wds | +10.1 / +0.3 / 3.09 s | +3.6 / +0.8 / 23.85 s | +1.0 / +1.5 / 1.83 s |
@@ -100,11 +100,11 @@ compiles, as "cold".
 | ava256 | +8.8 / +0.6 / 16.97 s | +0.9 / +2.0 / 0.23 s | +0.9 / +2.9 / 0.22 s |
 | detection_yolo | +2.4 / +0.0 / 0.92 s | +0.1 / +0.1 / 0.09 s | +0.4 / +0.2 / 0.09 s |
 
-Where the canonical loader's workers carry heavy state, forebay adds less RAM: about 10x less for CLIP and AVA,
+Where the canonical loader's workers carry heavy state, Forebay adds less RAM: about 10x less for CLIP and AVA,
 7x for image_cls, 4x for RAFT and metric learning, and 12-14x for faces and multiview. TalkVerse's workers add
-23.4 GB, forebay 0.3 GB.
+23.4 GB, Forebay 0.3 GB.
 
-forebay uses more VRAM, up to +2.9 GB for decode buffers, output pools and a prefetched batch, and +8.4 GB for
+Forebay uses more VRAM, up to +2.9 GB for decode buffers, output pools and a prefetched batch, and +8.4 GB for
 TalkVerse's 145-frame 720p clips decoded by NVDEC (+3.9 GB on the CPU path). Warm, it reaches its first batch
 sooner than the canonical loader on every entry except clip_wds as-is, whose 23.9 s is its tokenizer processes
 starting.
@@ -153,7 +153,7 @@ repeated on the A100 machine.
   19.4 GB/s. Filling PCIe 4 (about 25 GB/s) this way takes about 8 cores. On a larger machine, check the
   cores per GPU and the DRAM bandwidth, or skip the copy with GPUDirect Storage.
 - **S3.** These runs use a local object store with 20 ms of added latency and no TLS. Every source runs at
-  the store's limit: raw boto3 GETs peak at about 300/s for 230 KB ranges, and forebay's audio reads reach
+  the store's limit: raw boto3 GETs peak at about 300/s for 230 KB ranges, and Forebay's audio reads reach
   322/s. [`tune`][forebay.tune] finds +3 to +23%. For tensors it raises the rate from 102 to 124/s by
   setting `remote_window`, the part size and one IO thread. Video is NVDEC-bound, at 114/s on S3, the same
   as local. As `explain` says, the lever is fewer, larger reads. Images with a global shuffle run at

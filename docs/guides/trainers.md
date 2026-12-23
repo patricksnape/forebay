@@ -1,6 +1,6 @@
 # Training frameworks
 
-forebay works with the common training frameworks, without a torch `DataLoader`. Each section below is a complete script
+Forebay works with the common training frameworks, without a torch `DataLoader`. Each section below is a complete script
 that trains a small classifier on the toy images from [Read your first batch](../getting-started/first-pipeline.md).
 
 Every script also checks the two things that usually go wrong: that each process reads its own share of every batch, and
@@ -25,7 +25,7 @@ val_loader = forebay.Epochs(val_pipe, advance=False)
 checkpoint = {"model": model.state_dict(), "data": pipe.state_dict()}
 ```
 
-1. **Let forebay divide the data.** Turn off the framework's own sharding, and do not pass the pipeline to a call that
+1. **Let Forebay divide the data.** Turn off the framework's own sharding, and do not pass the pipeline to a call that
    wraps data loaders, such as `accelerator.prepare`.
 2. **Deliver to the right device.** Batches then arrive on the GPU, and the framework has nothing to move.
 3. **Wrap the pipeline only if the trainer needs it.** [`forebay.Epochs`][forebay.Epochs] yields one epoch per pass and has
@@ -117,7 +117,7 @@ Several GPUs: `accelerate launch --multi_gpu --num_processes 4 trainer_accelerat
 ## Transformers `Trainer`
 
 A `Trainer` subclass returns the pipelines from `get_train_dataloader` and `get_eval_dataloader`, and
-computes the loss from forebay's batch dict. On resume, the pipeline continues from its saved step, so the
+computes the loss from Forebay's batch dict. On resume, the pipeline continues from its saved step, so the
 Trainer must not read and discard the epoch's batches up to the checkpoint:
 
 - Transformers 5 counts the batches already trained and asks `get_resumed_dataloader` for a loader that
@@ -128,7 +128,7 @@ Trainer must not read and discard the epoch's batches up to the checkpoint:
 
 The example sets `ignore_data_skip` for whichever version is installed. Two more `TrainingArguments` matter:
 
-- `label_names=["label"]`, forebay's key, so evaluation goes through `compute_loss`.
+- `label_names=["label"]`, Forebay's key, so evaluation goes through `compute_loss`.
 - `eval_dataset` must be set for evaluation during training. The pipeline serves as one.
 
 A callback saves the position next to each checkpoint and restores it when training begins. The Trainer
@@ -165,7 +165,7 @@ out = model(
 ```
 
 !!! warning "Pass `shift_labels` to Hugging Face models"
-    A Hugging Face causal LM shifts its `labels` by one before it computes the loss. forebay's targets are already shifted,
+    A Hugging Face causal LM shifts its `labels` by one before it computes the loss. Forebay's targets are already shifted,
     so `labels=targets` alone would train the model to predict two tokens ahead. `shift_labels` tells it that they are
     shifted. `labels` is still needed, because the model computes a loss only when it is given.
 
@@ -227,7 +227,7 @@ so does a run that resumes from step 2.
 
 `SFTTrainer` is a `Trainer` subclass, and the same keys serve it. Three settings differ:
 
-- `SFTConfig(dataset_kwargs={"skip_prepare_dataset": True})` turns off TRL's tokenizing and packing, which forebay
+- `SFTConfig(dataset_kwargs={"skip_prepare_dataset": True})` turns off TRL's tokenizing and packing, which Forebay
   does. `SFTTrainer` still requires a `train_dataset`, so a one-row placeholder stands in.
 - TRL's loss reads `labels` and accepts already shifted targets as `shift_labels`, which it scores without shifting.
   It divides the summed loss by `num_items_in_batch`, as the `Trainer` does.
@@ -245,8 +245,8 @@ SFTTrainer and the explicit loss trained the same weights
 
 ## Keras 3
 
-With the PyTorch backend, forebay's tensors are Keras's tensors. `fit` takes a generator, with
-`steps_per_epoch` equal to forebay's epoch length. `fit` resumes only at an epoch's start
+With the PyTorch backend, Forebay's tensors are Keras's tensors. `fit` takes a generator, with
+`steps_per_epoch` equal to Forebay's epoch length. `fit` resumes only at an epoch's start
 (`initial_epoch`), so the pipeline's position is saved at an epoch's end.
 
 ```python

@@ -61,7 +61,7 @@ and `height` from each header. It uses these values to group images by aspect ra
 canvas or check that all images have the same dimensions.
 
 Try both a glob and a list of paths with the images from
-[Your first pipeline](../getting-started/first-pipeline.md).
+[Read your first batch](../getting-started/first-pipeline.md).
 
 ```python
 --8<-- "snippets/ingest_index_files.py"
@@ -313,7 +313,7 @@ code above was run on a toy 8-row table and iterates as shown.
 
 ## Writing a dataset
 
-When the media are not in files yet, or should change on the way in, forebay writes them: the media go into
+When the media are not in files yet, or should change on the way in, Forebay writes them: the media go into
 Arrow media files in `data/`, everything else into the manifest. These are the same files
 [priming](../concepts/priming.md) writes, so a written dataset reads like a primed one. A few large objects
 read by byte range beat millions of small objects on S3.
@@ -354,7 +354,7 @@ damaged is one too, because `forebay.ingest.tensors` cannot tell what the row wo
 `forebay.ingest.video` can re-encode on the way in, to H.264 with the audio copied. `gop=` puts a keyframe
 every so many seconds, and `short_side=` scales the pictures down. These are what
 [`Pipeline.explain()`][forebay.Pipeline.explain] suggests for long-GOP or oversized sources.
-`transcode_audio=forebay.Codec.FLAC` encodes audio that forebay cannot decode again and leaves the video untouched. The result is an MP4 file, or
+`transcode_audio=forebay.Codec.FLAC` encodes audio that Forebay cannot decode again and leaves the video untouched. The result is an MP4 file, or
 a Matroska file when the source is not MP4 or QuickTime.
 
 From Python, [`forebay.writer`](../reference/data.md#forebay.writer) writes any columns: media as
@@ -411,7 +411,7 @@ forebay index lance data/cinic data/cinic_test.lance --blobs image --columns lab
 The media column can be a Lance blob column, or a plain binary column (`pa.binary()`) in a dataset written
 in Lance's legacy file format, as many Lance datasets published before blob columns existed are. That format
 stores a column's values as raw bytes, back to back, followed by their positions, so each row's media is one
-byte range; forebay reads those positions itself, since pylance does not expose them. The Lance release of
+byte range; Forebay reads those positions itself, since pylance does not expose them. The Lance release of
 CINIC-10 indexes this way: all 90,000 rows in about a second. A plain binary column in a 2.x file is encoded
 in pages and has no byte range, so the index refuses it: rewrite that column as a blob column, or
 [prime](../concepts/priming.md) the dataset. A null in the media column is an empty value. Without `--columns`, every column of numbers, booleans or strings
@@ -557,7 +557,7 @@ kinds, and [`forebay.kinds.set_kinds(ds, {...})`][forebay.kinds.set_kinds] recor
 which later versions keep.
 
 [`forebay.writer.encode_blob`][forebay.writer.encode_blob] and [`forebay.writer.decode_blob`][forebay.writer.decode_blob] write and
-read FBZC, forebay's own exact, chunked compression. The chunks decompress on the GPU with nvCOMP, so PCIe
+read FBZC, Forebay's own exact, chunked compression. The chunks decompress on the GPU with nvCOMP, so PCIe
 carries compressed bytes. FBZC suits what JPEG cannot hold: lossless images (`uint8 [H, W, 3]`, read with
 `forebay.Image(format=forebay.ImageFormat.FBZC)`), float32 optical flow and masks. Level 3 encodes fast, and level
 19 is about 10% smaller for images but much slower.
@@ -578,7 +578,7 @@ The random flow in the example is a worst case for compression; smooth fields co
 
 - Zero-copy indexers need the files to stay where they were indexed, and all the files of a dataset must
   be in one store.
-- Parquet cannot be read as byte ranges, so forebay does not read it in place. Ingest it with
+- Parquet cannot be read as byte ranges, so Forebay does not read it in place. Ingest it with
   `forebay.ingest.parquet`.
 - Compressed TFRecords are refused. Zip members must be stored or deflated: deflated members cost one
   inflate per read, and other compression methods are refused.

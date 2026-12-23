@@ -135,7 +135,7 @@ sources keep (`lookahead + 2`). With hybrid video decode it also adds up to `vid
 
 ## The page cache
 
-A dataset that fits in free RAM is read from storage once. forebay reads files with ordinary buffered
+A dataset that fits in free RAM is read from storage once. Forebay reads files with ordinary buffered
 ranged reads, not `O_DIRECT`, so everything it reads passes through the OS page cache and stays there until
 the kernel needs the memory. The first epoch is cold, with reads from the disk or network filesystem. Later
 epochs are warm and need no storage bandwidth. The throughput tables in this
@@ -271,7 +271,7 @@ Two figures bracket a pipeline's memory. The first is the resident set of the pr
 `/proc/self/status`, which `forebay.host.rss_bytes()` reads. The second is the GPU memory the driver
 attributes to the process, from `nvidia-smi --query-compute-apps=pid,used_memory`. That figure counts the
 context as well as the pools, whereas `torch.cuda.memory_reserved()` sees only torch's own allocator, not
-forebay's buffers. Take the baseline after importing torch and creating its context, so that neither is
+Forebay's buffers. Take the baseline after importing torch and creating its context, so that neither is
 counted:
 
 ```python

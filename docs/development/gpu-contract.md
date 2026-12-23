@@ -1,7 +1,7 @@
 # The GPU contract
 
 Every engine that writes a batch on the GPU follows the rules on this page, and any GPU decoder or plug-in interface
-added to the engine must follow them too. They keep overlap with training: no generic part of forebay waits for the
+added to the engine must follow them too. They keep overlap with training: no generic part of Forebay waits for the
 GPU to finish, and no buffer is written while a reader may still use it. The image engine and the compressed tensor
 engine (`forebay.Tensor(column, decompress=forebay.Decompress.GPU)`) are the reference implementations.
 
@@ -38,7 +38,7 @@ consumer releases it.
   buffer is held while the consumer waits for the next batch grows by one, instead of reusing a held buffer
   (`device::Waiting`).
 - **The next writer honours the consumer's release event.** When the consumer drops a tensor exported to its stream,
-  forebay records an event on that stream; the next batch that takes the buffer makes the engine's stream wait on it
+  Forebay records an event on that stream; the next batch that takes the buffer makes the engine's stream wait on it
   before writing. Freed device memory (labels, fields) is released in the same stream order.
 - **Staging outlives its copies.** Pinned staging and read buffers go back to their pools only after the copy or
   kernel that reads them has completed, which is checked with events, not by synchronising the stream.
@@ -48,10 +48,10 @@ consumer releases it.
 
 ## No whole-device synchronisation
 
-The generic parts of forebay (the planner, delivery, the failure policy, the pools) never call
+The generic parts of Forebay (the planner, delivery, the failure policy, the pools) never call
 `cuCtxSynchronize` or synchronise another component's stream. An engine may wait on its own events, or synchronise its
 own stream on a worker thread or when it finishes. The one exception is a tensor exported through DLPack without a
-consumer stream: its release cannot be ordered after work forebay does not know about, so dropping it waits for the
+consumer stream: its release cannot be ordered after work Forebay does not know about, so dropping it waits for the
 context.
 
 ## Failures

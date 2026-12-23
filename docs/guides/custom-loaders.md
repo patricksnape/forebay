@@ -1,14 +1,14 @@
 # Bring your own loader
 
-forebay's sources decode images, video, audio, tensors and tokens natively. Data in a format no source reads, or a
+Forebay's sources decode images, video, audio, tensors and tokens natively. Data in a format no source reads, or a
 loader you already trust, still has a path in. This page covers four, from the fastest to train with:
 
 | Your data | Path | Training reads |
 |---|---|---|
-| a loader you have (a torch `Dataset`, any iterable) | [convert it once](#convert-an-existing-loader) with `forebay.ingest.from_loader` | forebay's native sources |
-| one sample at a time, in Python | [`forebay.Python(fn)`](#per-sample-python) on forebay's threads | your function's output |
+| a loader you have (a torch `Dataset`, any iterable) | [convert it once](#convert-an-existing-loader) with `forebay.ingest.from_loader` | Forebay's native sources |
+| one sample at a time, in Python | [`forebay.Python(fn)`](#per-sample-python) on Forebay's threads | your function's output |
 | a batch at a time, in a `.map` | [`forebay.Bytes(column)`](#whole-batches-of-bytes) | each sample's bytes |
-| a format worth native decoding | a pull request with a decoder | forebay's native sources |
+| a format worth native decoding | a pull request with a decoder | Forebay's native sources |
 
 All four keep the plan: the shuffle, weights, ranks, resume, `item_at` and `plan.view` work as they do for the
 built-in sources. What each must get right is randomness ([Randomness](../concepts/randomness.md)): a random
@@ -17,19 +17,19 @@ draw has to come from the sample's draw key, not from a generator whose state de
 ## Convert an existing loader
 
 [`forebay.ingest.from_loader`][forebay.ingest.from_loader] runs an existing loader once and writes every sample to
-a forebay dataset under a schema you give: [`writer.Tensor`][forebay.writer.Tensor] for arrays,
+a Forebay dataset under a schema you give: [`writer.Tensor`][forebay.writer.Tensor] for arrays,
 [`writer.Image`][forebay.writer.Image] for images (PNG, lossless, unless you choose another codec),
 [`writer.Video`][forebay.writer.Video] for clips (uint8 RGB frames `(T, H, W, 3)`, encoded to H.264 with x264 in
 the `ffmpeg` program, or with NVENC on the GPU), [`writer.Audio`][forebay.writer.Audio] for waveforms (int16 or float32, encoded as FLAC),
 [`writer.Blob`][forebay.writer.Blob] for bytes, [`writer.List`][forebay.writer.List], NumPy number types, and
 [`writer.Category`][forebay.writer.Category], [`writer.Text`][forebay.writer.Text] or `str` for strings.
-Training then reads the result with forebay's sources. A loader that decodes slowly pays that cost once instead of
+Training then reads the result with Forebay's sources. A loader that decodes slowly pays that cost once instead of
 every epoch.
 
 Only the deterministic part of a loader belongs in the dataset: reading and decoding. A random augmentation inside
 `__getitem__` would be frozen into the data, the same crop every epoch. `from_loader` checks: it reads its first
 samples twice (an iterable, from the start twice) and refuses to write a loader whose values change, naming the
-global generators that moved. Move the randomness out of the loader and into training, where forebay draws it per
+global generators that moved. Move the randomness out of the loader and into training, where Forebay draws it per
 sample:
 
 ```python
@@ -54,7 +54,7 @@ example to store images smaller or as JPEG, prime the dataset ([Priming](../conc
 
 ## Per-sample Python
 
-[`forebay.Python(fn)`][forebay.Python] calls your function on each sample, on forebay's worker threads, with the
+[`forebay.Python(fn)`][forebay.Python] calls your function on each sample, on Forebay's worker threads, with the
 sample's blob columns (zero-copy views) and its draw key, `sample["draw"]`. It is the path for a decoder or an
 augmentation library that works one sample at a time. A library object that keeps its own generator, such as an
 Albumentations `Compose`, is reseeded from the sample's key for every sample, so each worker thread needs its own:

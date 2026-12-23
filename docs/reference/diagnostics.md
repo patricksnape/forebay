@@ -170,7 +170,7 @@ The exceptions to catch, all in `forebay.errors`. For those a pipeline raises ab
 
 ## The machine
 
-What forebay can use on this machine.
+What Forebay can use on this machine.
 
 ::: forebay.capabilities.capabilities
     options:

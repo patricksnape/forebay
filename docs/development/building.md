@@ -34,9 +34,9 @@ Every platform needs these tools.
 
 `ci/release/build-deps.sh PREFIX` builds the same FFmpeg, dav1d and libjpeg-turbo as the published wheels
 into `PREFIX`. A distribution's FFmpeg works too, but it is often GPL because it includes x264 and x265. The
-wheels bundle an LGPL FFmpeg that contains only NVENC and the decoders forebay uses.
+wheels bundle an LGPL FFmpeg that contains only NVENC and the decoders Forebay uses.
 
-Two parts are optional. With the CUDA toolkit's NVTX headers, the build compiles in forebay's NVTX ranges.
+Two parts are optional. With the CUDA toolkit's NVTX headers, the build compiles in Forebay's NVTX ranges.
 With `FOREBAY_TRITON_BASELINE` set, the build embeds precompiled kernels. Without it, the built-in kernels
 compile on first use and need `triton`. Nothing else needs the CUDA toolkit.
 

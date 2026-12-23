@@ -1,6 +1,6 @@
 # Multi-GPU
 
-forebay has no distributed runtime of its own. A [`Plan`][forebay.Plan] is a pure function of its
+Forebay has no distributed runtime of its own. A [`Plan`][forebay.Plan] is a pure function of its
 arguments, so data parallelism is arithmetic. Every rank builds the same plan, passing its own
 `world_size=size, rank=rank`, and reads its contiguous `global_batch_size // world_size` slice of each global step. No process talks
 to another, nothing is broadcast, and there is no shuffle buffer to keep in step.
@@ -56,7 +56,7 @@ Every rank decodes on the CPU, so the ranks of a machine share its cores. A data
 cores it detects divided by the GPUs it sees: under torchrun every rank sees every GPU of its node, so 8 ranks on
 a 32-core, 8-GPU node take 4 decode threads each. A rank that sees only its own GPU (`CUDA_VISIBLE_DEVICES` set
 per rank) cannot count the others and takes every core. State its share with
-`forebay.host.limits(cores=)`, which forebay takes whole rather than dividing again, or set
+`forebay.host.limits(cores=)`, which Forebay takes whole rather than dividing again, or set
 `forebay.tuning.Loader(threads=)`.
 
 On a 4-GPU A100 machine, one rank per GPU pinned to its own cores delivered 35.0k images/s, against 29.9k from

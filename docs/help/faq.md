@@ -1,6 +1,6 @@
 # FAQ and troubleshooting
 
-Every error message below is quoted as forebay raises it. Text shown as `...` is the part that varies.
+Every error message below is quoted as Forebay raises it. Text shown as `...` is the part that varies.
 
 ## Install
 
@@ -68,7 +68,7 @@ DLPack has the same rule. Pass `1`, `2` or `torch.cuda.current_stream().cuda_str
 
 A `GpuTensor`, the array type that `.to_dlpack()` delivers, is handed over once, to one DLPack consumer
 or one `export()`. Convert each batch array once, for example with `x = torch.from_dlpack(batch["image"])`,
-and then use `x`. After the handover the consumer owns the buffer, and forebay gets it back when the
+and then use `x`. After the handover the consumer owns the buffer, and Forebay gets it back when the
 consumer drops it. For arrays you want to read twice, use `.to_torch()` or `.to_numpy()`.
 
 ### The loop stops, and 30 s later: `forebay image engine: waited 30 s for step N`
@@ -89,7 +89,7 @@ paths are relative to the dataset's directory: pass `root_dir="data/ds"`.
 ### `RuntimeError: forebay: Image(resize_on=forebay.ResizeOn.GPU) needs a CUDA device, and this pipeline runs on the CPU ...`
 
 A pipeline runs on the CPU when it ends in `to_numpy()` or `to_torch("cpu")`, or has no `to_*()` call. A
-GPU-only option on such a pipeline raises an error that names the option and the way out. forebay never
+GPU-only option on such a pipeline raises an error that names the option and the way out. Forebay never
 falls back silently. The same message covers GPU and hardware JPEG decode, `forebay.Decompress.GPU`, NVDEC
 and hybrid video decode, and `gpu_pool_mb`. Drop the option, use its `AUTO` or `CPU` value, or pick a GPU.
 On a machine with a GPU, the cause is a missing `to_torch("cuda")`.
@@ -141,14 +141,14 @@ it works on a different number of GPUs ([Dataset, Plan, Pipeline](../concepts/mo
 [training example](../examples/train.md) resumes mid-epoch and checks the batches. Every iteration of a
 pipeline object starts at its resume point, not where the previous iteration stopped.
 
-### Can I reuse an index or checkpoint after upgrading forebay?
+### Can I reuse an index or checkpoint after upgrading Forebay?
 
-A manifest version identifies a revision of your dataset. forebay also checks the manifest's
+A manifest version identifies a revision of your dataset. Forebay also checks the manifest's
 on-disk format when it opens the dataset. If an upgrade reports an unsupported format version,
 keep the original data and rebuild the index with the new release. For a primed dataset, you can
 rerun the original priming pipeline into a new directory. See [manifest versions](../concepts/manifest.md).
 
-Save the forebay package version and pipeline configuration with your training checkpoint.
+Save the Forebay package version and pipeline configuration with your training checkpoint.
 `load_state_dict` checks the plan fingerprint in the saved state. If it reports a mismatch,
 use the reported fields to reconstruct the original plan. For a long-running experiment, try the
 upgrade on a saved checkpoint and compare the next batch's row IDs before switching the training job.
@@ -181,7 +181,7 @@ these and the other IO knobs for your pipeline and machine. `max_batches_out` af
 
 ### PyTorch Lightning / Accelerate / a `DataLoader` API
 
-A forebay pipeline is not a `torch.utils.data.DataLoader`, and the frameworks do not need one.
+A Forebay pipeline is not a `torch.utils.data.DataLoader`, and the frameworks do not need one.
 [Training frameworks](../guides/trainers.md) has a complete script each for Lightning, Fabric, Accelerate, the
 Transformers `Trainer`, Keras 3 and JAX with Flax. Each one shards with the plan's rank, not the framework's
 sampler, and saves the pipeline's position in the framework's checkpoint. The scripts are checked on several
@@ -189,10 +189,10 @@ processes.
 
 ### JAX, TensorFlow, CuPy
 
-`.to_jax(device)` gives `jax.Array`s on that GPU without a copy. `.to_dlpack(device)` gives forebay
+`.to_jax(device)` gives `jax.Array`s on that GPU without a copy. `.to_dlpack(device)` gives Forebay
 tensors that any DLPack consumer takes, once each. CuPy reads them with `cupy.from_dlpack`, and TensorFlow
 with `tf.experimental.dlpack.from_dlpack(t.__dlpack__(stream=s))`. `export()` gives a raw pointer for
-PyCUDA, Numba or C. On forebay's side, all three need nothing but NumPy
+PyCUDA, Numba or C. On Forebay's side, all three need nothing but NumPy
 ([Where batches go](../getting-started/outputs.md), [Raw pointers and streams](../guides/dlpack.md)). With
 JAX, `.map` stages do not overlap on a CUDA stream and run inline. On a CPU-only machine, use
 `.to_numpy()`.
@@ -207,7 +207,7 @@ There are three levels ([Custom kernels and .map](../guides/kernels.md)).
   new batch. To overlap with the training step, the function should queue only GPU work and avoid calls
   such as `.item()`.
 - [`forebay.Python`][forebay.Python] is a source that calls your function on each row, in threads. It is
-  for formats forebay does not decode, such as those read with OpenCV or `pydicom`, and keeps forebay's
+  for formats Forebay does not decode, such as those read with OpenCV or `pydicom`, and keeps Forebay's
   planning, IO and resume.
 - [`.kernel`][forebay.Pipeline.kernel] runs your own Triton kernel. It is the fastest, and runs on the GPU
   only.
@@ -240,6 +240,6 @@ A [`forebay.Fields`][forebay.Fields] source adds columns of the dataset itself t
 
 ## Still stuck
 
-When you report a problem, include what `pipe.explain()` and `pipe.stats()` print, the forebay version
+When you report a problem, include what `pipe.explain()` and `pipe.stats()` print, the Forebay version
 (`forebay.__version__`), the driver (`nvidia-smi`), and whether the same pipeline runs with `.to_numpy()`.
 In most cases these separate a data problem from a GPU problem.
