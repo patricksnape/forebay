@@ -6,9 +6,10 @@ import argparse
 import importlib
 import os
 import sys
+from collections.abc import Sequence
 from typing import TYPE_CHECKING
 
-from forebay._cli._parser import Command
+from forebay._cli._parser import Command, print_json
 
 if TYPE_CHECKING:
     from forebay.kernel import Kernel
@@ -31,7 +32,7 @@ def _bundle(a: argparse.Namespace) -> None:
     if not found and not a.builtins:
         a.usage_error("nothing to compile: give --kernels, --builtins or both")
     done = kernels.bundle(a.bundle_dir, found, a.archs, builtins=a.builtins, ptx=a.ptx)
-    print(f"{len(done)} kernels written to {a.bundle_dir}")
+    _print(a, [f"{name}, sm_{arch}" for name, arch in done], a.bundle_dir)
 
 
 def _compile(a: argparse.Namespace) -> None:
@@ -40,7 +41,14 @@ def _compile(a: argparse.Namespace) -> None:
     if a.baseline and a.arch is not None:
         a.usage_error("--baseline is for one architecture: leave out --arch")
     names = aot.compile_builtins(a.out_dir, a.arch, baseline=a.baseline)
-    print(f"{len(names)} kernels written to {a.out_dir}")
+    _print(a, names, a.out_dir)
+
+
+def _print(a: argparse.Namespace, names: Sequence[str], where: str) -> None:
+    if a.json:
+        print_json({"dir": os.path.abspath(where), "kernels": names})
+    else:
+        print(f"{len(names)} kernels written to {where}")
 
 
 def add(commands: Command) -> None:
@@ -63,7 +71,7 @@ def add(commands: Command) -> None:
     p.flag("builtins", "compile forebay's own kernels too")
     p.several("archs", "ARCH", "the GPUs to compile for, as 10 x the compute capability, such as "
               "80 90 (default: this GPU)", type=int)  # fmt: skip
-    p.flag("ptx", "write portable PTX, which any newer GPU's driver compiles")
+    p.flag("ptx", "write portable PTX, which any newer GPU's driver compiles").json()
     p = g.leaf(
         "compile",
         _compile,
@@ -72,4 +80,4 @@ def add(commands: Command) -> None:
     p.positional("out_dir", "where to write the kernels")
     p.option("arch", "the GPU to compile for, as 10 x the compute capability (default: this GPU)",
              type=int)  # fmt: skip
-    p.flag("baseline", "write the PTX for the oldest supported GPU, which a wheel holds")
+    p.flag("baseline", "write the PTX for the oldest supported GPU, which a wheel holds").json()

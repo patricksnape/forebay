@@ -22,6 +22,7 @@ import numpy as np
 
 from forebay._indexed import Indexed
 from forebay._output import Output
+from forebay.text import local_path
 
 if TYPE_CHECKING:
     from forebay.ingest._tokenize import Chat
@@ -43,7 +44,9 @@ def _processor(source: object) -> Any:
                 "forebay.ingest.tokenize(column=forebay.ingest.Chat(images=...)) needs "
                 "transformers: pip install transformers"
             ) from e
-        p = transformers.AutoProcessor.from_pretrained(os.fspath(source))
+        p = transformers.AutoProcessor.from_pretrained(
+            local_path("forebay.ingest.tokenize", source)
+        )
         if hasattr(p, "image_processor"):
             return p
     raise TypeError(

@@ -128,6 +128,8 @@ def capabilities() -> Capabilities:
     Returns:
         The capabilities; `str()` of it is a readable report.
     """
+    from forebay import __version__
+
     from forebay import _forebay, _nvcomp_path, _nvjpeg_path
     from forebay.host import cores
 
@@ -180,7 +182,7 @@ def capabilities() -> Capabilities:
                 )
             )
     return Capabilities(
-        version=_forebay.__version__,
+        version=__version__,
         nvidia=cuda,
         driver=driver,
         gpus=tuple(gpus),

@@ -176,9 +176,9 @@ def index_tokens(
     files = path_str(file_paths) if isinstance(file_paths, os.PathLike) else file_paths
     path = fields_from_path
     if not 1 <= piece_mb < 4096:
-        raise ValueError("index.tokens(piece_mb=): between 1 and 4095")
+        raise ValueError("forebay.index.tokens(piece_mb=): between 1 and 4095")
     if dtype is not None and dtype not in _TOKEN_DTYPES:
-        raise ValueError(f"index.tokens(dtype=): one of {[d.name for d in _TOKEN_DTYPES]}")
+        raise ValueError(f"forebay.index.tokens(dtype=): one of {[d.name for d in _TOKEN_DTYPES]}")
     resolve = resolver(manifest_dir, root_dir)
     if isinstance(files, str):
         glob = any(c in files for c in "*?[")
@@ -235,7 +235,9 @@ def index_tokens(
         else:
             found_dt = _datatrove_dtype(uri, endpoint) if fmt is TokenFormat.DATATROVE else None
             if dtype is None and found_dt is None:
-                raise ValueError(f"index.tokens: {fmt.name} files store no dtype: give dtype=")
+                raise ValueError(
+                    f"forebay.index.tokens: {fmt.name} files store no dtype: give dtype="
+                )
             given = found_dt if found_dt is not None else dtype
             assert given is not None
             dt = given

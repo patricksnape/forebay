@@ -35,6 +35,7 @@ from typing import TYPE_CHECKING, IO, Any, ClassVar
 import numpy as np
 
 from forebay._paths import location, path_str
+from forebay.text import local_path
 from forebay._inputs import check_names, json_rows, reading
 from forebay._output import Output, check_output
 from forebay._indexed import Indexed, no_match, resolver
@@ -313,7 +314,9 @@ def _chat_tokenizer(source: object) -> Any:
             "with transformers: pip install transformers"
         ) from e
     if isinstance(source, (str, os.PathLike)):
-        return transformers.AutoTokenizer.from_pretrained(os.fspath(source))
+        return transformers.AutoTokenizer.from_pretrained(
+            local_path("forebay.ingest.tokenize", source)
+        )
     if hasattr(source, "to_str"):
         return transformers.PreTrainedTokenizerFast(tokenizer_object=source)
     raise TypeError(

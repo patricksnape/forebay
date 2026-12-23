@@ -14,6 +14,9 @@ forebay info
 dashes: `root_dir=` is `--root-dir`. An option that takes a list takes its values one after another
 (`--columns label caption`), so options come after the paths.
 
+`--json` prints the result as JSON on the standard output, and nothing else there. For a dataset it has `dataset_dir`,
+`rows`, `columns` and `manifest_path`, whose paths are absolute. Warnings and the log go to the standard error stream.
+
 ## Datasets where the data is { #forebay-index }
 
 These write a manifest and leave the data in place. Quote a glob that forebay should expand, as `**` needs. Files that
@@ -32,6 +35,7 @@ the shell expanded work too.
 
 - `--fields-from-path` takes a pattern such as `'{class}/{session}/**'`, and `--label` names its field that is the
   label. `image-folder` and `parent` stand for `forebay.index.IMAGE_FOLDER` and `forebay.index.PARENT`.
+  `--relative-to-dir` is the directory that the pattern starts from.
 - `forebay index tfrecord --features image/encoded=bytes:image image/class/label=int:label` reads two features into the
   columns `image` and `label`. The types are `bytes`, `str`, `int` and `float`.
 
@@ -40,7 +44,7 @@ Some arguments have no spelling on a command line, so they need Python: byte ran
 
 ## Datasets written from your data { #forebay-ingest }
 
-These write a new dataset.
+These copy the data into a new dataset.
 
 | Command | Calls |
 |---|---|
@@ -65,7 +69,7 @@ These write a new dataset.
 | `forebay info` | Prints [`forebay.capabilities()`][forebay.capabilities]: the version, the GPUs, and what works on them. Add it to a bug report. |
 | `forebay calibrate` | Measures this machine's video decoders and its copies to the GPU. The estimates of `Pipeline.explain` and `PlanView.estimate` then use the numbers. `--videos` measures your own files too. |
 | `forebay video-savings FRAMES_DIRS...` | Measures how much smaller image sequences are as near-lossless video, and how exact the pixels stay. |
-| `forebay report DATASET_DIR` | Writes the HTML report of [`forebay.quality.compare`][forebay.quality.compare] for a dataset of images, and prints its numbers as JSON. |
+| `forebay report DATASET_DIR` | Writes the HTML report of [`forebay.quality.compare`][forebay.quality.compare] for a dataset of images. `--json` prints its numbers. |
 
 ## GPU kernels
 
@@ -76,5 +80,6 @@ These write a new dataset.
 
 ## Errors
 
-An error is one line on the standard error stream. The exit code is 2 when the arguments do not parse, and 1 when the
-command failed. `--traceback`, before or after the command's name, shows the Python traceback.
+An error is one line on the standard error stream. The exit code is 2 when the arguments do not parse, 1 when the command
+failed, and 130 when it was interrupted. An interrupted or failed `forebay ingest` leaves the dataset that was
+there as it was. `--traceback`, before or after the command's name, shows the Python traceback.

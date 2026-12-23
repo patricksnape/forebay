@@ -30,6 +30,7 @@ resume. kohya sd-scripts semantics for the tag ops (`shuffle_caption`, `keep_tok
 from __future__ import annotations
 
 import os
+import re
 from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, TypeAlias
@@ -351,6 +352,21 @@ class StringColumn:
 _WORKER_TOKENIZER: list[Callable[[Sequence[str]], Array] | None] = [None]
 
 
+def local_path(where: str, source: str | os.PathLike[str]) -> str:
+    """The path of a tokenizer given as a path or a Hugging Face hub id.
+
+    Raises:
+        FileNotFoundError: It does not exist and cannot be a hub id, which is `NAME` or
+            `OWNER/NAME`."""
+    path = os.path.expanduser(os.fspath(source))
+    if os.path.exists(path):
+        return path
+    hub = re.fullmatch(r"\w[\w.-]*(/[\w.-]+)?", path) and not path.endswith(".json")
+    if isinstance(source, os.PathLike) or not hub:
+        raise FileNotFoundError(f"{where}: no tokenizer file or directory {path!r}")
+    return path
+
+
 def _tokenizer_json(source: object) -> str:
     """The tokenizer.json text of `source`.
 
@@ -369,9 +385,11 @@ def _tokenizer_json(source: object) -> str:
             "forebay.text.Tokenizer: a tokenizer, a tokenizer.json path or a hub id, "
             f"got {source!r}"
         )
-    path = os.fspath(source)
+    path = local_path("forebay.text.Tokenizer", source)
     if os.path.isdir(path):
         path = os.path.join(path, "tokenizer.json")
+        if not os.path.exists(path):
+            raise FileNotFoundError(f"forebay.text.Tokenizer: no file {path!r}")
     if not os.path.exists(path):
         try:
             from huggingface_hub import hf_hub_download

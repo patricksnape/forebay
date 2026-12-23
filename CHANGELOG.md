@@ -11,7 +11,7 @@ All notable changes to forebay are recorded here. The format follows
 
 - The `forebay` command, which `python -m forebay` runs too: `forebay index`, `ingest`, `info`, `calibrate`,
   `video-savings`, `report` and `kernels`. Each calls one Python function, and its options have the names of the function's parameters.
-  An error is one line, with the traceback under `--traceback`. The commands `python -m forebay.tools.*` and
+  `--json` prints a result as JSON. An error is one line, with the traceback under `--traceback`. The commands `python -m forebay.tools.*` and
   `python -m forebay.kernels.aot` are gone. `python -m forebay` alone prints the help, and `forebay info` what it
   printed before. See the page Command line of the API reference.
 - `forebay.ingest` writes a new dataset from data you have: `images`, `video`, `tensors`, `parquet` and `volumes`.
@@ -72,6 +72,10 @@ All notable changes to forebay are recorded here. The format follows
 
 ### Changed
 
+- `Indexed.manifest_path` is always an absolute path or a URL. It was relative when a relative `root_dir`, `shards_dir` or
+  `lance_dir` was given.
+- A tokenizer given as a path that does not exist is an error. It was looked up on the Hugging Face Hub.
+- `forebay.capabilities().version` has the spelling of `forebay.__version__`, such as `0.1.0rc4`.
 - Bad input to `forebay.index` and `forebay.ingest` is an error that names the file, with the line of a JSONL file: an
   empty CSV, a file of another format, a file cut short. A tar file cut inside a member was indexed up to there. A name
   that nothing in the input has (`fields=`, `features=`, `scalars=`, `key=`, `keys=`, `blobs=`, `column=`, `split=`) is an

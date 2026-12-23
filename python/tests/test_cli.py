@@ -332,9 +332,108 @@ def test_report(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     _files(tmp_path)
     ingest.images(tmp_path / "ds", tmp_path / "in")
     argv = ["report", str(tmp_path / "ds"), "--global-batch-size", "2", "--epochs", "1"]
-    assert _exit([*argv, "--html-path", str(tmp_path / "r.html")]) == 0
-    assert "global shuffle" in json.loads(capsys.readouterr().out)
+    argv += ["--html-path", str(tmp_path / "r.html")]
+    assert _exit(argv) == 0
+    assert "global shuffle" in capsys.readouterr().out
     assert (tmp_path / "r.html").read_text().lstrip().startswith("<")
+    assert _exit([*argv, "--json"]) == 0
+    got = json.loads(capsys.readouterr().out)
+    assert got["html_path"] == str(tmp_path / "r.html") and "global shuffle" in got["strategies"]
+
+
+@pytest.mark.parametrize("command", CASES)
+def test_json_is_all_of_the_output(
+    command: str,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    make, argv, _ = CASES[command]
+    make(tmp_path)
+    monkeypatch.chdir(tmp_path)
+    # Relative paths in, absolute ones out.
+    assert _exit([*command.split(), *argv.format(out="cli", d=".").split(), "--json"]) == 0
+    got = json.loads(capsys.readouterr().out)
+    assert set(got) == {"dataset_dir", "rows", "columns", "manifest_path"}
+    assert got["rows"] == _manifest.read_manifest(str(tmp_path / "cli"))[0].num_rows
+    manifest = Path(got["manifest_path"])
+    assert manifest.is_absolute() and manifest.is_file()
+    assert manifest.parent == tmp_path / "cli" / "_forebay"
+
+
+def test_every_command_that_prints_a_result_has_json(capsys: pytest.CaptureFixture[str]) -> None:
+    for command in LEAVES:
+        assert _exit([*command, "--help"]) == 0
+        assert "--json" in capsys.readouterr().out, command
+    assert _exit(["info", "--json"]) == 0
+    got = json.loads(capsys.readouterr().out)
+    assert got["version"] == forebay.__version__ and "cores" in got
+
+
+def test_messages_have_the_commands_spelling() -> None:
+    from forebay._cli._spelling import spelled
+
+    options, places = (
+        ["dtype", "format", "root_dir", "image_ext", "overwrite", "keys"],
+        ["shards_dir"],
+    )
+    for python, command in (
+        (
+            "pass format=forebay.index.TokenFormat.RAW and its dtype=",
+            "pass --format raw and its --dtype",
+        ),
+        ("pass root_dir='a b'", "pass --root-dir 'a b'"),
+        ("Pass image_ext=('png',) (the image)", "Pass --image-ext png (the image)"),
+        ("a dataset (overwrite=True replaces it)", "a dataset (--overwrite replaces it)"),
+        ("forebay.ingest.tensors(keys=): no 'q'", "forebay ingest tensors: --keys: no 'q'"),
+        ("forebay.ingest.images('in', 'a b')", "forebay ingest images in 'a b'"),
+        ("an http(s) shards_dir= is", "an http(s) SHARDS_DIR is"),
+        ("/data/keys=1/x and 'keys=2/y'", "/data/keys=1/x and 'keys=2/y'"),
+        ("forebay.index.File(offset=)", "forebay.index.File(offset=)"),
+    ):
+        assert spelled(python, options, places) == command
+
+
+def test_warnings_are_one_line(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    _files(tmp_path)
+    (tmp_path / "in" / "a" / "notes.txt").write_text("x")
+    code = "import sys; from forebay._cli import main; sys.exit(main())"
+    argv = ["ingest", "images", str(tmp_path / "o"), str(tmp_path / "in")]
+    done = subprocess.run([sys.executable, "-c", code, *argv], capture_output=True, text=True)
+    lines = [x for x in done.stderr.splitlines() if "left out" in x]
+    assert done.returncode == 0 and len(lines) == 1
+    assert lines[0].startswith("forebay: warning: forebay ingest images: left out 1 of 4 files")
+    assert "UserWarning" not in done.stderr
+
+
+def test_a_tokenizer_path_that_does_not_exist_is_not_a_hub_id(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from forebay.text import local_path
+
+    monkeypatch.setitem(sys.modules, "huggingface_hub", None)
+    (tmp_path / "t.txt").write_text("a")
+    (tmp_path / "empty").mkdir()
+    monkeypatch.chdir(tmp_path)
+    for given in ("no/tok.json", "./tok", "/no/tok", "a/b/c", "empty"):
+        assert _exit(["ingest", "tokenize", "o", "t.txt", given]) == 1
+        assert "no " in (err := capsys.readouterr().err) and given.removeprefix("./") in err
+    with pytest.raises(FileNotFoundError):
+        local_path("f", Path("gpt2"))
+    assert [local_path("f", x) for x in ("gpt2", "openai-community/gpt2")]
+
+
+def test_a_missing_package_is_named_with_its_install_command(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from forebay import _calibrate
+
+    def missing(_: object) -> None:
+        raise ModuleNotFoundError("No module named 'lance.file'", name="lance.file")
+
+    monkeypatch.setattr(_calibrate, "calibrate", missing)
+    assert _exit(["calibrate"]) == 1
+    assert "pip install pylance" in capsys.readouterr().err
 
 
 def test_calibrate_writes_what_was_measured(
@@ -434,7 +533,20 @@ def test_kernels_bundle_takes_kernels_of_a_module_in_the_working_directory(
     [
         (["no-such"], 2, "invalid choice: 'no-such'"),
         (["index", "files", "o"], 2, "the following arguments are required: FILE_PATHS"),
-        (["index", "files", "o", "x", "--colum", "a"], 2, "unrecognized arguments"),
+        (["index", "files", "o", "x", "--colum", "a"], 2, "(did you mean --column?)"),
+        (["index", "files", "o", "x", "--root_dir=a"], 2, "(did you mean --root-dir?)"),
+        (["index", "files", "o", "x", "--rootdir", "a"], 2, "usage: forebay index files"),
+        (["index", "files", "o", "x", "--relative-to-dir", "a"], 2, "--fields-from-path"),
+        (
+            ["index", "files", "o", "x", "--fields-from-path", "imagefolder"],
+            2,
+            "(did you mean image-folder?)",
+        ),
+        (["index", "images", "o", "x"], 2, "'forebay ingest images' copies them"),
+        (["ingest", "files", "o", "x"], 2, "'forebay index files' takes files where they are"),
+        (["ingest", "lance", "o", "x"], 2, "Did you mean 'forebay index lance'?"),
+        (["tokenize", "o", "x"], 2, "Did you mean 'forebay ingest tokenize'?"),
+        (["calibrat"], 2, "Did you mean 'forebay calibrate'?"),
         (["index", "files", "o", "x", "--label", "a"], 2, "--label names a field"),
         (["index", "tfrecord", "o", "x", "--features", "a=blob"], 2, "FEATURE=TYPE"),
         (["index", "tokens", "o", "x", "--format", "zip"], 2, "'zip' is not one of megatron"),

@@ -23,7 +23,8 @@ class Indexed:
     Attributes:
         dataset: The data as a `forebay.Dataset`. It reads the dataset's current manifest,
             so a later index of the same dataset is what it reads then.
-        manifest_path: The manifest version this call published (a `.penstock` file).
+        manifest_path: The manifest version this call published (a `.penstock` file), an absolute
+            path or a URL.
         rows: The number of rows.
         columns: The manifest's columns: the media columns, then the attributes.
     """
@@ -39,9 +40,9 @@ def written_to(
 ) -> tuple[str, str | None]:
     """The indexers' `(dataset_uri, out)` for a manifest in `manifest_dir` of files in `root_dir`.
 
-    `dataset_uri` is what relative paths start from and `out` the `_forebay` directory the manifest
-    is published to, `None` when that is the dataset's own (`root_dir` `None` or
-    `manifest_dir`)."""
+    Both are absolute, or URLs. `dataset_uri` is what relative paths start from and `out` the
+    `_forebay` directory the manifest is published to, `None` when that is the dataset's own
+    (`root_dir` `None` or `manifest_dir`)."""
     from forebay._paths import location, path_str
 
     if not isinstance(manifest_dir, (str, os.PathLike)):
@@ -52,9 +53,9 @@ def written_to(
     manifest_dir = path_str(manifest_dir)
     root_dir = None if root_dir is None else path_str(root_dir)
     if root_dir is None or location(root_dir).rstrip("/\\") == location(manifest_dir).rstrip("/\\"):
-        return manifest_dir, None
+        return location(manifest_dir), None
     sep = "/" if "://" in manifest_dir else os.sep
-    return root_dir, manifest_dir.rstrip("/\\") + sep + "_forebay"
+    return location(root_dir), location(manifest_dir).rstrip("/\\") + sep + "_forebay"
 
 
 def resolver(

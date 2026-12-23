@@ -3,15 +3,20 @@
 from __future__ import annotations
 
 import argparse
+import dataclasses
 import os
 
-from forebay._cli._parser import Command
+from forebay._cli._parser import Command, print_json
 
 
-def _info(_: argparse.Namespace) -> None:
+def _info(a: argparse.Namespace) -> None:
     import forebay
 
-    print(forebay.capabilities())
+    found = forebay.capabilities()
+    if a.json:
+        print_json({**dataclasses.asdict(found), "gpu": found.gpu})
+    else:
+        print(found)
 
 
 def _calibrate(a: argparse.Namespace) -> None:
@@ -19,6 +24,9 @@ def _calibrate(a: argparse.Namespace) -> None:
 
     m = c.calibrate(a.videos or ())
     path = c.save(m, a.json_path or c.DEFAULT_PATH)
+    if a.json:
+        print_json({**m, "json_path": os.path.abspath(path)})
+        return
     machine, picture = m["machine"], m["picture_px"]
     print(f"{machine['gpu']} / {machine['cpu']} ({machine['cores']} threads)")
     if picture is None:
@@ -49,6 +57,20 @@ def _video_savings(a: argparse.Namespace) -> None:
     from forebay._video_savings import video_savings
 
     found = [(d, *video_savings(d, a.frames, a.crf)) for d in a.frames_dirs]
+    if a.json:
+        names = ("times_smaller", "psnr_db", "mean_error", "p999_error")
+        print_json(
+            [
+                {
+                    "frames_dir": os.path.abspath(d),
+                    "frames": n,
+                    "source_bytes": size,
+                    "codecs": {c: dict(zip(names, map(float, v))) for c, v in codecs.items()},
+                }
+                for d, n, size, codecs in found
+            ]
+        )
+        return
     print("| sequence | frames | codec | smaller than source | PSNR | mean error | p99.9 error |")
     print("|---|---|---|---|---|---|---|")
     for d, n, _, codecs in found:
@@ -69,7 +91,7 @@ def add(commands: Command) -> None:
         "Print the version, the GPUs, the decoders that work on them, and what is missing. Add it "
         "to a bug report.",
         python="forebay.capabilities",
-    )
+    ).json()
     p = commands.leaf(
         "calibrate",
         _calibrate,
@@ -80,7 +102,7 @@ def add(commands: Command) -> None:
     )
     p.several("videos", "FILE", "videos to measure too, such as your own (default: test clips)")
     p.option("json_path", "where to write the numbers (default: where the estimates look)",
-             metavar="FILE")  # fmt: skip
+             metavar="FILE").json()  # fmt: skip
     p = commands.leaf(
         "video-savings",
         _video_savings,
@@ -90,4 +112,6 @@ def add(commands: Command) -> None:
     )
     p.positional("frames_dirs", "directories that each hold one sequence of images", many=True)
     p.option("frames", "how many frames of each to encode", type=int, default=48, metavar="N")
-    p.option("crf", "the quality of the HEVC 4:4:4 video (lower is better)", type=int, default=10)
+    p.option(
+        "crf", "the quality of the HEVC 4:4:4 video (lower is better)", type=int, default=10
+    ).json()

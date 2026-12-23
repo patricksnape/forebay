@@ -35,7 +35,7 @@ dataset that has the column works:
 | Source | How the column gets there |
 |---|---|
 | a table of files | [`forebay.index.table`](ingest.md#a-table-of-files-and-byte-ranges) keeps every non-file column (the example above, or `rows="meta.parquet"`) |
-| JSONL | `index_lines(..., fields=["caption"])` ([Getting data in](ingest.md#tfrecord-and-lines)) |
+| JSONL | `forebay.index.lines(..., fields=["caption"])` ([Getting data in](ingest.md#tfrecord-and-lines)) |
 | WebDataset shards | `.txt`, `.json` and `.caption` members become string columns named by extension |
 | TFRecord | `Str(name)` features |
 | Lance / Parquet | any string column; `forebay.ingest.parquet` keeps caption columns as ordinary Lance columns |

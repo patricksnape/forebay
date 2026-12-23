@@ -216,11 +216,13 @@ def _index_table(
     n = len(next(iter(cols.values()), []))
     if not n:
         raise ValueError(f"{builder}: the table has no rows")
-    for name, given in (("scalars", scalars or ()), ("key", () if key is None else (key,))):
+    for name, given in (
+        ("file_columns", files),
+        ("scalars", scalars or ()),
+        ("key", () if key is None else (key,)),
+    ):
         check_names(f"{builder}({name}=)", given, cols, "the table")
     for c in files:
-        if c not in cols:
-            raise ValueError(f"file_columns: no column {c!r} (have {sorted(cols)})")
         cols[c] = [_absolute(v, resolvers[c]) for v in cols[c]]
     # Path templates: each file column's fields from its paths (as resolved), as columns.
     for c, spec in files.items():

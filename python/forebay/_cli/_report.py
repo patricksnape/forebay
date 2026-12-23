@@ -3,11 +3,9 @@
 from __future__ import annotations
 
 import argparse
-import json
-import math
-import sys
+import os
 
-from forebay._cli._parser import Command
+from forebay._cli._parser import Command, print_json
 
 
 def _report(a: argparse.Namespace) -> None:
@@ -29,12 +27,10 @@ def _report(a: argparse.Namespace) -> None:
         decode_ms_per_sample=a.decode_ms_per_sample,
         decode_threads=a.decode_threads,
     )
-    finite = {
-        name: {k: v for k, v in r.items() if not isinstance(v, float) or math.isfinite(v)}
-        for name, r in results.items()
-    }
-    print(json.dumps(finite, indent=1, default=str))
-    print(f"written to {a.html_path}", file=sys.stderr)
+    if a.json:
+        print_json({"html_path": os.path.abspath(a.html_path), "strategies": results})
+    else:
+        print(f"{len(results)} strategies compared in {a.html_path}: {', '.join(results)}")
 
 
 def add(commands: Command) -> None:
@@ -44,7 +40,7 @@ def add(commands: Command) -> None:
         _report,
         "compare sampling strategies on a dataset of images",
         "Write an HTML report of what each sampling strategy does to the batches and what it costs "
-        "to read, and print its numbers as JSON. It reads the manifest only, and needs no GPU.",
+        "to read. --json prints its numbers. It reads the manifest only, and needs no GPU.",
         python="forebay.quality.compare, which takes any pipeline and your own strategies",
     )
     p.positional("dataset_dir", "the dataset, with a column named image")
@@ -56,4 +52,4 @@ def add(commands: Command) -> None:
     p.option("concurrency", "how many requests are in flight", type=int, metavar="N")
     p.option("decode_ms_per_sample", "the time to decode a sample", type=float, metavar="MS")
     p.option("decode_threads", "how many threads decode", type=int, default=1, metavar="N")
-    p.endpoint()
+    p.endpoint().json()

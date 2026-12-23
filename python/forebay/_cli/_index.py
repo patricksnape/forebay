@@ -26,6 +26,7 @@ def _files(a: argparse.Namespace) -> None:
     from forebay import index
 
     print_indexed(
+        a,
         index.files(
             a.manifest_dir,
             paths(a.file_paths, listing=(".txt", ".lst", ".list")),
@@ -33,7 +34,7 @@ def _files(a: argparse.Namespace) -> None:
             fields_from_path=template(a),
             root_dir=a.root_dir,
             endpoint=a.endpoint,
-        )
+        ),
     )
 
 
@@ -41,6 +42,7 @@ def _table(a: argparse.Namespace) -> None:
     from forebay import index
 
     print_indexed(
+        a,
         index.table(
             a.manifest_dir,
             rows_path=a.rows_path,
@@ -49,7 +51,7 @@ def _table(a: argparse.Namespace) -> None:
             root_dir=a.root_dir,
             endpoint=a.endpoint,
             key=a.key,
-        )
+        ),
     )
 
 
@@ -62,6 +64,7 @@ def _shards(a: argparse.Namespace) -> None:
         lines = pathlib.Path(a.shard_paths).read_text().splitlines()
         listed = [x.strip() for x in lines if x.strip()]
     print_indexed(
+        a,
         index.shards(
             a.manifest_dir,
             a.shards_dir,
@@ -71,7 +74,7 @@ def _shards(a: argparse.Namespace) -> None:
             shard_paths=listed,
             endpoint=a.endpoint,
             key=index.Template(a.key) if a.key else None,
-        )
+        ),
     )
 
 
@@ -79,6 +82,7 @@ def _tokens(a: argparse.Namespace) -> None:
     from forebay import index
 
     print_indexed(
+        a,
         index.tokens(
             a.manifest_dir,
             paths(a.file_paths),
@@ -88,7 +92,7 @@ def _tokens(a: argparse.Namespace) -> None:
             piece_mb=a.piece_mb,
             root_dir=a.root_dir,
             endpoint=a.endpoint,
-        )
+        ),
     )
 
 
@@ -96,6 +100,7 @@ def _lines(a: argparse.Namespace) -> None:
     from forebay import index
 
     print_indexed(
+        a,
         index.lines(
             a.manifest_dir,
             paths(a.file_paths),
@@ -103,7 +108,7 @@ def _lines(a: argparse.Namespace) -> None:
             root_dir=a.root_dir,
             endpoint=a.endpoint,
             skip_header=a.skip_header,
-        )
+        ),
     )
 
 
@@ -127,13 +132,14 @@ def _tfrecord(a: argparse.Namespace) -> None:
             )
         features[feature] = kinds[kind](name or feature)
     print_indexed(
+        a,
         index.tfrecord(
             a.manifest_dir,
             paths(a.file_paths),
             features=features or None,
             root_dir=a.root_dir,
             endpoint=a.endpoint,
-        )
+        ),
     )
 
 
@@ -141,6 +147,7 @@ def _lance(a: argparse.Namespace) -> None:
     from forebay import index
 
     print_indexed(
+        a,
         index.lance(
             a.manifest_dir,
             a.lance_dir,
@@ -149,7 +156,7 @@ def _lance(a: argparse.Namespace) -> None:
             version=a.version,
             endpoint=a.endpoint,
             batch_rows=a.batch_rows,
-        )
+        ),
     )
 
 
@@ -157,12 +164,13 @@ def _union(a: argparse.Namespace) -> None:
     from forebay import Dataset, index
 
     print_indexed(
+        a,
         index.union(
             a.manifest_dir,
             [Dataset(d, endpoint=a.endpoint) for d in a.datasets],
             names=a.names,
             endpoint=a.endpoint,
-        )
+        ),
     )
 
 
@@ -183,7 +191,7 @@ def add(commands: Command) -> None:
     p.positional("manifest_dir", _MANIFEST_DIR)
     p.positional("file_paths", _FILE_PATHS + ", or a .txt file with a path on each line", many=True)
     p.option("column", "the name of the column of files", default="image")
-    template_options(p).root_dir().endpoint()
+    template_options(p).root_dir().endpoint().json()
 
     p = g.leaf(
         "table",
@@ -201,7 +209,7 @@ def add(commands: Command) -> None:
     )
     p.several("scalars", "COLUMN", "the other columns to keep (default: all)")
     p.option("key", "the column that identifies rows", metavar="COLUMN")
-    p.root_dir().endpoint()
+    p.root_dir().endpoint().json()
 
     p = g.leaf("shards", _shards, "WebDataset shards (.tar, .zip)", python="forebay.index.shards")
     p.positional("manifest_dir", _MANIFEST_DIR + " (SHARDS_DIR: beside the shards)")
@@ -217,7 +225,7 @@ def add(commands: Command) -> None:
     p.option(
         "key", "read columns from each sample's key, such as '{split}/{id}'", metavar="PATTERN"
     )
-    p.endpoint()
+    p.endpoint().json()
 
     p = g.leaf(
         "tokens",
@@ -235,7 +243,7 @@ def add(commands: Command) -> None:
     )
     p.option("dtype", f"the ids' type, where the files do not say: {dtypes}", type=member(DType))
     p.option("piece_mb", "the largest size of a row, in MiB", type=int, default=1024, metavar="MB")
-    template_options(p).root_dir().endpoint()
+    template_options(p).root_dir().endpoint().json()
 
     p = g.leaf("lines", _lines, "text or JSONL files, one sample per line",
                python="forebay.index.lines")  # fmt: skip
@@ -243,7 +251,7 @@ def add(commands: Command) -> None:
     p.positional("file_paths", _FILE_PATHS, many=True)
     p.several("fields", "KEY", "the JSON keys to store as columns")
     p.flag("skip_header", "skip the first line of each file")
-    p.root_dir().endpoint()
+    p.root_dir().endpoint().json()
 
     p = g.leaf(
         "tfrecord",
@@ -259,7 +267,7 @@ def add(commands: Command) -> None:
         "the features to read, such as image/encoded=bytes:image, with TYPE one of bytes, str, "
         "int, float (default: whole records)",
     )
-    p.root_dir().endpoint()
+    p.root_dir().endpoint().json()
 
     p = g.leaf("lance", _lance, "a Lance dataset (needs pylance)", python="forebay.index.lance")
     p.positional("manifest_dir", _MANIFEST_DIR + " (LANCE_DIR: beside the data)")
@@ -268,10 +276,10 @@ def add(commands: Command) -> None:
     p.several("columns", "COLUMN", "the other columns to carry (default: all)")
     p.option("version", "the version of the dataset (default: the latest)", type=int, metavar="N")
     p.option("batch_rows", "how many rows are read at a time", type=int, default=65536, metavar="N")
-    p.endpoint()
+    p.endpoint().json()
 
     p = g.leaf("union", _union, "several datasets joined into one", python="forebay.index.union")
     p.positional("manifest_dir", _MANIFEST_DIR)
     p.positional("datasets", "the directories of the datasets", many=True)
     p.several("names", "NAME", "a name for each dataset (default: its directory's)")
-    p.endpoint()
+    p.endpoint().json()

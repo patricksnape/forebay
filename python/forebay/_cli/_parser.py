@@ -3,16 +3,74 @@
 from __future__ import annotations
 
 import argparse
+import dataclasses
+import difflib
 import enum
 import glob
+import json
+import math
 import os
+import re
 from collections.abc import Callable
-from typing import TYPE_CHECKING, Any, TypeVar
+from typing import TYPE_CHECKING, Any, ClassVar, NoReturn, TypeVar
+
+from forebay._cli._spelling import spelled
 
 if TYPE_CHECKING:
     from forebay.index import Indexed, Template
 
 E = TypeVar("E", bound=enum.Enum)
+
+
+#: The commands that a wrong name may mean: the other group's, by the group and the name given.
+_ELSEWHERE = {
+    ("index", "images"): "'forebay index files' takes images where they are, and 'forebay ingest "
+    "images' copies them into a new dataset",
+    ("index", "video"): "'forebay index files' takes videos where they are, and 'forebay ingest "
+    "video' copies them into a new dataset",
+    ("ingest", "files"): "'forebay index files' takes files where they are, and 'forebay ingest "
+    "images' and 'video' copy them into a new dataset",
+}
+
+
+class Parser(argparse.ArgumentParser):
+    """A parser whose errors show the usage of the command that has them, and what was meant."""
+
+    #: The names of the commands, by the group they are in ("" for the top).
+    groups: ClassVar[dict[str, list[str]]] = {}
+
+    def parse_known_args(self, args: Any = None, namespace: Any = None) -> tuple[Any, list[str]]:
+        """Parse, and refuse here what no argument takes."""
+        found, extra = super().parse_known_args(args, namespace)
+        if extra:
+            self.error(f"unrecognized arguments: {' '.join(extra)}{self._meant(extra)}")
+        return found, extra
+
+    def _meant(self, extra: list[str]) -> str:
+        options = [o for o in self._option_string_actions if o.startswith("--")]
+        for given in extra:
+            if given.startswith("--"):
+                name = given.partition("=")[0].replace("_", "-")
+                if close := difflib.get_close_matches(name, options, 1):
+                    return f" (did you mean {close[0]}?)"
+        return ""
+
+    def error(self, message: str) -> NoReturn:
+        """Print the usage and `message`, and exit with 2."""
+        if m := re.search(r"invalid choice: '([^']*)'", message):
+            message += self._command(m[1])
+        super().error(message)
+
+    def _command(self, name: str) -> str:
+        """What the wrong command `name` may mean, to add to the message."""
+        group = self.prog.partition(" ")[2]
+        if text := _ELSEWHERE.get((group, name)):
+            return f". {text}"
+        found = [f"forebay {g} {name}" for g, names in self.groups.items() if g and name in names]
+        if not found:
+            close = difflib.get_close_matches(name, self.groups.get(group, ()), 1)
+            found = [f"{self.prog} {c}" for c in close]
+        return f". Did you mean '{found[0]}'?" if found else ""
 
 
 def traceback_option(p: argparse.ArgumentParser, default: bool | str) -> None:
@@ -28,15 +86,18 @@ def traceback_option(p: argparse.ArgumentParser, default: bool | str) -> None:
 class Command:
     """A parser that subcommands are added to. Without one, it prints its help."""
 
-    def __init__(self, parser: argparse.ArgumentParser) -> None:
+    def __init__(self, parser: argparse.ArgumentParser, name: str = "") -> None:
         parser.set_defaults(run=lambda _: parser.print_help())
-        self._sub = parser.add_subparsers(title="commands", metavar="COMMAND")
+        self._sub = parser.add_subparsers(title="commands", metavar="COMMAND", parser_class=Parser)
+        self._names: list[str] = []
+        Parser.groups[name] = self._names
 
     def group(self, name: str, help: str, description: str) -> Command:
         """Add a command that has subcommands of its own."""
+        self._names.append(name)
         p = self._sub.add_parser(name, help=help, description=description, allow_abbrev=False)
         traceback_option(p, argparse.SUPPRESS)
-        return Command(p)
+        return Command(p, name)
 
     def leaf(
         self,
@@ -47,6 +108,7 @@ class Command:
         python: str = "",
     ) -> Leaf:
         """Add a command that calls `run`, and return it to declare its arguments."""
+        self._names.append(name)
         p = self._sub.add_parser(
             name,
             help=help,
@@ -56,12 +118,14 @@ class Command:
         )
         traceback_option(p, argparse.SUPPRESS)
 
+        leaf = Leaf(p)
+
         def call(args: argparse.Namespace) -> None:
             args.usage_error = p.error
             run(args)
 
-        p.set_defaults(run=call)
-        return Leaf(p)
+        p.set_defaults(run=call, spelled=leaf.spelled)
+        return leaf
 
 
 class Leaf:
@@ -70,9 +134,12 @@ class Leaf:
     def __init__(self, parser: argparse.ArgumentParser) -> None:
         self._parser = parser
         self._positional: list[str] = []
+        self._places: list[str] = []
+        self._options: list[str] = []
 
     def positional(self, name: str, help: str, many: bool = False) -> Leaf:
         """Add an argument given by its place, or with `many` one or more of them."""
+        self._places.append(name)
         metavar = name.upper()
         self._parser.add_argument(name, metavar=metavar, help=help, nargs="+" if many else None)
         self._positional.append(f"{metavar} [{metavar} ...]" if many else metavar)
@@ -82,6 +149,7 @@ class Leaf:
 
     def option(self, name: str, help: str, **kwargs: Any) -> Leaf:
         """Add `--name`, spelled with dashes, for the parameter `name`."""
+        self._options.append(name)
         if kwargs.get("default") is not None and kwargs.get("action") is None:
             help += " (default: %(default)s)"
         self._parser.add_argument("--" + name.replace("_", "-"), dest=name, help=help, **kwargs)
@@ -94,6 +162,14 @@ class Leaf:
     def several(self, name: str, metavar: str, help: str, **kwargs: Any) -> Leaf:
         """Add `--name`, which takes one or more values."""
         return self.option(name, help, nargs="+", action="extend", metavar=metavar, **kwargs)
+
+    def spelled(self, text: str) -> str:
+        """A message of the Python function, with its parameters as this command's arguments."""
+        return spelled(text, self._options, self._places)
+
+    def json(self) -> Leaf:
+        """Add `--json`."""
+        return self.flag("json", "print the result as JSON, and nothing else")
 
     def endpoint(self) -> Leaf:
         """Add `--endpoint`."""
@@ -132,7 +208,7 @@ def paths(given: list[str], listing: tuple[str, ...] = ()) -> str | list[str]:
 
 
 def template(args: argparse.Namespace) -> Template | None:
-    """`--fields-from-path` and `--label` as the template they describe."""
+    """`--fields-from-path`, `--label` and `--relative-to-dir` as the template they describe."""
     from forebay.index import IMAGE_FOLDER, PARENT, Template
 
     pattern: str | None = args.fields_from_path
@@ -140,22 +216,65 @@ def template(args: argparse.Namespace) -> Template | None:
     if args.label is not None and (pattern is None or pattern in presets):
         args.usage_error("--label names a field of a pattern given as --fields-from-path")
     if pattern is None:
+        if args.relative_to_dir is not None:
+            args.usage_error("--relative-to-dir is where the paths of --fields-from-path start")
         return None
-    return presets.get(pattern) or Template(pattern, label=args.label)
+    if pattern not in presets and "{" not in pattern:
+        close = difflib.get_close_matches(pattern.replace("_", "-").lower(), presets, 1)
+        args.usage_error(
+            f"--fields-from-path: {pattern!r} is not a pattern with a {{field}}, nor one of "
+            f"{', '.join(presets)}" + (f" (did you mean {close[0]}?)" if close else "")
+        )
+    made = presets.get(pattern) or Template(pattern, label=args.label)
+    if args.relative_to_dir is None:
+        return made
+    return dataclasses.replace(made, relative_to_dir=args.relative_to_dir)
 
 
 def template_options(leaf: Leaf) -> Leaf:
-    """Add `--fields-from-path` and `--label`."""
-    return leaf.option(
-        "fields_from_path",
-        "read columns from each path: a pattern such as '{class}/{session}/**', image-folder "
-        "(the first directory is the class) or parent (the last one is)",
-        metavar="PATTERN",
-    ).option("label", "the field of the pattern that is the label", metavar="FIELD")
+    """Add `--fields-from-path`, `--label` and `--relative-to-dir`."""
+    return (
+        leaf.option(
+            "fields_from_path",
+            "read columns from each path: a pattern such as '{class}/{session}/**', image-folder "
+            "(the first directory is the class) or parent (the last one is)",
+            metavar="PATTERN",
+        )
+        .option("label", "the field of the pattern that is the label", metavar="FIELD")
+        .option(
+            "relative_to_dir",
+            "where the pattern starts (default: the glob's fixed part, or the paths' common "
+            "directory)",
+            metavar="DIR",
+        )
+    )
 
 
-def print_indexed(indexed: Indexed) -> None:
+def print_json(value: object) -> None:
+    """Print `value` as JSON. Numbers that JSON lacks, such as infinity, are null."""
+    print(json.dumps(_finite(value), indent=1, default=str))
+
+
+def _finite(value: object) -> object:
+    if isinstance(value, float) and not math.isfinite(value):
+        return None
+    if isinstance(value, dict):
+        return {k: _finite(v) for k, v in value.items()}
+    return [_finite(v) for v in value] if isinstance(value, (list, tuple)) else value
+
+
+def print_indexed(args: argparse.Namespace, indexed: Indexed) -> None:
     """Print what a dataset function returned."""
+    if args.json:
+        print_json(
+            {
+                "dataset_dir": indexed.dataset.dataset_dir,
+                "rows": indexed.rows,
+                "columns": indexed.columns,
+                "manifest_path": indexed.manifest_path,
+            }
+        )
+        return
     print(f"dataset:  {indexed.dataset.dataset_dir}")
     print(f"rows:     {indexed.rows}")
     print(f"columns:  {', '.join(indexed.columns)}")

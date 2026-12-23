@@ -233,7 +233,7 @@ they are refused.
 The example writes its TFRecord by hand so that it needs no TensorFlow. Your own records come from
 wherever you already have them.
 
-`index_lines` indexes JSONL or plain text, one row per line, into a `line` blob. It can also parse named
+`forebay.index.lines` indexes JSONL or plain text, one row per line, into a `line` blob. It can also parse named
 JSON keys into scalar columns.
 
 ```python
@@ -363,7 +363,7 @@ stores a column's values as raw bytes, back to back, followed by their positions
 byte range; forebay reads those positions itself, since pylance does not expose them. The Lance release of
 CINIC-10 indexes this way: all 90,000 rows in about a second. A plain binary column in a 2.x file is encoded
 in pages and has no byte range, so the index refuses it: rewrite that column as a blob column, or
-[prime](../concepts/priming.md) the dataset. Without `--column`, every column of numbers, booleans or strings
+[prime](../concepts/priming.md) the dataset. Without `--columns`, every column of numbers, booleans or strings
 goes into the manifest.
 
 ## Volumes
