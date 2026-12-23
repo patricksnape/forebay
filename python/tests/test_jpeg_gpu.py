@@ -124,6 +124,7 @@ def test_share_one_matches_gpu_decode(tmp_path):
     assert total > 0 and 0 < done <= total * 7 / 8 + 1
 
 
+@gpu
 def test_gpu_huffman_gives_the_same_pixels(tmp_path):
     """The Huffman decode on the GPU (every image above 0 pixels) or the threads: same batches."""
     pytest.importorskip("torch")
