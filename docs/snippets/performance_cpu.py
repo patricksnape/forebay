@@ -20,6 +20,6 @@ for step, batch in pipe:
         break
 x = batch["image"]
 print(type(x).__name__, x.dtype, x.shape)
-report = pipe.explain(print_report=False)
+report = pipe.explain()
 for f in report.findings:
     print(f"[{f.kind.value}] {f.title}")

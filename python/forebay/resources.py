@@ -1,7 +1,7 @@
 """What a pipeline will hold while it trains, worked out before it starts: `Pipeline.resources()`.
 
     rep = pipe.resources()  # no reads beyond the manifest
-    print(rep.text())  # each allocation, the totals by place, and what to change when short
+    print(rep)  # each allocation, the totals by place, and what to change when short
     rep.total(forebay.resources.Place.PINNED)
 
 Each engine reports its allocations as it sizes them (the same code), so the numbers are what the

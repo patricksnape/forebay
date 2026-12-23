@@ -30,13 +30,7 @@ for step, batch in pipe:
         break
 
 # Once measured, the ceiling shows in explain() and in the pipeline's view.
-print(
-    [
-        line
-        for line in pipe.explain(print_report=False).summary
-        if line.startswith("ceiling")
-    ]
-)
+print([line for line in pipe.explain().summary if line.startswith("ceiling")])
 view = pipe.view(steps=8)
 print(
     round(view.ceiling["step_ms"], 2),

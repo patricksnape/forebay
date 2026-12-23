@@ -62,6 +62,10 @@ All notable changes to forebay are recorded here. The format follows
 
 ### Changed
 
+- No report prints itself. `Pipeline.explain()`, `check()` and `tradeoffs()` return their report without printing it,
+  and have no `print_report=`: write `print(pipe.explain())`. `print` shows the text of every report, those of
+  `forebay.tune`, `forebay.prime` and `choose_gop` too. Table rows that `annotations.from_table` cannot match raise
+  a Python warning, where they printed a line.
 - Every exception to catch is in `forebay.errors`: `CheckFailed` (was in `forebay.check`), `VerifyFailed` (was in
   `forebay.priming`), `OverBudget` (was in `forebay.tuning`) and `KernelNotCached` (was in `forebay.kernels`), beside
   `StepFailed`, `TooManyFailures` and `ReadFailed`. `CheckFailed` is a `RuntimeError`, as the others are, and

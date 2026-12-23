@@ -14,8 +14,8 @@ bad = forebay.Pipeline(
 ).transform(forebay.RandomResizedCrop(64), forebay.HFlip())
 # raise_on=None returns the report; by default check() raises
 # forebay.errors.CheckFailed on an error.
-report = bad.check(print_report=False, raise_on=None)
-print(report.text())
+report = bad.check(raise_on=None)
+print(report)
 print([i.severity.value for i in report], len(report.errors))
 
 # tradeoffs() plans candidate plans without IO and costs them with the pipelined
@@ -45,7 +45,5 @@ primed = (
     .transform(forebay.RandomResizedCrop(64), forebay.HFlip())
     .tuned(forebay.Tuning(io=forebay.tuning.IO(coalesce_kb=256)))
 )
-table = primed.tradeoffs(
-    steps=8, print_report=False, latency_ms=25, concurrency=64
-)
-print(table.text())
+table = primed.tradeoffs(steps=8, latency_ms=25, concurrency=64)
+print(table)

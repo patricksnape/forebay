@@ -78,7 +78,7 @@ def _batches(root, jpeg, steps=3, share=0.25, image=None):
         out.append(b["image"].to(torch.int16).cpu().numpy())
         if i + 1 == steps:
             break
-    r = p.explain(print_report=False)
+    r = p.explain()
     it.close()
     return np.concatenate(out), r
 

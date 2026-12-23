@@ -43,8 +43,8 @@ Work in a loop: measure, change the one thing that binds, and measure again. Thr
     **What it does.** After a pipeline has run a few hundred samples, [`pipe.explain()`][forebay.Pipeline.explain]
     compares what each stage did with what this machine can do. The stages are the reads, decode, PCIe
     copies, the GPU's work and your own `.map` stages. It answers two questions: did the training loop
-    wait for the loader, and if so, what should change? It prints a report and returns a
-    [`Report`][forebay.explain.Report]:
+    wait for the loader, and if so, what should change? It returns a
+    [`Report`][forebay.explain.Report], which `print` shows:
 
     - `loader_bound` is `True` when the loop waited for batches, and `False` when the loader kept up, in
       which case no setting makes training faster.
@@ -153,9 +153,9 @@ on the loader) against `python.step` (your step).
 | NVDEC at its limit (video) | the decoder engine binds; NVML's decoder % reads about 30 % at saturation on an RTX 2060 SUPER, so use `explain`'s session busy figure | `decode=forebay.VideoDecode.HYBRID`, `forebay.tuning.Video(sessions=)`, `align=forebay.Align.KEYFRAME`, short GOPs, a downscaled copy, a decoded pool ([Video](../guides/video.md)) |
 | padding wastes compute (audio) | batches padded to the longest clip | `Plan(batching=forebay.Buckets(seconds=[...]))` or a `forebay.Budget` |
 | memory grows, or a container runs out | `loader.lookahead`, `loader.max_batches_out`, staging, read arenas, pools, kept batches | `pipe.resources()` lists each allocation with the setting that sizes it, before a run ([Memory](memory.md#before-training-what-a-pipeline-will-hold)) |
-| the first batch takes seconds | planning and source start-up; for video folders, indexing | `explain` prints the time to the first batch; ingest folders once |
+| the first batch takes seconds | planning and source start-up; for video folders, indexing | `explain` reports the time to the first batch; ingest folders once |
 
-Each message `explain` can print is listed, with its fix, in [The findings](#the-findings).
+Each message `explain` can give is listed, with its fix, in [The findings](#the-findings).
 
 ## Data that fits in RAM or the page cache
 
@@ -487,7 +487,7 @@ Triton kernels, `jpeg=GPU`, NVDEC, the GPU pools) raises an error rather than fa
 
 ## The findings
 
-This section is a reference: look up a message `explain` printed and see what it means and what fixes it.
+This section is a reference: look up a message from `explain` and see what it means and what fixes it.
 
 `explain()` returns [`Finding`][forebay.explain.Finding]s in order of estimated gain. Each has the measurement
 behind it (`why`), the call that applies it (`do`), and a [`FindingKind`][forebay.options.FindingKind]:

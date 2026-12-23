@@ -749,7 +749,7 @@ def _explain(p, n=6):
     it = iter(p)
     for _ in range(n):
         next(it)
-    r = p.explain(print_report=False)
+    r = p.explain()
     it.close()
     return r
 

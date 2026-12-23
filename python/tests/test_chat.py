@@ -176,7 +176,7 @@ def test_check_counts_documents_that_packing_cuts_past_their_answer(tmp_path: Pa
         ix.dataset, global_batch_size=4, seed=0, units=forebay.TokenWindows(16, packing=pack)
     )
     pipe = forebay.Pipeline(plan, forebay.Tokens(loss_mask=True)).to_numpy()
-    rep = pipe.check(print_report=False, raise_on=None)
+    rep = pipe.check(raise_on=None)
     issue = next(i for i in rep if i.title == "packing cuts away every supervised target")
     assert issue.severity is forebay.options.Severity.WARNING
     # (as docs/guides/language-models.md prints it)
@@ -200,7 +200,7 @@ def test_check_counts_documents_that_packing_cuts_past_their_answer(tmp_path: Pa
         ),
         forebay.Tokens(loss_mask=True),
     ).to_numpy()
-    assert not [i for i in whole.check(print_report=False, raise_on=None) if "cut" in i.title]
+    assert not [i for i in whole.check(raise_on=None) if "cut" in i.title]
     # Without a loss mask every target counts: the cut is information only.
     nomask = forebay.Pipeline(plan, forebay.Tokens()).to_numpy()
-    assert not [i for i in nomask.check(print_report=False, raise_on=None) if "cut" in i.title]
+    assert not [i for i in nomask.check(raise_on=None) if "cut" in i.title]

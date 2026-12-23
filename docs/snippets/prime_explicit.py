@@ -3,7 +3,7 @@ import forebay
 src = forebay.Dataset("data/ds")
 spec = forebay.writer.Image(forebay.Codec.JPEG, short_side=128, quality=90)
 
-# A dry run prints the cost report and writes nothing.
+# A dry run returns the cost report and writes nothing.
 print(
     forebay.prime(
         src,
@@ -11,7 +11,7 @@ print(
         order="class",
         transcode={"image": spec},
         dry_run=True,
-    ).text()
+    )
 )
 
 # The same prime for real, rows grouped by the "class" attribute, downscaled to
@@ -19,7 +19,7 @@ print(
 report = forebay.prime(
     src, "data/by-class", order="class", transcode={"image": spec}, verify=8
 )
-print(report.text())
+print(report)
 
 print(report.rows, "rows;", report.out_bytes // 1024, "KiB written")
 

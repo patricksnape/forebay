@@ -13,7 +13,7 @@ pipe = (
 )
 # Nothing is read beyond the manifest, and nothing is allocated.
 rep = pipe.resources()
-print(rep.text())
+print(rep)
 
 # Short of pinned memory: fewer staging regions and a smaller read arena,
 # compared before a run.

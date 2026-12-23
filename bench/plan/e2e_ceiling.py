@@ -50,4 +50,4 @@ rate = steps * 128 / (time.perf_counter() - t)
 print(f"{arch}@{size} {uri.split('://')[0] if '://' in uri else 'local'} {shuffle}: ceiling {c['samples_per_s']:.0f} img/s "
       f"({c['step_ms']:.0f} ms/step); estimate {est['samples_per_s']:.0f} ({est['binding']}-bound; io "
       f"{est['stage_samples_per_s']['io']:.0f}/s); measured training {rate:.0f} img/s")
-pipe.explain()
+print(pipe.explain())

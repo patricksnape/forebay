@@ -88,8 +88,8 @@ print("  lane hits:", hp, "plan", hits_in_range(vp, hp, N, 40))
 # tradeoffs(): a candidate's tuning changes only the modelled decode (pool hits), not the reads.
 t = audio().tradeoffs([{"window": fb.StorageWindow(reuse=4)},
                        {"window": fb.StorageWindow(reuse=4), "tuning": fb.Tuning(pools=fb.tuning.Pools(decoded_pool_mb=2048))}],
-                      steps=NA, print_report=False, decode_ms_per_audio_second=0.27, step_ms=0.0)
-print(t.text())
+                      steps=NA, decode_ms_per_audio_second=0.27, step_ms=0.0)
+print(t)
 assert t[0]["pool_hits"] is None and t[1]["pool_hits"] > 0.25
 assert t[1]["samples_per_s"] > t[0]["samples_per_s"] and t[0]["gets_per_sample"] == t[1]["gets_per_sample"]
 print("tradeoffs: pool candidate modelled")

@@ -24,7 +24,7 @@ print(notes)
 report = forebay.priming.prime_for(
     pipe, "data/primed", codec=forebay.Codec.JPEG, verify=8
 )
-print(report.text())
+print(report)
 print(
     f"source {report.source_bytes / 1e6:.1f} MB -> primed {report.out_bytes / 1e6:.1f} MB"
 )

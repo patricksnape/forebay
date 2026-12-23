@@ -20,7 +20,7 @@ for step, batch in pipe:
     if step == 40:
         break
 
-report = pipe.explain(print_report=False)
+report = pipe.explain()
 print(
     "loader_bound:",
     report.loader_bound,

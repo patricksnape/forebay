@@ -412,7 +412,7 @@ Two settings size a CPU pipeline's work, and both default to all cores:
   pool of all cores, shared by the process.
 
 The sources decode the next batches while the stages run on this one, so the two pools run side by side.
-`pipe.explain()` prints both.
+`pipe.explain()` reports both.
 
 The CPU stages make the same draws as the GPU stages, from the same function of draw key and op.
 They also follow the same arithmetic step by step, including where the GPU kernels fuse a multiply and an

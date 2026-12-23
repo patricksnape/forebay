@@ -91,6 +91,9 @@ class GopReport:
     clips: int
     notes: list[str] = field(default_factory=list)
 
+    def __str__(self) -> str:
+        return self.text()
+
     def text(self) -> str:
         """Return the candidates (bytes, decode work, NVDEC cost, keyframes), chosen one marked."""
         lines = [
@@ -303,7 +306,7 @@ def choose_gop(
     ```python
     spec = forebay.writer.Video(gop=forebay.options.Gop.AUTO)
     report = forebay.gop.choose_gop(pipe, spec=spec)
-    print(report.text())
+    print(report)
     ```
 
     forebay encodes a few videos at each candidate interval, and counts the frames that the
@@ -454,6 +457,9 @@ class PerVideoReport:
     def chosen(self) -> dict[int, float]:
         """The chosen GOP per source row (`gops`)."""
         return self.gops
+
+    def __str__(self) -> str:
+        return self.text()
 
     def text(self) -> str:
         """Return the allocation, its predicted bytes and decode cost vs the best single GOP."""

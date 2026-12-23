@@ -18,8 +18,8 @@ The answers tell you whether to [prime](priming.md), to [tune](tuning.md) or to 
 ## explain
 
 `explain()` tells you whether the training loop waited on the loader and, if so, what to change. Iterate
-the pipeline for at least a few hundred samples, then call it. Start-up is excluded from the rates. `explain()` prints the report and returns a
-[`Report`][forebay.explain.Report].
+the pipeline for at least a few hundred samples, then call it. Start-up is excluded from the
+rates. It returns a [`Report`][forebay.explain.Report], which `print` shows.
 
 ```python
 --8<-- "snippets/explain_report.py"
@@ -94,7 +94,7 @@ is unchanged.
 0.33 ms per step in the view; estimate() trains at that step time by default
 ```
 
-Once the ceiling is measured, `explain()` prints how close the loader is to it and caps every finding's
+Once the ceiling is measured, `explain()` says how close the loader is to it and caps every finding's
 `gain` there. When the loader is within 10% of the ceiling, it reports that "the loader is not what limits
 training". [`pipe.view()`][forebay.Pipeline.view] carries the ceiling into its `estimate()`. With `step=None`, `ceiling` measures
 the delivery rate of cached batches.
@@ -108,7 +108,7 @@ Call it with the real training step, because a cheaper stand-in measures a ceili
 meet fails in seconds rather than hours into a run. It returns a
 [`CheckReport`][forebay.check.CheckReport], a list of [`Issue`][forebay.check.Issue]s ordered worst first.
 Each issue has a severity, a title, a detail with the measured number, and a fix. `.errors` holds the errors
-alone, and `.text()` gives the printed form.
+alone, and `print` shows the report. Nothing here prints by itself: every report is returned.
 
 `check()` raises [`forebay.errors.CheckFailed`][forebay.errors.CheckFailed], which carries the report, when it
 finds an error. `raise_on=forebay.options.Severity.WARNING` fails on warnings too, and `raise_on=None` only returns the

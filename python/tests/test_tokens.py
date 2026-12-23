@@ -896,7 +896,7 @@ def test_explain_counts_supervised_targets(tmp_path: Path) -> None:
         slots += np.bincount(src, minlength=2) * 16
         if step == 29:
             break
-    report = pipe.explain(print_report=False)
+    report = pipe.explain()
     lines = report.summary
     total = next(x for x in lines if x.startswith("supervised:"))
     assert total.startswith(f"supervised: {counted.sum():.0f} of {slots.sum():.0f} target slots")
@@ -908,7 +908,7 @@ def test_explain_counts_supervised_targets(tmp_path: Path) -> None:
     for step, _ in plain.steps():
         if step == 5:
             break
-    assert not any(x.startswith("supervised:") for x in plain.explain(print_report=False).summary)
+    assert not any(x.startswith("supervised:") for x in plain.explain().summary)
 
 
 def _packed(

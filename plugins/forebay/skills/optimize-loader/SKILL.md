@@ -25,6 +25,7 @@ for step, batch in pipe:                         # a few hundred steps of real t
     if step == 300:
         break
 report = pipe.explain()                          # verdict, where the wait went, findings by estimated gain
+print(report)
 ```
 
 - `report.loader_bound` is `False`, or the loader is within about 10% of the ceiling: the loader is not what limits
@@ -93,7 +94,7 @@ One change at a time, re-measured, checked for its tier.
 - **`forebay.tune`** sweeps the runtime knobs on this machine:
   ```python
   rep = forebay.tune(pipe.to_torch("cuda:0"))          # tune the pipeline as it will run: with its device
-  print(rep.text())
+  print(rep)
   rep.tuning.save("tuning-gpu0.json")
   pipe = make_pipeline().to_torch("cuda:0", tuning=forebay.Tuning.load("tuning-gpu0.json"))
   ```
@@ -152,7 +153,7 @@ with `pipe.tradeoffs()` first.
   long ones:
   ```python
   report = forebay.priming.prime_for(pipe, "data/primed")     # measures the codec, verifies samples, writes, publishes
-  print(report.text())                                # sizes, chosen codecs, verification PSNR
+  print(report)                                       # sizes, chosen codecs, verification PSNR
   fast = report.pipeline                              # later runs: forebay.priming.primed_pipeline(pipe, "data/primed")
   ```
   Estimate before priming: compare the sources' median short side with the primed size (about 1.43x the output

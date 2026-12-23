@@ -29,7 +29,7 @@ report = forebay.prime(
     transcode={"video": forebay.writer.Video(gop=0.5)},
     verify=4,
 )
-print(report.text())
+print(report)
 
 primed = (
     forebay.Pipeline(

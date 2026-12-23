@@ -51,6 +51,7 @@ import json
 import os
 import re
 import time
+import warnings
 from collections.abc import Callable, Hashable, Iterable, KeysView, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Literal, Self, TypeAlias, overload
@@ -363,9 +364,9 @@ class Annotator:
             raise ValueError(f"table has no column {on!r}")
         rows, miss = self._rows_of(t[on], Match.of(match, "from_table(match=)"))
         if miss:
-            print(
-                f"forebay.annotations.annotate: {miss} of {len(rows)} table rows "
-                "match no dataset row (ignored)"
+            warnings.warn(
+                f"from_table: {miss} of {len(rows)} table rows match no dataset row (ignored)",
+                stacklevel=2,
             )
         skip = {on, start, end}
         cols: Mapping[str, ColumnKind] = columns or {

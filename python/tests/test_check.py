@@ -125,14 +125,14 @@ def test_check_raises_on_errors_unless_told_not_to():
     # Batch not divisible: an error.
     bad = _Pipe(_Plan(global_batch_size=10, world_size=4, rank=0))
     with pytest.raises(CheckFailed) as e:
-        check(bad, plan=False, print_report=False)
+        check(bad, plan=False)
     assert "batch not divisible" in str(e.value) and e.value.report.errors
-    assert check(bad, plan=False, print_report=False, raise_on=None).errors
+    assert check(bad, plan=False, raise_on=None).errors
     # Oversampling without a window: a warning.
     warn = _Pipe(_Plan(), [1.0] * 399 + [8.0])
-    assert check(warn, plan=False, print_report=False)
+    assert check(warn, plan=False)
     with pytest.raises(CheckFailed):
-        check(warn, plan=False, print_report=False, raise_on=Severity.WARNING)
+        check(warn, plan=False, raise_on=Severity.WARNING)
 
 
 def test_rule_min_share(tmp_path):
@@ -172,9 +172,9 @@ def test_rule_min_share(tmp_path):
 
     # 8 distinct labels of 4: never met.
     with pytest.raises(CheckFailed, match="Distinct rule met in"):
-        pipe(Distinct()).check(print_report=False)
+        pipe(Distinct()).check()
     # Accepted.
-    pipe(Distinct(min_share=0.0)).check(print_report=False)
+    pipe(Distinct(min_share=0.0)).check()
 
 
 def test_tuning_for_a_missing_lane_is_reported(tmp_path):
@@ -194,15 +194,15 @@ def test_tuning_for_a_missing_lane_is_reported(tmp_path):
     forebay.index.table(
         str(tmp_path / "ds"), {"image": paths}, file_columns={"image": forebay.index.File()}
     )
-    pipe = forebay.Pipeline(
+    pipe = fb.Pipeline(
         forebay.Plan(forebay.Dataset(str(tmp_path / "ds")), global_batch_size=4, seed=0),
         forebay.Image(),
     ).transform(forebay.RandomResizedCrop(8), forebay.HFlip())
     wrong = pipe.tuned(forebay.Tuning(video=forebay.tuning.Video(gpu_pool_mb=64)))
-    rep = wrong.check(plan=False, print_report=False, raise_on=None)
+    rep = wrong.check(plan=False, raise_on=None)
     assert [i.title for i in rep] == ["tuning.video is ignored"]
     right = pipe.tuned(forebay.Tuning(image=forebay.tuning.Image(gpu_pool_mb=64)))
-    assert not right.check(plan=False, print_report=False, raise_on=None)
+    assert not right.check(plan=False, raise_on=None)
 
 
 def test_a_plan_without_world_size_in_a_process_group_is_reported(tmp_path, monkeypatch):
@@ -213,7 +213,7 @@ def test_a_plan_without_world_size_in_a_process_group_is_reported(tmp_path, monk
     def found(**kw):
         pipe = fb.Pipeline(fb.Plan(ds, global_batch_size=2, **kw), fb.Fields("value"))
         return "every process reads the same samples" in titles(
-            pipe.check(plan=False, print_report=False, raise_on=None)
+            pipe.check(plan=False, raise_on=None)
         )
 
     assert not found()
@@ -222,3 +222,24 @@ def test_a_plan_without_world_size_in_a_process_group_is_reported(tmp_path, monk
     assert found()
     assert not found(world_size=1)
     assert not found(world_size=2, rank=1)
+
+
+def test_no_report_prints_and_print_shows_its_text(tmp_path, capsys):
+    from forebay import tuning, writer
+    from forebay.gop import GopReport, PerVideoReport
+    from forebay.priming import PrimeReport
+    from forebay.tradeoffs import Tradeoffs
+
+    schema = {"x": writer.Tensor(np.float32, (2,)), "label": np.int64}
+    batch = {"x": np.ones((64, 2), np.float32), "label": np.arange(64) % 4}
+    out = writer.write(tmp_path / "ds", schema, [batch])
+    pipe = fb.Pipeline(fb.Plan(out.dataset, global_batch_size=8), fb.Fields("label")).to_numpy()
+    for _ in pipe.epoch(0):
+        pass
+    reports = [pipe.check(), pipe.tradeoffs([{}], steps=4), pipe.explain()]
+    reports.append(fb.prime(out.dataset, tmp_path / "primed"))
+    assert capsys.readouterr().out == ""
+    for r in reports:
+        assert str(r) == r.text() and r.text()
+    for c in (tuning.TuneReport, GopReport, PerVideoReport, PrimeReport, Tradeoffs):
+        assert "__str__" in vars(c)

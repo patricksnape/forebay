@@ -156,7 +156,7 @@ def test_the_wait_share_is_over_the_whole_run_past_the_recent_window(token_pipe,
         samples=n * 8,
         wait_s=0.01 + steps * 0.005,
     )
-    report = token_pipe.explain(print_report=False)
+    report = token_pipe.explain()
     assert report.loader_bound is True
     assert any("waited 50%" in line for line in report.summary), report.summary
     assert "verdict: loader-bound" in report.text()

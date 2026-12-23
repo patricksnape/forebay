@@ -149,6 +149,9 @@ class Tradeoffs(list[TradeoffRow]):
     Candidates no other candidate beats on samples/s, GETs and diversity at once have `pareto` set.
     """
 
+    def __str__(self) -> str:
+        return self.text()
+
     def text(self) -> str:
         """Return the table of candidates, Pareto rows marked with `*`."""
         head = (
@@ -189,7 +192,6 @@ def tradeoffs(
     pipe: Pipeline,
     candidates: list[Candidate] | None = None,
     steps: int = 300,
-    print_report: bool = True,
     **estimate_kw: Unpack[EstimateKw],
 ) -> Tradeoffs:
     """Compare the cost and quality of candidate sampling and read plans, before training.
@@ -214,7 +216,6 @@ def tradeoffs(
         candidates: Dictionaries of `Plan` overrides, optionally with `tuning`. `None` uses
             `default_candidates(pipe)`.
         steps: The steps planned for each candidate.
-        print_report: Print the table.
         **estimate_kw: Arguments for `PlanView.estimate`, such as `latency_ms`, `bandwidth_gbps`,
             `concurrency`, `decode_ms_per_sample`, `decode_threads` and `step_ms`. Without a decode
             cost, the comparison covers IO only.
@@ -279,6 +280,4 @@ def tradeoffs(
             }
         )
     _pareto(rows)
-    if print_report:
-        print(rows.text())
     return rows

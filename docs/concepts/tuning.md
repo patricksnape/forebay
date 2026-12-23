@@ -92,7 +92,7 @@ There are two ways to apply a tuning, and the snippet above uses both:
 - Call [`pipe.tuned(t)`][forebay.Pipeline.tuned] on a finished pipeline; `tuned(None)` clears it. This also
   works for pipelines with `forebay.Python` sources, which have no `to_torch` to pass it to.
 
-`Pipeline.explain()` prints the tuning in effect. When the loader waits on data and the defaults are in
+`Pipeline.explain()` reports the tuning in effect. When the loader waits on data and the defaults are in
 place, its first finding is to run `forebay.tune` ([Explain and check](explain.md)).
 
 ## What forebay.tune does
@@ -111,7 +111,7 @@ faster, and the next knob starts from the values kept so far. The result is a
 | `gbps` | delivered device GB/s for each tuning tried |
 | `ram_budget_gb` | the RAM budget used |
 
-`report.text()` prints the report, as above. The default grid, `forebay.tuning.default_grid(pipe)`, depends
+`print(report)` shows the report, as above. The default grid, `forebay.tuning.default_grid(pipe)`, depends
 on the pipeline's sources and where the dataset is stored:
 
 - the tensor source: `tensor.local_staged_mb` and `tensor.local_window`, or `tensor.remote_staged_mb` and

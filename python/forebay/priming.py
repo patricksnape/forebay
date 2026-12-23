@@ -241,6 +241,9 @@ class PrimeReport:
     notes: list[str] = field(default_factory=list)
     verify: dict[str, dict[str, int | str | bool | float]] | None = None
 
+    def __str__(self) -> str:
+        return self.text()
+
     def text(self) -> str:
         """Return the report as text.
 
@@ -2399,7 +2402,7 @@ def block_plan(
         for pool in pools
         for block in (2, 8, 16)
     ]
-    rows = tradeoffs(pipe, cands, steps=200, print_report=False)
+    rows = tradeoffs(pipe, cands, steps=200)
     # Blocks must at least halve the requests, judged by the worst window on any rank.
     ok = [
         r

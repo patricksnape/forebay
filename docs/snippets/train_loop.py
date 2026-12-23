@@ -160,4 +160,4 @@ same_rows = all(rows[s] == resumed[s] for s in range(10, 21))
 assert same_rows
 print("steps 10..20 saw the same rows:", same_rows)
 print("--- explain")
-train.explain()
+print(train.explain())

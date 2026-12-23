@@ -1,7 +1,7 @@
 """What a token budget trains on, worked out before training: `Pipeline.token_budget(tokens)`.
 
     budget = pipe.token_budget(2_000_000_000)  # reads only the manifest and the document index
-    print(budget.text())  # steps, and each source's samples, tokens and passes
+    print(budget)  # steps, and each source's samples, tokens and passes
     budget.sources[0].passes
 
 With `forebay.Tokens(loss_mask=True)`, each source's supervised targets come too: the method then

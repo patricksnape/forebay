@@ -14,7 +14,7 @@ pipe = (
 )
 
 # check() reports problems in the spec and the plan before a byte is read.
-pipe.check()
+print(pipe.check())
 
 
 # Train for a while. This train_step is a cheap stand-in for a real one.
@@ -37,5 +37,6 @@ print(
 )
 
 report = pipe.explain()
+print(report)
 print(report.loader_bound, len(report.findings))
 print(sorted(report.as_dict()))

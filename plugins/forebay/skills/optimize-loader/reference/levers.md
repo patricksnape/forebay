@@ -21,9 +21,9 @@ on the loader) against `python.step` (your step).
 | NVDEC at its limit (video) | the decoder engine binds; NVML's decoder % reads about 30 % at saturation on an RTX 2060 SUPER, so use `explain`'s session busy figure | `decode=forebay.VideoDecode.HYBRID`, `forebay.tuning.Video(sessions=)`, `align=forebay.Align.KEYFRAME`, short GOPs, a downscaled copy, a decoded pool ([Video](https://forebay.readthedocs.io/en/latest/guides/video/)) |
 | padding wastes compute (audio) | batches padded to the longest clip | `Plan(batching=forebay.Buckets(seconds=[...]))` or a `forebay.Budget` |
 | memory grows, or a container runs out | `loader.lookahead`, `loader.max_batches_out`, staging, read arenas, pools, kept batches | `pipe.resources()` lists each allocation with the setting that sizes it, before a run ([Memory](https://forebay.readthedocs.io/en/latest/concepts/memory/#before-training-what-a-pipeline-will-hold)) |
-| the first batch takes seconds | planning and source start-up; for video folders, indexing | `explain` prints the time to the first batch; ingest folders once |
+| the first batch takes seconds | planning and source start-up; for video folders, indexing | `explain` reports the time to the first batch; ingest folders once |
 
-Each message `explain` can print is listed, with its fix, in [The findings](https://forebay.readthedocs.io/en/latest/concepts/performance/#the-findings).
+Each message `explain` can give is listed, with its fix, in [The findings](https://forebay.readthedocs.io/en/latest/concepts/performance/#the-findings).
 
 ## Data that fits in RAM or the page cache
 
@@ -349,7 +349,7 @@ Triton kernels, `jpeg=GPU`, NVDEC, the GPU pools) raises an error rather than fa
 
 ## The findings
 
-This section is a reference: look up a message `explain` printed and see what it means and what fixes it.
+This section is a reference: look up a message from `explain` and see what it means and what fixes it.
 
 `explain()` returns `Finding`s in order of estimated gain. Each has the measurement
 behind it (`why`), the call that applies it (`do`), and a `FindingKind`:

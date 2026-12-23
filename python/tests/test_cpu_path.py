@@ -567,7 +567,7 @@ def test_explain_reports_the_cpu_path(root):
     it = iter(p)
     for _ in range(8):
         next(it)
-    r = p.explain(print_report=False)
+    r = p.explain()
     it.close()
     f = [x for x in r.findings if x.title == "This pipeline runs on the CPU"]
     assert (
@@ -583,7 +583,7 @@ def test_explain_after_an_epoch_loop(root):
     p = _pipe(root, batch=4)
     n = sum(1 for _ in p.epoch(0))
     assert p.stats()["steps"] == n
-    assert any(s.startswith("delivered:") for s in p.explain(print_report=False).summary)
+    assert any(s.startswith("delivered:") for s in p.explain().summary)
 
 
 def test_stage_threads_size_the_pipelines_own_pool(root):
@@ -615,7 +615,7 @@ def test_stage_threads_size_the_pipelines_own_pool(root):
     it = iter(p)
     for _ in range(4):
         next(it)
-    r = p.explain(print_report=False)
+    r = p.explain()
     it.close()
     s = next(x for x in r.summary if x.startswith("device: the CPU"))
     assert "2 per engine" in s and "3 stage threads" in s

@@ -261,7 +261,7 @@ The window plan's knobs are on `StorageWindow`.
 | `StorageWindow(pool_mb=)`, `block_mb=` | the window plan's compressed pool (the arena is `4 x (pool + block) + 2 x block`) | 256, 16 | host memory is short (lower `pool_mb`); blocks are large relative to the pool |
 
 `forebay.tune` can set all of them per machine and save the result ([Tuning](tuning.md)), and
-`Pipeline.explain()` prints the tuning in effect.
+`Pipeline.explain()` reports the tuning in effect.
 
 ## Measuring a pipeline
 

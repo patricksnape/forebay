@@ -53,4 +53,4 @@ plan = forebay.Plan(
 )
 pipe = forebay.Pipeline(plan, forebay.Tokens(loss_mask=True))
 budget = pipe.token_budget(500_000)
-print(budget.text())
+print(budget)

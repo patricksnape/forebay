@@ -245,7 +245,7 @@ class _Verdict:
         )
 
 
-def explain(pipe: Pipeline, print_report: bool = True) -> Report:
+def explain(pipe: Pipeline) -> Report:
     """`Pipeline.explain()`: what a running pipeline spends time and bytes on, and what to change.
 
     Everything is computed from the engines' own counters (no extra probing): where the wall time
@@ -257,7 +257,6 @@ def explain(pipe: Pipeline, print_report: bool = True) -> Report:
 
     Args:
         pipe: A pipeline that has been iterated for a while (a few hundred clips).
-        print_report: Print the report.
 
     Returns:
         The `Report`.
@@ -301,8 +300,6 @@ def explain(pipe: Pipeline, print_report: bool = True) -> Report:
         r.summary.append(
             f"first batch after {st['startup']:.1f} s (planning, engine start-up; excluded above)"
         )
-    if print_report:
-        print(r.text())
     return r
 
 

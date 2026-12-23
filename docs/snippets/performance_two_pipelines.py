@@ -53,11 +53,7 @@ for _ in range(20):  # one training loop that steps both models
 ia.close(), ib.close()
 print("machine threads:", cores())
 for name, p in (("A", a), ("B", b)):
-    line = [
-        x
-        for x in p.explain(print_report=False).summary
-        if x.startswith("decode:")
-    ][0]
+    line = [x for x in p.explain().summary if x.startswith("decode:")][0]
     print(
         name, "ran", line.split("; ")[-1].split(" decode")[0], "decode threads"
     )

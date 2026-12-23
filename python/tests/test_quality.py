@@ -71,7 +71,7 @@ def test_by_names_a_column_that_exists(by_class):
 
 def _issues(plan, *sources):
     pipe = forebay.Pipeline(plan, *(sources or (forebay.Fields("label"),)))
-    return {i.title: i for i in pipe.check(print_report=False, raise_on=None)}
+    return {i.title: i for i in pipe.check(raise_on=None)}
 
 
 def test_check_reports_bad_mixing(by_class):

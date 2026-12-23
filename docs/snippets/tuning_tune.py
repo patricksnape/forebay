@@ -21,7 +21,7 @@ report = forebay.tune(
     repeats=2,
     min_seconds=0.3,
 )
-print(report.text())
+print(report)
 
 # Save the machine profile, and load it where the job runs.
 path = report.tuning.save("data/tuning.json", note="toy images, this machine")

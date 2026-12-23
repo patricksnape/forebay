@@ -206,7 +206,7 @@ view.estimate(
 
 for _ in pipe:
     ...  # train a while, then
-pipe.explain()  # loader rate vs ceiling; gains capped at the ceiling
+print(pipe.explain())  # loader rate vs ceiling; gains capped at the ceiling
 ```
 
 [`Pipeline.ceiling`][forebay.Pipeline.ceiling] and [`Pipeline.explain`][forebay.Pipeline.explain] are

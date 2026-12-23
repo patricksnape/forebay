@@ -107,7 +107,7 @@ def main(argv: list[str]) -> int:
     predicted = {}
     try:
         cands = [dict(kw, **({"window": None} if "window" not in kw else {})) for kw in configs.values()]
-        t = pipeline(ds).tradeoffs(candidates=cands, print_report=False)
+        t = pipeline(ds).tradeoffs(candidates=cands)
         for name, row in zip(configs, t, strict=True):  # (rows in the candidates' order)
             predicted[name] = (row["samples_per_s"], row["gets_per_sample"])
     except Exception as e:  # noqa: BLE001 (a prediction is a bonus, not a requirement)

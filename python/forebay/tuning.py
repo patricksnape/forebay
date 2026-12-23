@@ -6,7 +6,7 @@ Options that change the batches (sizes, crops, codecs) stay on the engines.
 
     t = forebay.Tuning(loader=forebay.tuning.Loader(threads=8))   # by hand
     rep = forebay.tune(pipe)                                      # measured here, on this pipeline
-    print(rep.text()); rep.tuning.save("~/.config/forebay/tuning-gpu0.json")
+    print(rep); rep.tuning.save("~/.config/forebay/tuning-gpu0.json")
     pipe = pipe.to_torch("cuda:0", tuning=forebay.Tuning.load("~/.config/forebay/tuning-gpu0.json"))
 
 A field left None keeps its default. Files are read only when you load them (no environment
@@ -635,6 +635,9 @@ class TuneReport:
     ram_budget_gb: float = 0.0
     notes: list[str] = field(default_factory=list)
 
+    def __str__(self) -> str:
+        return self.text()
+
     def text(self) -> str:
         """Return the report as text: the change in rate, the tuning, and one line per trial."""
         lines = [
@@ -930,7 +933,7 @@ def tune(
 
     ```python
     report = forebay.tune(pipe.to_torch("cuda:0"))
-    print(report.text())
+    print(report)
     report.tuning.save("tuning.json")
     ```
 

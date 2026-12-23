@@ -5726,7 +5726,7 @@ class Pipeline:
             return BatchSchema({"batch": describe(b)}, step)
         return BatchSchema({k: describe(v) for k, v in b.items()}, step)
 
-    def explain(self, print_report: bool = True) -> Report:
+    def explain(self) -> Report:
         """Report whether training waited for data, and what to change if it did.
 
         Call it after a few hundred steps of real training:
@@ -5734,22 +5734,20 @@ class Pipeline:
         ```python
         for step, batch in pipe.epoch(0):
             train(batch)
-        report = pipe.explain()
+        print(pipe.explain())
         ```
 
         [Explain and check](../concepts/explain.md) shows a report and how to read it.
 
-        Args:
-            print_report: Print the report.
-
         Returns:
-            The report. Its `findings` list what to change, with the largest estimated gain first.
+            The report. `print` shows it, and its `findings` list what to change, with the largest
+            estimated gain first.
 
         Raises:
             RuntimeError: The pipeline has not delivered any batches."""
         from forebay.explain import explain
 
-        return explain(self, print_report=print_report)
+        return explain(self)
 
     def _timed(
         self, gen: _Gen, lanes: list[_Lane], n_of: Callable[[_Step], int]
@@ -6219,13 +6217,12 @@ class Pipeline:
         self,
         plan: bool = True,
         steps: int = 300,
-        print_report: bool = True,
         raise_on: _options.Severity | None = _options.Severity.ERROR,
     ) -> CheckReport:
         """Look for mistakes in the plan and pipeline, before training.
 
         ```python
-        pipe.check()  # prints a report; raises on an error
+        print(pipe.check())  # raises on an error
         ```
 
         It reports, for example, batch rules that the data cannot satisfy, oversampling that repeats
@@ -6237,17 +6234,16 @@ class Pipeline:
             plan: Also plan some steps and check what they contain. `False` checks only the
                 settings.
             steps: The number of steps to plan.
-            print_report: Print the report.
             raise_on: Raise for issues of this severity or worse. `None` never raises.
 
         Returns:
-            The issues, most severe first.
+            The issues, most severe first. `print` shows them with their fixes.
 
         Raises:
             forebay.errors.CheckFailed: An issue is at least as severe as `raise_on`."""
         from forebay.check import check
 
-        return check(self, plan=plan, steps=steps, print_report=print_report, raise_on=raise_on)
+        return check(self, plan=plan, steps=steps, raise_on=raise_on)
 
     def diversity(
         self, windows: int = 8, steps: int = 50, epochs: int = 2, by: str | None = None
@@ -6288,13 +6284,12 @@ class Pipeline:
         self,
         candidates: list[Candidate] | None = None,
         steps: int = 300,
-        print_report: bool = True,
         **estimate_kw: Unpack[EstimateKw],
     ) -> Tradeoffs:
         """Compare ways to shuffle: what each costs in reads, and how well it mixes batches.
 
         ```python
-        pipe.tradeoffs()  # prints a table; nothing is read
+        print(pipe.tradeoffs())  # nothing is read
         ```
 
         For each candidate, the table gives the estimated samples/s and what limits it, requests and
@@ -6306,16 +6301,15 @@ class Pipeline:
             candidates: The plans to compare, each a dict of `Plan` arguments to change. `None`
                 compares the shuffle modes and several window sizes.
             steps: The number of steps to plan for each.
-            print_report: Print the table.
             **estimate_kw: Measurements of your setup, passed to
                 [`PlanView.estimate`][forebay.plan_view.PlanView.estimate], such as `step_ms=` or
                 `decode_ms_per_sample=`.
 
         Returns:
-            The table."""
+            The table, one row per candidate. `print` shows it."""
         from forebay.tradeoffs import tradeoffs
 
-        return tradeoffs(self, candidates, steps=steps, print_report=print_report, **estimate_kw)
+        return tradeoffs(self, candidates, steps=steps, **estimate_kw)
 
     def _check_cpu(self) -> None:
         """A CPU pipeline (device None) runs only CUDA-free parts; GPU-only parts raise (named)."""
@@ -8312,7 +8306,7 @@ class Pipeline:
 
         ```python
         budget = pipe.token_budget(10_000_000_000)
-        print(budget.text())
+        print(budget)
         ```
 
         For each source of a [`Mixture`][forebay.Mixture], the report gives its samples, its share,
@@ -8352,7 +8346,7 @@ class Pipeline:
         """List the memory and disk space this pipeline will use, before it runs.
 
         ```python
-        print(pipe.to_torch("cuda").resources().text())
+        print(pipe.to_torch("cuda").resources())
         ```
 
         Each entry names what is allocated, where (host, pinned host, GPU or disk), how much, and

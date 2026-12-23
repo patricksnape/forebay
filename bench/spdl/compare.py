@@ -80,16 +80,16 @@ def prepare(case, data, store=None):
         from forebay.priming import primed_pipeline
 
         tr = fb.tune(primed_pipeline(pipe, out), batches=60 if case != "image" else 150, repeats=2, min_gain=0.05)
-        print(tr.text(), flush=True)
+        print(tr, flush=True)
         tr.tuning.save(os.path.join(out, "tuning.json"), note="fb.tune on the prime_for pipeline")
         return
     rows = range(200) if case == "video" else None
     t = time.monotonic()
     rep = fb.priming.prime_for(pipe, out, rows=rows, temp_dir=BAKED, verify=8, store=store)
     bake_s = time.monotonic() - t
-    print(rep.text(), flush=True)
+    print(rep, flush=True)
     tr = fb.tune(rep.pipeline, batches=60 if case != "image" else 150, repeats=2, min_gain=0.05)
-    print(tr.text(), flush=True)
+    print(tr, flush=True)
     tr.tuning.save(os.path.join(out, "tuning.json"), note=f"fb.tune on the prime_for pipeline; prime {bake_s:.0f} s")
     with open(os.path.join(out, "prime.txt"), "w") as f:
         f.write(rep.text() + "\n" + tr.text() + f"\nbake time {bake_s:.0f} s\n")

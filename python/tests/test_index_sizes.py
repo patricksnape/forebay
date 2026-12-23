@@ -128,7 +128,7 @@ def test_a_missing_and_a_damaged_file_cost_their_own_rows_only(messy):
     assert sorted(rows.tolist()) == [i for i in range(12) if i not in (3, 7)]
     assert all(np.isfinite(b["crop"]).all() for b in got)
     pipe = forebay.Pipeline(good, forebay.Image()).transform(forebay.RandomResizedCrop(16))
-    titles = {i.title for i in pipe.check(print_report=False)}
+    titles = {i.title for i in pipe.check()}
     assert "files that could not be read" not in titles
 
 
@@ -145,7 +145,7 @@ def test_rows_without_a_file_fail_and_name_the_reason(messy, op):
     assert max(batch["image"].shape[-2:]) <= 32
     reasons = {f.row: f.reason for f in pipe.failed_samples()}
     assert set(reasons) == {3, 7}
-    issues = {i.title: i for i in pipe.check(print_report=False)}
+    issues = {i.title: i for i in pipe.check()}
     assert "2 of 12 rows" in issues["files that could not be read"].detail
 
 

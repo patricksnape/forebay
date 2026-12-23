@@ -68,6 +68,9 @@ class Issue:
 class CheckReport(list[Issue]):
     """The `Issue`s `Pipeline.check()` found, worst first (errors, then warnings, then info)."""
 
+    def __str__(self) -> str:
+        return self.text()
+
     def text(self) -> str:
         """Return one line per issue, with its fix indented below, or "check: no problems found"."""
         if not self:
@@ -622,7 +625,6 @@ def check(
     pipe: Pipeline,
     plan: bool = True,
     steps: int = 300,
-    print_report: bool = True,
     raise_on: Severity | None = Severity.ERROR,
 ) -> CheckReport:
     """Check a pipeline's spec, and optionally its plan, before reading a byte.
@@ -634,12 +636,11 @@ def check(
         pipe: The pipeline to check.
         plan: Also run the plan checks.
         steps: Planned steps the plan checks cover.
-        print_report: Print the report.
         raise_on: Raise `CheckFailed` when an issue is this severe or worse: `Severity.ERROR` (the
             default), `Severity.WARNING` for a strict run, or `None` to only return the report.
 
     Returns:
-        A `CheckReport`, worst issue first.
+        A `CheckReport`, worst issue first. `print` shows it.
 
     Raises:
         CheckFailed: An issue reached `raise_on`.
@@ -650,8 +651,6 @@ def check(
         issues += _order_issues(pipe) + _missing_label_issues(pipe)
         issues += _unreadable_issues(pipe) + _gone_issues(pipe.plan)
     rep = CheckReport(sorted(issues, key=lambda i: _ORDER[i.severity]))
-    if print_report:
-        print(rep.text())
     if raise_on is not None:
         raise_on = Severity.of(raise_on, "check(raise_on=)")
         if any(_ORDER[i.severity] <= _ORDER[raise_on] for i in rep):

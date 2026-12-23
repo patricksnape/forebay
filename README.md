@@ -120,7 +120,7 @@ Look before you train, and ask what limited the run afterwards:
 
 ```python
 print(plan.view(steps=200).summary())        # rows, bytes and requests per step, without reading data
-pipe.explain()                               # after iterating: what limited the loader, and what to change
+print(pipe.explain())                        # after iterating: what limited the loader, and what to change
 ```
 
 ### Reproducible to the pixel

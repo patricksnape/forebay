@@ -10,7 +10,7 @@ pipe = (
 )
 
 # 1. Can the data meet the plan?
-print(pipe.check(print_report=False, raise_on=None).text())
+print(pipe.check(raise_on=None))
 
 # 2. What will the run read? Labels per step, from the plan alone.
 view = pipe.view(steps=8)
