@@ -9,6 +9,9 @@ All notable changes to forebay are recorded here. The format follows
 
 ### Added
 
+- Every path argument takes a `pathlib.Path` as well as a string: `forebay.Dataset`, `forebay.index.*`,
+  `forebay.writer`, `forebay.prime`, `Tuning.save` and the others. Give a URL as a string: a `Path` drops one of its
+  slashes, and raises.
 - `forebay.Schedule({0: Mixture(...), step: Mixture(...)})` changes a mixture's shares at given steps, for row and
   token plans. Each group's pass goes on across a change: no sample is skipped or seen twice. A checkpoint loads into
   a plan whose schedule matches up to the checkpoint's step, so later phases can be added during a run.

@@ -15,6 +15,7 @@ from typing import TYPE_CHECKING, Any
 
 import numpy as np
 
+from forebay._paths import path_str
 from forebay.options import Align, Codec, DType, Last, Role, VideoCrop
 from forebay.sources import (
     SOURCES,
@@ -312,7 +313,7 @@ def _video(p: Pipeline, plan: Plan, src: Video, first: bool, sources: Sequence[A
         short=clips.short,
         buckets=buckets,
         bucket_of=bucket_of,
-        manifest=src.manifest_path,
+        manifest=None if src.manifest_path is None else path_str(src.manifest_path),
         decode=src.decode,
         crop=crop,
         crop_jitter=clips.jitter,

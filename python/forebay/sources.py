@@ -31,6 +31,7 @@ it can read the plan's unit, and every source reads at the same address.
 
 from __future__ import annotations
 
+import os
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, fields
 from typing import TYPE_CHECKING, Any, TypeAlias
@@ -275,7 +276,7 @@ class Video:
     name: str | None = None
     decode: VideoDecode = VideoDecode.AUTO
     audio: ClipAudio | None = None
-    manifest_path: str | None = None
+    manifest_path: str | os.PathLike[str] | None = None
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "decode", VideoDecode.of(self.decode, "Video(decode=)"))

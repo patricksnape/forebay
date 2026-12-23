@@ -38,7 +38,7 @@ from typing import IO, Any, ClassVar
 
 import numpy as np
 
-from forebay._paths import location
+from forebay._paths import location, path_str
 from forebay.tools._indexed import Indexed
 
 #: Documents per batch handed to the tokenizer.
@@ -423,8 +423,8 @@ def _tokenize_chat(
 
 
 def tokenize(
-    dataset_dir: str,
-    text_paths: str | Sequence[str],
+    dataset_dir: str | os.PathLike[str],
+    text_paths: str | os.PathLike[str] | Sequence[str | os.PathLike[str]],
     tokenizer: object,
     column: str | Chat | Preference = "text",
     prompt: str | None = None,
@@ -459,6 +459,7 @@ def tokenize(
         ValueError: `dataset_dir` is not local, no files match, a file is of a kind it does not
             read, a record's value is not text (not chat messages, with `Chat`), or `Chat` or
             `Preference` comes with `prompt` or `eos`."""
+    dataset_dir = path_str(dataset_dir)
     from forebay import _forebay
     from forebay.text import _tokenizer_json
     from forebay.tools.index_tokens import index_tokens
@@ -468,7 +469,7 @@ def tokenize(
             "forebay.index.tokenize writes a local directory: copy it to the store afterwards"
         )
     dest = location(dataset_dir)
-    files = text_paths
+    files = path_str(text_paths) if isinstance(text_paths, os.PathLike) else text_paths
     paths = (
         sorted(glob.glob(files, recursive=True))
         if isinstance(files, str)

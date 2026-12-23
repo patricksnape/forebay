@@ -8,6 +8,8 @@ from collections.abc import Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
+from forebay._paths import path_str
+
 _TOKEN = re.compile(r"\*\*/|\*\*|\{([^{}]*)\}")
 _FLOAT = r"[-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?"
 
@@ -46,7 +48,7 @@ class Template:
     pattern: str
     label: str | None = None
     classes: Sequence[str] | None = None
-    relative_to_dir: str | None = None
+    relative_to_dir: str | os.PathLike[str] | None = None
     _regex: re.Pattern[str] = field(init=False, repr=False, compare=False)
     _kinds: dict[str, str] = field(init=False, repr=False, compare=False)
 
@@ -125,7 +127,7 @@ class Template:
 
         Raises:
             ValueError: A path does not match, or a label is outside `classes`."""
-        base = relative_to_dir if self.relative_to_dir is None else self.relative_to_dir
+        base = relative_to_dir if self.relative_to_dir is None else path_str(self.relative_to_dir)
         # (a directory: "" matches whole paths; a root matches the paths in it, by whole components)
         base = (base if keys else canonical(base)).rstrip("/") + "/" if base else ""
         values: dict[str, list[Any]] = {k: [] for k in self._kinds}

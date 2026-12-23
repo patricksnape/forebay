@@ -22,6 +22,7 @@ from typing import TYPE_CHECKING, Any
 import numpy as np
 
 from forebay import _trace
+from forebay._paths import location, path_str
 from forebay.keys import _ZEROED, Meta
 from forebay.options import DType
 from forebay.tools._indexed import Indexed
@@ -118,7 +119,9 @@ def _fill(meta: dict[str, Any], dtype: np.dtype[Any]) -> bytes:
     ).tobytes()
 
 
-def index_zarr(manifest_dir: str, store_dir: str, array: str) -> Indexed:
+def index_zarr(
+    manifest_dir: str | os.PathLike[str], store_dir: str | os.PathLike[str], array: str
+) -> Indexed:
     """Index a Zarr v3 array in place: one dataset row, the array.
 
     It is read window by window under `forebay.Grid`. The index records the array's chunk grid, data
@@ -144,8 +147,9 @@ def index_zarr(manifest_dir: str, store_dir: str, array: str) -> Indexed:
         ValueError: The store is not local or not Zarr v3, or its data type, chunk grid or codecs
             are ones the engine does not read (sharding, `transpose`, codecs other than `zstd` and
             `blosc` with LZ4 or Zstandard and byte or no shuffle)."""
+    manifest_dir = path_str(manifest_dir)
+    store_dir = path_str(store_dir)
     from forebay import Dataset
-    from forebay._paths import location
     from forebay.kinds import Kind, set_kinds
     from forebay.options import Codec, dtype_of
     from forebay.tools import _manifest as M

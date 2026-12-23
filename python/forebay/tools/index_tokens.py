@@ -43,7 +43,7 @@ from forebay.tools import _manifest as M
 from forebay.tools import _npy
 from forebay.tools._indexed import Indexed, written_to
 from forebay.tools._template import Template, canonical, common_dir, glob_root
-from forebay._paths import location
+from forebay._paths import location, path_str
 
 
 class TokenFormat(enum.Enum):
@@ -139,13 +139,13 @@ def _npy_header(uri: str, endpoint: str | None) -> tuple[DType, int]:
 
 
 def index_tokens(
-    manifest_dir: str,
-    file_paths: str | Sequence[str],
+    manifest_dir: str | os.PathLike[str],
+    file_paths: str | os.PathLike[str] | Sequence[str | os.PathLike[str]],
     format: TokenFormat | None = None,
     dtype: DType | None = None,
     fields_from_path: Template | None = None,
     piece_mb: int = 1024,
-    files_dir: str | None = None,
+    files_dir: str | os.PathLike[str] | None = None,
     endpoint: str | None = None,
 ) -> Indexed:
     """Index token files in place, one stream in path order, and write the dataset's manifest.
@@ -173,7 +173,7 @@ def index_tokens(
             differs between files, or a file is not a whole number of ids."""
     dataset_uri, out = written_to(manifest_dir, files_dir)
     dataset_uri = location(dataset_uri)
-    files = file_paths
+    files = path_str(file_paths) if isinstance(file_paths, os.PathLike) else file_paths
     path = fields_from_path
     if not 1 <= piece_mb < 4096:
         raise ValueError("index.tokens(piece_mb=): between 1 and 4095")
@@ -193,7 +193,7 @@ def index_tokens(
             else common_dir([canonical(pattern)])
         )
     else:
-        uris = [u if "://" in u else location(u) for u in files]
+        uris = [u if "://" in u else location(u) for u in map(path_str, files)]
         listed = list(zip(uris, M.sizes(uris, endpoint)))
         root = common_dir([canonical(u) for u in uris])
     if not listed:

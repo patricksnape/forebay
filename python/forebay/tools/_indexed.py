@@ -33,19 +33,23 @@ class Indexed:
     columns: tuple[str, ...]
 
 
-def written_to(manifest_dir: str, files_dir: str | None) -> tuple[str, str | None]:
+def written_to(
+    manifest_dir: str | os.PathLike[str], files_dir: str | os.PathLike[str] | None
+) -> tuple[str, str | None]:
     """The indexers' `(dataset_uri, out)` for a manifest in `manifest_dir` of files in `files_dir`.
 
     `dataset_uri` is what relative paths start from and `out` the `_forebay` directory the manifest
     is published to, `None` when that is the dataset's own (`files_dir` `None` or
     `manifest_dir`)."""
-    from forebay._paths import location
+    from forebay._paths import location, path_str
 
     if not isinstance(manifest_dir, (str, os.PathLike)):
         raise TypeError(
             "manifest_dir, the first argument, is where the manifest is written, not a "
             f"{type(manifest_dir).__name__}: pass the files or the table second"
         )
+    manifest_dir = path_str(manifest_dir)
+    files_dir = None if files_dir is None else path_str(files_dir)
     if files_dir is None or location(files_dir).rstrip("/\\") == location(manifest_dir).rstrip(
         "/\\"
     ):

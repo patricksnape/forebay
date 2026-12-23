@@ -52,7 +52,7 @@ from forebay.tools import _manifest as M
 from forebay.tools import _npy
 from forebay.tools._indexed import Indexed, written_to
 from forebay.tools._template import IMAGE_FOLDER, PARENT, Template, canonical, common_dir, glob_root
-from forebay._paths import location
+from forebay._paths import location, path_str
 
 if TYPE_CHECKING:
     from forebay._typing import ArrowStream
@@ -80,9 +80,14 @@ class File:
 
     offset: int = 0
     length: int | None = None
-    files_dir: str | None = None
+    files_dir: str | os.PathLike[str] | None = None
     kind: "Kind | None" = None
     fields_from_path: "Template | None" = None
+
+
+def _root(spec: File, dataset_uri: str) -> str:
+    """What a file column's relative paths start from."""
+    return path_str(spec.files_dir or dataset_uri)
 
 
 def _resolve(v: str, root: str) -> str:
@@ -92,14 +97,14 @@ def _resolve(v: str, root: str) -> str:
 
 
 def index_table(
-    manifest_dir: str,
+    manifest_dir: str | os.PathLike[str],
     rows: "list[dict[str, Any]] | Mapping[str, Sequence[Any]] | ArrowStream | None" = None,
     file_columns: Mapping[str, File] | None = None,
     scalars: Sequence[str] | None = None,
-    files_dir: str | None = None,
+    files_dir: str | os.PathLike[str] | None = None,
     endpoint: str | None = None,
     key: str | None = None,
-    rows_path: str | None = None,
+    rows_path: str | os.PathLike[str] | None = None,
     classes: Mapping[str, Sequence[str]] | None = None,
 ) -> Indexed:
     """Index a table in which each row refers to one or more files.
@@ -155,6 +160,7 @@ def index_table(
             message names the file).
         FileNotFoundError: None of the files exists. When some are missing, their rows are kept and
             a warning names them."""
+    rows_path = None if rows_path is None else path_str(rows_path)
     if (rows is None) == (rows_path is None):
         raise ValueError(
             "forebay.index.table: pass the table as rows= or as rows_path=, exactly one of them"
@@ -202,13 +208,12 @@ def _index_table(
     for c in files:
         if c not in cols:
             raise ValueError(f"file_columns: no column {c!r} (have {sorted(cols)})")
+        cols[c] = [path_str(v) if isinstance(v, os.PathLike) else v for v in cols[c]]
     # Path templates: each file column's fields from its paths (as resolved), as columns.
     for c, spec in files.items():
         if spec.fields_from_path is not None:
             canon = [
-                canonical(
-                    _resolve(v if isinstance(v, str) else v[0], spec.files_dir or dataset_uri)
-                )
+                canonical(_resolve(v if isinstance(v, str) else v[0], _root(spec, dataset_uri)))
                 for v in cols[c]
             ]
             for k, v in spec.fields_from_path.columns(canon, common_dir(canon)).items():
@@ -232,7 +237,7 @@ def _index_table(
                 and not any(v.lower().endswith(IMAGE_EXT) for v in vals)
                 and f"{c}_index" not in cols
             ):
-                root = files[c].files_dir or dataset_uri
+                root = _root(files[c], dataset_uri)
                 at = [i for i, v in enumerate(cols[c]) if isinstance(v, str)]
                 videos = [_resolve(cols[c][i], root) for i in at]
                 named.update(videos)
@@ -263,7 +268,7 @@ def _index_table(
                 and files[c].offset == 0
                 and files[c].length is None
             ):
-                root = files[c].files_dir or dataset_uri
+                root = _root(files[c], dataset_uri)
                 cols["duration"] = _durations(
                     [None if v is None else _resolve(v, root) for v in cols[c]]
                 )
@@ -279,7 +284,7 @@ def _index_table(
                 and files[c].offset == 0
                 and files[c].length is None
             ):
-                sizes = _image_sizes([_resolve(v, files[c].files_dir or dataset_uri) for v in vals])
+                sizes = _image_sizes([_resolve(v, _root(files[c], dataset_uri)) for v in vals])
                 if sizes is not None:
                     of = iter(sizes)
                     wh = [(0, 0) if v is None else next(of) for v in cols[c]]
@@ -287,7 +292,7 @@ def _index_table(
                 break
     refs: dict[str, list[tuple[str, int, int | None] | None]] = {}
     for c, spec in files.items():
-        root = spec.files_dir or dataset_uri
+        root = _root(spec, dataset_uri)
         out_c: list[tuple[str, int, int | None] | None] = []
         for v in cols[c]:
             if v is None:
@@ -406,16 +411,20 @@ def _index_table(
     )
 
 
-def _paths(files: str | list[str] | tuple[str, ...], endpoint: str | None = None) -> list[str]:
-    if isinstance(files, (list, tuple)):
-        for path in map(str, files):
+def _paths(
+    files: str | os.PathLike[str] | Sequence[str | os.PathLike[str]], endpoint: str | None = None
+) -> list[str]:
+    if isinstance(files, os.PathLike):
+        files = path_str(files)
+    if not isinstance(files, str):
+        for path in map(path_str, files):
             if "*" in path and not os.path.exists(path):
                 raise ValueError(
                     f"file_paths: {path!r} is a pattern inside a list, and a list holds paths. "
                     "Pass one pattern as a string, or expand each with "
                     "glob.glob(pattern, recursive=True)"
                 )
-        return [str(f) for f in files]
+        return [path_str(f) for f in files]
     if any(ch in files for ch in "*?["):
         found = [u for u, _ in M.list_files(files, endpoint)]
         _warn_unmatched(files, found)
@@ -465,11 +474,11 @@ def _warn_unmatched(pattern: str, found: Sequence[str]) -> None:
 
 
 def index_files(
-    manifest_dir: str,
-    file_paths: str | list[str] | tuple[str, ...],
+    manifest_dir: str | os.PathLike[str],
+    file_paths: str | os.PathLike[str] | Sequence[str | os.PathLike[str]],
     column: str = "image",
     fields_from_path: Template | None = None,
-    files_dir: str | None = None,
+    files_dir: str | os.PathLike[str] | None = None,
     endpoint: str | None = None,
 ) -> Indexed:
     """Index a collection of files, with one row per file.
@@ -512,6 +521,10 @@ def index_files(
             file's dtype and row shape.
         FileNotFoundError: None of the files exists. When some are missing, their rows are kept and
             a warning names them."""
+    if isinstance(manifest_dir, os.PathLike):
+        manifest_dir = path_str(manifest_dir)
+    if isinstance(file_paths, os.PathLike):
+        file_paths = path_str(file_paths)
     paths = _paths(file_paths, endpoint)
     if not paths:
         raise ValueError(f"no files from {file_paths!r}")

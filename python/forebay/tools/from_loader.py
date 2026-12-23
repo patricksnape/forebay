@@ -34,7 +34,7 @@ from typing import Any
 import numpy as np
 
 from forebay import writer
-from forebay._paths import location
+from forebay._paths import location, path_str
 from forebay.tools import _manifest as M
 from forebay.tools._indexed import Indexed, indexed
 
@@ -212,7 +212,7 @@ def _samples(loader: Any, mapped: bool, workers: int) -> Iterator[Any]:
 
 
 def from_loader(
-    dataset_dir: str,
+    dataset_dir: str | os.PathLike[str],
     loader: Any,
     schema: Mapping[str, Any],
     names: Sequence[str] | None = None,
@@ -258,6 +258,7 @@ def from_loader(
     Raises:
         ValueError: A sample's values differ between two reads, do not match the schema, or the
             schema has an `id` column without `key="id"`."""
+    dataset_dir = path_str(dataset_dir)
     dataset_uri = location(dataset_dir)
     if "id" in schema and key != "id":
         raise ValueError(

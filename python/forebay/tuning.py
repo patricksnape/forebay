@@ -26,6 +26,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import asdict, dataclass, field, fields, replace
 from typing import TYPE_CHECKING, Any, cast
 
+from forebay._paths import path_str
 from forebay.host import available_ram_bytes, cores, rss_bytes as _rss_bytes  # noqa: F401
 from forebay.options import CacheStore, Decompress, Jpeg, Option, Placement, VideoDecode
 
@@ -164,9 +165,13 @@ class IO:
     inline_first: bool | None = None
     cache_mb: float | None = None
     cache_store: CacheStore | None = None
-    cache_dir: str | None = None
+    cache_dir: str | os.PathLike[str] | None = None
     cache_prefetch: bool | None = None
     retry: Retry | None = None
+
+    def __post_init__(self) -> None:
+        if self.cache_dir is not None:
+            object.__setattr__(self, "cache_dir", path_str(self.cache_dir))
 
 
 @dataclass(frozen=True)
@@ -507,7 +512,7 @@ class Tuning:
             kw |= {f"retry_{k}": float(v) for k, v in asdict(io.retry).items()}
         return {k: v for k, v in kw.items() if v is not None}
 
-    def save(self, json_path: str, note: str | None = None) -> str:
+    def save(self, json_path: str | os.PathLike[str], note: str | None = None) -> str:
         """Write the settings to a JSON file. Settings left at their defaults are not written.
 
         Args:
@@ -530,7 +535,7 @@ class Tuning:
         return json_path
 
     @staticmethod
-    def load(json_path: str) -> Tuning:
+    def load(json_path: str | os.PathLike[str]) -> Tuning:
         """Read settings written by [`save`][forebay.Tuning.save].
 
         Args:

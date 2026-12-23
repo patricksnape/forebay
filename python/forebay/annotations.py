@@ -418,7 +418,7 @@ class Annotator:
             self._set(c, kind, v)
         return self
 
-    def from_coco(self, json_path: str, prefix: str = "") -> Self:
+    def from_coco(self, json_path: str | os.PathLike[str], prefix: str = "") -> Self:
         """Add columns from a COCO instances JSON.
 
         Per image: `objects` (`Tags`: the category names present) and `n_objects` (`Numeric`).
@@ -454,7 +454,9 @@ class Annotator:
             match=Match.BASENAME,
         )
 
-    def from_label_studio(self, json_path: str, data_key: str | None = None) -> Self:
+    def from_label_studio(
+        self, json_path: str | os.PathLike[str], data_key: str | None = None
+    ) -> Self:
         """Add columns from a Label Studio JSON export.
 
         Choices become a `Category`, or `Tags` if several can be chosen. Labels of rectangles and
@@ -521,7 +523,7 @@ class Annotator:
             )
         return self
 
-    def from_cvat_video(self, xml_path: str, file: str, fps: float) -> Self:
+    def from_cvat_video(self, xml_path: str | os.PathLike[str], file: str, fps: float) -> Self:
         """Add intervals from a "CVAT for video 1.1" XML for one video.
 
         Each track becomes intervals of its label while visible (`outside=0`), and frame `<tag>`s

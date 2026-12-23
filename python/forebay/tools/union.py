@@ -32,7 +32,7 @@ from typing import TYPE_CHECKING, Any
 import numpy as np
 
 from forebay import _table
-from forebay._paths import location
+from forebay._paths import location, path_str
 from forebay._table import tolist as _pylist
 from forebay._typing import JSON
 from forebay.tools import _manifest as M
@@ -96,7 +96,7 @@ def _common_dtype(column: str, arrays: Sequence[np.ndarray]) -> np.dtype[Any]:
 
 
 def union(
-    manifest_dir: str,
+    manifest_dir: str | os.PathLike[str],
     datasets: Sequence["Dataset"],
     names: Sequence[str] | None = None,
     endpoint: str | None = None,
@@ -136,6 +136,7 @@ def union(
         ValueError: The names are not distinct, or the datasets and `manifest_dir` are not in one
             store.
     """
+    manifest_dir = path_str(manifest_dir)
     from forebay import Dataset
 
     out = location(manifest_dir)

@@ -28,6 +28,7 @@ from typing import TYPE_CHECKING, Any, Literal, TypedDict, overload
 
 import numpy as np
 
+from forebay._paths import path_str
 from forebay._typing import NDArray
 from forebay.options import Align, Encoder, VideoCrop
 from forebay.writer import Video
@@ -287,7 +288,7 @@ def choose_gop(
     pipe: "Pipeline",
     spec: Video | None = None,
     source: "Dataset | Pack | None" = None,
-    temp_dir: str | None = None,
+    temp_dir: str | os.PathLike[str] | None = None,
     endpoint: str | None = None,
     rows: Iterable[int] | None = None,
     column: str | None = None,
@@ -326,6 +327,7 @@ def choose_gop(
     Raises:
         ValueError: The pipeline reads no videos.
         RuntimeError: The encoder is x264, and the ffmpeg program was not found."""
+    temp_dir = None if temp_dir is None else path_str(temp_dir)
     import concurrent.futures as cf
 
     from forebay.plan_view import NVDEC_FPS_720P, PICTURE_PX

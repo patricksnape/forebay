@@ -32,7 +32,7 @@ import numpy as np
 from numpy.typing import ArrayLike
 
 from forebay import _forebay, _table
-from forebay._paths import location
+from forebay._paths import location, path_str
 from forebay.options import BlobFilter, Codec, DType, Encoder, Gop, Role, X264Preset, check_option
 from forebay.tools import _manifest as M
 
@@ -644,7 +644,7 @@ class Writer:
 
     def __init__(
         self,
-        dataset_dir: str,
+        dataset_dir: str | os.PathLike[str],
         schema: Mapping[str, ColumnType],
         endpoint: str | None = None,
         group_rows: int = 64,
@@ -653,6 +653,7 @@ class Writer:
         builder: str = "forebay.writer",
         kinds: Mapping[str, Kind] | None = None,
     ) -> None:
+        dataset_dir = path_str(dataset_dir)
         own = [c for c, t in schema.items() if isinstance(t, _LAYOUT_TYPES)]
         if own:
             raise ValueError(
@@ -892,7 +893,7 @@ class Writer:
 
 
 def write(
-    dataset_dir: str,
+    dataset_dir: str | os.PathLike[str],
     schema: Mapping[str, ColumnType],
     batches: Iterable[Mapping[str, Any]],
     endpoint: str | None = None,
@@ -976,7 +977,11 @@ __all__ = [
 ]
 
 
-def build_pack(pack_dir: str, images_dir: str, shuffle_seed: int | None = 0) -> int:
+def build_pack(
+    pack_dir: str | os.PathLike[str],
+    images_dir: str | os.PathLike[str],
+    shuffle_seed: int | None = 0,
+) -> int:
     """Copy a folder of images, with one subfolder per class, into a single file with an index.
 
     Open the result with [`forebay.Pack`][forebay.Pack].
@@ -989,6 +994,8 @@ def build_pack(pack_dir: str, images_dir: str, shuffle_seed: int | None = 0) -> 
 
     Returns:
         The number of images."""
+    pack_dir = path_str(pack_dir)
+    images_dir = path_str(images_dir)
     return _forebay.build_pack(images_dir, pack_dir, shuffle_seed)
 
 

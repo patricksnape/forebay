@@ -23,7 +23,7 @@ from typing import Any
 
 import numpy as np
 
-from forebay._paths import location
+from forebay._paths import location, path_str
 from forebay.tools import _manifest as M
 from forebay.tools._indexed import Indexed, written_to
 
@@ -63,10 +63,10 @@ def _pylance() -> Any:
 
 
 def index(
-    lance_dir: str,
+    lance_dir: str | os.PathLike[str],
     blobs: Sequence[str] | None = None,
     columns: Sequence[str] | None = None,
-    manifest_dir: str | None = None,
+    manifest_dir: str | os.PathLike[str] | None = None,
     version: int | None = None,
     endpoint: str | None = None,
     batch_rows: int = 65536,
@@ -91,6 +91,7 @@ def index(
         ValueError: A media column is neither a blob column nor a plain binary column of a legacy
             data file.
     """
+    lance_dir = path_str(lance_dir)
     import pyarrow as pa
 
     lance = _pylance()

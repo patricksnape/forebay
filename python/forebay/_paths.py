@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import re
 
 _SCHEMES = ("file", "s3", "http", "https")
 _SCHEME_HINTS = {
@@ -18,7 +19,27 @@ _SCHEME_HINTS = {
 }
 
 
-def location(uri: str) -> str:
+def path_str(path: str | os.PathLike[str]) -> str:
+    """Return a path argument as a string: a string unchanged, a `pathlib.Path` as its text.
+
+    Args:
+        path: A local path or a URL, as a string, or a local path as an `os.PathLike`.
+
+    Returns:
+        The string.
+
+    Raises:
+        TypeError: `path` is neither.
+        ValueError: `path` is a `pathlib.Path` made from a URL, which drops one of its slashes."""
+    if isinstance(path, str):
+        return path
+    text = os.fspath(path)
+    if re.match(r"[a-z][a-z0-9+.-]+:[/\\](?![/\\])", text):
+        raise ValueError(f"{text!r}: a pathlib.Path cannot hold a URL; pass the URL as a string")
+    return text
+
+
+def location(uri: str | os.PathLike[str]) -> str:
     """Return `uri` with a local path made absolute (`~` expanded).
 
     URLs (`s3://`, `http://`, ...) are unchanged. Manifests record their objects relative to the
@@ -35,6 +56,7 @@ def location(uri: str) -> str:
     Raises:
         ValueError: `uri` is a URL whose scheme forebay does not read (forebay reads local paths, `file://`,
             `s3://` and `http(s)://`)."""
+    uri = path_str(uri)
     if "://" in uri:
         scheme, rest = uri.split("://", 1)
         scheme = scheme.lower()

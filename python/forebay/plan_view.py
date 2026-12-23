@@ -42,6 +42,7 @@ from typing import TYPE_CHECKING, Any, TypeAlias, TypedDict
 
 import numpy as np
 
+from forebay._paths import path_str
 from forebay._typing import F64, JSON, NDArray
 from forebay.options import ViewKind, ShuffleSpec
 
@@ -238,7 +239,7 @@ class PlanView:
 
         return sql.query(query, self.tables(), params)
 
-    def save(self, parquet_dir: str, estimate: Estimate | None = None) -> str:
+    def save(self, parquet_dir: str | os.PathLike[str], estimate: Estimate | None = None) -> str:
         """Write the view's tables, as `tables` returns them, to `<parquet_dir>/<table>.parquet`.
 
         Any Parquet reader opens them: DuckDB, pandas, Polars, or Forebay's own
@@ -252,6 +253,7 @@ class PlanView:
         Returns:
             `parquet_dir`.
         """
+        parquet_dir = path_str(parquet_dir)
         from forebay import sql
 
         os.makedirs(parquet_dir, exist_ok=True)

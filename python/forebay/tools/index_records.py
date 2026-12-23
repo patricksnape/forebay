@@ -20,6 +20,7 @@ columns.
 
 from __future__ import annotations
 
+import os
 import json
 import struct
 from collections.abc import Iterator, Mapping, Sequence
@@ -188,10 +189,10 @@ def _records(f: IO[bytes]) -> Iterator[tuple[int, int]]:
 
 
 def index_tfrecord(
-    manifest_dir: str,
-    file_paths: str | list[str] | tuple[str, ...],
+    manifest_dir: str | os.PathLike[str],
+    file_paths: str | os.PathLike[str] | Sequence[str | os.PathLike[str]],
     features: Mapping[str, Bytes | Str | Int | Float | FloatList] | None = None,
-    files_dir: str | None = None,
+    files_dir: str | os.PathLike[str] | None = None,
     endpoint: str | None = None,
 ) -> Indexed:
     """Index TFRecord files in place, with one row per record.
@@ -326,10 +327,10 @@ def index_tfrecord(
 
 
 def index_lines(
-    manifest_dir: str,
-    file_paths: str | list[str] | tuple[str, ...],
+    manifest_dir: str | os.PathLike[str],
+    file_paths: str | os.PathLike[str] | Sequence[str | os.PathLike[str]],
     fields: Sequence[str] | None = None,
-    files_dir: str | None = None,
+    files_dir: str | os.PathLike[str] | None = None,
     endpoint: str | None = None,
     skip_header: bool = False,
 ) -> Indexed:

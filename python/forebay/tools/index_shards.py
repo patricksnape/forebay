@@ -39,7 +39,7 @@ from typing import IO, TYPE_CHECKING, Any
 from forebay.tools import _manifest as M
 from forebay.tools._indexed import Indexed, written_to
 from forebay.tools._template import Template
-from forebay._paths import location
+from forebay._paths import location, path_str
 
 if TYPE_CHECKING:
     from forebay.kinds import Kind
@@ -127,32 +127,52 @@ def _shards(
 
 
 def index(
-    shards_dir: str,
+    shards_dir: str | os.PathLike[str],
     pattern: str = "*.tar",
     image_ext: Collection[str] = IMAGE_EXT,
     text_ext: Collection[str] = TEXT_EXT,
-    manifest_dir: str | None = None,
-    shard_paths: Sequence[str] | None = None,
+    manifest_dir: str | os.PathLike[str] | None = None,
+    shard_paths: Sequence[str | os.PathLike[str]] | None = None,
     endpoint: str | None = None,
     key: Template | None = None,
 ) -> Indexed:
-    """Scan the shards in `shards_dir` with ranged reads and write the manifest (to `manifest_dir`).
+    """Index WebDataset shards in place: `.tar` or `.zip` files, with one row per sample.
 
-    `shards_dir`: the directory, `s3://` or `http(s)://` prefix the shards are in. `manifest_dir`:
-    where the manifest goes, `None` for `shards_dir`. `shard_paths`: the shards, as paths or URLs
-    (relative ones start from `shards_dir`), in place of listing `shards_dir` by `pattern`. `key`:
-    fields to read from each sample key (`forebay.index.Template`, matched against the whole key,
-    e.g. `"{split}/{id}"`), added as columns.
+    ```python
+    indexed = forebay.index.shards("data/shards", manifest_dir="data/ds")
+    plan = forebay.Plan(indexed.dataset, global_batch_size=256)
+    ```
 
-    Shards: local, s3://; http(s):// with an explicit `shard_paths` list. Reads headers only, read
-    ahead. `image_ext` lists the extensions read as the `image` column, whichever a sample has (some
-    samples JPEG, others PNG); a sample holding two of them (an image and a PNG mask) is an error
-    naming it: pass the image's alone, and the others become columns of their own. Returns an
-    `Indexed`: the indexed data as `.dataset`, ready for `forebay.Plan`, and the manifest version
-    written as `.manifest_path`."""
+    Files of one shard that share a name up to the first dot are one sample. Its image becomes the
+    `image` column, its texts become columns named after their extensions, and every other file a
+    column of bytes. Only headers and texts are read, by range.
+
+    Args:
+        shards_dir: The directory, `s3://` or `http(s)://` prefix that the shards are in.
+        pattern: The names of the shards to index, below `shards_dir`.
+        image_ext: The extensions read as the `image` column, whichever a sample has. A sample with
+            two of them, such as an image and a PNG mask, is an error: pass the image's alone, and
+            the others become columns of their own.
+        text_ext: The extensions stored as text columns.
+        manifest_dir: Where to write the manifest. `None` writes it into `shards_dir`.
+        shard_paths: The shards, as paths or URLs, in place of `pattern`. Relative ones start from
+            `shards_dir`. Needed over `http(s)://`, which cannot be listed.
+        endpoint: The URL of an S3-compatible service. `None` uses AWS.
+        key: A [`Template`][forebay.index.Template] that reads more columns from each sample's key,
+            such as `"{split}/{id}"`.
+
+    Returns:
+        An `Indexed`: the indexed data as `.dataset`, ready for `forebay.Plan`, and the manifest
+        version written as `.manifest_path`.
+
+    Raises:
+        ValueError: No shards match, a sample holds several images, or a `.zip` member is compressed
+            with another method than deflate."""
+    shards_dir = path_str(shards_dir)
     root = location(shards_dir)
     out = written_to(manifest_dir or shards_dir, shards_dir)[1]
-    uris = _shards(root, pattern, shard_paths, endpoint)
+    given = None if shard_paths is None else [path_str(p) for p in shard_paths]
+    uris = _shards(root, pattern, given, endpoint)
     if not uris:
         raise ValueError(f"no shards matching {pattern!r} under {root}")
     M.check_same_store(root, uris)

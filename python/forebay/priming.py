@@ -83,7 +83,7 @@ from forebay import _shards, _table, writer
 from forebay.keys import Meta
 from forebay.offsets import Offsets
 from forebay.tools import _manifest as M
-from forebay._paths import location
+from forebay._paths import location, path_str
 
 if TYPE_CHECKING:
     from forebay import Dataset, Pack, Pipeline, StorageWindow, _declare, _Image, _Video
@@ -551,7 +551,7 @@ def _image_job(data: bytes, spec: writer.Image, role: Role) -> tuple[bytes, dict
 
 def prime(
     source: "Dataset | Pack",
-    dataset_dir: str,
+    dataset_dir: str | os.PathLike[str],
     order: "PrimeOrder | str | Sequence[int] | NDArray | Pipeline" = PrimeOrder.STORAGE,
     columns: Sequence[str] | None = None,
     transcode: "Mapping[str, writer.Image | Video] | None" = None,
@@ -560,7 +560,7 @@ def prime(
     dry_run: bool = False,
     endpoint: str | None = None,
     rows: Iterable[int] | None = None,
-    temp_dir: str | None = None,
+    temp_dir: str | os.PathLike[str] | None = None,
     verify: int = 0,
     workers: int | None = None,
     passes: int | None = None,
@@ -629,14 +629,11 @@ def prime(
         TypeError: An option has the wrong type.
         ValueError: `order` is neither a column nor a complete list of rows, a column cannot be
             re-encoded as asked, or `dataset_dir` is not writable storage."""
-    from forebay import Dataset, Pack
+    dataset_dir = path_str(dataset_dir)
+    temp_dir = None if temp_dir is None else path_str(temp_dir)
+    from forebay.annotations import check_dataset
 
-    if not isinstance(source, (Dataset, Pack)):
-        raise TypeError(
-            f"prime(source=): a forebay.Dataset or forebay.Pack, not {type(source).__name__} "
-            "(open a directory as forebay.Dataset(dataset_dir))"
-        )
-    src, out = source, dataset_dir
+    src, out = check_dataset(source, "prime(source=)"), dataset_dir
     # A file is built in memory; on a store it is held until uploaded.
     if file_mb is None:
         file_mb = 256 if "://" in out and not out.startswith("file://") else 1024
@@ -1673,7 +1670,7 @@ def choose_frames(
     candidates: Sequence[int] = (2, 4, 8, 16),
     sample: int = 1600,
     budget: float = 1.03,
-    temp_dir: str | None = None,
+    temp_dir: str | os.PathLike[str] | None = None,
 ) -> tuple[int, list[tuple[int, float, int]]]:
     """Choose the FBZC frame size for the GPU-decoded image columns, measured.
 
@@ -1693,6 +1690,7 @@ def choose_frames(
     Returns:
         `(KiB, [(KiB, images/s, bytes)])`: the chosen frame size and the measurements.
     """
+    temp_dir = None if temp_dir is None else path_str(temp_dir)
     import tempfile
 
     from forebay.tuning import measure
@@ -1745,8 +1743,8 @@ def choose_codec(
     candidates: Sequence[Codec] = (Codec.JPEG, Codec.FBZC),
     sample: int = 4096,
     batches: int = 30,
-    temp_dir: str | None = None,
-    dataset_dir: str | None = None,
+    temp_dir: str | os.PathLike[str] | None = None,
+    dataset_dir: str | os.PathLike[str] | None = None,
     endpoint: str | None = None,
 ) -> tuple[Codec, list[tuple[Codec, float, float]]]:
     """Choose the image codec for `prime_for`, measured here and, for a remote output, on its store.
@@ -1773,6 +1771,8 @@ def choose_codec(
     Returns:
         `(codec, [(codec, images/s, bytes per row)])`: the chosen codec and the measurements.
     """
+    temp_dir = None if temp_dir is None else path_str(temp_dir)
+    dataset_dir = None if dataset_dir is None else path_str(dataset_dir)
     import tempfile
     import uuid
 
@@ -1822,7 +1822,7 @@ def choose_codec(
 
 def prime_for(
     pipe: "Pipeline",
-    dataset_dir: str,
+    dataset_dir: str | os.PathLike[str],
     codec: Codec | None = None,
     verify: int = 16,
     frames: int | None = None,
@@ -1869,6 +1869,7 @@ def prime_for(
             version.
         TypeError: An option has the wrong type.
         ValueError: `store` is `OUTPUT` for a pipeline that does not support it."""
+    dataset_dir = path_str(dataset_dir)
     dataset_dir = location(dataset_dir)
     from forebay import _nvcomp_path
 
@@ -2221,7 +2222,9 @@ def _choose_passes(spec: _shards.Spec) -> int:
     return 2 if t_one > t_two else 1
 
 
-def shard(source: "Pipeline | Dataset | Pack", dataset_dir: str, **kw: Any) -> list[Shard]:
+def shard(
+    source: "Pipeline | Dataset | Pack", dataset_dir: str | os.PathLike[str], **kw: Any
+) -> list[Shard]:
     """Split a prime into tasks that several machines can run.
 
     ```python
@@ -2249,6 +2252,7 @@ def shard(source: "Pipeline | Dataset | Pack", dataset_dir: str, **kw: Any) -> l
 
     Returns:
         The tasks that can run first."""
+    dataset_dir = path_str(dataset_dir)
     from forebay import Pipeline
 
     if isinstance(source, Pipeline):
@@ -2260,7 +2264,7 @@ def shard(source: "Pipeline | Dataset | Pack", dataset_dir: str, **kw: Any) -> l
     return pending(dataset_dir, kw.get("endpoint") or getattr(ds, "endpoint", None))
 
 
-def pending(dataset_dir: str, endpoint: str | None = None) -> list[Shard]:
+def pending(dataset_dir: str | os.PathLike[str], endpoint: str | None = None) -> list[Shard]:
     """Return the tasks that can run now, for a prime started with [`shard`][forebay.priming.shard].
 
     The tasks can run at the same time. With two passes, call this again after the first round. An
@@ -2272,6 +2276,7 @@ def pending(dataset_dir: str, endpoint: str | None = None) -> list[Shard]:
 
     Returns:
         The tasks."""
+    dataset_dir = path_str(dataset_dir)
     spec = _shards.load(_out_uri(dataset_dir), endpoint)
     done = _shards.done_shards(spec)
     if spec.stages and len(done) < spec.shards:
@@ -2281,7 +2286,9 @@ def pending(dataset_dir: str, endpoint: str | None = None) -> list[Shard]:
     return _shard_list(spec, {i for i in range(spec.shards) if i not in done})
 
 
-def run(shard: Shard, workers: int | None = None, temp_dir: str | None = None) -> int:
+def run(
+    shard: Shard, workers: int | None = None, temp_dir: str | os.PathLike[str] | None = None
+) -> int:
     """Run one task of a prime.
 
     It is safe to run a task again. If it was already done, nothing happens.
@@ -2300,6 +2307,7 @@ def run(shard: Shard, workers: int | None = None, temp_dir: str | None = None) -
         RuntimeError: A task of the second pass ran before the first pass was complete, or a source
             file changed."""
     # Its own slice of the plan.
+    temp_dir = None if temp_dir is None else path_str(temp_dir)
     spec = _shards.load_task(shard.dataset_dir, shard.endpoint, shard.index, shard.stage)
     if spec.fingerprint != shard.fingerprint:
         raise ValueError(
@@ -2320,7 +2328,7 @@ def run(shard: Shard, workers: int | None = None, temp_dir: str | None = None) -
     return _shards.run_shard(spec, shard.index, workers, temp_dir)
 
 
-def commit(dataset_dir: str, endpoint: str | None = None) -> "Dataset":
+def commit(dataset_dir: str | os.PathLike[str], endpoint: str | None = None) -> "Dataset":
     """Publish a primed dataset, once all of its tasks have run.
 
     It first checks that every file is complete and that the source has not changed. Until it
@@ -2336,6 +2344,7 @@ def commit(dataset_dir: str, endpoint: str | None = None) -> "Dataset":
     Raises:
         RuntimeError: Tasks have not run, a file is missing or incomplete, or a source file changed.
             [`pending`][forebay.priming.pending] lists the tasks to run again."""
+    dataset_dir = path_str(dataset_dir)
     from forebay import Dataset
 
     spec = _shards.load(_out_uri(dataset_dir), endpoint, cached=False)
@@ -2463,7 +2472,7 @@ def describe_prime_plan(bp: "tuple[StorageWindow | None, TradeoffRow, Mapping[st
 
 def primed_pipeline(
     pipe: "Pipeline",
-    dataset_dir: str,
+    dataset_dir: str | os.PathLike[str],
     codec: Codec | None = None,
     endpoint: str | None = None,
     store: PrimeStore | None = None,
@@ -2496,6 +2505,7 @@ def primed_pipeline(
     Raises:
         TypeError: `reads`, `store` or `codec` is a string.
     """
+    dataset_dir = path_str(dataset_dir)
     import forebay
     from forebay.kinds import _kinds_at
 

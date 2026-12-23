@@ -1158,9 +1158,22 @@ class Dataset:
     region: str = "us-east-1"
     kind: SourceKind = SourceKind.MANIFEST
 
+    def __init__(
+        self,
+        dataset_dir: str | os.PathLike[str],
+        endpoint: str | None = None,
+        region: str = "us-east-1",
+        kind: SourceKind = SourceKind.MANIFEST,
+    ) -> None:
+        # (written out: a path of either type is accepted, and the field is a string)
+        object.__setattr__(self, "dataset_dir", location(dataset_dir))
+        object.__setattr__(self, "endpoint", endpoint)
+        object.__setattr__(self, "region", region)
+        object.__setattr__(self, "kind", kind)
+        self.__post_init__()
+
     def __post_init__(self) -> None:
         SourceKind.of_any(self.kind, "Dataset(kind=)", (SourceKind.MANIFEST, SourceKind.FOLDER))
-        object.__setattr__(self, "dataset_dir", location(self.dataset_dir))
         _check_local(self.dataset_dir, "Dataset")
 
     @property
@@ -1357,8 +1370,21 @@ class Pack:
     region: str = "us-east-1"
     kind: SourceKind = SourceKind.PACK
 
+    def __init__(
+        self,
+        pack_dir: str | os.PathLike[str],
+        endpoint: str | None = None,
+        region: str = "us-east-1",
+        kind: SourceKind = SourceKind.PACK,
+    ) -> None:
+        # (written out: a path of either type is accepted, and the field is a string)
+        object.__setattr__(self, "pack_dir", location(pack_dir))
+        object.__setattr__(self, "endpoint", endpoint)
+        object.__setattr__(self, "region", region)
+        object.__setattr__(self, "kind", kind)
+        self.__post_init__()
+
     def __post_init__(self) -> None:
-        object.__setattr__(self, "pack_dir", location(self.pack_dir))
         _check_local(self.pack_dir, "Pack")
 
     @property
