@@ -391,6 +391,7 @@ def test_messages_have_the_commands_spelling() -> None:
         ("an http(s) shards_dir= is", "an http(s) SHARDS_DIR is"),
         ("/data/keys=1/x and 'keys=2/y'", "/data/keys=1/x and 'keys=2/y'"),
         ("forebay.index.File(offset=)", "forebay.index.File(offset=)"),
+        ("Read it as forebay.index.Int('y')", "Read it as int:y"),
     ):
         assert spelled(python, options, places) == command
 

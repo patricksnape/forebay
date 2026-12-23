@@ -14,6 +14,7 @@ import io
 import json
 import os
 import re
+import stat
 import tempfile
 from collections.abc import Callable, Generator, Iterable, Iterator, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
@@ -86,12 +87,23 @@ def list_files(pattern: str, endpoint: str | None = None) -> list[tuple[str, int
 
 
 def sizes(uris: Sequence[str], endpoint: str | None = None, threads: int = 32) -> list[int]:
-    """Byte sizes of objects (local stat, s3 metadata, http HEAD)."""
+    """Byte sizes of objects (local stat, s3 metadata, http HEAD).
+
+    Raises:
+        FileNotFoundError: One does not exist.
+        IsADirectoryError: One is a local directory."""
     if not uris:
         return []
     scheme = split(uris[0])[0]
     if scheme == "file":
-        return [os.path.getsize(split(u)[2]) for u in uris]
+
+        def local(path: str) -> int:
+            found = os.stat(path)
+            if stat.S_ISDIR(found.st_mode):
+                raise IsADirectoryError(f"{path} is a directory, where a file is expected")
+            return found.st_size
+
+        return [local(split(u)[2]) for u in uris]
     with ThreadPoolExecutor(threads) as ex:
         return list(ex.map(lambda u: _table.size(u, endpoint), uris))
 

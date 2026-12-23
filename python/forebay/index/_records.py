@@ -27,7 +27,7 @@ from dataclasses import KW_ONLY, dataclass
 from typing import IO, Any
 
 from forebay import _manifest as M
-from forebay._inputs import check_names, json_object, reading
+from forebay._inputs import COMPRESSED, check_names, json_object, not_text, reading
 from forebay._indexed import Indexed, resolver, written_to
 
 
@@ -70,6 +70,17 @@ class FloatList:
     name: str
     _: KW_ONLY
     shape: tuple[int, ...] | None = None
+
+
+#: The kind of feature that each spec reads.
+_KINDS: dict[type, tuple[str, ...]] = {
+    Bytes: ("bytes",),
+    Str: ("bytes",),
+    Int: ("int64",),
+    Float: ("float",),
+    FloatList: ("float",),
+}
+_HOLDS = {"bytes": "bytes", "int64": "integers", "float": "floats"}
 
 
 def _varint(b: bytes, i: int) -> tuple[int, int]:
@@ -229,8 +240,9 @@ def index_tfrecord(
         version written as `.manifest_path`.
 
     Raises:
-        ValueError: No files match `file_paths`, a file is GZIP-compressed, or a `FloatList` feature
-            is not packed or does not have `prod(shape)` values."""
+        ValueError: No files match `file_paths`, a file is GZIP-compressed, a feature holds
+            another type than its spec reads, or a `FloatList` feature is not packed or does not
+            have `prod(shape)` values."""
     from forebay.index._files import _paths
 
     dataset_uri, out = written_to(manifest_dir, root_dir)
@@ -261,7 +273,7 @@ def index_tfrecord(
                     "write them uncompressed"
                 )
             for k, (off, n) in enumerate(_records(f, u)):
-                scalars["source"].append(f"{M.object_name(u)}#{k}")
+                scalars["source"].append(f"{u}#{k}")
                 if features is None:
                     for x, v in zip(blobs["record"], (oi, off, n)):
                         x.append(v)
@@ -274,6 +286,15 @@ def index_tfrecord(
                 seen.update(dict.fromkeys(ex))
                 for key, spec in specs.items():
                     kind, val = ex.get(key, (None, None))
+                    if val and kind is not None and kind not in _KINDS[type(spec)]:
+                        raise ValueError(
+                            f"{u} record {k}: the feature {key!r} holds {_HOLDS[kind]}. Read it as "
+                            + " or ".join(
+                                f"forebay.index.{t.__name__}({spec.name!r})"
+                                for t, kinds in _KINDS.items()
+                                if kind in kinds and t is not FloatList
+                            )
+                        )
                     if isinstance(spec, Bytes):
                         a, z = val[0] if kind == "bytes" and val else (0, 0)
                         loc = (oi, off + a, z - a) if z > a else (0, 0, 0)
@@ -357,7 +378,7 @@ def index_lines(
 
     Each line becomes a `line` blob, read in place without a copy. For JSONL files, the keys in
     `fields` are parsed from each line into scalar columns, which plans can filter and weight on.
-    Blank lines are skipped.
+    Blank lines are skipped. The files must be uncompressed text.
 
     Args:
         manifest_dir: Where to write the manifest: a directory, or an `s3://` prefix.
@@ -375,7 +396,7 @@ def index_lines(
         version written as `.manifest_path`.
 
     Raises:
-        ValueError: No files match `file_paths`."""
+        ValueError: No files match `file_paths`, or a file is compressed or is not text."""
     from forebay.index._files import _paths
 
     dataset_uri, out = written_to(manifest_dir, root_dir)
@@ -388,6 +409,18 @@ def index_lines(
     seen: dict[str, None] = {}
     for oi, u in enumerate(uris):
         with M.open_ranged(u, endpoint) as f:
+            head = f.read(1 << 16)
+            f.seek(0)
+            if what := not_text(head):
+                raise ValueError(
+                    f"{u}: {what}, not lines of text"
+                    + (
+                        ", so its lines cannot be read by range. Decompress it. "
+                        "forebay.ingest.tokenize reads .jsonl.gz files as they are"
+                        if what in COMPRESSED.values()
+                        else ""
+                    )
+                )
             pos, k = 0, 0
             for raw in f:
                 ln = len(raw)
@@ -398,7 +431,7 @@ def index_lines(
                     continue
                 for x, v in zip(blobs["line"], (oi, pos, len(body))):
                     x.append(v)
-                scalars["source"].append(f"{M.object_name(u)}:{k}")
+                scalars["source"].append(f"{u}:{k}")
                 if fields:
                     obj = json_object(body, u, k + 1)
                     seen.update(dict.fromkeys(obj))

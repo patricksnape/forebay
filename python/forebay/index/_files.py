@@ -90,6 +90,18 @@ def _absolute(v: Any, resolve: Callable[[str], str]) -> Any:
     return resolve(path_str(v))
 
 
+def _warn_blank(column: str, values: Sequence[Any]) -> None:
+    """Warn about the rows of a table's file that name no file in `column`, if some rows do."""
+    blank = [i for i, v in enumerate(values) if v is None]
+    if blank:
+        shown = ", ".join(map(str, blank[:5])) + (", ..." if len(blank) > 5 else "")
+        warnings.warn(
+            f"forebay.index.table: {len(blank)} of {len(values)} rows have no path in column "
+            f"{column!r} (rows {shown}, counted from 0): their samples have no data",
+            skip_file_prefixes=OURS,
+        )
+
+
 def index_table(
     manifest_dir: str | os.PathLike[str],
     rows: "list[dict[str, Any]] | Mapping[str, Sequence[Any]] | ArrowStream | None" = None,
@@ -139,7 +151,9 @@ def index_table(
         endpoint: The URL of an S3-compatible service.
         key: The column that identifies rows. `None` uses the paths of the first file column, or row
             numbers if there are no files.
-        rows_path: The table as a `.csv`, `.parquet` or `.jsonl` file, in place of `rows`.
+        rows_path: The table as a `.csv`, `.tsv`, `.parquet` or `.jsonl` file, in place of `rows`.
+            A CSV column is numbers when every cell is written as one, and text otherwise: `007`
+            is text. A warning names the rows without a path in a file column.
         classes: For columns of names, the names in code order: `{"species": ["cat", "dog"]}`
             delivers cat as 0 and dog as 1. Pass the training split's to a validation split
             (`forebay.attributes(train).names`), which may not have every class. By default the
@@ -205,7 +219,8 @@ def _index_table(
     dataset_uri = location(dataset_uri)
     from forebay.annotations import _read_table
 
-    if isinstance(rows, str) and rows.endswith(".jsonl"):
+    from_file = isinstance(rows, str)
+    if isinstance(rows, str) and rows.lower().endswith(".jsonl"):
         with reading(rows, "text"):
             text = pathlib.Path(rows).read_text(encoding="utf-8")
         rows = [row for _, row in json_rows(text.splitlines(), rows)]
@@ -224,6 +239,9 @@ def _index_table(
     ):
         check_names(f"{builder}({name}=)", given, cols, "the table")
     for c in files:
+        cols[c] = [None if isinstance(v, str) and not v.strip() else v for v in cols[c]]
+        if from_file:
+            _warn_blank(c, cols[c])
         cols[c] = [_absolute(v, resolvers[c]) for v in cols[c]]
     # Path templates: each file column's fields from its paths (as resolved), as columns.
     for c, spec in files.items():

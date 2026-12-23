@@ -25,7 +25,7 @@ the shell expanded work too.
 | Command | Calls |
 |---|---|
 | `forebay index files MANIFEST_DIR FILE_PATHS...` | [`forebay.index.files`][forebay.index.files] |
-| `forebay index table MANIFEST_DIR ROWS_PATH --file-columns COLUMN...` | [`forebay.index.table`][forebay.index.table] on a `.csv`, `.parquet` or `.jsonl` file |
+| `forebay index table MANIFEST_DIR ROWS_PATH --file-columns COLUMN...` | [`forebay.index.table`][forebay.index.table] on a `.csv`, `.tsv`, `.parquet` or `.jsonl` file |
 | `forebay index shards MANIFEST_DIR SHARDS_DIR` | [`forebay.index.shards`][forebay.index.shards] |
 | `forebay index tokens MANIFEST_DIR FILE_PATHS...` | [`forebay.index.tokens`][forebay.index.tokens] |
 | `forebay index lines MANIFEST_DIR FILE_PATHS...` | [`forebay.index.lines`][forebay.index.lines] |

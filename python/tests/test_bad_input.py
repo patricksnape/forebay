@@ -1,5 +1,6 @@
 """Bad input to `forebay.index` and `forebay.ingest` is an error that names the file or the name."""
 
+import gzip
 import io
 import json
 import struct
@@ -54,6 +55,12 @@ FILES: list[tuple[Callable[[Path, Path], object], str, bytes, str]] = [
     (lambda o, f: index.lines(o, [f], fields=["x"]), "a.jsonl", b'{"x": 1}\nx\n', "line 2: not"),
     (lambda o, f: index.lines(o, [f], fields=["x"]), "a.jsonl", b"[1]\n", "a JSON list, not an ob"),
     (lambda o, f: index.lines(o, [f]), "a.txt", b"\n\n", "no samples"),
+    (lambda o, f: index.lines(o, [f]), "a.jsonl.gz", gzip.compress(b"{}\n"), "a gzip file.*ingest"),
+    (lambda o, f: index.lines(o, [f]), "a.zst", b"\x28\xb5\x2f\xfdxx", "a Zstandard file"),
+    (lambda o, f: index.lines(o, [f]), "a.parquet", b"PAR1\n", "a Parquet file, not lines"),
+    (lambda o, f: index.lines(o, [f]), "a.txt", "a\n".encode("utf-16"), "a binary file or UTF-16"),
+    (lambda o, f: index.table(o, rows_path=f), "a.csv", b"x,y,x\n1,2,3\n", "are named 'x'"),
+    (lambda o, f: index.table(o, rows_path=f), "a.csv", b"x,y\n1,2\n1,2,3\n", "line 3 has 3 cells"),
     (lambda o, f: index.shards(o, f.parent), "a.tar", b"", "read as an uncompressed tar file"),
     (lambda o, f: index.shards(o, f.parent), "a.tar", b"junk" * 500, "uncompressed tar file"),
     (lambda o, f: index.shards(o, f.parent, pattern="*.zip"), "a.zip", b"junk", "as a zip file"),
@@ -198,3 +205,69 @@ def test_parquet_columns(tmp_path: Path) -> None:
         with pytest.raises(ValueError, match=match):
             call(tmp_path / "out")
     assert not (tmp_path / "out").exists()
+
+
+def test_a_later_parquet_file_with_another_column_is_an_error(tmp_path: Path) -> None:
+    pa = pytest.importorskip("pyarrow")
+    import pyarrow.parquet as pq
+
+    pq.write_table(pa.table({"x": [b"a"]}), tmp_path / "0.parquet")
+    pq.write_table(pa.table({"x": [b"b"], "z": [1]}), tmp_path / "1.parquet")
+    with pytest.raises(ValueError, match=r"columns of .*1\.parquet: no 'z' in .*0\.parquet"):
+        ingest.parquet(tmp_path / "out", tmp_path / "*.parquet", ["x"])
+
+
+@pytest.mark.parametrize(
+    ("spec", "says"),
+    [
+        (index.Float("y"), r"holds integers\. Read it as forebay\.index\.Int\('y'\)"),
+        (index.Bytes("y"), "holds integers"),
+        (index.FloatList("y"), "holds integers"),
+        (index.Str("y"), "holds integers"),
+    ],
+)
+def test_a_feature_of_another_type_is_an_error(
+    spec: index.Float | index.Bytes | index.FloatList | index.Str, says: str, tmp_path: Path
+) -> None:
+    (tmp_path / "a.tfrecord").write_bytes(_example("n"))
+    with pytest.raises(ValueError, match=r"a\.tfrecord record 0: the feature 'n' " + says):
+        index.tfrecord(tmp_path / "out", tmp_path / "*.tfrecord", features={"n": spec})
+    ix = index.tfrecord(tmp_path / "out", tmp_path / "*.tfrecord", features={"n": index.Int("n")})
+    source = str(ix.dataset[0]["source"])
+    assert source.endswith("a.tfrecord#0") and Path(source.removesuffix("#0")).is_file()
+
+
+def test_csv_text_that_no_number_gives_back_stays_text(tmp_path: Path) -> None:
+    def read(name: str, text: str) -> dict[str, object]:
+        (tmp_path / name).write_text(text, encoding="utf-8")
+        ds = index.table(tmp_path / "ds" / name, rows_path=tmp_path / name).dataset
+        return {c: [ds[i][c] for i in range(len(ds))] for c in ds[0] if c != "source"}
+
+    # (with the byte order mark that Excel writes)
+    got = read("a.CSV", "\ufeffid,n,f,big,e\n007,1,1.50,99999999999999999999,\n010,-2,1e3,1,\n")
+    assert got == {
+        "id": ["007", "010"],
+        "n": [1, -2],
+        "f": [1.5, 1000.0],
+        "big": ["99999999999999999999", "1"],
+        "e": [None, None],
+    }
+    assert read("b.tsv", "x\ty\n1_0\ta,b\n\n2\tc\n") == {"x": ["1_0", "2"], "y": ["a,b", "c"]}
+
+
+def test_a_directory_in_a_table_of_files_is_an_error(tmp_path: Path) -> None:
+    (tmp_path / "d").mkdir()
+    with pytest.raises(IsADirectoryError, match="is a directory, where a file"):
+        index.table(tmp_path / "o", {"f": [tmp_path / "d"]}, file_columns={"f": index.File()})
+
+
+def test_a_table_names_its_rows_without_a_path(tmp_path: Path) -> None:
+    (tmp_path / "a.bin").write_bytes(b"x")
+    (tmp_path / "t.csv").write_text("f,y\na.bin,1\n,2\n  ,3\n")
+    with pytest.warns(UserWarning, match=r"2 of 3 rows have no path in column 'f' \(rows 1, 2,"):
+        index.table(
+            tmp_path / "ds",
+            rows_path=tmp_path / "t.csv",
+            file_columns={"f": index.File()},
+            root_dir=tmp_path,
+        )

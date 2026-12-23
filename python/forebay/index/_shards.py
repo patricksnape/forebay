@@ -255,9 +255,9 @@ def index_shards(
         loc = [next((samples[k][e] for e in exts if e in samples[k]), (0, 0, 0)) for k in order]
         blobs[n] = ([x[0] for x in loc], [x[1] for x in loc], [x[2] for x in loc])
     scalars: dict[str, list[Any]] = {
-        "source": [f"{objects[oi]}#{k}" for oi, k in order],
+        "source": [f"{uris[oi]}#{k}" for oi, k in order],
         "key": [k for _, k in order],
-        "shard": [objects[oi] for oi, _ in order],
+        "shard": [uris[oi] for oi, _ in order],
     }
     for e in sorted({e for k in texts for e in texts[k]}):
         vals = [texts.get(k, {}).get(e) for k in order]

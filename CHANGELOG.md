@@ -76,6 +76,14 @@ All notable changes to forebay are recorded here. The format follows
 
 ### Changed
 
+- `source` and `shard` of `forebay.index.shards`, `lines` and `tfrecord` have the file's whole path or URL, so the path
+  opens. It lacked the leading slash, or the `s3://`. Annotations joined to such a dataset by `source` need the new keys.
+- `forebay.index.lines` refuses compressed and binary files, which gave rows of garbage.
+- `forebay.index.tfrecord` raises when a feature holds another type than its spec reads. Every row had a missing value.
+- `forebay.ingest.parquet` raises when a later file has a column that the first lacks, which it dropped.
+- A `.csv` table keeps a column as text when a cell is not written as a number, such as `007`, which became 7. Two columns
+  of one name, and a row with more cells than the header, raise an error, and blank lines are skipped. `.tsv` tables, and
+  extensions in capitals, are read too. `forebay.index.table` warns about the rows of a table's file without a path.
 - A class folder without samples keeps its number in `label` and its name in `Dataset.classes`, with a warning, for
   `forebay.index.files` with a glob, `forebay.ingest.images` and `forebay.ingest.video`. The classes after it had other
   numbers than in a split with samples in every folder.
@@ -265,6 +273,9 @@ All notable changes to forebay are recorded here. The format follows
 
 ### Fixed
 
+- `forebay.index.lance` reads blob columns with nulls, as empty values, and names a blob column of an older kind that it
+  cannot read. Both failed with an error of pyarrow's or a `KeyError`.
+- A CSV file that starts with a byte order mark, as Excel writes, had it in its first column's name.
 - `forebay.index.union` gave datasets with different class names overlapping labels, so `Dataset.classes` named rows wrongly.
   Labels with class names are numbered again by the joined names. Labels with names beside labels without raise an error.
 - One file that is not an image, in a column of images, left every image without `width` and `height`, and damaged images

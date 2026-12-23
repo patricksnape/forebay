@@ -342,8 +342,8 @@ class Annotator:
         `Plan(units=forebay.Rows(within=name, crop=box))`.
 
         Args:
-            table: A `.csv`, `.parquet` or `.arrow` file, a pyarrow table, a pandas DataFrame or a
-                dict of lists.
+            table: A `.csv`, `.tsv`, `.parquet` or `.arrow` file, a pyarrow table, a pandas
+                DataFrame or a dict of lists.
             on: The table's column that holds the key.
             columns: The columns to add and their kinds. `None` adds all of them, as `Numeric` for
                 numbers and `Category` for strings.
@@ -792,18 +792,19 @@ def _as_array(kind: AttrKind, values: Sequence[Any]) -> tuple[NDArray, list[Any]
 def _read_table(t: TableLike) -> dict[str, list[Any]]:
     """A dict of column lists.
 
-    From a path (.csv, .arrow / .feather; .parquet with pyarrow), a dict, or any table with the
-    Arrow stream interface (pyarrow, pandas, polars, DuckDB)."""
+    From a path (.csv, .tsv, .arrow / .feather; .parquet with pyarrow), a dict, or any table with
+    the Arrow stream interface (pyarrow, pandas, polars, DuckDB)."""
     # A masked array's masked values arrive as None.
     if isinstance(t, dict):
         return {
             k: v.tolist() if isinstance(v, np.ma.MaskedArray) else list(v) for k, v in t.items()
         }
     if isinstance(t, str):
-        if t.endswith(".csv"):
+        ext = os.path.splitext(t)[1].lower()
+        if ext in (".csv", ".tsv"):
             with reading(t, "CSV"):
-                return _read_csv(t)
-        if t.endswith(".parquet"):
+                return _read_csv(t, "," if ext == ".csv" else "\t")
+        if ext == ".parquet":
             try:
                 import pyarrow.parquet as pq
             except ImportError as e:
@@ -833,33 +834,51 @@ def _read_table(t: TableLike) -> dict[str, list[Any]]:
     )
 
 
-def _read_csv(path: str) -> dict[str, list[Any]]:
+#: A cell that is a number, whose text the number gives back. An id such as 007 is text.
+_INT = re.compile(r"-?(?:0|[1-9]\d*)")
+_FLOAT = re.compile(r"-?(?:(?:0|[1-9]\d*)(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?|-?inf(?:inity)?|nan", re.I)
+
+
+def _read_csv(path: str, delimiter: str = ",") -> dict[str, list[Any]]:
     """A CSV file's columns.
 
-    A column whose every non-empty value parses as a number is numbers (int where all are integers),
-    empty cells are None, anything else stays text."""
+    A column whose every non-empty value is written as a number is numbers (int where all are
+    integers), and anything else stays text. So do numbers with leading zeros, and integers that no
+    64-bit number holds. Empty cells are None, and blank lines are skipped.
+
+    Raises:
+        ValueError: The file is empty, two columns have one name, or a row has more cells than the
+            header."""
     import csv
 
-    with open(path, newline="") as f:
-        r = csv.reader(f)
+    with open(path, newline="", encoding="utf-8-sig") as f:
+        r = csv.reader(f, delimiter=delimiter)
         header = next(r, [])
         if not header:
             raise ValueError("it is empty")
+        if twice := sorted({h for h in header if header.count(h) > 1}):
+            raise ValueError(f"two columns are named {twice[0]!r}")
         cols: list[list[Any]] = [[] for _ in header]
         for row in r:
+            if not row:
+                continue
+            if any(row[len(header) :]):
+                raise ValueError(
+                    f"line {r.line_num} has {len(row)} cells, and the header {len(header)}"
+                )
             for i in range(len(header)):
                 cols[i].append(row[i] if i < len(row) and row[i] != "" else None)
 
     def typed(col: list[Any]) -> list[Any]:
-        present = [x for x in col if x is not None]
-        for conv in (int, float):
-            try:
-                vals = [conv(x) for x in present]
-            except ValueError:
-                continue
-            it = iter(vals)
-            return [None if x is None else next(it) for x in col]
-        return col
+        present = [x.strip() for x in col if x is not None]
+        ints = [int(x) for x in present if _INT.fullmatch(x)]
+        whole = len(ints) == len(present)
+        if not whole and not all(_FLOAT.fullmatch(x) for x in present):
+            return col
+        if any(abs(v) >= 1 << (63 if whole else 53) for v in ints):
+            return col
+        it = iter(ints if whole else [float(x) for x in present])
+        return [None if x is None else next(it) for x in col]
 
     return {h: typed(c) for h, c in zip(header, cols)}
 

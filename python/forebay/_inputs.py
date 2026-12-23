@@ -81,6 +81,26 @@ def json_rows(lines: Iterable[str], path: str) -> Iterator[tuple[int, dict[str, 
             yield i, json_object(line, path, i)
 
 
+#: How compressed files start.
+COMPRESSED = {
+    b"\x1f\x8b": "a gzip file",
+    b"\x28\xb5\x2f\xfd": "a Zstandard file",
+    b"BZh": "a bzip2 file",
+    b"\xfd7zXZ\0": "an xz file",
+    b"PK\x03\x04": "a ZIP file",
+}
+
+
+def not_text(head: bytes) -> str:
+    """What a file that starts with `head` is, or "" when it can be text."""
+    for magic, what in COMPRESSED.items():
+        if head.startswith(magic):
+            return what
+    if head.startswith(b"PAR1"):
+        return "a Parquet file"
+    return "a binary file or UTF-16 text" if b"\0" in head else ""
+
+
 def class_list(
     where: str, used: Iterable[str], folders: Iterable[str], classes: Sequence[str] | None
 ) -> list[str]:

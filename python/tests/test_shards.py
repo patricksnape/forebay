@@ -41,8 +41,10 @@ def test_index_tar(tmp_path):
         assert ipc.open_file(pa.py_buffer(member)).read_all().column("path").to_pylist() == objs
     except ImportError:
         pass
-    assert rows["key"] == [f"d/k{i}" for i in range(5)] and set(rows["shard"]) == {objs[0]}
-    assert rows["source"] == [f"{objs[0]}#d/k{i}" for i in range(5)]
+    assert rows["key"] == [f"d/k{i}" for i in range(5)] and set(rows["shard"]) == {rows["shard"][0]}
+    # (a path that opens: `objects` holds it without a leading slash)
+    assert os.path.samefile(rows["shard"][0], tmp_path / "a.tar")
+    assert rows["source"] == [f"{rows['shard'][0]}#d/k{i}" for i in range(5)]
     assert rows["label"] == [0, 1, 2, 0, 1] and rows["txt"][3] == "caption 3"
     assert objs[0].endswith("a.tar")
     raw = (tmp_path / "a.tar").read_bytes()

@@ -18,6 +18,7 @@ _PHRASES = {
 _CALL = re.compile(r"forebay\.(index|ingest)\.([a-z]\w*)\(('[^']*'(?:, '[^']*')*)\)")
 _FUNCTION = re.compile(r"\bforebay\.(index|ingest)\.([a-z]\w*)(?:\((\w+)=\))?")
 _MEMBER = re.compile(r"\b(?:forebay\.(?:\w+\.)*)?(TokenFormat|DType|Codec|Encoder)\.([A-Z]\w*)")
+_FEATURE = re.compile(r"\bforebay\.index\.(Bytes|Str|Int|Float)\('([^']*)'\)")
 _TEMPLATE = re.compile(r"\bTemplate\(('[^']*'|\"[^\"]*\")\)")
 
 
@@ -55,6 +56,7 @@ def spelled(text: str, options: Collection[str], places: Collection[str]) -> str
 
     for phrase, instead in _PHRASES.items():
         text = text.replace(phrase, instead)
+    text = _FEATURE.sub(lambda m: f"{m[1].lower()}:{m[2]}", text)
     text = _CALL.sub(call, text)
     text = _FUNCTION.sub(function, text).replace("::", ":")
     text = _MEMBER.sub(member, text)

@@ -83,7 +83,7 @@ def index_lance(
     Blob columns (`lance.blob.v2`) can be read in place, and so can plain binary columns of files in
     the legacy format (version 0.x). Newer files store plain binary columns in encoded pages: write
     them as blob columns, or copy the dataset with [`forebay.prime`][forebay.prime]. Needs pylance:
-    `pip install 'forebay[lance]'`.
+    `pip install 'forebay[lance]'`. A null in a media column is an empty value.
 
     Args:
         manifest_dir: Where to write the manifest: a directory, or an `s3://` prefix. `lance_dir`
@@ -102,7 +102,7 @@ def index_lance(
 
     Raises:
         ValueError: A media column is neither a blob column nor a plain binary column of a legacy
-            data file.
+            data file, or it is a blob column of an older kind than `lance.blob.v2`.
     """
     lance_dir = path_str(lance_dir)
     import pyarrow as pa
@@ -164,7 +164,8 @@ def index_lance(
             if df is None:
                 raise ValueError(f"{uri}: fragment {fid} has no data file for {c}")
             file_of[c][fid] = df
-        if is_blob(f):
+        # (a legacy file stores a blob column as a plain one)
+        if is_blob(f) and any(df.file_major_version != 0 for df in file_of[c].values()):
             continue
         if not is_binary(f):
             raise ValueError(f"{c} is not a blob or binary column ({f.type})")
@@ -208,12 +209,29 @@ def index_lance(
                     n.append(ln)
                 continue
             d = b.column(c)
-            kind = d.field("kind").to_numpy()
-            pos = d.field("position").to_numpy().astype(np.int64)
-            size = d.field("size").to_numpy().astype(np.int64)
-            bid = d.field("blob_id").to_numpy()
+            if d.type.get_field_index("kind") < 0:
+                raise ValueError(
+                    f"{lance_dir}: {c} is a blob column of an older kind than lance.blob.v2, whose "
+                    "values cannot be located; write it with data_storage_version='2.2', or "
+                    "forebay.prime the dataset"
+                )
+
+            def numbers(name: str) -> np.ndarray:
+                return np.asarray(d.field(name).fill_null(0).to_numpy(zero_copy_only=False))  # noqa: B023
+
+            null = d.is_null().to_numpy(zero_copy_only=False)
+            kind = numbers("kind")
+            pos = numbers("position").astype(np.int64)
+            size = numbers("size").astype(np.int64)
+            bid = numbers("blob_id")
             buri = d.field("blob_uri").to_pylist()
             for i, fi in enumerate(frag.tolist()):
+                if null[i]:
+                    # (a null is an empty blob, as in a legacy file)
+                    o.append(oid(f"{data_dir}/{file_of[c][fi].path}"))
+                    s.append(0)
+                    n.append(0)
+                    continue
                 path = file_of[c][fi].path
                 k = int(kind[i])
                 if k == _INLINE:

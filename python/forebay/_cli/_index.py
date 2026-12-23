@@ -200,7 +200,7 @@ def add(commands: Command) -> None:
         python="forebay.index.table, which also takes byte ranges, kinds and class names",
     )
     p.positional("manifest_dir", _MANIFEST_DIR)
-    p.positional("rows_path", "the table: a .csv, .parquet or .jsonl file")
+    p.positional("rows_path", "the table: a .csv, .tsv, .parquet or .jsonl file")
     p.several(
         "file_columns",
         "COLUMN",

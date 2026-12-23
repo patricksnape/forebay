@@ -88,7 +88,7 @@ def parquet(
 
     Args:
         dataset_dir: Where to write the dataset: a directory, or an `s3://` prefix.
-        parquet_paths: A file, a glob, or a list of files.
+        parquet_paths: A file, a glob, or a list of files, which all have the same columns.
         blobs: The columns of media.
         key: The column that names the rows. `None` uses the column `id`, or adds one that counts
             the rows.
@@ -105,7 +105,8 @@ def parquet(
             not a dataset's.
         FileNotFoundError: A path does not exist.
         ImportError: pyarrow is not installed.
-        ValueError: No files match, or a column of `blobs` is missing or holds no bytes."""
+        ValueError: No files match, a file has other columns than the first, or a column of `blobs`
+            is missing or holds no bytes."""
     from forebay import writer as fl
 
     try:
@@ -128,6 +129,7 @@ def parquet(
     for p in paths[1:]:
         have = opened(p).schema_arrow.names
         check_names(f"forebay.ingest.parquet: the columns of {paths[0]}", first.names, have, p)
+        check_names(f"forebay.ingest.parquet: the columns of {p}", have, first.names, paths[0])
     add_id = key is None and "id" not in first.names
     sch: dict[str, Any] = {"id": np.int64} if add_id else {}
     as_text: set[str] = set()

@@ -126,3 +126,23 @@ def test_a_manifest_written_elsewhere_reads_the_dataset_in_place(tmp_path):
     )
     _, batch = next(iter(pipe.epoch(0)))
     assert list(batch["image"]) == vals and batch["label"].tolist() == [0, 1, 2, 3]
+
+
+@pytest.mark.parametrize("version", ["legacy", "2.1", "2.2"])
+def test_nulls_in_a_blob_column_are_empty_values(tmp_path, version):
+    values = [b"abc", None, b"", b"defg"]
+    uri = str(tmp_path / "l.lance")
+    if version == "2.2":
+        column, field = lance.blob_array(values), lance.blob_field("image")
+    else:
+        # The older kind of blob column, which a legacy file stores as plain bytes.
+        column = pa.array(values, pa.large_binary())
+        field = pa.field("image", pa.large_binary(), metadata={"lance-encoding:blob": "true"})
+    table = pa.Table.from_arrays([column], schema=pa.schema([field]))
+    lance.write_dataset(table, uri, data_storage_version=version)
+    if version == "2.1":
+        with pytest.raises(ValueError, match="image is a blob column of an older kind"):
+            forebay.index.lance(uri, uri)
+        return
+    forebay.index.lance(uri, uri)
+    assert _values(uri) == [b"abc", b"", b"", b"defg"]

@@ -160,8 +160,8 @@ torch.Size([4, 4, 4]) [0.0, 0.0, 10.0, 10.0] [0.0, 0.0, 1.0, 1.0]
 
 Every column that is not a file becomes a scalar column, which filters, weights, rules and `forebay.Fields` can
 use ([Annotations](annotations.md)). Columns of strings more than half of which are distinct, such as `scene`
-here, are stored as text rather than as attributes. The rows can also be given as a path to a `.csv`, `.parquet` or `.jsonl`
-file.
+here, are stored as text rather than as attributes. The rows can also be given as a path to a `.csv`, `.tsv`, `.parquet` or `.jsonl`
+file. A CSV column is numbers when every cell is written as one. `007` is not, so a column of such ids stays text.
 
 ### From a DataFrame
 
@@ -215,7 +215,7 @@ bytes are. The `features` mapping says what each feature key becomes:
 | Spec | Becomes |
 |---|---|
 | `Bytes(name)` | a blob column of zero-copy bytes inside the record, such as an encoded image |
-| `Int(name)` / `Float(name)` | a scalar column; a missing value is `-1` or NaN |
+| `Int(name)` / `Float(name)` | a scalar column; a missing value is `-1` or NaN, and a feature of another type is an error |
 | `Str(name)` | a string scalar column |
 | `FloatList(name, shape=)` | a blob of packed `float32`, read with `forebay.Tensor(name, dtype=forebay.DType.FLOAT32, shape=...)`. Without a shape the list is ragged, and `name_len` holds each record's count |
 
@@ -236,7 +236,8 @@ The example writes its TFRecord by hand so that it needs no TensorFlow. Your own
 wherever you already have them.
 
 `forebay.index.lines` indexes JSONL or plain text, one row per line, into a `line` blob. It can also parse named
-JSON keys into scalar columns.
+JSON keys into scalar columns. The files must be uncompressed: decompress a `.jsonl.gz` file first, or read it with
+`forebay.ingest.tokenize`.
 
 ```python
 --8<-- "snippets/ingest_lines.py"
@@ -377,7 +378,7 @@ stores a column's values as raw bytes, back to back, followed by their positions
 byte range; forebay reads those positions itself, since pylance does not expose them. The Lance release of
 CINIC-10 indexes this way: all 90,000 rows in about a second. A plain binary column in a 2.x file is encoded
 in pages and has no byte range, so the index refuses it: rewrite that column as a blob column, or
-[prime](../concepts/priming.md) the dataset. Without `--columns`, every column of numbers, booleans or strings
+[prime](../concepts/priming.md) the dataset. A null in the media column is an empty value. Without `--columns`, every column of numbers, booleans or strings
 goes into the manifest.
 
 ## Volumes
