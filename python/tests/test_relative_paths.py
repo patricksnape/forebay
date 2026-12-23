@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import json
 import os
 import re
+import struct
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -159,3 +161,79 @@ def test_no_match_names_the_directory_searched(
             index("ds", "*.nope", root_dir=root_dir)
     with pytest.raises(ValueError, match=where):
         forebay.ingest.tokenize("ds", "*.nope", "unused", root_dir=root_dir)
+
+
+def _safetensors(d: Path) -> None:
+    d.mkdir()
+    head = json.dumps({"x": {"dtype": "F32", "shape": [2], "data_offsets": [0, 8]}}).encode()
+    for i in range(2):
+        body = np.full(2, i, np.float32).tobytes()
+        (d / f"{i}.safetensors").write_bytes(struct.pack("<Q", len(head)) + head + body)
+
+
+def _write_tensors(ds: str) -> forebay.index.Indexed:
+    return forebay.ingest.tensors(ds, "in/t", seed=None)
+
+
+def _write_loader(ds: str) -> forebay.index.Indexed:
+    rows = [{"x": np.full(2, i, np.float32)} for i in range(2)]
+    schema = {"x": forebay.writer.Tensor(forebay.DType.FLOAT32, (2,))}
+    return forebay.ingest.from_loader(ds, rows, schema)
+
+
+def _write_token_loader(ds: str) -> forebay.index.Indexed:
+    rows = [{"tokens": np.arange(8)} for _ in range(2)]
+    schema = {"tokens": forebay.writer.Tokens(forebay.DType.UINT16)}
+    return forebay.ingest.from_loader(ds, rows, schema)
+
+
+def _write_text(ds: str) -> forebay.index.Indexed:
+    return forebay.ingest.tokenize(ds, "in/t.jsonl", "in/tok.json")
+
+
+def _write_volumes(ds: str) -> forebay.index.Indexed:
+    a = np.arange(512).reshape(8, 8, 8)
+    return forebay.ingest.volumes(ds, [(a.astype(np.int16), (a % 2).astype(np.uint8))], chunk=4)
+
+
+def _write_union(ds: str) -> forebay.index.Indexed:
+    parts = [forebay.ingest.tensors(f"out/{c}", "in/t", seed=None).dataset for c in "ab"]
+    return forebay.index.union(ds, parts)
+
+
+@pytest.mark.parametrize(
+    "write",
+    [
+        _write_tensors,
+        _write_loader,
+        _write_token_loader,
+        _write_text,
+        _write_volumes,
+        _write_union,
+    ],
+)
+def test_a_dataset_written_to_a_relative_directory_names_its_own_files(
+    write: Callable[[str], forebay.index.Indexed], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (tmp_path / "in").mkdir()
+    _safetensors(tmp_path / "in" / "t")
+    (tmp_path / "in" / "t.jsonl").write_text('{"text": "a b"}\n')
+    if write is _write_text:
+        tk = pytest.importorskip("tokenizers")
+        t = tk.Tokenizer(tk.models.WordLevel({"a": 0, "b": 1}, unk_token="a"))
+        t.pre_tokenizer = tk.pre_tokenizers.Whitespace()
+        t.save(str(tmp_path / "in" / "tok.json"))
+    monkeypatch.chdir(tmp_path)
+    ix = write("out/ds")
+    # Read from another directory, where a path relative to the first one finds nothing.
+    (tmp_path / "elsewhere").mkdir()
+    monkeypatch.chdir(tmp_path / "elsewhere")
+    ds = forebay.Dataset(tmp_path / "out" / "ds")
+    from forebay import _manifest
+
+    # (an object's name is its path below the root of the file system)
+    _, objects, _ = _manifest.read_manifest(ds.dataset_dir)
+    assert objects and all(os.path.isfile("/" + o) for o in objects)
+    assert ix.rows == len(ds.sql("SELECT * FROM labels"))
+    if write in (_write_tensors, _write_loader):
+        assert _values(ds) == [0, 1]
