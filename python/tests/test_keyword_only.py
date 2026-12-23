@@ -43,6 +43,8 @@ BY_POSITION: dict[Any, tuple[str, ...]] = {
     forebay.prime: ("source", "dataset_dir"),
     forebay.index.files: ("manifest_dir", "file_paths"),
     forebay.index.table: ("manifest_dir", "rows"),
+    forebay.index.shards: ("manifest_dir", "shards_dir"),
+    forebay.index.lance: ("manifest_dir", "lance_dir"),
     forebay.index.tfrecord: ("manifest_dir", "file_paths"),
     forebay.index.lines: ("manifest_dir", "file_paths"),
     forebay.index.tokens: ("manifest_dir", "file_paths"),

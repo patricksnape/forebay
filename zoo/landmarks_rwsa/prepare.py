@@ -42,7 +42,7 @@ def faces(uri, out):
     import forebay
 
     if not os.path.exists(os.path.join(uri, "_forebay")):
-        forebay.lance.index(uri)
+        forebay.index.lance(uri, uri)
     ds = forebay.Dataset(uri)
     if "faces" not in forebay.annotations.list_annotations(ds):
         u = np.load(os.path.join(out, "units.npz"))

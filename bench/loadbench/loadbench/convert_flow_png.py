@@ -12,7 +12,7 @@ Each row is a frame: `label` numbers its pass and scene, `width` / `height` its 
 row of its pair, which holds the pair's flow for both passes. Pairs are 2-frame clips of every consecutive pair of a
 scene's rows, `fb.Clips(frames=2, group="label", tile=fb.Tile(frames=2, stride=1))`, each reading its flow with
 `fb.Tensor("flow", rows=fb.RowAt("flow_row"))`; see loaders/flow.py sintel_pipeline. The dataset is then indexed
-(forebay.lance.index: blobs image and flow, columns label, flow_row, width, height).
+(forebay.index.lance: blobs image and flow, columns label, flow_row, width, height).
 """
 import os
 import sys
@@ -91,10 +91,10 @@ def main():
 
     lance.write_dataset(pa.RecordBatchReader.from_batches(sch, batches()), out, schema=sch, mode="overwrite")
     import forebay
-    import forebay.lance
+    import forebay
     from forebay.kinds import Kind, set_kinds
 
-    ix = forebay.lance.index(out, blobs=["image", "flow"], columns=["label", "flow_row", "width", "height"])
+    ix = forebay.index.lance(out, out, blobs=["image", "flow"], columns=["label", "flow_row", "width", "height"])
     codec = forebay.Codec.FBZC if flow_codec == "fbzc" else forebay.Codec.SHUFFLE_ZSTD
     set_kinds(ix.dataset, {"flow": Kind(codec, forebay.DType.FLOAT32, (436, 1024, 2))})
     pairs = sum(1 for r in rows if r[1] is not None) * 2

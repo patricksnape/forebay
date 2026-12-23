@@ -90,7 +90,7 @@ def _write_lance(uri: str, files: list[tuple[str, int]]) -> None:
 
     lance.write_dataset(pa.RecordBatchReader.from_batches(sch, batches()), uri, schema=sch, mode="overwrite",
                         data_storage_version="2.2")
-    r = forebay.lance.index(uri)
+    r = forebay.index.lance(uri, uri)
     print(f"{uri}: {r.rows} rows, manifest {r.manifest_path}")
 
 

@@ -49,6 +49,10 @@ A dataset is a directory with a manifest, which records where each sample is sto
     options:
       heading_level: 3
 
+::: forebay.index.lance
+    options:
+      heading_level: 3
+
 ::: forebay.index.tfrecord
     options:
       heading_level: 3

@@ -1,7 +1,7 @@
 """What an indexer published.
 
 The indexers are `forebay.index.files`, `table`, `shards`, `tfrecord`, `lines` and
-`forebay.lance.index`."""
+`forebay.index.lance`."""
 
 from __future__ import annotations
 

@@ -55,7 +55,7 @@ Start with an index that copies nothing. It takes seconds:
 | A table (CSV, Parquet, JSONL, a list of dicts) of files, byte ranges or attributes; several files per sample | `forebay.index.table(...)` with `forebay.index.File(...)` columns |
 | WebDataset `.tar` (or stored `.zip`) shards | `forebay.index.shards(...)` |
 | TFRecord, JSONL or text lines | `forebay.index.tfrecord(...)`, `forebay.index.lines(...)` |
-| A Lance dataset | `forebay.lance.index(...)` |
+| A Lance dataset | `forebay.index.lance(...)` |
 | A folder of videos, no index step at all | `forebay.Dataset("videos/", kind=forebay.SourceKind.FOLDER)` |
 
 **The crop check (step 5) needs image sizes.** `forebay.index.files` and `index.table` read `width` and `height`

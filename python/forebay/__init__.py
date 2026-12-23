@@ -246,7 +246,6 @@ def VideoDecoder(
 from forebay.annotations import attributes
 from forebay import _working  # noqa: E402
 from forebay import index  # noqa: E402
-from forebay import lance  # noqa: E402
 from forebay import log  # noqa: E402
 from forebay import writer  # noqa: E402
 from forebay import gop, kinds, priming, sizing, text  # noqa: E402
@@ -477,7 +476,6 @@ _SUBMODULES = (
     "kernel",
     "kernels",
     "kinds",
-    "lance",
     "log",
     "options",
     "plan_view",

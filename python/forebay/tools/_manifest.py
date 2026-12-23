@@ -721,7 +721,7 @@ def manifest_path(dest: str, endpoint: str | None = None) -> str:
         dataset = dest.removesuffix("/_forebay")
         raise FileNotFoundError(
             f"{dataset} has no forebay manifest (no {dest}): index its files first, with "
-            "forebay.index.files (or forebay.lance.index, forebay.index.from_loader), or write the "
+            "forebay.index.files (or forebay.index.lance, forebay.index.from_loader), or write the "
             "dataset with forebay.writer"
         )
     return version_path(dest, v[-1])

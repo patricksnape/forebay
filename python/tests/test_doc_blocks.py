@@ -8,7 +8,6 @@ import re
 import textwrap
 
 import forebay
-import forebay.lance
 import forebay.tools.plan_report
 import pytest
 

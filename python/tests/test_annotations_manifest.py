@@ -37,7 +37,7 @@ def _shards_dataset(tmp_path):
                 ti = tarfile.TarInfo(f"s/k{i}.{ext}")
                 ti.size = len(b)
                 tf.addfile(ti, io.BytesIO(b))
-    fb.index.shards(str(d))
+    fb.index.shards(str(d), str(d))
     return fb.Dataset(str(d))
 
 

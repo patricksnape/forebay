@@ -26,7 +26,7 @@ def test_index_tar(tmp_path):
                 ti.size = len(b)
                 tf.addfile(ti, io.BytesIO(b))
                 data[(f"d/k{i}", ext)] = b
-    out = fb.index.shards(str(tmp_path)).manifest_path
+    out = fb.index.shards(str(tmp_path), str(tmp_path)).manifest_path
     rows = {k: _table.tolist(v) for k, v in _read_rows(out).items()}
     objs = _table.read(os.path.join(out, "objects.arrow"))["path"]
     # The manifest is standard Arrow: pyarrow, where installed, reads it the same.
@@ -72,7 +72,7 @@ def test_the_same_key_in_two_shards_is_two_samples(tmp_path):
                 ti = tarfile.TarInfo(f"0001.{ext}")
                 ti.size = len(data)
                 tf.addfile(ti, io.BytesIO(data))
-    out = fb.index.shards(str(tmp_path)).manifest_path
+    out = fb.index.shards(str(tmp_path), str(tmp_path)).manifest_path
     rows = {k: _table.tolist(v) for k, v in _read_rows(out).items()}
     assert rows["key"] == ["0001", "0001"] and rows["label"] == [0, 1]
     assert len(set(rows["source"])) == 2 and all(s.endswith("#0001") for s in rows["source"])
@@ -96,6 +96,26 @@ def test_a_sample_with_two_image_extensions_is_named(tmp_path):
                 ti.size = len(b)
                 tf.addfile(ti, io.BytesIO(b))
     with pytest.raises(ValueError, match=r"sample 'k1' has \['jpg', 'png'\].*image_ext=\('jpg',\)"):
-        fb.index.shards(str(tmp_path))
-    out = fb.index.shards(str(tmp_path), image_ext=("jpg",))
+        fb.index.shards(str(tmp_path), str(tmp_path))
+    out = fb.index.shards(str(tmp_path), str(tmp_path), image_ext=("jpg",))
     assert {"image", "png"} <= set(out.columns)
+
+
+def test_the_manifest_goes_beside_the_shards_or_elsewhere(tmp_path):
+    """The output comes first, as in every indexer; the shards' own directory keeps it there."""
+    import forebay as fb
+
+    shards = tmp_path / "shards"
+    shards.mkdir()
+    with tarfile.open(shards / "0.tar", "w") as t:
+        info = tarfile.TarInfo("a.cls")
+        info.size = 1
+        t.addfile(info, io.BytesIO(b"3"))
+        info = tarfile.TarInfo("a.bin")
+        info.size = 2
+        t.addfile(info, io.BytesIO(b"xy"))
+    inside = fb.index.shards(shards, shards)
+    assert inside.dataset.dataset_dir == str(shards) and (shards / "_forebay").is_dir()
+    apart = fb.index.shards(tmp_path / "ds", shards)
+    assert apart.dataset.dataset_dir == str(tmp_path / "ds") and (tmp_path / "ds/_forebay").is_dir()
+    assert fb.row_keys(inside.dataset) == fb.row_keys(apart.dataset)

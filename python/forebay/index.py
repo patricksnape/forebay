@@ -17,6 +17,7 @@ Choose the function by how the data is stored:
 - several files per sample, parts of files, or labels in a table:
   [`forebay.index.table`][forebay.index.table]
 - WebDataset tar shards: [`forebay.index.shards`][forebay.index.shards]
+- a Lance dataset: [`forebay.index.lance`][forebay.index.lance]
 - TFRecord files: [`forebay.index.tfrecord`][forebay.index.tfrecord]
 - JSONL or text files, one sample per line: [`forebay.index.lines`][forebay.index.lines]
 - tokenized text (Megatron, NumPy, datatrove): [`forebay.index.tokens`][forebay.index.tokens]
@@ -37,10 +38,11 @@ from forebay.tools._template import IMAGE_FOLDER, PARENT, Template
 from forebay.tools.index_files import File
 from forebay.tools.index_files import index_files as files
 from forebay.tools.index_files import index_table as table
+from forebay.tools.index_lance import index_lance as lance
 from forebay.tools.index_records import Bytes, Float, FloatList, Int, Str
 from forebay.tools.index_records import index_lines as lines
 from forebay.tools.index_records import index_tfrecord as tfrecord
-from forebay.tools.index_shards import index as shards
+from forebay.tools.index_shards import index_shards as shards
 from forebay.tools.index_tokens import TokenFormat
 from forebay.tools.index_tokens import index_tokens as tokens
 from forebay.tools.from_loader import from_loader
@@ -57,6 +59,7 @@ __all__ = [
     "IMAGE_FOLDER",
     "PARENT",
     "shards",
+    "lance",
     "tfrecord",
     "lines",
     "tokens",

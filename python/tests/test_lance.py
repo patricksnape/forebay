@@ -1,4 +1,4 @@
-"""forebay.lance.index: a Lance dataset's media located by byte range (pylance), legacy binary and
+"""forebay.index.lance: a Lance dataset's media located by byte range (pylance), legacy binary and
 blob v2."""
 
 import os
@@ -10,9 +10,9 @@ lance = pytest.importorskip("lance")
 pa = pytest.importorskip("pyarrow")
 
 import forebay  # noqa: E402
-import forebay.lance  # noqa: E402
 from forebay import _table  # noqa: E402
 from forebay.tools import _manifest as M  # noqa: E402
+from forebay.tools.index_lance import blob_path  # noqa: E402
 
 
 def _values(uri):
@@ -49,7 +49,7 @@ def test_legacy_plain_binary_columns_in_place(tmp_path):
     lance.write_dataset(
         t, uri, data_storage_version="legacy", max_rows_per_group=64, max_rows_per_file=200
     )
-    r = forebay.lance.index(uri)
+    r = forebay.index.lance(uri, uri)
     assert r.columns == ("image", "label", "score") and r.rows == 300 and len(r.dataset) == 300
     assert _values(uri) == vals
     ds = forebay.Dataset(uri)
@@ -65,7 +65,7 @@ def test_blob_v2_columns_inline_packed_and_dedicated(tmp_path):
     t = pa.table([lance.blob_array(vals), pa.array(range(7))], schema=sch)
     uri = str(tmp_path / "blob.lance")
     lance.write_dataset(t, uri, data_storage_version="2.2")
-    r = forebay.lance.index(uri)
+    r = forebay.index.lance(uri, uri)
     assert r.columns[0] == "image" and r.rows == 7 and r.manifest_path.endswith(".penstock")
     assert _values(uri) == vals
 
@@ -75,12 +75,12 @@ def test_new_format_plain_binary_is_refused(tmp_path):
     uri = str(tmp_path / "v2.lance")
     lance.write_dataset(t, uri, data_storage_version="2.2")
     with pytest.raises(ValueError, match="encoded in pages"):
-        forebay.lance.index(uri)
+        forebay.index.lance(uri, uri)
 
 
 def test_blob_path_matches_lance():
     # lance-core blob_path: the 32-bit id, bit-reversed, as 32 binary digits.
-    assert forebay.lance.blob_path("d", "k", 1).endswith("/k/10000000000000000000000000000000.blob")
+    assert blob_path("d", "k", 1).endswith("/k/10000000000000000000000000000000.blob")
 
 
 def test_a_nullable_integer_column_stays_exact(tmp_path):
@@ -90,7 +90,7 @@ def test_a_nullable_integer_column_stays_exact(tmp_path):
     uri = str(tmp_path / "ids.lance")
     # Nulls in every fragment.
     lance.write_dataset(t, uri, data_storage_version="2.2", max_rows_per_file=4)
-    forebay.lance.index(uri)
+    forebay.index.lance(uri, uri)
     stored = forebay.attributes(forebay.Dataset(uri)).stored["id_"]
     assert stored.dtype == np.int64 and stored.tolist() == ids
 
@@ -101,7 +101,7 @@ def test_a_nullable_bool_column_keeps_its_nulls(tmp_path):
     t = pa.table([lance.blob_array([b"x"] * 9), pa.array(flags, pa.bool_())], schema=sch)
     uri = str(tmp_path / "flags.lance")
     lance.write_dataset(t, uri, data_storage_version="2.2", max_rows_per_file=4)
-    forebay.lance.index(uri)
+    forebay.index.lance(uri, uri)
     assert forebay.attributes(forebay.Dataset(uri)).stored["flag"].tolist() == flags
 
 
@@ -115,7 +115,7 @@ def test_a_manifest_written_elsewhere_reads_the_dataset_in_place(tmp_path):
         uri,
         data_storage_version="2.2",
     )
-    r = forebay.lance.index(uri, manifest_dir=str(tmp_path / "manifests"))
+    r = forebay.index.lance(str(tmp_path / "manifests"), uri)
     assert r.dataset.dataset_dir == str(tmp_path / "manifests") and not os.path.exists(
         f"{uri}/_forebay"
     )

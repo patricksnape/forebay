@@ -470,7 +470,7 @@ class SourceKind(Option):
 
     MANIFEST = "manifest"
     """A dataset with a forebay manifest. This covers all datasets made with `forebay.index`,
-    `forebay.writer`, `forebay.prime` or `forebay.lance`."""
+    `forebay.writer`, `forebay.prime` or `forebay.index.lance`."""
     FOLDER = "folder"
     """A plain folder of videos, local or on S3, that has not been indexed."""
     PACK = "pack"

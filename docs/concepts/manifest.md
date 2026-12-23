@@ -240,7 +240,7 @@ Python's `zipfile` and pyarrow:
 | files (a glob, a list, a table of paths) | [`forebay.index.files`][forebay.index.files], [`forebay.index.table`][forebay.index.table] |
 | WebDataset tar / zip shards | [`forebay.index.shards`][forebay.index.shards] |
 | TFRecords, JSONL / text | [`forebay.index.tfrecord`][forebay.index.tfrecord], [`forebay.index.lines`][forebay.index.lines] |
-| a Lance dataset | [`forebay.lance.index`][forebay.lance.index] (needs pylance) |
+| a Lance dataset | [`forebay.index.lance`][forebay.index.lance] (needs pylance) |
 | columns in memory, or media re-encoded on the way in | [`forebay.writer`](../reference/data.md#forebay.writer) and the `ingest_*` tools |
 | a primed dataset | [`forebay.prime`][forebay.prime], [`forebay.priming.prime_for`][forebay.priming.prime_for] |
 

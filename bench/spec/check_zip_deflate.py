@@ -29,7 +29,7 @@ for mode, method in (("stored", zipfile.ZIP_STORED), ("deflated", zipfile.ZIP_DE
             z.writestr(f"s/k{i:03d}.png", cv2.imencode(".png", imgs[i][..., ::-1])[1].tobytes())
             z.writestr(f"s/k{i:03d}.bin", vecs[i].tobytes())
             z.writestr(f"s/k{i:03d}.cls", str(i % 5))
-    fb.index.shards(d, pattern="*.zip")
+    fb.index.shards(d, d, pattern="*.zip")
     dirs[mode] = d
     print(mode, "zip:", os.path.getsize(os.path.join(d, "shard.zip")) // 1024, "KiB")
 

@@ -174,14 +174,15 @@ A string column such as `label` is stored as a category, so `forebay.Fields` del
 
 ## WebDataset shards
 
-[`forebay.index.shards(shards_dir)`][forebay.index.shards] scans every `.tar` (or stored `.zip`) under `shards_dir`
+[`forebay.index.shards(manifest_dir, shards_dir)`][forebay.index.shards] scans every `.tar` (or stored `.zip`) under `shards_dir`
 once, reading headers with ranged reads. It groups members into samples by key within each shard, so
 `dir/abc.jpg` and `dir/abc.cls` both belong to sample `dir/abc`; the same key in two shards is two samples, as
 WebDataset reads them. Each row's `key` column holds its key, `shard` its shard, and `source`, which is unique,
 `<shard>#<key>`. Image members become the `image` blob column and `.cls`
 members become the integer `label`. Small text members (`.txt`, `.json`, `.caption` and `.id`) become string
 columns named by their extension, and every other binary extension gets a blob column of its own. The
-manifest points into the shards, so nothing is extracted or copied.
+manifest points into the shards, so nothing is extracted or copied. To keep it beside the shards, pass their own
+directory as `manifest_dir`.
 
 ```python
 --8<-- "snippets/ingest_shards.py"
@@ -194,7 +195,7 @@ manifest points into the shards, so nothing is extracted or copied.
 
 Shards may be local, on `s3://` (listed by a pattern), or on `http(s)://` (given as an explicit list).
 Zip members stored uncompressed are read as byte ranges. Deflated members cost one inflate per read, which
-`zip -0` avoids. From the command line, run `python -m forebay.tools.index_shards SHARDS_DIR --pattern '*.tar'`.
+`zip -0` avoids. From the command line, run `python -m forebay.tools.index_shards MANIFEST_DIR SHARDS_DIR --pattern '*.tar'`.
 [`zoo/clip_wds`](../examples/clip_wds.md) trains from shards this way.
 
 ## TFRecord and lines
@@ -340,12 +341,12 @@ The dataset is then opened with `forebay.Dataset("data/img")`.
 
 ## Lance datasets
 
-A Lance dataset needs only its manifest: [`forebay.lance.index`][forebay.lance.index] locates every row's
+A Lance dataset needs only its manifest: [`forebay.index.lance`][forebay.index.lance] locates every row's
 media in the dataset's own files, as `forebay.index` does for a TFRecord, without copying anything. It
 needs pylance (`pip install 'forebay[lance]'`).
 
 ```bash
-python -m forebay.tools.index_lance data/cinic_test.lance --blob image --column label
+python -m forebay.tools.index_lance data/cinic data/cinic_test.lance --blob image --column label
 ```
 
 The media column can be a Lance blob column, or a plain binary column (`pa.binary()`) in a dataset written

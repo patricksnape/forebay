@@ -34,5 +34,5 @@ if __name__ == "__main__":
     n = build(*sys.argv[1:4])
     import forebay
 
-    forebay.index.shards(sys.argv[3], pattern="*.tar", text_ext=("txt", "captions"))
+    forebay.index.shards(sys.argv[3], sys.argv[3], pattern="*.tar", text_ext=("txt", "captions"))
     print("images:", n)

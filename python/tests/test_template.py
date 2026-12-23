@@ -114,7 +114,7 @@ def test_table_file_columns_and_shard_keys_take_templates(tmp_path):
             ti.size = len(b.getvalue())
             tf.addfile(ti, io.BytesIO(b.getvalue()))
     out = forebay.index.shards(
-        str(tmp_path), key=forebay.index.Template("{split}/{id:d}")
+        str(tmp_path), str(tmp_path), key=forebay.index.Template("{split}/{id:d}")
     ).manifest_path
     rows = _rows(os.path.dirname(os.path.dirname(out)))
     assert [(r["split"], r["id"]) for r in rows] == [("train", 7), ("val", 9)]

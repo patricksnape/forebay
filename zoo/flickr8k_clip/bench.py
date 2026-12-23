@@ -51,7 +51,7 @@ def forebay_run(pipe):
 
 if __name__ == "__main__":  # (the optimized loader's workers are spawned: Lance is not fork-safe)
     if not os.path.exists(os.path.join(uri, "_forebay")):
-        forebay.lance.index(uri, blobs=["image"], columns=["image_id", "captions"])
+        forebay.index.lance(uri, uri, blobs=["image"], columns=["image_id", "captions"])
     asis = forebay_loader.pipeline(uri, tok, batch=B)
     up, up_set = _bench.best_loader(_bench.UPSTREAM, canonical, own=(0, 2))
     opt, opt_set = _bench.best_loader(_bench.OPTIMIZED, lambda w, p: O.loader(uri, tok, reference.Config, w, p))

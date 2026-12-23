@@ -23,7 +23,7 @@ Changelog = "https://forebay.readthedocs.io/en/latest/help/changelog/"
 Issues = "https://github.com/patricksnape/forebay/issues"
 [project.optional-dependencies]
 test = ["pytest", "pytest-xdist"]
-# Lance datasets indexed in place (forebay.lance) and the zoo's Lance entries.
+# Lance datasets indexed in place (forebay.index.lance) and the zoo's Lance entries.
 lance = ["pylance>=14", "pyarrow>=14"]
 # Type checking (CI: mypy --strict + stubtest of the extension).
 typecheck = ["mypy>=2.4"]

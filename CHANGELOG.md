@@ -62,6 +62,10 @@ All notable changes to forebay are recorded here. The format follows
 
 ### Changed
 
+- Every indexer takes where to write first: `forebay.index.shards(manifest_dir, shards_dir)` and
+  `forebay.index.lance(manifest_dir, lance_dir)`, which was `forebay.lance.index`. To keep the manifest beside the
+  data, pass its directory twice. Their commands take the same two: `python -m forebay.tools.index_shards
+  MANIFEST_DIR SHARDS_DIR`, `python -m forebay.tools.index_lance MANIFEST_DIR LANCE_DIR`.
 - A relative path in a list of files, or in a file column of `forebay.index.table`, starts from the working directory,
   as a pattern does, unless `files_dir=` is given. In `index.files` and `index.table` it started from `manifest_dir`: pass
   `files_dir=manifest_dir` for that. `index.tokens`, `index.lines` and `index.tfrecord` start such paths from

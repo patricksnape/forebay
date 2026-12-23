@@ -30,7 +30,7 @@ def _index(meta: str, lance_dir: str) -> forebay.Dataset:
     if not os.path.exists(os.path.join(uri, "_forebay")):
         schema = lance.dataset(uri).schema
         cols = [f.name for f in schema if not str(f.type).startswith("extension") and str(f.type) != "bool"]
-        forebay.lance.index(uri, columns=cols)
+        forebay.index.lance(uri, uri, columns=cols)
     return forebay.Dataset(uri)
 
 

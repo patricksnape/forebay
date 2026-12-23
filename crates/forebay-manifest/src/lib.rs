@@ -306,7 +306,7 @@ fn missing(manifest_dir: &str) -> String {
         .unwrap_or(manifest_dir);
     format!(
         "{dataset} has no forebay manifest (no {manifest_dir}): index its files first, with \
-         forebay.index.files (or forebay.lance.index, forebay.index.from_loader), or write the \
+         forebay.index.files (or forebay.index.lance, forebay.index.from_loader), or write the \
          dataset with forebay.writer"
     )
 }

@@ -58,7 +58,7 @@ val Lance copy, uploaded without its manifest and indexed where it lies:
 
 ```sh
 aws --endpoint-url $EP s3 sync --exclude "_forebay/*" $R/in500/val/lance s3://bench/in500/val/lance
-python -c "import forebay; forebay.lance.index('s3://bench/in500/val/lance', endpoint='$EP')"
+python -c "import forebay; forebay.index.lance('s3://bench/in500/val/lance', 's3://bench/in500/val/lance', endpoint='$EP')"
 ```
 
 **Digests** (`in500.py digest`, the sha256 of `sha256sum`-style lines sorted by path):

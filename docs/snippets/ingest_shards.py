@@ -25,7 +25,9 @@ for s in range(2):
                 ti.size = len(data)
                 tf.addfile(ti, io.BytesIO(data))
 
-forebay.index.shards(root, pattern="*.tar")  # writes data/ing_shards/_forebay
+forebay.index.shards(
+    root, root, pattern="*.tar"
+)  # writes data/ing_shards/_forebay
 ds = forebay.Dataset(root)
 a = forebay.attributes(ds)
 print(sorted(a.keys()), a.rows, "rows")

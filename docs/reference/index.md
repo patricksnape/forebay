@@ -12,7 +12,6 @@ Everything public is available after `import forebay`. Most programs need three 
 | [Transforms](augment.md) | resizing, augmentation, Mixup, Mosaic and heatmaps |
 | [Text](text.md) | the tokenizer, and changes to captions |
 | [Priming and tuning](priming.md) | rewriting a dataset for speed, and settings for threads, memory and IO |
-| [Lance datasets](lance.md) | reading a Lance dataset in place |
 | [SQL](sql.md) | queries over a dataset's columns or a plan |
 | [Diagnostics](diagnostics.md) | reports on batches, memory, plans and speed |
 | [Options](options.md) | every enum, such as `forebay.Jpeg` |

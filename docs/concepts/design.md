@@ -165,7 +165,7 @@ more than reading the manifest:
   to the store, whatever format the bytes came from.
 
 A manifest is built for one version of the dataset
-([`forebay.lance.index`][forebay.lance.index] pins the latest unless told otherwise), so
+([`forebay.index.lance`][forebay.index.lance] pins the latest unless told otherwise), so
 appends and compactions do not change what a running job reads, and rebuilding the manifest picks them up.
 Lance keeps an old version's files until its cleanup removes them, so cleanup must not remove a version
 that a job is still reading.

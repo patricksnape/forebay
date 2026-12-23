@@ -173,7 +173,6 @@ nav:
       - Transforms: reference/augment.md
       - Text: reference/text.md
       - Priming and tuning: reference/priming.md
-      - Lance datasets: reference/lance.md
       - SQL: reference/sql.md
       - Diagnostics: reference/diagnostics.md
       - Logging: reference/log.md
