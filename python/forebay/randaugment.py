@@ -30,6 +30,7 @@ from typing import TYPE_CHECKING
 
 import numpy as np
 
+from forebay._checks import fields, fraction, one_or_more
 from forebay._typing import F64, I64, NDArray
 from forebay.random import uniform
 
@@ -94,7 +95,8 @@ class RandAugment:
             magnitude, as a fraction of the image's size. timm uses 0.45.
 
     Raises:
-        ValueError: `ops` is empty, or holds a name that is not in `NAMES`.
+        ValueError: `ops` is empty or holds a name that is not in `NAMES`, `p` is not from 0 to 1,
+            or `n` is below 1.
     """
 
     m: float = 9.0
@@ -107,6 +109,8 @@ class RandAugment:
     translate_pct: float = 0.45
 
     def __post_init__(self) -> None:
+        fields(fraction, self, "p")
+        fields(one_or_more, self, "n")
         unknown = [op for op in self.ops if op not in NAMES]
         if unknown or not self.ops:
             raise ValueError(f"RandAugment(ops=): {unknown or 'empty'}: choose from {NAMES}")

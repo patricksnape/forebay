@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
+from typing import Any
+
 import numpy as np
 
 
@@ -48,3 +51,49 @@ def fraction(v: float, where: str) -> None:
     number(v, where)
     if not 0 <= v <= 1:
         raise ValueError(f"{where}: from 0 to 1, not {v}")
+
+
+def positive(v: float, where: str) -> None:
+    """Check a size or a time that has to be more than nothing.
+
+    Raises:
+        TypeError: `v` is not a number.
+        ValueError: `v` is 0, negative or not finite."""
+    number(v, where)
+    if not 0 < v < float("inf"):
+        raise ValueError(f"{where}: more than 0, not {v}")
+
+
+def not_negative(v: float, where: str) -> None:
+    """Check a size where 0 means none.
+
+    Raises:
+        TypeError: `v` is not a number.
+        ValueError: `v` is negative or not finite."""
+    number(v, where)
+    if not 0 <= v < float("inf"):
+        raise ValueError(f"{where}: 0 or more, not {v}")
+
+
+def fields(check: Callable[[Any, str], None], spec: object, names: str, where: str = "") -> None:
+    """Check fields of a declaration, in its `__post_init__`. A field left at `None` is skipped.
+
+    Args:
+        check: One of the checks above.
+        spec: The declaration.
+        names: The names of the fields, separated by spaces.
+        where: The module path a message puts before the class name, such as `"forebay.tuning."`."""
+    for name in names.split():
+        v = getattr(spec, name)
+        if v is not None:
+            check(v, f"{where}{type(spec).__name__}({name}=)")
+
+
+def one_or_more(v: int, where: str) -> None:
+    """Check a count of things there has to be at least one of."""
+    at_least(v, 1, where)
+
+
+def zero_or_more(v: int, where: str) -> None:
+    """Check a count where 0 means none."""
+    at_least(v, 0, where)

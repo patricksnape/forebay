@@ -27,6 +27,7 @@ from typing import TYPE_CHECKING, Any
 import numpy as np
 import numpy.typing as npt
 
+from forebay._checks import fields, fraction, one_or_more
 from forebay._once import once
 from forebay._typing import F64, Array, Batch, NDArray
 from forebay.geometric import Params
@@ -84,6 +85,10 @@ class Mosaic:
     fill: int = 114
     hsv: tuple[float, float, float] | None = (0.015, 0.7, 0.4)
     fliplr: float = 0.5
+
+    def __post_init__(self) -> None:
+        fields(fraction, self, "p fliplr")
+        fields(one_or_more, self, "imgsz")
 
 
 def _native(m: Mosaic) -> _forebay.MosaicSpec:

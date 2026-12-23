@@ -62,6 +62,11 @@ All notable changes to forebay are recorded here. The format follows
 
 ### Changed
 
+- Numbers are checked where they are given, by an error that names the argument: every probability of a transform or text
+  op (`forebay.HFlip(p=50)` raises "HFlip(p=): from 0 to 1, not 50"), every number in a `forebay.Tuning`
+  (`forebay.tuning.Loader(threads=0)` raises; settings where 0 means off or none still take it), and the types, shapes and
+  encoder settings of a `forebay.writer` schema. An even `GaussianBlur(kernel_size=)` and a `ColorJitter(hue=)` above
+  0.5 raise there too, and no longer at `.transform`.
 - `forebay.prime(order=)` takes `forebay.priming.ByColumn("scene")` to group rows by a column, in place of the string
   `"scene"`. `None`, the default, keeps the dataset's order; `forebay.options.PrimeOrder` is gone, and a pipeline or a
   list of rows are passed as before.

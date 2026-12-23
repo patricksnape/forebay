@@ -32,6 +32,7 @@ from typing import TYPE_CHECKING, Any, Literal, TypeAlias, overload
 import numpy as np
 import numpy.typing as npt
 
+from forebay._checks import fields, fraction
 from forebay._forebay import DrawOp as _D
 from forebay._once import once
 from forebay._typing import F64, Array, Batch, DLPack, NDArray
@@ -149,6 +150,9 @@ class RandomScaleCrop:
         p: The probability of rescaling at all. Otherwise the scale is 1, and the crop still
             happens.
         margin: The pixels by which the scaled size must exceed `size`, so that a crop always fits.
+
+    Raises:
+        ValueError: `p` or `stretch_p` is not from 0 to 1.
     """
 
     size: tuple[int, int]
@@ -157,6 +161,9 @@ class RandomScaleCrop:
     stretch_p: float = 0.8
     p: float = 0.8
     margin: int = 8
+
+    def __post_init__(self) -> None:
+        fields(fraction, self, "p stretch_p")
 
 
 @dataclass(frozen=True)
@@ -172,10 +179,16 @@ class HFlip:
         pairs: `(i, j)` index pairs of points that swap places when the sample is flipped, so that
             left and right landmarks keep their meaning, as in 300W's 68-point mirror map or COCO's
             left and right joints. When empty, points are mirrored but keep their indices.
+
+    Raises:
+        ValueError: `p` is not from 0 to 1.
     """
 
     p: float = 0.5
     pairs: tuple[tuple[int, int], ...] = ()
+
+    def __post_init__(self) -> None:
+        fields(fraction, self, "p")
 
 
 @dataclass(frozen=True)
@@ -186,9 +199,15 @@ class VFlip:
 
     Args:
         p: The probability of flipping a sample.
+
+    Raises:
+        ValueError: `p` is not from 0 to 1.
     """
 
     p: float = 0.1
+
+    def __post_init__(self) -> None:
+        fields(fraction, self, "p")
 
 
 @dataclass(frozen=True)
@@ -226,6 +245,7 @@ class RandomAffine:
 
     Raises:
         TypeError: `dist` is a string, or `scale` is a number without `Dist.NORMAL`.
+        ValueError: `p` is not from 0 to 1.
     """
 
     degrees: float | tuple[float, float] = 0.0
@@ -237,6 +257,7 @@ class RandomAffine:
     dist: Dist = Dist.UNIFORM
 
     def __post_init__(self) -> None:
+        fields(fraction, self, "p")
         object.__setattr__(self, "dist", Dist.of(self.dist, "RandomAffine(dist=)"))
 
 

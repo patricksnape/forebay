@@ -31,6 +31,7 @@ from typing import TYPE_CHECKING, Any
 import numpy as np
 from numpy.typing import ArrayLike
 
+from forebay._checks import at_least, fields, not_negative, one_or_more, positive
 from forebay import _forebay, _table
 from forebay._paths import location, path_str
 from forebay.options import BlobFilter, Codec, DType, Encoder, Gop, Role, X264Preset, check_option
@@ -43,6 +44,16 @@ if TYPE_CHECKING:
     from forebay.priming import Geometry
 
 
+def _dtype(t: Any, where: str) -> None:
+    """Raise TypeError unless `t` names a type of numbers."""
+    try:
+        d = np.dtype(t.value if isinstance(t, DType) else t)
+    except TypeError:
+        d = None
+    if t is None or d is None or d.kind not in "biuf":
+        raise TypeError(f"{where}: a forebay.DType or NumPy type of numbers, not {t!r}")
+
+
 @dataclass(frozen=True)
 class Blob:
     """A column of bytes, such as encoded images or videos that you already have."""
@@ -53,9 +64,15 @@ class List:
     """A column with a list of numbers per row, of any length.
 
     Args:
-        dtype: The type of the numbers."""
+        dtype: The type of the numbers.
+
+    Raises:
+        TypeError: `dtype` is not a type of numbers."""
 
     dtype: Any
+
+    def __post_init__(self) -> None:
+        _dtype(self.dtype, "forebay.writer.List(dtype=)")
 
 
 @dataclass(frozen=True)
@@ -104,8 +121,8 @@ class Tensor:
             which helps when the data is compressible or the storage is remote.
 
     Raises:
-        TypeError: `codec` is not a `forebay.Codec`.
-        ValueError: `codec` is neither `RAW` nor `FBZC`."""
+        TypeError: `codec` is not a `forebay.Codec`, or `dtype` is not a type of numbers.
+        ValueError: `codec` is neither `RAW` nor `FBZC`, or a dimension of `shape` is below 1."""
 
     dtype: Any
     shape: tuple[int | None, ...] = ()
@@ -113,7 +130,11 @@ class Tensor:
     codec: Codec = Codec.RAW
 
     def __post_init__(self) -> None:
-        """Check the codec."""
+        """Check the arguments."""
+        _dtype(self.dtype, "forebay.writer.Tensor(dtype=)")
+        for n in self.shape:
+            if n is not None:
+                at_least(n, 1, "forebay.writer.Tensor(shape=)")
         object.__setattr__(
             self, "codec", Codec.of_any(self.codec, "Tensor(codec=)", (Codec.RAW, Codec.FBZC))
         )
@@ -158,7 +179,7 @@ class Image:
     Raises:
         TypeError: `codec` is not a `forebay.Codec`, for example a string, or `geometry` is not one
             of the four geometries.
-        ValueError: `codec` is `RAW` without `geometry`.
+        ValueError: `codec` is `RAW` without `geometry`, or a number is out of its range.
     """
 
     codec: Codec = Codec.PNG
@@ -172,6 +193,10 @@ class Image:
     def __post_init__(self) -> None:
         from forebay.priming import GEOMETRIES
 
+        at_least(self.quality, 1, "forebay.writer.Image(quality=)")
+        if self.quality > 100:
+            raise ValueError(f"forebay.writer.Image(quality=): from 1 to 100, not {self.quality}")
+        fields(one_or_more, self, "chunk_kb short_side max_side", "forebay.writer.")
         object.__setattr__(
             self,
             "codec",
@@ -277,7 +302,7 @@ class Video:
 
     Raises:
         TypeError: `encoder`, `preset` or `gop` has the wrong type, for example a string.
-        ValueError: `fps` is not positive.
+        ValueError: `fps`, `gop` or another number is out of its range.
     """
 
     fps: float | None = None
@@ -297,15 +322,21 @@ class Video:
     workers: int = 4
 
     def __post_init__(self) -> None:
+        fields(one_or_more, self, "short_side sample steps workers", "forebay.writer.")
+        fields(positive, self, "fps budget", "forebay.writer.")
+        fields(not_negative, self, "min_starts_per_s", "forebay.writer.")
+        at_least(self.crf, 0, "forebay.writer.Video(crf=)")
+        if self.crf > 51:
+            raise ValueError(f"forebay.writer.Video(crf=): from 0 to 51, not {self.crf}")
+        for s in self.candidates:
+            positive(s, "forebay.writer.Video(candidates=)")
         object.__setattr__(
             self, "encoder", Encoder.of(self.encoder, "forebay.writer.Video(encoder=)")
         )
         X264Preset.of(self.preset, "forebay.writer.Video(preset=)")
         check_option(self.gop, (Gop, int, float, dict, type(None)), "forebay.writer.Video(gop=)")
-        if self.fps is not None and not (self.fps > 0 and self.fps < float("inf")):
-            raise ValueError(
-                f"forebay.writer.Video(fps=): frames per second > 0 (got {self.fps!r})"
-            )
+        if isinstance(self.gop, (int, float)):
+            positive(self.gop, "forebay.writer.Video(gop=)")
 
 
 @dataclass(frozen=True)
@@ -371,12 +402,18 @@ class Volume:
     Args:
         label: Whether this column is the label map, with whole numbers from 0 to 255.
         chunk: The side of a chunk, in voxels.
-        level: The zstd compression level."""
+        level: The zstd compression level.
+
+    Raises:
+        ValueError: `chunk` or `level` is below 1."""
 
     label: bool = False
     _: KW_ONLY
     chunk: int = 32
     level: int = 3
+
+    def __post_init__(self) -> None:
+        fields(one_or_more, self, "chunk level", "forebay.writer.")
 
 
 @dataclass(frozen=True)
@@ -661,6 +698,8 @@ class Writer:
         kinds: Mapping[str, Kind] | None = None,
     ) -> None:
         dataset_dir = path_str(dataset_dir)
+        at_least(group_rows, 1, "forebay.writer.Writer(group_rows=)")
+        at_least(file_mb, 0, "forebay.writer.Writer(file_mb=)")
         own = [c for c, t in schema.items() if isinstance(t, _LAYOUT_TYPES)]
         if own:
             raise ValueError(

@@ -33,6 +33,7 @@ from typing import TYPE_CHECKING
 
 import numpy as np
 
+from forebay._checks import fields, fraction, one_or_more
 from forebay._once import once
 from forebay._typing import Array, Batch, NDArray
 from forebay.geometric import Params
@@ -79,6 +80,8 @@ class Mixup:
 
     Raises:
         TypeError: `mode` is a string rather than a `forebay.MixupMode`.
+        ValueError: `prob`, `switch_prob` or `label_smoothing` is not from 0 to 1, or
+            `num_classes` is below 1.
     """
 
     mixup_alpha: float = 0.8
@@ -95,6 +98,8 @@ class Mixup:
     key: str = "target"
 
     def __post_init__(self) -> None:
+        fields(fraction, self, "prob switch_prob label_smoothing")
+        fields(one_or_more, self, "num_classes")
         object.__setattr__(self, "mode", MixupMode.of(self.mode, "Mixup(mode=)"))
 
 

@@ -36,6 +36,7 @@ from typing import TYPE_CHECKING, Any, TypeAlias
 
 import numpy as np
 
+from forebay._checks import fields, fraction
 from forebay.random import batch_draws
 from forebay._typing import Array, Batch, NDArray
 
@@ -90,11 +91,17 @@ class TagDropout:
         p: Probability of dropping each tag.
         sep: The separator between tags.
         keep: Number of leading tags that are never dropped.
+
+    Raises:
+        ValueError: `p` is not from 0 to 1.
     """
 
     p: float = 0.1
     sep: str = ","
     keep: int = 0
+
+    def __post_init__(self) -> None:
+        fields(fraction, self, "p")
 
 
 @dataclass(frozen=True)
@@ -106,10 +113,16 @@ class CaptionDropout:
     Args:
         p: Probability of replacing the caption.
         replacement: The text that replaces it.
+
+    Raises:
+        ValueError: `p` is not from 0 to 1.
     """
 
     p: float = 0.1
     replacement: str = ""
+
+    def __post_init__(self) -> None:
+        fields(fraction, self, "p")
 
 
 _OPS = (Choice, Longest, TagShuffle, TagDropout, CaptionDropout)

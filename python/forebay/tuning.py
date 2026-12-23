@@ -26,6 +26,13 @@ from collections.abc import Mapping, Sequence
 from dataclasses import asdict, dataclass, field, fields, replace
 from typing import TYPE_CHECKING, Any, cast
 
+from forebay._checks import (
+    fields as check_fields,
+    not_negative,
+    one_or_more,
+    positive,
+    zero_or_more,
+)
 from forebay._paths import path_str
 from forebay import errors
 from forebay.host import available_ram_bytes, cores, rss_bytes as _rss_bytes  # noqa: F401
@@ -61,13 +68,20 @@ class Loader:
             `Placement.LOOP_CACHE` keeps them on the cores that share a cache with the training
             loop, which helps small batches of tokens and tensors on processors with several such
             groups of cores. It leaves the other cores idle, so it slows image and video decoding.
-            The loop's own thread is not restricted. Linux only; elsewhere it has no effect."""
+            The loop's own thread is not restricted. Linux only; elsewhere it has no effect.
+
+    Raises:
+        ValueError: A value is out of its range."""
 
     threads: int | None = None
     lookahead: int | None = None
     max_batches_out: int | None = None
     prefetch: int | None = None
     placement: Placement | None = None
+
+    def __post_init__(self) -> None:
+        check_fields(one_or_more, self, "threads lookahead max_batches_out", "forebay.tuning.")
+        check_fields(zero_or_more, self, "prefetch", "forebay.tuning.")
 
 
 @dataclass(frozen=True)
@@ -155,7 +169,10 @@ class IO:
             reuse it, and several processes can share it.
         cache_prefetch: Fill the cache ahead of time when the store is idle (default on).
         retry: How a failing read of a remote store is sent again ([`Retry`][forebay.tuning.Retry]):
-            by default for up to 30 minutes."""
+            by default for up to 30 minutes.
+
+    Raises:
+        ValueError: A value is out of its range."""
 
     io_limit: int | None = None
     io_threads: int | None = None
@@ -171,6 +188,9 @@ class IO:
     retry: Retry | None = None
 
     def __post_init__(self) -> None:
+        check_fields(one_or_more, self, "io_limit io_threads", "forebay.tuning.")
+        check_fields(positive, self, "part_mb max_inflight_mb read_arena_mb", "forebay.tuning.")
+        check_fields(not_negative, self, "coalesce_kb cache_mb", "forebay.tuning.")
         if self.cache_dir is not None:
             object.__setattr__(self, "cache_dir", path_str(self.cache_dir))
 
@@ -199,6 +219,9 @@ class Image:
             flip, without decoding it again. With the pool on, every image is decoded whole at full
             resolution, whether it hits or misses, so the output never depends on the pool.
             `plan_view(resolve=True)` models its hits.
+
+    Raises:
+        ValueError: A value is out of its range.
     """
 
     staging_mb: int | None = None
@@ -208,6 +231,15 @@ class Image:
     hw_jpeg_workers: int | None = None
     gpu_huffman_px: int | None = None
     gpu_pool_mb: int | None = None
+
+    def __post_init__(self) -> None:
+        check_fields(
+            one_or_more,
+            self,
+            "staging_buffers decode_chunk hw_jpeg_batch hw_jpeg_workers",
+            "forebay.tuning.",
+        )
+        check_fields(zero_or_more, self, "staging_mb gpu_huffman_px gpu_pool_mb", "forebay.tuning.")
 
 
 @dataclass(frozen=True)
@@ -231,6 +263,9 @@ class Video:
             kept at full resolution and serve later uses of the same frames of the same video.
             Keyframe-aligned clips of oversampled videos repeat and benefit; clips with random
             starts rarely do. `plan_view(resolve=True)` models its hits.
+
+    Raises:
+        ValueError: A value is out of its range.
     """
 
     sessions: int | None = None
@@ -238,6 +273,12 @@ class Video:
     cpu_decode_nice: int | None = None
     hybrid_extra_mb: int | None = None
     gpu_pool_mb: int | None = None
+
+    def __post_init__(self) -> None:
+        check_fields(one_or_more, self, "sessions cpu_decoders", "forebay.tuning.")
+        check_fields(
+            zero_or_more, self, "cpu_decode_nice hybrid_extra_mb gpu_pool_mb", "forebay.tuning."
+        )
 
 
 @dataclass(frozen=True)
@@ -257,6 +298,9 @@ class Tensor:
             `forebay.Codec.FBZC` column decompressed on the CPU go into, for their upload (default
             256). Past it an item is decompressed into pageable memory and copied once more on
             upload.
+
+    Raises:
+        ValueError: A value is out of its range.
     """
 
     chunk_mb: float | None = None
@@ -265,6 +309,11 @@ class Tensor:
     local_window: int | None = None
     remote_window: int | None = None
     pinned_mb: float | None = None
+
+    def __post_init__(self) -> None:
+        check_fields(positive, self, "chunk_mb local_staged_mb remote_staged_mb", "forebay.tuning.")
+        check_fields(one_or_more, self, "local_window remote_window", "forebay.tuning.")
+        check_fields(not_negative, self, "pinned_mb", "forebay.tuning.")
 
 
 @dataclass(frozen=True)
@@ -280,10 +329,16 @@ class Pools:
             cut from it with no read, upload or decompression; it works as `decoded_pool_mb` does,
             and a pipeline takes one of the two. For `forebay.Tensor` columns of raw items it keeps
             every row, when they all fit: they are loaded once, and each batch is gathered on the
-            GPU."""
+            GPU.
+
+    Raises:
+        ValueError: A value is out of its range."""
 
     decoded_pool_mb: int | None = None
     gpu_pool_mb: int | None = None
+
+    def __post_init__(self) -> None:
+        check_fields(zero_or_more, self, "decoded_pool_mb gpu_pool_mb", "forebay.tuning.")
 
 
 @dataclass(frozen=True)
@@ -293,9 +348,15 @@ class Stages:
     Args:
         threads: The threads of `.transform`, `.mixup`, `.mosaic` and `.heatmaps` (default: all of
             the process's cores). They are separate from the decode threads. GPU pipelines do not
-            use them."""
+            use them.
+
+    Raises:
+        ValueError: A value is out of its range."""
 
     threads: int | None = None
+
+    def __post_init__(self) -> None:
+        check_fields(one_or_more, self, "threads", "forebay.tuning.")
 
 
 @dataclass(frozen=True)
@@ -313,12 +374,19 @@ class Python:
             the engine holds: `(lookahead + steps_in_flight + 2)` times the largest step's bytes so
             far (the first step goes through pageable memory). Past it, a step's outputs go to
             pageable memory and are copied once more on upload; a decode never waits for it.
+
+    Raises:
+        ValueError: A value is out of its range.
     """
 
     threads: int | None = None
     lookahead: int | None = None
     steps_in_flight: int | None = None
     pinned_mb: float | None = None
+
+    def __post_init__(self) -> None:
+        check_fields(one_or_more, self, "threads lookahead steps_in_flight", "forebay.tuning.")
+        check_fields(not_negative, self, "pinned_mb", "forebay.tuning.")
 
 
 @dataclass(frozen=True)
@@ -330,9 +398,15 @@ class Text:
 
     Args:
         workers: The number of processes that tokenize. The default, 0, tokenizes without extra
-            processes."""
+            processes.
+
+    Raises:
+        ValueError: A value is out of its range."""
 
     workers: int | None = None
+
+    def __post_init__(self) -> None:
+        check_fields(zero_or_more, self, "workers", "forebay.tuning.")
 
 
 #: The sections of a Tuning: field name to its class (`text` is a dict of `Text` by output name).

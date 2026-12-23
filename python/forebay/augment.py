@@ -50,6 +50,7 @@ from typing import TYPE_CHECKING, TypeAlias, TypeVar, cast
 import numpy as np
 import numpy.typing as npt
 
+from forebay._checks import fields, fraction, one_or_more
 from forebay._once import once
 from forebay._typing import F64, Array, Batch, NDArray
 from forebay.options import DTypeArg, Dist, EraseMode, Role
@@ -98,7 +99,7 @@ class ColorJitter:
             0.2.
 
     Raises:
-        ValueError: Raised by `Pipeline.transform` when `hue` is outside `[0, 0.5]`.
+        ValueError: `hue` is not from 0 to 0.5, or `p` or `asymmetric` not from 0 to 1.
     """
 
     brightness: float = 0.0
@@ -109,6 +110,11 @@ class ColorJitter:
     random_order: bool = True
     asymmetric: float = 0.0
 
+    def __post_init__(self) -> None:
+        fields(fraction, self, "p asymmetric")
+        if not 0 <= self.hue <= 0.5:
+            raise ValueError(f"ColorJitter(hue=): from 0 to 0.5, not {self.hue}")
+
 
 @dataclass(frozen=True)
 class RandomGrayscale:
@@ -116,9 +122,15 @@ class RandomGrayscale:
 
     Args:
         p: The probability of converting a sample.
+
+    Raises:
+        ValueError: `p` is not from 0 to 1.
     """
 
     p: float = 0.1
+
+    def __post_init__(self) -> None:
+        fields(fraction, self, "p")
 
 
 @dataclass(frozen=True)
@@ -131,12 +143,18 @@ class RandomGamma:
             RwSa use `((0.25, 1.0), (1.0, 4.0))`, which darkens and brightens equally often.
         p: The probability of correcting a sample.
 
+    Raises:
+        ValueError: `p` is not from 0 to 1.
+
     Attributes:
         ranges: `gamma` as a list of `(lo, hi)` ranges.
     """
 
     gamma: tuple[float, float] | tuple[tuple[float, float], ...] = (0.8, 1.25)
     p: float = 1.0
+
+    def __post_init__(self) -> None:
+        fields(fraction, self, "p")
 
     @property
     def ranges(self) -> list[tuple[float, float]]:
@@ -160,12 +178,18 @@ class GaussianBlur:
         p: The probability of blurring a sample.
 
     Raises:
-        ValueError: Raised by `Pipeline.transform` when `kernel_size` is even.
+        ValueError: `kernel_size` is even, or `p` is not from 0 to 1.
     """
 
     kernel_size: int = 23
     sigma: tuple[float, float] = (0.1, 2.0)
     p: float = 0.5
+
+    def __post_init__(self) -> None:
+        fields(fraction, self, "p")
+        fields(one_or_more, self, "kernel_size")
+        if self.kernel_size % 2 == 0:
+            raise ValueError(f"GaussianBlur(kernel_size=): an odd number, not {self.kernel_size}")
 
 
 @dataclass(frozen=True)
@@ -178,10 +202,16 @@ class BoxBlur:
         size: `(lo, hi)`: each sample's `k` is `floor(U[lo, hi])` pixels, and `k` below 2 means no
             blur. STAR and RwSa use `(0, 0.05 x the image side)`.
         p: The probability of blurring a sample.
+
+    Raises:
+        ValueError: `p` is not from 0 to 1.
     """
 
     size: tuple[float, float] = (0.0, 12.8)
     p: float = 0.3
+
+    def __post_init__(self) -> None:
+        fields(fraction, self, "p")
 
 
 @dataclass(frozen=True)
@@ -201,6 +231,7 @@ class RandomNoise:
 
     Raises:
         TypeError: `dist` is a string rather than a `forebay.Dist`.
+        ValueError: `p` is not from 0 to 1.
     """
 
     alpha: tuple[float, float] = (0.0, 0.5)
@@ -208,6 +239,7 @@ class RandomNoise:
     dist: Dist = Dist.UNIFORM
 
     def __post_init__(self) -> None:
+        fields(fraction, self, "p")
         object.__setattr__(self, "dist", Dist.of(self.dist, "RandomNoise(dist=)"))
 
 
@@ -254,6 +286,7 @@ class RandomErasing:
 
     Raises:
         TypeError: `mode` is a string rather than a `forebay.EraseMode`.
+        ValueError: `p` is not from 0 to 1.
     """
 
     p: float = 0.5
@@ -263,6 +296,7 @@ class RandomErasing:
     mode: EraseMode = EraseMode.CONST
 
     def __post_init__(self) -> None:
+        fields(fraction, self, "p")
         object.__setattr__(self, "mode", EraseMode.of(self.mode, "RandomErasing(mode=)"))
 
 
@@ -302,6 +336,9 @@ class Occlude:
             is one, so `0` is black. One number, or one per channel. `None` fills with the image's
             mean colour.
 
+    Raises:
+        ValueError: `p` is not from 0 to 1.
+
     Attributes:
         fill3: `fill` as three per-channel floats, or `None`.
     """
@@ -314,6 +351,9 @@ class Occlude:
     aspect_jitter: float | None = None
     centred: bool = False
     fill: float | tuple[float, ...] | None = None
+
+    def __post_init__(self) -> None:
+        fields(fraction, self, "p")
 
     @property
     def fill3(self) -> list[float] | None:
@@ -411,11 +451,6 @@ def _check(ops: Sequence[AugOp]) -> None:
             "image engine (timm: RandomResizedCrop + flip, then RandAugment), "
             "not augment's geometric ops"
         )
-    for o in ops:
-        if isinstance(o, GaussianBlur) and o.kernel_size % 2 == 0:
-            raise ValueError("GaussianBlur: kernel_size must be odd")
-        if isinstance(o, ColorJitter) and not 0 <= o.hue <= 0.5:
-            raise ValueError("ColorJitter: hue in [0, 0.5]")
 
 
 def _one(ops: Iterable[AugOp], t: type[_Op]) -> _Op | None:
