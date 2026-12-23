@@ -67,6 +67,12 @@ class Meta(StrEnum):
 
 #: The failed slots an engine set to zero; becomes `Meta.VALID`.
 _ZEROED = "_zeroed"
+#: In place of a step whose every sample failed: how many it had. A step nearby replaces it.
+_LOST = "_lost"
+#: Beside `_LOST`: the step's keys and its bucket, which the one that replaces it must share.
+_LIKE = "_like"
+#: Beside `_LOST`: the error of a Python function that failed on every sample.
+_CAUSE = "_cause"
 
 
 class ImageKey(StrEnum):

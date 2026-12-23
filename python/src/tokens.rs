@@ -133,7 +133,8 @@ type Companions<'py> = (
     Bound<'py, PyByteArray>,
 );
 
-/// (step, tokens [B, seq + 1], positions, sources, windows, epochs, rows, companions): int64 buffers per sample.
+/// (step, tokens [B, seq + 1], positions, sources, windows, epochs, rows, companions, failures, the slots delivered
+/// zeroed): int64 buffers per sample.
 type NextTokens<'py> = (
     u64,
     LaneTensor,
@@ -143,6 +144,8 @@ type NextTokens<'py> = (
     Bound<'py, PyByteArray>,
     Bound<'py, PyByteArray>,
     Companions<'py>,
+    usize,
+    Vec<usize>,
 );
 
 /// Token lane: windows of token shards as int64 (or int32) [B, seq + 1] batches.
@@ -172,7 +175,7 @@ impl TokenLane {
         start_step=0, dp_size=1, dp_rank=0, device=Some(0), max_batches_out=3, lookahead=4, io_limit=32, endpoint=None,
         region="us-east-1", manifest=None, column="tokens", tuning=None, eos=None, cu_seqlens=false, segment_ids=false,
         position_ids=false, fim=None, loss_mask=false, packing=None, int64=true, last="wrap",
-        shuffle_documents=false, plan=None))]
+        shuffle_documents=false, plan=None, on_failure="replace", failure_log=None))]
     #[allow(clippy::too_many_arguments)]
     fn new(
         py: Python<'_>,
@@ -210,11 +213,13 @@ impl TokenLane {
         last: &str,
         shuffle_documents: bool,
         plan: Option<PyRef<'_, TokenPlan>>,
+        on_failure: &str,
+        failure_log: Option<PyRef<'_, crate::failures::FailureLog>>,
     ) -> PyResult<Self> {
         if device.is_some() {
             crate::cuda::require_driver()?;
         }
-        let cfg = token_cfg(
+        let mut cfg = token_cfg(
             uri,
             batch,
             seq,
@@ -251,6 +256,10 @@ impl TokenLane {
             last,
             shuffle_documents,
         )?;
+        cfg.failures = forebay_source::example::Policy::parse(on_failure, false).map_err(err)?;
+        if let Some(l) = failure_log {
+            cfg.failure_log = l.0.clone();
+        }
         let shared = plan.map(|p| p.0.clone());
         let (lane, plans) = py
             .detach(|| {
@@ -296,6 +305,8 @@ impl TokenLane {
                 b.loss_mask.map(LaneTensor::from),
                 i64_buffer(py, b.supervised.iter().map(|&x| x as i64)),
             ),
+            b.failures,
+            b.zeroed,
         ))
     }
 

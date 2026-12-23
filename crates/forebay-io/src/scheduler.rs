@@ -91,7 +91,7 @@ pub struct Retry {
 impl Default for Retry {
     fn default() -> Self {
         Retry {
-            timeout: Duration::from_secs(120),
+            timeout: Duration::from_secs(1800),
             first_wait: Duration::from_millis(20),
             max_wait: Duration::from_secs(2),
             overload_first_wait: Duration::from_millis(500),
@@ -103,6 +103,8 @@ impl Default for Retry {
 impl Retry {
     /// Attempts of a local read: its errors rarely pass.
     const LOCAL_ATTEMPTS: u32 = 5;
+    /// The longest `timeout` of a store that has not answered yet.
+    const FIRST_ANSWER: Duration = Duration::from_secs(120);
 
     /// The wait before attempt `n` (from 1) after an error of `kind`, scaled by `jitter` (0 to 1) to between half
     /// and all of it.
@@ -211,7 +213,12 @@ impl Failing {
         if !inner.transport.remote() && self.transient >= Retry::LOCAL_ATTEMPTS {
             return Err(e);
         }
-        let left = r.timeout.saturating_sub(since.elapsed());
+        // (a store that never answered is more likely a wrong address than an outage)
+        let limit = match inner.answered.load(Ordering::Relaxed) {
+            true => r.timeout,
+            false => r.timeout.min(Retry::FIRST_ANSWER),
+        };
+        let left = limit.saturating_sub(since.elapsed());
         if left.is_zero() {
             return Err(Error::unavailable(failed, since, &e));
         }
@@ -907,6 +914,8 @@ struct Inner {
     recent: Mutex<Recent>,
     hedge_tokens: Mutex<f64>,
     rng: Mutex<u64>,
+    /// The transport has answered a read.
+    answered: std::sync::atomic::AtomicBool,
 }
 
 /// Cheap to clone (shared handle).
@@ -947,6 +956,7 @@ impl Scheduler {
             recent: Mutex::new(Recent::new()),
             hedge_tokens: Mutex::new(4.0),
             rng: Mutex::new(0x2545f4914f6cdd1d),
+            answered: Default::default(),
         }))
     }
 
@@ -1655,6 +1665,7 @@ async fn stream_segment(
         let e = match r {
             Ok(done) => {
                 inner.lim.on_success(done.ttfb, len);
+                inner.answered.store(true, Ordering::Relaxed);
                 inner.c.ttfb_us.record(done.ttfb.as_micros() as u64);
                 inner
                     .c
@@ -1764,6 +1775,7 @@ async fn attempt(
     match r {
         Ok(f) => {
             inner.lim.on_success(f.ttfb, size);
+            inner.answered.store(true, Ordering::Relaxed);
             inner.c.ttfb_us.record(f.ttfb.as_micros() as u64);
             inner
                 .c

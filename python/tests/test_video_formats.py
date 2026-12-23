@@ -163,17 +163,19 @@ def test_bad_videos_are_named_and_the_rest_indexed(tmp_path: Path) -> None:
     cut.write_bytes(Path(good[0]).read_bytes()[:2000])
     ten = _video(tmp_path / "ten.mp4", "-c:v", "libx264", "-pix_fmt", "yuv420p10le")
     stream = _video(tmp_path / "stream.ts")
-    with pytest.warns(UserWarning, match=r"2 of 6 videos in column 'media'") as seen:
+    with pytest.warns(UserWarning, match=r"3 of 6 videos in column 'media'") as seen:
         ds = _index(tmp_path / "ds", [*good, str(cut), ten, stream])
     text = str(seen[0].message)
     assert "cut.mp4" in text and "10-bit video" in text
+    # (MPEG-TS splits its packets, so no byte range of the file holds one)
+    assert "packets of its mpegts container cannot be read in place" in text
     frames = forebay.attributes(ds)["frames"]
-    assert [int(n) for n in frames] == [32, 32, 32, 0, 32, 32]
+    assert [int(n) for n in frames] == [32, 32, 32, 0, 32, 0]
     pipe = _pipe(ds, 6, forebay.Resize((H, W))).to_numpy(on_failure=forebay.OnFailure.ZERO)
     with pytest.warns(RuntimeWarning, match="failed"):
         _, b = next(iter(pipe))
     valid = dict(zip(np.asarray(b["row"]).tolist(), np.asarray(b["valid"]).tolist()))
-    assert valid == {0: True, 1: True, 2: True, 3: False, 4: False, 5: True}
+    assert valid == {0: True, 1: True, 2: True, 3: False, 4: False, 5: False}
     reasons = " ".join(str(f) for f in pipe.failed_samples())
     assert "no media index" in reasons and "10-bit" in reasons
 

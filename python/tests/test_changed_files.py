@@ -1,4 +1,4 @@
-"""Local files that changed after they were indexed: another size stops the run, and another time
+"""Local files that changed after they were indexed: one of another size fails, and another time
 warns."""
 
 import os
@@ -33,15 +33,16 @@ def _pipe(ds: forebay.Dataset, **kw: object) -> forebay.Pipeline:
 
 @pytest.mark.filterwarnings("ignore:forebay. files modified")
 @pytest.mark.parametrize("rows", [3, 9])
-def test_a_file_of_another_size_stops_the_run(
-    ds: forebay.Dataset, tmp_path: Path, rows: int
-) -> None:
+def test_a_file_of_another_size_fails_alone(ds: forebay.Dataset, tmp_path: Path, rows: int) -> None:
     np.save(tmp_path / "6.npy", np.zeros((rows, 3), np.float32))
-    steps = iter(_pipe(ds, on_failure=forebay.OnFailure.ZERO))
+    pipe = _pipe(ds, on_failure=forebay.OnFailure.ZERO)
+    steps = iter(pipe)
     assert next(steps)[1]["row"].tolist() == [0, 1, 2, 3]
-    with pytest.raises(forebay.errors.ReadFailed, match=r"step 1: .*6\.npy changed since") as e:
-        next(steps)
-    assert [s.row for s in e.value.samples] == [6]
+    b = next(steps)[1]
+    assert b["row"].tolist() == [4, 5, 6, 7] and b["valid"].tolist() == [True, True, False, True]
+    assert b["x"][:, 0, 0].tolist() == [4, 5, 0, 7]
+    (failed,) = pipe.failed_samples()
+    assert failed.row == 6 and "6.npy changed since" in failed.reason
 
 
 def test_a_file_written_again_with_its_size_warns(ds: forebay.Dataset, tmp_path: Path) -> None:
@@ -76,5 +77,5 @@ def test_a_moved_dataset_keeps_its_sizes(tmp_path: Path) -> None:
     (part,) = (tmp_path / "b" / "data").iterdir()
     with open(part, "ab") as f:
         f.write(b"more")
-    with pytest.raises(forebay.errors.ReadFailed, match="changed since"):
+    with pytest.raises(forebay.errors.StepFailed, match="changed since"):
         next(iter(_pipe(moved)))

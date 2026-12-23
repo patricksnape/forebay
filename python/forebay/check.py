@@ -166,7 +166,7 @@ def _rank_issues(plan: Plan) -> list[Issue]:
 def _file_issues(plan: Plan) -> list[Issue]:
     """Files modified since the dataset was indexed (of the few whose times the manifest has).
 
-    One whose size changed raises when it is read."""
+    The samples of one whose size changed fail."""
     from forebay import Dataset, SourceKind
     from forebay.tools import _manifest as M
 

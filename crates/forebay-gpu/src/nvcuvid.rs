@@ -36,6 +36,11 @@ pub struct Api {
         sys::CUvideodecoder,
         *mut sys::CUVIDRECONFIGUREDECODERINFO,
     ) -> sys::CUresult,
+    pub get_decode_status: unsafe extern "C" fn(
+        sys::CUvideodecoder,
+        i32,
+        *mut sys::CUVIDGETDECODESTATUS,
+    ) -> sys::CUresult,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -95,6 +100,7 @@ fn load() -> Result<Api, LoadError> {
         ctx_lock_destroy: sym!("cuvidCtxLockDestroy"),
         get_decoder_caps: sym!("cuvidGetDecoderCaps"),
         reconfigure_decoder: sym!("cuvidReconfigureDecoder"),
+        get_decode_status: sym!("cuvidGetDecodeStatus"),
         _lib: lib,
     })
 }

@@ -43,8 +43,7 @@ impl FailureLog {
             .record(step, row, forebay_runtime::failures::Why::decode(reason));
     }
 
-    /// (step, reason) of the first step with a failure that stops the run: a store that is down, or a file that
-    /// changed since it was indexed.
+    /// (step, reason) of the first step with a failure that stops the run: a store that is down.
     fn stop(&self) -> Option<(u64, String)> {
         self.0.stop()
     }

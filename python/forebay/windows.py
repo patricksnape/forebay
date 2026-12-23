@@ -427,7 +427,7 @@ def window_lane(
         threads=threads,
         lookahead=lookahead,
         max_batches_out=pipe._max_batches_out,
-        on_failure=pipe._on_failure.value,
+        on_failure=pipe._engine_policy(),
         failure_log=pipe._log_as(w.name),
         decoded_pool_mb=(pools.decoded_pool_mb or 0) if pools is not None else 0,
         device=pipe._device,

@@ -87,7 +87,7 @@ class DataError(RuntimeError):
 
 
 class StepFailed(DataError):
-    """Raised when every sample of a step failed, so that none is left to replace them.
+    """Raised when every sample of a step failed, and no step nearby can replace it.
 
     `to_torch(on_failure=forebay.OnFailure.REPLACE_OR_ZERO)` delivers such a step instead, with its
     samples set to zero.

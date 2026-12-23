@@ -32,7 +32,7 @@ impl Stage {
 pub struct Why {
     pub stage: Stage,
     pub reason: String,
-    /// Not the sample's fault (the store is down, a file changed, an option is too small): the run stops, whatever
+    /// Not the sample's fault (the store is down, an option is too small): the run stops, whatever
     /// its failure budget.
     pub stops: bool,
     /// The read was cut off because the engine is closing: no one is told.
@@ -42,7 +42,7 @@ pub struct Why {
 impl From<forebay_io::Error> for Why {
     fn from(e: forebay_io::Error) -> Self {
         match e.kind {
-            forebay_io::ErrorKind::Unavailable | forebay_io::ErrorKind::Changed => Why {
+            forebay_io::ErrorKind::Unavailable => Why {
                 stops: true,
                 ..Why::read(e.msg)
             },

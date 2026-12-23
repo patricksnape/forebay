@@ -261,6 +261,8 @@ struct Inner {
     /// create + destroy each, and cuEventDestroy contends with the context lock.
     events: Vec<cudarc::driver::CudaEvent>,
     error: Option<String>,
+    /// Pictures decoded and not output since the last one that was.
+    unseen: Vec<c_int>,
     stats: DecoderStats,
 }
 
@@ -319,6 +321,7 @@ impl Decoder {
             mapped: VecDeque::new(),
             events: Vec::new(),
             error: None,
+            unseen: Vec::new(),
             stats: DecoderStats::default(),
         });
         // SAFETY: zero is a valid bit pattern for this plain C struct (null pointers, zero counts).
@@ -713,12 +716,32 @@ impl Inner {
             .with_turn(self.turn);
     }
 
+    /// Whether NVDEC met an error in `picture`, which is decoded, or in one since the last such call: those may be
+    /// what it was predicted from.
+    fn damaged(&mut self, picture: c_int) -> bool {
+        self.unseen.push(picture);
+        let (api, decoder) = (self.api, self.decoder);
+        self.unseen.drain(..).fold(false, |bad, p| {
+            // SAFETY: zero is a valid bit pattern for this plain C struct.
+            let mut s: sys::CUVIDGETDECODESTATUS = unsafe { std::mem::zeroed() };
+            // SAFETY: the decoder is live, and `s` a valid out-pointer.
+            let r = unsafe { (api.get_decode_status)(decoder, p, &mut s) };
+            use sys::cuvidDecodeStatus_enum as S;
+            bad | (r == sys::CUresult::CUDA_SUCCESS
+                && matches!(
+                    s.decodeStatus,
+                    S::cuvidDecodeStatus_Error | S::cuvidDecodeStatus_Error_Concealed
+                ))
+        })
+    }
+
     /// Map a displayed picture, copy it into a packed NV12 buffer, unmap.
     fn output(&mut self, disp: &sys::CUVIDPARSERDISPINFO) -> Result<(), String> {
         if let Some(k) = &self.keep
             && !k.contains(&disp.timestamp)
         {
             self.stats.frames_skipped += 1;
+            self.unseen.push(disp.picture_index);
             return Ok(());
         }
         // SAFETY: zero is a valid bit pattern for this plain C struct.
@@ -741,6 +764,7 @@ impl Inner {
         if r != sys::CUresult::CUDA_SUCCESS {
             return Err(format!("cuvidMapVideoFrame failed: {}", r.0));
         }
+        let damaged = self.damaged(disp.picture_index);
         let (w, h) = (self.width as usize, self.height as usize);
         let (ow, oh) = (self.out_w as usize, self.out_h as usize);
         let (len, format) = match self.cfg.output {
@@ -870,6 +894,12 @@ impl Inner {
         let unmapped = self.unmap_until(OUTPUT_SURFACES - 1);
         copy_result?;
         unmapped?;
+        if damaged {
+            return Err(format!(
+                "the video is damaged at or before the picture at {} (in its own time units)",
+                disp.timestamp
+            ));
+        }
         self.stats.frames_output += 1;
         let ready = self.record()?;
         self.out.push_back(Frame {

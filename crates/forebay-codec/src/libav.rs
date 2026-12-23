@@ -66,6 +66,11 @@ impl CpuDecoder {
                 (*ctx).extradata = buf;
                 (*ctx).extradata_size = extradata.len() as i32;
             }
+            if codec == Codec::Hevc {
+                // (or it makes up what a damaged slice held; H.264 streams need that where they start at a picture
+                // whose references came before it)
+                (*ctx).err_recognition |= ff::AV_EF_EXPLODE;
+            }
             let r = ff::avcodec_open2(ctx, dec, ptr::null_mut());
             if r < 0 {
                 let mut c = ctx;
@@ -118,7 +123,13 @@ impl CpuDecoder {
                 if r < 0 {
                     return Err(format!("avcodec_receive_frame: {r}"));
                 }
-                let res = out(&*self.frame);
+                let res = match (*self.frame).decode_error_flags {
+                    0 => out(&*self.frame),
+                    e => Err(format!(
+                        "the video is damaged at the picture at {} (libavcodec's error flags {e:#x})",
+                        (*self.frame).pts
+                    )),
+                };
                 ff::av_frame_unref(self.frame);
                 res?;
             }

@@ -38,7 +38,7 @@ import numpy as np
 from forebay._typing import NDArray
 from forebay.arrays import pinned_copy
 from forebay.errors import StepFailed
-from forebay.keys import _ZEROED, Meta, SampleKey
+from forebay.keys import _CAUSE, _LOST, _ZEROED, Meta, SampleKey
 from forebay.options import Blobs, ViewKind, Last, OnError, OnFailure
 
 if TYPE_CHECKING:
@@ -460,6 +460,12 @@ def iter_python(pipe: Pipeline, engines: list[_Lane]) -> Generator[tuple[int, An
             for i in fails:
                 log.record(s, uses[i][0], repr(failed[i]))
             if fails:
+                if len(fails) == len(outs) and pipe._on_failure is OnFailure.REPLACE:
+                    if fails_out is not None:
+                        fails_out.append(len(fails))
+                    pipe._propose(s + 1)
+                    yield s, {_LOST: len(fails), _CAUSE: failed[fails[0]]}
+                    continue
                 if len(fails) == len(outs):
                     # (nothing to zero either: the shape of an output is known from another's)
                     pipe._state["_refused"] = s

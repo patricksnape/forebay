@@ -56,6 +56,9 @@ from forebay import options as _options
 from forebay import _routing
 from forebay import _telemetry, _trace
 from forebay.keys import (
+    _CAUSE,
+    _LIKE,
+    _LOST,
     _ZEROED,
     AudioKey,
     ImageKey,
@@ -789,6 +792,10 @@ class _Stats(TypedDict):
     step_ns: NotRequired[int]
     #: Failed samples so far (absent until the first).
     failures: NotRequired[int]
+    #: Two (samples, failures) so far, from which the newest samples' failure rate is counted.
+    failure_marks: NotRequired[list[tuple[int, int]]]
+    #: Set once the loop has warned of its failure rate.
+    failures_warned: NotRequired[bool]
     #: The join of several engines, whose delivery thread runs stages.
     join: NotRequired[_forebay.Join]
     #: Per map stage: (host ns, calls).
@@ -1487,6 +1494,15 @@ def _count(v: object) -> int:
     if isinstance(v, (int, np.integer)) and not isinstance(v, bool):
         return int(v)
     return 0
+
+
+def _bucket_of(b: Mapping[str, Any], key: str = ImageKey.BUCKET.value) -> set[int] | None:
+    """The buckets of a batch's samples, which it has at `key`; None without any."""
+    v = b.get(key)
+    if v is None:
+        return None
+    v = v.tolist() if hasattr(v, "tolist") else v
+    return set(v) if isinstance(v, (list, tuple)) else {int(v)}
 
 
 def _check_source(source: object) -> None:
@@ -2392,10 +2408,12 @@ class Pipeline:
     _missing: tuple[tuple[str, int], ...] = ()
     _map_overlap: bool = True
     _max_failures: int | None = None
-    _max_failure_rate: float | None = None
+    _max_failure_rate: float = 0.1
     _on_failure: OnFailure = OnFailure.REPLACE
     #: The failure log of the run whose engines this copy builds (`_iterate`); None: a run's own.
     _failure_log: _forebay.FailureLog | None = None
+    # A batch for another pipeline's failed step: it takes no other's in turn, and says nothing.
+    _stand_in: bool = False
     #: Media plan: the image and video engines take its steps in turn, or the tensor engine all.
     _media: MediaPlan | None = None
     #: Under a media plan: per used key, the tensor engine's item shapes; empty: each tensor's own.
@@ -3399,7 +3417,7 @@ class Pipeline:
             *args,
             **kw,
             fields=_lane_fields(self),
-            on_failure=self._on_failure.value,
+            on_failure=self._engine_policy(),
             failure_log=self._log_as(PatchKey.IMAGE.value),
             report_failures=feed is not None,
             feed=feed,
@@ -3658,8 +3676,9 @@ class Pipeline:
                 data-parallel rank `rank * n + i`.
             max_failures: Raise [`TooManyFailures`][forebay.errors.TooManyFailures] once more than
                 this many samples failed. `None` sets no limit.
-            max_failure_rate: Raise it once more than this fraction of the samples failed. Checked
-                after the first 1,000 samples.
+            max_failure_rate: Raise it once more than this fraction of the newest samples failed
+                (default 0.1; 1 sets no limit). They are the last 5,000 to 10,000, or a shorter
+                run's from the 1,000th sample on. The loop warns at a tenth of it.
             on_failure: What a sample that cannot be read or decoded becomes. `OnFailure.REPLACE`,
                 the default, puts another sample of the batch in its place, which suits training.
                 `ZERO` sets it to zero, which suits evaluation. `REPLACE_OR_ZERO` replaces it, and
@@ -3722,8 +3741,8 @@ class Pipeline:
             device: The index of the GPU in `jax.devices("gpu")`.
             max_failures: Raise once more than this many samples could not be read. `None` sets no
                 limit.
-            max_failure_rate: Raise once more than this fraction could not be read, after the first
-                1,000 samples.
+            max_failure_rate: Raise once more than this fraction of the newest samples could not be
+                read, as in [`to_torch`][forebay.Pipeline.to_torch].
             on_failure: What a sample that cannot be read or decoded becomes, as in
                 [`to_torch`][forebay.Pipeline.to_torch].
             tuning: Settings for threads, prefetching and IO. `None` keeps the current ones.
@@ -3773,8 +3792,8 @@ class Pipeline:
             device: The CUDA device index. `None` runs the pipeline on the CPU.
             max_failures: Raise once more than this many samples could not be read. `None` sets no
                 limit.
-            max_failure_rate: Raise once more than this fraction could not be read, after the first
-                1,000 samples.
+            max_failure_rate: Raise once more than this fraction of the newest samples could not be
+                read, as in [`to_torch`][forebay.Pipeline.to_torch].
             on_failure: What a sample that cannot be read or decoded becomes, as in
                 [`to_torch`][forebay.Pipeline.to_torch].
             tuning: Settings for threads, prefetching and IO. `None` keeps the current ones.
@@ -3812,8 +3831,8 @@ class Pipeline:
             device: The CUDA device to run on. `None` runs on the CPU.
             max_failures: Raise once more than this many samples could not be read. `None` sets no
                 limit.
-            max_failure_rate: Raise once more than this fraction could not be read, after the first
-                1,000 samples.
+            max_failure_rate: Raise once more than this fraction of the newest samples could not be
+                read, as in [`to_torch`][forebay.Pipeline.to_torch].
             on_failure: What a sample that cannot be read or decoded becomes, as in
                 [`to_torch`][forebay.Pipeline.to_torch].
             tuning: Settings for threads, prefetching and IO. `None` keeps the current ones.
@@ -4769,11 +4788,25 @@ class Pipeline:
         renamed: dict[str, str] = {}
         for item in gen:
             t0 = _trace.start()
+            b = item[1]
+            if isinstance(b, dict) and _LOST in b:
+                yield item
+                continue
+            lost = (
+                self._on_failure is OnFailure.REPLACE
+                and isinstance(b, dict)
+                and bool(b.get(_ZEROED))
+            )
             if post is not None:
                 item = post(item)
             b = item[1]
             if not own and isinstance(b, dict):
                 fails.append(_count(b.get("failures")))
+            if lost:
+                # (`_timed_loop` puts a batch in its place, which has been through the maps)
+                like = {_renamed(names, k) for k in b}, _bucket_of(b)
+                yield item[0], {_LOST: _count(b.get("failures")), _LIKE: like}
+                continue
             if lists is not None and isinstance(b, dict) and Meta.ROW in b and probe not in b:
                 got = _gathered(lists, np.asarray(b[Meta.ROW], np.int64))
                 b.update({k: lib.device(v) for k, v in got.items()})
@@ -4807,6 +4840,8 @@ class Pipeline:
         def run(f: Callable[[Batch], Batch], b: Batch) -> Batch:
             # Host time per stage (launches are async), for explain() and traces.
             # The clock of the python.wait / python.step spans.
+            if _LOST in b:
+                return b
             t0 = _time.monotonic_ns()
             # The lane's real items, for _epoch_post: no stage sees them.
             valid = b.pop("_valid", None)
@@ -5573,7 +5608,7 @@ class Pipeline:
             raise
         except Exception as e:
             log._emit(
-                log.Level.ERROR,
+                log.Level.DEBUG if self._stand_in else log.Level.ERROR,
                 "pipeline",
                 f"the loop stopped after {st['steps']} batches: {type(e).__name__}: "
                 + str(e).partition("\n")[0],
@@ -5637,11 +5672,14 @@ class Pipeline:
             # to_numpy: the host copies count as loader time.
             item = lib.finish(item)
             _trace.end("python.export", t0)
-            now = time.perf_counter()
-            n = n_of(item)
+            lost = item[1].get(_LOST) if isinstance(item[1], dict) else None
+            n = n_of(item) if lost is None else lost
             # Failures counted before the maps; device sub-pipelines' batches count their own.
             fails = self._state.get("_fails")
             self._check_failures(st, item, fails.popleft() if fails else None, n)
+            if lost is not None:
+                item = item[0], self._batch_nearby(item[0], item[1])
+            now = time.perf_counter()
             sup = self._state.get("_supervised")
             # The commit point: progress and delivery counters change together.
             wait = now - t
@@ -5718,10 +5756,7 @@ class Pipeline:
                 | self._state.get("_native_writes", set())
             )
         )
-        # (list fields and decoders' ragged outputs: padding items hold empty lists)
-        padded = self._padded_lists()
-        lists = [n for n in _list_fields(self) if n not in padded]
-        ragged = {offsets_of(n): n for n in [*lists, *self._ragged_decoded()]}
+        ragged = self._ragged_keys()
         deliver = self._on_failure is not OnFailure.REPLACE
         # Meta.VALID goes to the output device: the loss is masked there.
         lib = self._lib if deliver else None
@@ -5768,6 +5803,14 @@ class Pipeline:
             return step, b
 
         return post
+
+    def _ragged_keys(self) -> dict[str, str]:
+        """{offsets key: values key} of the outputs whose padding items hold empty lists.
+
+        They are the list fields and the decoders' ragged outputs."""
+        padded = self._padded_lists()
+        lists = [n for n in _list_fields(self) if n not in padded]
+        return {offsets_of(n): n for n in [*lists, *self._ragged_decoded()]}
 
     def _log_as(self, column: str) -> _forebay.FailureLog:
         """This run's failure log for the engine that reads `column`, under its batch key."""
@@ -5825,6 +5868,84 @@ class Pipeline:
                 out[i] = uri
         return out
 
+    def _engine_policy(self) -> str:
+        """`on_failure` as the engines take it.
+
+        They deliver a step whose every sample failed zeroed, for the loop to replace."""
+        if self._on_failure is OnFailure.REPLACE:
+            return str(OnFailure.REPLACE_OR_ZERO.value)
+        return str(self._on_failure.value)
+
+    def _batch_nearby(self, step: int, lost: Batch) -> Batch:
+        """The batch of a step near `step`, whose every sample failed.
+
+        It is made as training would receive it at its own step, so it is whole: every source, label
+        and map result belongs to the samples in its `row`. Which step it is follows from the plan,
+        so a resumed run takes the same one.
+
+        Args:
+            step: The step.
+            lost: What stands for its batch (`_LOST`).
+
+        Raises:
+            StepFailed: The steps nearby failed as well, or hold no batch like it."""
+        n: int = lost[_LOST]
+        keys, bucket = lost.get(_LIKE, (set(), None))
+        cause: BaseException | None = lost.get(_CAUSE)
+        why = "and no step near it has a batch to take its place"
+        kept = ("_planner", "_window_plan", "_token_plan", "_order", "_order_errors")
+        for at in (step + sign * d for d in range(1, 9) for sign in (-1, 1)):
+            if at < 0 or self._stand_in:
+                continue
+            sub = replace(
+                self,
+                _start_step=at,
+                _resume_step=None,
+                _window_plan=self._shared_window_plan(),
+                _token_plan=self._shared_token_plan() if self._tokens is not None else None,
+                _max_failures=None,
+                _max_failure_rate=1.0,
+                _failure_log=_forebay.FailureLog(),
+                _stand_in=True,
+            )
+            sub._state.update({k: self._state[k] for k in kept if k in self._state})
+            sub._state.update(_checked=True, _part=True)
+            it = sub.__iter__()
+            try:
+                _, b = next(it)
+            except (StepFailed, StopIteration):
+                continue
+            except RuntimeError as e:
+                why, cause = f"and step {at} could not be read in its place: {e}", cause or e
+                break
+            finally:
+                it.close()
+            if not isinstance(b, dict) or Meta.ROW not in b:
+                # (a collate function's own structure: a whole batch only)
+                if n == self.plan.local_batch_size:
+                    return b
+                continue
+            held = len(b[Meta.ROW])
+            # (a step of another medium, shape or size would not suit the model, or the other ranks)
+            at_key = _renamed(self._names, ImageKey.BUCKET.value)
+            if held < n or not keys <= b.keys() or _bucket_of(b, at_key) != bucket:
+                continue
+            if held > n:
+                ragged = {
+                    _renamed(self._names, k): _renamed(self._names, v)
+                    for k, v in self._ragged_keys().items()
+                }
+                b = _narrow(b, n, held, ragged)
+            return {**b, _renamed(self._names, Meta.FAILURES.value): n}
+        self._state["_refused"] = step
+        raise StepFailed(
+            f"forebay: every sample of step {step} failed, {why}. "
+            "to_torch(on_failure=forebay.OnFailure.REPLACE_OR_ZERO) delivers such a step with its "
+            "samples zeroed and batch['valid'] False",
+            self._failed(step, step + 1),
+            step,
+        ) from cause
+
     def _next(self, gen: _Gen) -> _Step:
         """`next(gen)`, an engine's error raised as its `forebay.errors` type."""
         try:
@@ -5840,7 +5961,7 @@ class Pipeline:
     def _check_stop(self, step: int) -> None:
         """Raise if a read of `step` failed for a reason that is not the sample's fault.
 
-        A store is down, or a file changed since it was indexed: no sample is replaced for it."""
+        A store is down, or an option is too small: no sample is replaced for it."""
         log: _forebay.FailureLog | None = self._state.get("_failures")
         stop = log.stop() if log is not None else None
         if stop is not None and stop[0] <= step:
@@ -5873,15 +5994,18 @@ class Pipeline:
             return
         step = item[0]
         self._check_stop(step)
+        if self._stand_in:
+            return
         before = st.get("failures", 0)
         st["failures"] = before + new
         f, n = st["failures"], st["samples"] + samples
         if not before and self._max_failures != 0:
-            became = (
-                "was set to zero, with batch['valid'] False"
-                if self._on_failure is OnFailure.ZERO
-                else "was replaced by another sample of the batch"
-            )
+            if self._on_failure is OnFailure.ZERO:
+                became = "was set to zero, with batch['valid'] False"
+            elif isinstance(item[1], dict) and _LOST in item[1]:
+                became = "is replaced by one of a step nearby, as the whole step failed"
+            else:
+                became = "was replaced by another sample of the batch"
             warnings.warn(
                 f"forebay: {new} sample(s) of step {step} failed to read or decode, and each "
                 f"{became} (to_torch(on_failure=)). pipe.failed_samples() lists every failure, and "
@@ -5890,13 +6014,29 @@ class Pipeline:
                 RuntimeWarning,
                 skip_file_prefixes=(os.path.dirname(os.path.abspath(__file__)),),
             )
+        # The failure rate of the newest samples, between two marks of the totals set 5,000 apart.
+        marks = st.setdefault("failure_marks", [(0, 0), (0, 0)])
+        if n - marks[1][0] >= 5_000:
+            marks[:] = [marks[1], (n, f)]
+        recent, bad = n - marks[0][0], f - marks[0][1]
+        rate = bad / recent if recent >= 1_000 else 0.0
+        limit = self._max_failure_rate
+        if rate > limit / 10 and "failures_warned" not in st:
+            st["failures_warned"] = True
+            warnings.warn(
+                f"forebay: {rate:.2%} of the last {recent:,} samples failed to read or decode. The "
+                f"run stops above {limit:.0%} (to_torch(max_failure_rate=)). "
+                "pipe.failed_samples() lists them.",
+                RuntimeWarning,
+                skip_file_prefixes=(os.path.dirname(os.path.abspath(__file__)),),
+            )
         over = None
         if self._max_failures is not None and f > self._max_failures:
             over = f"{f} failed samples in {n} delivered exceeds max_failures={self._max_failures}"
-        elif self._max_failure_rate is not None and n >= 1000 and f / n > self._max_failure_rate:
+        elif rate > limit:
             over = (
-                f"failure rate {f / n:.2%} ({f} of {n}) exceeds max_failure_rate="
-                f"{self._max_failure_rate:.2%}"
+                f"failure rate {rate:.2%} ({bad} of the last {recent}) exceeds "
+                f"max_failure_rate={limit:.2%}"
             )
         if over is not None:
             self._state["_refused"] = step
@@ -6475,7 +6615,7 @@ class Pipeline:
             batch_ofs.append(functools.partial(_batch_part, of))
             members.append(lane)
             names.append(name)
-        join = _forebay.Join(members, names, on_failure=self._on_failure.value)
+        join = _forebay.Join(members, names, on_failure=self._engine_policy())
         if todo is not None:
             self._state["stats"]["join"] = join
             self._deliver(join, todo)
@@ -6546,7 +6686,7 @@ class Pipeline:
             *args,
             **kw,
             fields=_lane_fields(self),
-            on_failure=self._on_failure.value,
+            on_failure=self._engine_policy(),
             failure_log=self._log_as(au.blob),
             report_failures=feed is not None,
             feed=feed,
@@ -6622,7 +6762,7 @@ class Pipeline:
             *args,
             **kw,
             fields=lane_fields,
-            on_failure=self._on_failure.value,
+            on_failure=self._engine_policy(),
             failure_log=self._log_as(self._tensors[0][0]),
             report_failures=feed is not None,
             feed=feed,
@@ -6873,7 +7013,13 @@ class Pipeline:
         tk = self._tokens
         assert tk is not None
         args, kw = self._token_args()
-        lane = _forebay.TokenLane(*args, **kw, plan=self._shared_token_plan())
+        lane = _forebay.TokenLane(
+            *args,
+            **kw,
+            plan=self._shared_token_plan(),
+            on_failure=self._engine_policy(),
+            failure_log=self._log_as(tk.column),
+        )
         lanes.append(lane)
         if todo is not None:
             lane.deliver(todo.depth)
@@ -6893,6 +7039,8 @@ class Pipeline:
                 ep_b,
                 row_b,
                 (cu, max_seqlen, segments, position_ids, loss_mask, supervised_b),
+                failures,
+                zeroed,
             ) = lane.next()
             t0 = _trace.start()
             positions = np.frombuffer(pos_b, np.int64)
@@ -6927,8 +7075,10 @@ class Pipeline:
             if cu is not None:
                 batch[TokenKey.CU_SEQLENS.value] = lib.wrap(cu)
                 batch[TokenKey.MAX_SEQLEN.value] = int(max_seqlen)
-            batch[Meta.FAILURES.value] = 0
+            batch[Meta.FAILURES.value] = failures
             batch["_valid"] = n
+            if zeroed:
+                batch[_ZEROED] = zeroed
             _trace.end("python.batch", t0)
             self._propose(step + 1)
             yield step, batch
@@ -6962,7 +7112,7 @@ class Pipeline:
             **kw,
             fields=lane_fields,
             fields_by_unit=per_unit,
-            on_failure=self._on_failure.value,
+            on_failure=self._engine_policy(),
             failure_log=self._log_as(vd.column),
             report_failures=feed is not None,
             feed=feed,
@@ -8737,7 +8887,7 @@ class Pipeline:
             *args,
             **kw,
             fields=lane_fields,
-            on_failure=self._on_failure.value,
+            on_failure=self._engine_policy(),
             failure_log=self._log_as(im.column),
             report_failures=feed is not None,
             feed=feed,

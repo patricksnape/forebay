@@ -683,8 +683,8 @@ class OnFailure(Option):
 
     REPLACE = "replace"
     """Put another sample of the batch in its place, with that sample's label and metadata. This
-    suits training. A step whose every sample failed raises
-    [`StepFailed`][forebay.errors.StepFailed]."""
+    suits training. A step whose every sample failed takes the batch of a step nearby, and raises
+    [`StepFailed`][forebay.errors.StepFailed] when those failed as well."""
     REPLACE_OR_ZERO = "replace_or_zero"
     """As `REPLACE`, but a step whose every sample failed is delivered with all of them set to
     zero, as `ZERO` does."""

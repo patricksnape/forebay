@@ -96,12 +96,19 @@ All notable changes to forebay are recorded here. The format follows
   before the cut are not counted. Index such videos again to correct their `frames` and `fps` columns.
 - `forebay.Tensor(pad=n)` stops the run at a sample with more than `n` rows and says how many it has. Such samples were
   replaced by others, which left the most crowded images out of training.
-- A local file whose size changed since the dataset was indexed stops the run with `forebay.errors.ReadFailed`. It was read
-  with the old index: a `.npy` file written again with more rows gave its first ones. A run warns when files were modified
-  since. Datasets indexed by earlier versions have no sizes to compare; index them again to have the check.
-- A store that is down for a while no longer costs samples. A read that fails is sent again for up to two minutes, where it
-  gave up after 5 attempts in under a second, and the loop then raises `forebay.errors.ReadFailed` instead of replacing the
-  samples.
+- Damaged data does not stop a run, and never moves a sample in time. A sample is delivered whole or replaced whole, in
+  every source:
+    - A step whose every sample failed takes the batch of a step nearby under `OnFailure.REPLACE`. It raises `StepFailed`
+      only when the eight steps on either side failed as well.
+    - A local file whose size changed since the dataset was indexed costs its samples. It was read at its old offsets.
+      Datasets indexed by earlier versions have no sizes to compare; index them again to have the check.
+    - A token shard that cannot be read costs its windows, and `on_failure=` applies to them. It stopped the run.
+    - Damaged audio fails: FLAC, MP3, Ogg, AAC and audio in Matroska were delivered without the damaged part, which moved
+      the rest of the sound earlier. Damage that the video decoders report fails its clip.
+    - A run stops when more than 10% of its newest samples failed, and warns at 1%. `max_failure_rate=` sets the limit,
+      which had no default and was measured over the whole run.
+- A store that is down for a while no longer costs samples. A read that fails is sent again for up to 30 minutes, or two
+  if the store has not answered any read yet, and then the loop raises `ReadFailed`.
 - `batch["label"]` is delivered only when the pipeline reads it: add `forebay.Fields("label")` beside the image or video
   source. It has the type `Fields` delivers (a float label keeps its fraction); the label
   image and video batches always held was cast to int64, and was -1 for a dataset without one.
@@ -130,6 +137,8 @@ All notable changes to forebay are recorded here. The format follows
 
 ### Fixed
 
+- A video in MPEG-TS, which stores packets in pieces, was delivered with damaged pictures. Indexing names such files
+  and leaves them out: rewrite them as MP4 without re-encoding (`ffmpeg -i in.ts -c copy out.mp4`).
 - Closing a video loop while the GPU was behind could free a batch that a decoder was still writing, which stopped the
   process's GPU work with `CUDA_ERROR_ILLEGAL_ADDRESS`. 0.1.0rc4 is affected.
 - A video batch that did not fit in GPU memory stopped the loop with only "engine stopped". The error names the size, and

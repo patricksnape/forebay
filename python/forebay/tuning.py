@@ -86,14 +86,15 @@ class Retry:
     ```
 
     Args:
-        timeout_ms: How long a read may keep failing before the loop raises.
+        timeout_ms: How long a read may keep failing before the loop raises. At most two minutes
+            while the store has not answered any read, as when its address is wrong.
         first_wait_ms: The first wait after a lost connection or a server error.
         max_wait_ms: The longest such wait.
         overload_first_wait_ms: The first wait when the store is overloaded: HTTP 429 or 503, or
             S3's `SlowDown`. The engine also sends fewer requests at once.
         overload_max_wait_ms: The longest such wait."""
 
-    timeout_ms: float = 120_000
+    timeout_ms: float = 1_800_000
     first_wait_ms: float = 20
     max_wait_ms: float = 2_000
     overload_first_wait_ms: float = 500
@@ -152,7 +153,7 @@ class IO:
             reuse it, and several processes can share it.
         cache_prefetch: Fill the cache ahead of time when the store is idle (default on).
         retry: How a failing read of a remote store is sent again ([`Retry`][forebay.tuning.Retry]):
-            by default for up to 2 minutes."""
+            by default for up to 30 minutes."""
 
     io_limit: int | None = None
     io_threads: int | None = None

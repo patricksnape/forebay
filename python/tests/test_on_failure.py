@@ -1,7 +1,7 @@
 """`to_torch(on_failure=)`: what a failed example becomes, in every lane and join.
 
-`forebay.OnFailure.REPLACE` (the default) replaces it by another of its step, and raises
-`forebay.errors.StepFailed` at a step whose every real example failed. `REPLACE_OR_ZERO` delivers
+`forebay.OnFailure.REPLACE` (the default) replaces it by another of its step, and a step whose every
+real example failed by the batch of a step nearby. `REPLACE_OR_ZERO` delivers
 such a step zeroed, and `ZERO` zeroes each failed example: every output keeps its declared shape,
 each failed example's payload is zeros (ragged outputs empty, audio length 0, patches the pad
 value), its slot keeps the identity of its planned example (row, position, epoch, label, fields),
@@ -593,19 +593,41 @@ def _check(name: str, b: dict[str, Any]) -> int:
 
 
 @pytest.mark.parametrize(("name", "device"), PARAMS)
-def test_replace_raises_a_typed_error_at_the_lost_step(data: Data, name: str, device: str) -> None:
+def test_replace_takes_a_whole_batch_nearby_for_a_lost_step(
+    data: Data, name: str, device: str
+) -> None:
     pipe = _pipe(data, name, device, forebay.OnFailure.REPLACE)
-    seen: list[int] = []
-    with _inject(name), pytest.raises(forebay.errors.StepFailed, match="on_failure=") as e:
-        for step, b in pipe.epoch(0):
-            assert forebay.keys.Meta.VALID not in b
-            seen.append(step)
-    assert seen == [0, 1], (seen, e.value)
-    assert "step 2" in str(e.value) and e.value.step == LOST[0]
-    # Every row of the step is named once per source that lost it, with the reason.
-    lost = [s for s in e.value.samples if s.step == LOST[0]]
-    assert e.value.samples == lost and {s.row for s in lost} <= {4, 5} and lost
-    assert all(s.reason and s.source in str(e.value) for s in lost)
+    got = _batches(pipe.epoch(0), name)
+    assert [s for s, _ in got] == list(range(ROWS // 2))
+    for step, b in got:
+        assert forebay.keys.Meta.VALID not in b
+        rows = np.asarray(b["row"])
+        rows = rows[:, 0] if rows.ndim > 1 else rows
+        # The step before, as the plan makes it: its samples whole, in every source.
+        of = step - 1 if step in LOST else step
+        assert rows.tolist() == np.asarray(b["position"]).tolist() == [2 * of, 2 * of + 1]
+        for check in CASES[name].ids:
+            check(b)
+        for i in range(2):
+            for check in CASES[name].good:
+                check(b, i)
+        assert int(b["failures"]) == (2 if step in LOST else 0)
+    # The failures are those of the step's own samples, each named once per source that lost it.
+    failed = pipe.failed_samples()
+    assert {(s.step, s.row) for s in failed} == {(r // 2, r) for r in BAD}
+    assert all(s.reason for s in failed)
+
+
+def test_a_step_with_no_batch_near_it_raises_a_typed_error(tmp_path: Path) -> None:
+    writer.write(str(tmp_path / "ds"), {"image": writer.Blob()}, [{"image": [GARBAGE] * 8}])
+    plan = forebay.Plan(forebay.Dataset(str(tmp_path / "ds")), global_batch_size=2, seed=0)
+    pipe = forebay.Pipeline(plan, forebay.Image()).transform(forebay.Resize((8, 8))).to_numpy()
+    with pytest.raises(forebay.errors.StepFailed, match="on_failure=") as e:
+        next(iter(pipe))
+    assert e.value.step == 0 and len(e.value.samples) == 2
+    assert all(s.step == 0 and s.reason in str(e.value) for s in e.value.samples)
+    # The refused step is the one a checkpoint resumes at.
+    assert pipe.state_dict()["step"] == 0
 
 
 @pytest.mark.parametrize(("name", "device"), PARAMS)
@@ -659,7 +681,7 @@ def test_valid_is_on_the_output_device_and_a_map_keeps_it(
     assert [b["valid"].tolist() for _, b in kept] == [[s not in LOST] * 2 for s, _ in kept]
 
 
-def test_the_python_stage_raises_at_a_lost_step_under_every_setting(data: Data) -> None:
+def test_the_python_stage_at_a_lost_step(data: Data) -> None:
     def fn(s: dict[str, Any]) -> dict[str, Any]:
         if int(s["row"]) in BAD:
             raise ValueError("bad row")
@@ -675,6 +697,18 @@ def test_the_python_stage_raises_at_a_lost_step_under_every_setting(data: Data) 
         pipe = forebay.Pipeline(
             plan, forebay.Python(fn, columns=(), on_error=forebay.OnError.REPLACE)
         ).to_numpy(on_failure=fs)
+        if fs is forebay.OnFailure.REPLACE:
+            got = {s: b for s, b in pipe.epoch(0)}
+            assert [got[s]["r"].tolist() for s in range(5)] == [
+                [0, 1],
+                [2, 3],
+                [2, 3],
+                [6, 7],
+                [6, 7],
+            ]
+            assert got[2]["failures"] == 2
+            continue
+        # (nothing to zero: the shape of an output is known from another's)
         with pytest.raises(RuntimeError, match="in the Python function") as e:
             list(pipe.epoch(0))
         assert isinstance(e.value, forebay.errors.StepFailed) and e.value.step == LOST[0]
@@ -760,20 +794,13 @@ def test_two_ranks_keep_the_same_step_count(data: Data, name: str, device: str) 
             _check(name, b)
         assert int(got[1][1]["failures"]) == (2 if rank == 0 else 0)
     assert counts[0] == counts[1] == 3
-    # Under REPLACE, rank 0 raises at its lost step 1; rank 1 loses no step (rows 8, 9 are rank
-    # 0's).
-    with pytest.raises(RuntimeError, match="step 1 failed"):
-        _batches(
-            _pipe(data, name, device, forebay.OnFailure.REPLACE, world=2, rank=0).epoch(0), name
-        )
-    assert (
-        len(
-            _batches(
-                _pipe(data, name, device, forebay.OnFailure.REPLACE, world=2, rank=1).epoch(0), name
-            )
-        )
-        == 3
-    )
+    # Under REPLACE too: rank 0 takes its own step 0 for step 1.
+    for rank in range(2):
+        pipe = _pipe(data, name, device, forebay.OnFailure.REPLACE, world=2, rank=rank)
+        got = _batches(pipe.epoch(0), name)
+        assert [s for s, _ in got] == [0, 1, 2]
+        if rank == 0:
+            np.testing.assert_array_equal(np.asarray(got[1][1]["row"]).reshape(2, -1)[:, 0], [0, 1])
 
 
 @pytest.mark.parametrize(("name", "device"), TAIL)
@@ -815,8 +842,10 @@ def test_a_lost_step_of_image_clips_zeroes_every_frame(data: Data, device: str) 
     for fs in forebay.OnFailure:
         pipe = p.to_numpy(on_failure=fs) if device == "cpu" else p.to_torch("cuda:0", on_failure=fs)
         if fs is forebay.OnFailure.REPLACE:
-            with pytest.raises(RuntimeError, match="step 1 failed"):
-                _batches(pipe.epoch(0), "image")
+            (_, a), (_, b) = _batches(pipe.epoch(0), "image")
+            np.testing.assert_array_equal(a["row"], b["row"])
+            np.testing.assert_array_equal(a["image"], b["image"])
+            assert int(b["failures"]) == 2
             continue
         got = _batches(pipe.epoch(0), "image")
         assert len(got) == 2

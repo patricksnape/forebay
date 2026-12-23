@@ -26,8 +26,10 @@ use crate::{Error, Result};
 use forebay_runtime::device::{
     BatchTensor, BufferPool, DType, Device, DeviceTensor, HostFree, HostTensor, Waiting,
 };
+use forebay_runtime::failures::{FailureLog, Why};
 use forebay_runtime::group::{GroupPlan, PlanFeed};
 use forebay_runtime::rows::Locs;
+use forebay_source::example::{self, Policy, Resolution};
 use forebay_source::{Engine, Group, ReadyFeed, Start, Stop};
 
 /// A token lane's settings.
@@ -78,6 +80,10 @@ pub struct TokenLaneConfig {
     pub int64: bool,
     /// An epoch's last step when the epoch's samples are not a multiple of the global batch.
     pub last: Last,
+    /// What a sample whose tokens cannot be read becomes ([`forebay_source::example`]).
+    pub failures: Policy,
+    /// Where such samples are recorded.
+    pub failure_log: FailureLog,
 }
 
 /// The source of a row that is in no stream.
@@ -435,6 +441,8 @@ impl TokenLaneConfig {
             packing: None,
             int64: true,
             last: Last::Wrap,
+            failures: Policy::default(),
+            failure_log: FailureLog::default(),
         }
     }
 
@@ -472,6 +480,10 @@ pub struct TokenBatch {
     pub loss_mask: Option<BatchTensor>,
     /// Each sample's targets that count in the loss (empty without a loss mask).
     pub supervised: Vec<u32>,
+    /// Real samples whose tokens could not be read. Each is another of the batch, whole: its ids, boundaries, mask and
+    /// all of the above; or, when listed in `zeroed`, itself with zeros for ids.
+    pub failures: usize,
+    pub zeroed: Vec<usize>,
 }
 
 /// A chunk's tokens in its source's stream: `[first, first + bytes.len() / token_bytes)`.
@@ -480,6 +492,8 @@ struct Chunk {
     bytes: Vec<u8>,
     /// The loss mask of its ids, one byte each (with `loss_mask`).
     loss: Vec<u8>,
+    /// Why it could not be read: it holds nothing then, and its samples fail.
+    failed: Option<Why>,
 }
 
 /// An assembled step, staged on the host.
@@ -496,6 +510,8 @@ struct Staged {
     cu: usize,
     max_seqlen: i32,
     supervised: Vec<u32>,
+    failures: usize,
+    zeroed: Vec<usize>,
 }
 
 /// What a staging region holds: the ids, then the companions asked for, each at its byte offset.
@@ -1765,6 +1781,8 @@ impl TokenLane {
             position_ids,
             loss_mask,
             supervised: st.supervised,
+            failures: st.failures,
+            zeroed: st.zeroed,
         })
     }
 }
@@ -1964,17 +1982,13 @@ struct ChunkReads {
 async fn read_all(
     sched: &Scheduler,
     mut reads: Vec<Read>,
-) -> Result<Vec<forebay_core::arena::Buf>> {
-    let to_err = |e: forebay_io::Error| Error::Read(e.to_string());
+) -> std::result::Result<Vec<forebay_core::arena::Buf>, forebay_io::Error> {
     match reads.len() {
         0 => Ok(Vec::new()),
-        1 => Ok(vec![
-            sched.read(reads.pop().unwrap()).await.map_err(to_err)?,
-        ]),
+        1 => Ok(vec![sched.read(reads.pop().unwrap()).await?]),
         _ => futures::future::join_all(reads.into_iter().map(|r| sched.read(r)))
             .await
             .into_iter()
-            .map(|p| p.map_err(to_err))
             .collect(),
     }
 }
@@ -1982,7 +1996,17 @@ async fn read_all(
 impl ChunkReads {
     /// Read the chunk. Its reads' buffers are released as soon as its bytes are copied out, so a group's finished
     /// chunks never hold the read arena while its other chunks wait for it.
-    async fn read(self, sched: &Scheduler) -> Result<Arc<Chunk>> {
+    async fn read(self, sched: &Scheduler) -> Arc<Chunk> {
+        let first = self.first;
+        Arc::new(self.bytes(sched).await.unwrap_or_else(|e| Chunk {
+            first,
+            bytes: Vec::new(),
+            loss: Vec::new(),
+            failed: Some(e.into()),
+        }))
+    }
+
+    async fn bytes(self, sched: &Scheduler) -> std::result::Result<Chunk, forebay_io::Error> {
         let (ids, masks) = if self.masks.is_empty() {
             (read_all(sched, self.ids).await?, Vec::new())
         } else {
@@ -2002,11 +2026,12 @@ impl ChunkReads {
                 Err(n) => mask.resize(mask.len() + *n as usize, 1),
             }
         }
-        Ok(Arc::new(Chunk {
+        Ok(Chunk {
             first: self.first,
             bytes,
             loss: mask,
-        }))
+            failed: None,
+        })
     }
 }
 
@@ -2014,7 +2039,7 @@ impl ChunkReads {
 /// the task. Each chunk comes with how long it is kept.
 struct ChunkGroup {
     keys: Vec<(ChunkKey, Keep)>,
-    task: tokio::task::JoinHandle<Result<Vec<Arc<Chunk>>>>,
+    task: tokio::task::JoinHandle<Vec<Arc<Chunk>>>,
 }
 
 /// A planned step: its items and the group of chunks it is first to need.
@@ -2130,10 +2155,7 @@ where
             .collect();
         let sched = self.sched.clone();
         let task = tokio::spawn(async move {
-            futures::future::join_all(chunks.into_iter().map(|c| c.read(&sched)))
-                .await
-                .into_iter()
-                .collect()
+            futures::future::join_all(chunks.into_iter().map(|c| c.read(&sched))).await
         });
         ChunkGroup { keys: wanted, task }
     }
@@ -2203,15 +2225,11 @@ where
             // This step's new chunks, waited for.
             if let Some(g) = reads {
                 match g.task.await {
-                    Ok(Ok(read)) => {
+                    Ok(read) => {
                         for ((k, keep), ch) in g.keys.into_iter().zip(read) {
                             pending.remove(&k);
                             chunks.insert(k, (ch, keep));
                         }
-                    }
-                    Ok(Err(e)) => {
-                        let _ = self.tx.send(Err(e));
-                        return;
                     }
                     Err(e) => {
                         let _ = self.tx.send(Err(Error::Other(e.to_string())));
@@ -2219,6 +2237,24 @@ where
                     }
                 }
             }
+            let mut failed = vec![false; items.len()];
+            for ((_, it), f) in items[..valid].iter().zip(&mut failed) {
+                if let Some(why) = self.why_failed(it, &chunks) {
+                    *f = true;
+                    self.cfg.failure_log.record(t, self.row_of(it), why);
+                }
+            }
+            let failures = example::failed_examples(&failed, valid);
+            let settled = example::settle(&failed, valid, self.cfg.failures, "tokens", t);
+            let (src, zeroed) = match settled {
+                Ok(Resolution::Substituted(src)) => (Some(src), Vec::new()),
+                Ok(Resolution::Zeroed) => (None, (0..valid).filter(|&i| failed[i]).collect()),
+                Ok(_) => (None, Vec::new()),
+                Err(e) => {
+                    let _ = self.tx.send(Err(e.into()));
+                    return;
+                }
+            };
             let region = loop {
                 if self.stop.is_stopped() {
                     return;
@@ -2242,6 +2278,7 @@ where
             } else {
                 Vec::new()
             };
+            let mut shaped = Vec::with_capacity(items.len());
             for (slot, (p, it)) in items.iter().enumerate() {
                 let row: &mut [i32] = if self.cfg.int64 {
                     &mut narrow
@@ -2255,8 +2292,11 @@ where
                     }
                 };
                 let (starts, mask) = match it {
-                    // (padding: zeros, one segment, no target counts)
-                    _ if slot >= valid => {
+                    // (padding, and a sample that failed: zeros, one segment, no target counts)
+                    _ if slot >= valid || failed[slot] => {
+                        if let (true, Item::Bin(b)) = (slot < valid, it) {
+                            self.pass_over(b, &mut chunks);
+                        }
                         row.fill(0);
                         let mask = if self.cfg.loss_mask {
                             vec![0.0; seq]
@@ -2280,6 +2320,24 @@ where
                         *w = i64::from(n);
                     }
                 }
+                shaped.push((starts, mask));
+            }
+            if let Some(src) = &src {
+                let bytes = t1 * self.cfg.id_bytes();
+                for (slot, &from) in src.iter().enumerate().filter(|&(i, &from)| i != from) {
+                    // SAFETY: two rows of the region's batch, ours until sent.
+                    unsafe {
+                        let base = region.as_ptr();
+                        std::ptr::copy_nonoverlapping(
+                            base.add(from * bytes),
+                            base.add(slot * bytes),
+                            bytes,
+                        );
+                    }
+                    shaped[slot] = shaped[from].clone();
+                }
+            }
+            for (slot, (starts, mask)) in shaped.into_iter().enumerate() {
                 out.push(slot, slot < valid, starts, mask);
             }
             // SAFETY: the region holds a batch's layout, ours until sent.
@@ -2306,32 +2364,64 @@ where
                 chunks.values().map(|(c, _)| c.bytes.len() as u64).sum(),
                 Ordering::Relaxed,
             );
-            let places: Vec<(u64, u64)> = items.iter().map(|(_, it)| self.place(it)).collect();
+            // (a replaced sample is its substitute in everything that describes it)
+            let items: Vec<&(u64, Item)> = match &src {
+                Some(src) => src.iter().map(|&i| &items[i]).collect(),
+                None => items.iter().collect(),
+            };
             let staged = Staged {
                 step: t,
                 valid,
                 region,
                 positions: items.iter().map(|(p, _)| *p).collect(),
                 sources: items.iter().map(|(_, it)| it.source()).collect(),
-                windows: places.iter().map(|x| x.0).collect(),
+                windows: items.iter().map(|(_, it)| self.place(it).0).collect(),
                 epochs: items.iter().map(|(_, it)| it.epoch()).collect(),
-                rows: items
-                    .iter()
-                    .zip(&places)
-                    .map(|((_, it), &(_, token))| {
-                        let (shard, _, _) = self.plan.spans(it.source(), token, token + 1)[0];
-                        self.rows_of[it.source() as usize][shard as usize]
-                    })
-                    .collect(),
+                rows: items.iter().map(|(_, it)| self.row_of(it)).collect(),
                 cu: out.cu.len(),
                 max_seqlen: out.max_seqlen,
                 supervised: supervised
                     .map(|m| m.iter().filter(|&&x| x != 0.0).count() as u32)
                     .collect(),
+                failures,
+                zeroed,
             };
             if self.tx.send(Ok(staged)).is_err() {
                 return;
             }
+        }
+    }
+
+    /// Why one of the chunks `it` reads could not be read, if one could not.
+    fn why_failed(&self, it: &Item, chunks: &Chunks) -> Option<Why> {
+        self.item_chunks(it).iter().find_map(|&c| {
+            let (chunk, _) = &chunks[&(it.source(), it.epoch(), c)];
+            chunk.failed.clone()
+        })
+    }
+
+    /// The dataset row that holds an item's first token.
+    fn row_of(&self, it: &Item) -> u64 {
+        let (_, token) = self.place(it);
+        let (shard, _, _) = self.plan.spans(it.source(), token, token + 1)[0];
+        self.rows_of[it.source() as usize][shard as usize]
+    }
+
+    /// Count one use of the chunk of document `d` of bin `b`, and drop the chunk after its last.
+    fn use_doc(&self, b: &Bin, d: u64, chunks: &mut Chunks) {
+        let dp = self.docs_plan.as_ref().expect("a packing plan");
+        let k = (b.source, b.epoch, dp.chunk_of(d));
+        let (_, keep) = chunks.get_mut(&k).expect("read");
+        keep.left -= 1;
+        if keep.left == 0 {
+            chunks.remove(&k);
+        }
+    }
+
+    /// Bin `b` is not delivered: its documents are used all the same.
+    fn pass_over(&self, b: &Bin, chunks: &mut Chunks) {
+        for &d in &b.docs {
+            self.use_doc(b, d, chunks);
         }
     }
 
@@ -2424,7 +2514,7 @@ where
             let (first, end) = dp.doc(b.source, d);
             let n = ((end - first) as usize).min(t1 - at);
             let k = (b.source, b.epoch, dp.chunk_of(d));
-            let (c, left) = chunks.get_mut(&k).expect("read");
+            let (c, _) = &chunks[&k];
             if n > 0 {
                 let off = (first - c.first) as usize;
                 ids_into(&mut row[at..at + n], &c.bytes[off * tb..(off + n) * tb], tb);
@@ -2440,10 +2530,7 @@ where
                 starts.push(at);
                 at += n;
             }
-            left.left -= 1;
-            if left.left == 0 {
-                chunks.remove(&k);
-            }
+            self.use_doc(b, d, chunks);
         }
         row[at..].fill(self.cfg.packing.unwrap_or(0));
         if at < t1 {

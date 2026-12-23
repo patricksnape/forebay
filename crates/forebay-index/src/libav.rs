@@ -330,6 +330,7 @@ unsafe fn read_packets(inp: &mut Input) -> Result<Demuxed, IngestError> {
         }
         // Frames without a presentation time, and any stored out of display order.
         let (mut untimed, mut b_frames) = (false, false);
+        let mut head: Vec<Vec<u8>> = Vec::new();
         loop {
             let r = ff::av_read_frame(inp.ic, inp.pkt);
             if r == ff::AVERROR_EOF {
@@ -341,6 +342,9 @@ unsafe fn read_packets(inp: &mut Input) -> Result<Demuxed, IngestError> {
             let p = &*inp.pkt;
             let si = p.stream_index as usize;
             if let Some(Some((is_video, ai))) = slot.get(si).copied() {
+                if is_video && head.len() < Demuxed::HEAD {
+                    head.push(bytes(p.data, p.size));
+                }
                 // With B-frames, AVI leaves the other frames without a time.
                 if is_video {
                     untimed |= p.pts == ff::AV_NOPTS_VALUE;
@@ -414,6 +418,7 @@ unsafe fn read_packets(inp: &mut Input) -> Result<Demuxed, IngestError> {
             duration_s,
             video,
             audio,
+            head,
         })
     }
 }

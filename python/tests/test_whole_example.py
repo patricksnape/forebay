@@ -10,6 +10,7 @@ every rank, and a checkpoint resumes the same batches."""
 
 from __future__ import annotations
 
+import itertools
 import os
 import subprocess
 import sys
@@ -881,13 +882,11 @@ def test_a_checkpoint_resumes_the_replaced_batches(
 
 
 @pytest.mark.parametrize("device", DEVICES)
-def test_an_audio_step_whose_reads_all_failed_raises_in_step_order(
+def test_an_audio_step_whose_reads_all_failed_takes_the_step_before(
     sounds: tuple[str, str], device: str
 ) -> None:
-    """A step whose every read failed raises when the consumer reaches it, naming its reads' error.
-
-    It raises after the steps before it (which are read ahead together with it); a step with one
-    failed read replaces that clip."""
+    """A step whose every read failed is delivered in step order as the step before it, and its
+    failures name its reads' error; a step with one failed read replaces that clip."""
     plan = forebay.Plan(
         forebay.Dataset(sounds[0]), global_batch_size=2, seed=0, shuffle=forebay.Shuffle.NONE
     )
@@ -896,10 +895,12 @@ def test_an_audio_step_whose_reads_all_failed_raises_in_step_order(
     forebay._forebay.inject_failures(io_rows=[3, 6, 7])
     try:
         pipe = p.to_numpy() if device == "cpu" else p.to_torch("cuda:0")
-        with pytest.raises(RuntimeError, match="every sample of step 3 failed") as e:
-            for step, b in pipe.epoch(0):
-                seen.append((step, np.asarray(b["row"]).tolist()))
+        for step, b in itertools.islice(pipe.epoch(0), 4):
+            seen.append((step, np.asarray(b["row"]).tolist()))
     finally:
         forebay._forebay.inject_failures()
-    assert seen == [(0, [0, 1]), (1, [2, 2]), (2, [4, 5])], seen
-    assert "read failed" in str(e.value) and "on_failure=" in str(e.value)
+    assert seen == [(0, [0, 1]), (1, [2, 2]), (2, [4, 5]), (3, [4, 5])], seen
+    lost = [s for s in pipe.failed_samples() if s.step == 3]
+    assert {s.row for s in lost} == {6, 7} and all(
+        s.stage is forebay.errors.Stage.READ for s in lost
+    )

@@ -285,8 +285,9 @@ Each source writes:
 
 ## Samples that cannot be read
 
-A dataset of a million files has broken ones. By default, one bad file does not stop a run. Set a limit to stop a run that
-reads too many:
+A dataset of a million files has broken ones, and a disk can damage one during a run. Neither stops the run: a damaged,
+missing or truncated file, a file whose size changed since it was indexed, and a lost shard of tokens each cost the
+samples they hold, and training goes on. A run that loses too many stops:
 
 ```python
 --8<-- "snippets/model_failures.py"
@@ -306,10 +307,11 @@ step 2: failures 3, valid 61 of 64
   row 160, 032.jpg: unsupported JPEG: JPEG without a frame header
 ```
 
-!!! warning "No limit is set by default"
-    If most of a dataset is broken, training continues on repeated copies of the samples that loaded. Only a step in
-    which every sample failed raises an error. For real runs, set `max_failures`, or `max_failure_rate`, which is
-    checked after the first 1,000 samples. [`pipe.explain()`][forebay.Pipeline.explain] also reports failures.
+!!! note "The default limit is 10%"
+    A run stops when more than 10% of its newest samples failed, and warns at 1%. The newest are the last 5,000 to
+    10,000, so a disk that fails late in a long run is noticed. Set the limit with `max_failure_rate` (the warning comes
+    at a tenth of it), or as a number of samples with `max_failures`. Runs shorter than 1,000 samples have no rate.
+    [`pipe.explain()`][forebay.Pipeline.explain] also reports failures.
 
 A sample that cannot be read or decoded keeps its place in the batch, so the batch size, the other samples and all later
 steps stay as planned. `batch["failures"]` counts such samples. `on_failure=`, an argument of every `to_*` method, chooses
@@ -317,12 +319,14 @@ what takes the place:
 
 | `on_failure=` | a failed sample | a step whose every sample failed | use it for |
 |---|---|---|---|
-| [`OnFailure.REPLACE`][forebay.OnFailure], the default | is replaced by another sample of its batch | raises [`StepFailed`][forebay.errors.StepFailed] | training |
-| `OnFailure.REPLACE_OR_ZERO` | is replaced by another sample of its batch | is delivered with its data set to zero | training in which all ranks must run every step |
+| [`OnFailure.REPLACE`][forebay.OnFailure], the default | is replaced by another sample of its batch | is replaced by the batch of a step nearby | training |
+| `OnFailure.REPLACE_OR_ZERO` | is replaced by another sample of its batch | is delivered with its data set to zero | training that masks its loss |
 | `OnFailure.ZERO` | has its data set to zero | is delivered with its data set to zero | evaluation |
 
-- **Replaced** means the whole sample: its data, label, `row` and all other entries. In a pipeline with several sources, a
-  sample that fails in one source is replaced in all of them.
+- **Replaced** means the whole sample: its data, label, `row`, start time and all other entries. In a pipeline with several
+  sources, a sample that fails in one source is replaced in all of them.
+- **A step nearby** is the closest one that can be read, before or after. Its batch is as that step has it, from every
+  source and after every map. The plan decides which step it is, so a resumed run takes the same one.
 - **Set to zero** covers the data of every source. `row`, `label` and the other columns keep the sample's own values.
 
 With `REPLACE_OR_ZERO` and `ZERO`, every batch has `batch["valid"]`
@@ -332,6 +336,21 @@ it over the samples whose `valid` is True.
 
 A checkpoint can be loaded under any of the three settings.
 
+### Samples stay in time
+
+A sample is delivered whole or not at all. Its picture, sound, tensors and tokens are always of one row and one start time,
+whatever was damaged. forebay never leaves a damaged part out and moves up what follows it, which would part a sound from
+its transcript or its picture: such a sample fails.
+
+What damage is noticed depends on the format:
+
+| Format | Noticed |
+|---|---|
+| FLAC, Ogg | all damage to the audio: both have checksums |
+| MP3, AAC | missing or unreadable frames. A frame whose contents are damaged can sound wrong, in its place |
+| JPEG, PNG, video | what the decoder reports. Slight damage can pass as wrong pixels, in their place. NVDEC notices more in HEVC video than the CPU decoder does |
+| WAV, raw arrays, tokens | a file of another size. Neither has a checksum, so changed bytes read as other values |
+
 ### Find out what failed
 
 The loop warns once, at its first failed sample. The warning names the samples of that step, with the file and the
@@ -339,7 +358,7 @@ reason. [`pipe.failed_samples()`][forebay.Pipeline.failed_samples] lists the fai
 
 The errors are in [`forebay.errors`](../reference/diagnostics.md#errors). Each is a `RuntimeError` with a `samples` list:
 
-- [`StepFailed`][forebay.errors.StepFailed]: every sample of a step failed.
+- [`StepFailed`][forebay.errors.StepFailed]: every sample of a step failed, and of the eight steps on either side.
 - [`TooManyFailures`][forebay.errors.TooManyFailures]: a limit was exceeded. The batch that exceeds it is not delivered.
   `state_dict()` still names its step, so a resumed run tries it again.
 - [`ReadFailed`][forebay.errors.ReadFailed]: reads keep failing, as when a store is unreachable.
@@ -347,7 +366,8 @@ The errors are in [`forebay.errors`](../reference/diagnostics.md#errors). Each i
 ### When a store is down
 
 A store that fails for a while does not cost samples. A read of a remote store that fails is sent again, with growing waits,
-and the loop waits for it. After two minutes of failures the loop raises `ReadFailed`. A checkpoint resumes at the step that
+and the loop waits for it. After 30 minutes of failures the loop raises `ReadFailed`, or after two for a store
+that has not answered yet. A checkpoint resumes at the step that
 was not delivered. A missing object or refused access fails at once and counts as a failed sample.
 
 When the store answers that it is overloaded, forebay waits longer between attempts and sends fewer requests at once.
@@ -358,11 +378,14 @@ retry = forebay.tuning.Retry(timeout_ms=600_000, overload_first_wait_ms=1_000)
 tuning = forebay.Tuning(io=forebay.tuning.IO(retry=retry))
 ```
 
+In distributed training, the other ranks wait at their next collective meanwhile, and PyTorch ends them after its own
+timeout (10 minutes with NCCL by default). Raise it to match: `torch.distributed.init_process_group(timeout=...)`.
+
 `pipe.explain()` reports how many reads were sent again and how long they waited.
 
 In [`forebay.Python`][forebay.Python], an exception in your function stops the run, unless you pass
 `on_error=forebay.OnError.REPLACE`. The sample then counts as failed, and `on_failure=` applies to it. A step in which the
-function failed on every sample always raises, because the shape of its result is not known.
+function failed on every sample raises under `ZERO` and `REPLACE_OR_ZERO`, because the shape of its result is not known.
 
 ## Sources, stages and outputs
 

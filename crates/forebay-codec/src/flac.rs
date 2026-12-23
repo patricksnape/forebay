@@ -2,8 +2,8 @@
 //!
 //! [`decode`] takes the files encoders write: one stream of up to 24 bits a sample, intact from its first frame to
 //! the end of the file. It returns `None` for anything else (tags around the stream, a frame whose checksum is wrong,
-//! a format that changes midway), and [`crate::audio::decode_file`] then decodes the file with Symphonia, which finds
-//! the next good frame.
+//! a format that changes midway), and [`crate::audio::decode_file`] then decodes the file with Symphonia, and
+//! refuses it when some of its audio is missing.
 use crate::audio::Audio;
 
 /// The most channels a FLAC stream has.

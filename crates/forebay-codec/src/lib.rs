@@ -35,6 +35,7 @@
 pub mod audio;
 pub mod blosc;
 mod flac;
+mod framing;
 #[cfg(feature = "image")]
 pub mod image;
 #[cfg(feature = "libav")]

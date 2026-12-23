@@ -1963,6 +1963,8 @@ _NextTokens: TypeAlias = tuple[
         GpuTensor | HostTensor | None,
         bytearray,
     ],
+    int,
+    list[int],
 ]
 
 @final
@@ -2007,6 +2009,8 @@ class TokenLane:
         last: str = ...,
         shuffle_documents: bool = ...,
         plan: TokenPlan | None = ...,
+        on_failure: str = ...,
+        failure_log: FailureLog | None = ...,
     ) -> Self: ...
     def io_stats(self) -> str: ...
     #: Upload batches on a thread of the lane's own, up to `depth` ahead of `next`.

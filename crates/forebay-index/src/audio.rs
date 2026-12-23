@@ -70,6 +70,16 @@ impl TrackDecoder {
                 data,
             );
             let decoded = self.dec.decode_ref(&pkt)?;
+            // (a damaged packet can decode to another length, which would move all that follows it)
+            if let Some(&[a, b]) = p.sample_start.get(pi..pi + 2)
+                && decoded.frames() as i64 != b - a
+            {
+                return Err(AudioError::Damaged(format!(
+                    "packet {pi} decodes to {} samples, not {}",
+                    decoded.frames(),
+                    b - a
+                )));
+            }
             self.scratch.clear();
             decoded.copy_to_vec_interleaved(&mut self.scratch);
             let skip = (p.skip_start[pi] as usize * ch).min(self.scratch.len());

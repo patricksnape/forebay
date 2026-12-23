@@ -13,6 +13,13 @@ pub(crate) struct Demuxed {
     pub duration_s: f64,
     pub video: Option<VideoTrack>,
     pub audio: Vec<AudioTrack>,
+    /// The first [`Self::HEAD`] video packets, to compare with the file's bytes at their positions.
+    pub head: Vec<Vec<u8>>,
+}
+
+#[cfg(feature = "libav")]
+impl Demuxed {
+    pub const HEAD: usize = 8;
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -33,6 +40,11 @@ pub enum IngestError {
     Matroska(#[from] crate::matroska::BlockError),
     #[error("video packet {index} at byte {pos} is not a valid length-prefixed packet")]
     BadPacket { index: usize, pos: u64 },
+    #[error(
+        "the video packets of its {0} container cannot be read in place; rewrite it as MP4 without re-encoding: \
+         ffmpeg -i in.ts -c copy out.mp4"
+    )]
+    NotInPlace(String),
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -77,6 +89,7 @@ fn finish<R: Read + Seek>(
         duration_s,
         mut video,
         mut audio,
+        head,
     } = demuxed;
     if format_name.contains("matroska") || format_name.contains("webm") {
         let mut f = open()?;
@@ -85,6 +98,18 @@ fn finish<R: Read + Seek>(
         }
         for a in audio.iter_mut() {
             crate::matroska::fix_positions(&mut f, &mut a.packets)?;
+        }
+    }
+    if let Some(v) = &video {
+        let mut f = open()?;
+        let mut buf = Vec::new();
+        for (packet, &pos) in head.iter().zip(&v.packets.pos) {
+            f.seek(SeekFrom::Start(pos))?;
+            buf.clear();
+            f.by_ref().take(packet.len() as u64).read_to_end(&mut buf)?;
+            if buf != *packet {
+                return Err(IngestError::NotInPlace(format_name));
+            }
         }
     }
     if opts.validate

@@ -19,6 +19,8 @@ pub enum AudioError {
     Range(usize),
     #[error("reading the media: {0}")]
     Io(#[from] std::io::Error),
+    #[error("the audio is damaged: {0}")]
+    Damaged(String),
 }
 
 /// The codec registry: Symphonia's enabled decoders plus Opus.
@@ -71,10 +73,51 @@ impl Audio {
 /// Decode a whole audio file held in memory (FLAC, MP3, Ogg Vorbis / Opus, AAC in MP4, ALAC, as
 /// enabled): its default audio track as interleaved f32. For datasets of short utterances (ASR),
 /// where each sample is one file and no media index is needed.
+///
+/// Every sample returned is at its own time. A file that lost some of its audio is an error, wherever that shows:
+/// leaving the lost part out would move all that follows it, away from its transcript or its video.
 pub fn decode_file(bytes: &[u8]) -> Result<Audio, AudioError> {
     match crate::flac::decode(bytes) {
         Some(a) => Ok(a),
-        None => decode_any(bytes),
+        None => {
+            crate::framing::check(bytes).map_err(AudioError::Damaged)?;
+            decode_any(bytes)
+        }
+    }
+}
+
+/// Checks that a file's packets follow each other in time, as the samples made of them do.
+#[derive(Default)]
+struct Timeline {
+    /// When the first samples start, in seconds.
+    start: Option<f64>,
+    /// The seconds decoded so far.
+    decoded: f64,
+}
+
+impl Timeline {
+    /// A packet from `at` to `end`, which holds `length` seconds of samples, follows those before it.
+    fn follow(&mut self, at: f64, end: f64, length: f64) -> Result<(), AudioError> {
+        if length == 0.0 {
+            return Ok(());
+        }
+        // (the first packet's start is cut off, where the encoder's delay is)
+        let gap = match self.start {
+            Some(start) => at - start - self.decoded,
+            None => {
+                self.start = Some(end - length);
+                0.0
+            }
+        };
+        // (containers round their times, to the millisecond in Matroska)
+        if gap.abs() > (length / 2.0).max(0.003) {
+            return Err(AudioError::Damaged(format!(
+                "its packets are {:.0} ms apart at {at:.3} s, where they should follow each other",
+                gap * 1e3
+            )));
+        }
+        self.decoded += length;
+        Ok(())
     }
 }
 
@@ -94,7 +137,19 @@ pub(crate) fn decode_any(bytes: &[u8]) -> Result<Audio, AudioError> {
     let track = reader
         .default_track(TrackType::Audio)
         .ok_or_else(|| AudioError::Unsupported("no audio track".into()))?;
-    let id = track.id;
+    let (id, tick) = (track.id, track.time_base);
+    // (a FLAC file states its length; other containers estimate it)
+    let expected = track.num_frames.filter(|_| bytes.starts_with(b"fLaC"));
+    // (a Matroska file states when its last track ends)
+    let info = reader.media_info();
+    let ends = match (info.time_base, info.duration) {
+        (Some(b), Some(d))
+            if bytes.starts_with(b"\x1a\x45\xdf\xa3") && reader.tracks().len() == 1 =>
+        {
+            Some(d.get() as f64 * f64::from(b.numer.get()) / f64::from(b.denom.get()))
+        }
+        _ => None,
+    };
     let Some(symphonia::core::codecs::CodecParameters::Audio(params)) = track.codec_params.clone()
     else {
         return Err(AudioError::Unsupported("no audio codec parameters".into()));
@@ -105,31 +160,45 @@ pub(crate) fn decode_any(bytes: &[u8]) -> Result<Audio, AudioError> {
         params.channels.as_ref().map_or(0, |c| c.count() as u32),
     );
     let mut samples: Vec<f32> = Vec::new();
+    let mut timeline = Timeline::default();
     while let Some(pkt) = reader.next_packet()? {
         if pkt.track_id != id {
             continue;
         }
-        let buf = match dec.decode(&pkt) {
-            Ok(b) => b,
-            // A corrupt packet is skipped, as ffmpeg and torchaudio do (the decoder recovers at the
-            // next one).
-            Err(symphonia::core::errors::Error::DecodeError(_)) => continue,
-            Err(e) => return Err(e.into()),
-        };
+        let buf = dec.decode(&pkt)?;
         if rate == 0 || channels == 0 {
             rate = buf.spec().rate();
             channels = buf.spec().channels().count() as u32;
+        }
+        if let Some(b) = tick {
+            let second = f64::from(b.numer.get()) / f64::from(b.denom.get());
+            let at = pkt.pts.get() as f64 * second;
+            let end = at + pkt.dur.get() as f64 * second;
+            timeline.follow(at, end, buf.frames() as f64 / f64::from(rate.max(1)))?;
         }
         // Each packet straight into the end of the clip's samples (no intermediate buffer).
         let at = samples.len();
         samples.resize(at + buf.samples_interleaved(), 0.0);
         buf.copy_to_slice_interleaved(&mut samples[at..]);
     }
-    Ok(Audio {
+    let audio = Audio {
         sample_rate: rate,
         channels: channels.max(1),
         samples,
-    })
+    };
+    let seconds = audio.frames() as f64 / f64::from(rate.max(1));
+    if let Some(s) = ends.filter(|s| s - seconds > 0.1) {
+        return Err(AudioError::Damaged(format!(
+            "it states {s:.2} s of audio and holds {seconds:.2} s"
+        )));
+    }
+    match expected {
+        Some(n) if n > 0 && n != audio.frames() as u64 => Err(AudioError::Damaged(format!(
+            "it states {n} samples and holds {}",
+            audio.frames()
+        ))),
+        _ => Ok(audio),
+    }
 }
 
 /// Interleaved PCM -> `channels` planes of `n` samples at `rate`, written into `out` [C, n]. Mono =
@@ -468,5 +537,103 @@ mod tests {
             assert!((0.9..1.2).contains(&secs), "{ext}: {secs} s");
         }
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Two seconds of a sweep, whose samples tell where in the clip they are, as each codec's file (needs ffmpeg).
+    fn sweeps() -> Vec<(&'static str, Vec<u8>)> {
+        let dir = std::env::temp_dir().join(format!("forebay-damage-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut out = Vec::new();
+        for (ext, args) in [
+            ("wav", &["-c:a", "pcm_s16le"][..]),
+            ("flac", &["-c:a", "flac"]),
+            ("mp3", &["-c:a", "libmp3lame", "-b:a", "96k"]),
+            ("ogg", &["-c:a", "libvorbis"]),
+            ("opus", &["-c:a", "libopus"]),
+            ("m4a", &["-c:a", "aac"]),
+            ("mka", &["-c:a", "flac"]),
+        ] {
+            let path = dir.join(format!("a.{ext}"));
+            let ok = std::process::Command::new("ffmpeg")
+                .args(["-loglevel", "error", "-y", "-f", "lavfi", "-i"])
+                .arg("aevalsrc=0.5*sin(2*PI*(100*t+400*t*t)):s=48000:d=2")
+                .args(args)
+                .arg(&path)
+                .status()
+                .is_ok_and(|s| s.success());
+            if ok {
+                out.push((ext, std::fs::read(&path).unwrap()));
+            }
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+        out
+    }
+
+    /// The samples of a damaged file are each at their own time, or the file fails: none is left out and the gap
+    /// closed (needs ffmpeg; skipped without it).
+    #[test]
+    fn damage_never_shifts_the_samples() {
+        let mut shifted = Vec::new();
+        for (ext, file) in sweeps() {
+            let clean = decode_file(&file).unwrap();
+            let (mut fails, mut kept) = (0, 0);
+            let mut noise = 0x9e37_79b9u32;
+            for at in 2..18 {
+                for kind in ["noise", "zeros", "cut", "repeat", "end"] {
+                    // (nothing in a WAV file tells bytes that are there twice)
+                    if (ext, kind) == ("wav", "repeat") {
+                        continue;
+                    }
+                    for n in [16, 700, 3000] {
+                        let a = file.len() * at / 20;
+                        let b = (a + n).min(file.len());
+                        let mut f = file.clone();
+                        match kind {
+                            "noise" => f[a..b].iter_mut().for_each(|x| {
+                                noise = noise.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                                *x = (noise >> 24) as u8;
+                            }),
+                            "zeros" => f[a..b].fill(0),
+                            "cut" => drop(f.drain(a..b)),
+                            "repeat" => {
+                                let again = f[a..b].to_vec();
+                                f.splice(b..b, again);
+                            }
+                            _ => f.truncate(a),
+                        }
+                        let Ok(got) = decode_file(&f) else {
+                            fails += 1;
+                            continue;
+                        };
+                        // (what is far from the damage sounds as it did, at its own time)
+                        let good = got
+                            .samples
+                            .iter()
+                            .zip(&clean.samples)
+                            .filter(|(x, y)| (*x - *y).abs() < 0.05)
+                            .count();
+                        let lost = clean.samples.len() - good;
+                        if got.samples.len() != clean.samples.len()
+                            || lost > clean.samples.len() * 45 / 100
+                        {
+                            shifted.push(format!(
+                                "{ext}: {kind} of {n} bytes at {at}/20: {} of {} samples, {good} in place",
+                                got.samples.len(),
+                                clean.samples.len()
+                            ));
+                        } else {
+                            kept += 1;
+                        }
+                    }
+                }
+            }
+            println!("{ext}: {fails} fail, {kept} keep their time");
+        }
+        assert!(
+            shifted.is_empty(),
+            "{} shifted:\n{}",
+            shifted.len(),
+            shifted.join("\n")
+        );
     }
 }

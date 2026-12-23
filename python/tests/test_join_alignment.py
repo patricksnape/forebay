@@ -179,8 +179,8 @@ def test_a_standalone_image_lane_keeps_an_unreadable_image_s_slot(rows: str) -> 
 
 
 def test_a_caught_join_error_then_a_new_pipeline_finishes(rows: str) -> None:
-    """A step whose every example failed raises (on_failure=REPLACE) and shuts its lanes down, and a
-    new pipeline opened straight after runs (bounded: a process that hangs fails the test)."""
+    """A step whose every example failed, as those near it did, raises and shuts its lanes down,
+    and a new pipeline opened straight after runs (bounded: a process that hangs fails the test)."""
     code = f"""
         import warnings
         warnings.simplefilter("ignore")
@@ -191,7 +191,7 @@ def test_a_caught_join_error_then_a_new_pipeline_finishes(rows: str) -> None:
                                      forebay.Tensor("raw", dtype=forebay.DType.INT32, shape=(1,)))
                     .transform(forebay.Resize((12, 12))).to_numpy())
         for _ in range(6):
-            forebay._forebay.inject_failures(io_rows=[4, 5, 6])  # (with row 1's truncated tensor: all of step 0)
+            forebay._forebay.inject_failures(io_rows=list(range(9)))
             try:
                 for _ in pipe({ORDERS["distinct"]!r}).epoch(0):
                     raise AssertionError("a lost step was delivered")
