@@ -146,7 +146,7 @@ def index_tokens(
     dtype: DType | None = None,
     fields_from_path: Template | None = None,
     piece_mb: int = 1024,
-    files_dir: str | os.PathLike[str] | None = None,
+    root_dir: str | os.PathLike[str] | None = None,
     endpoint: str | None = None,
 ) -> Indexed:
     """Index token files in place, one stream in path order, and write the dataset's manifest.
@@ -154,7 +154,7 @@ def index_tokens(
     Args:
         manifest_dir: Where to write the manifest: a directory, or an `s3://` prefix.
         file_paths: A glob (`*`, `?`, `[`, `**`), or a list of paths / URLs in stream order.
-            Relative ones start from `files_dir`, or from the working directory without it.
+            Relative ones start from `root_dir`, or from the working directory without it.
         format: How the files store ids. `None` goes by the extension (`.bin` Megatron, `.npy`
             NumPy, `.ds` datatrove).
         dtype: The ids' dtype (`forebay.DType.UINT16`, `UINT32` or `INT32`): required for raw files
@@ -162,10 +162,9 @@ def index_tokens(
         fields_from_path: Fields to read from each file's path (`forebay.index.Template`), such as
             the corpus a file belongs to, for `forebay.Mixture` and `where`.
         piece_mb: The largest row: files are split into rows of at most this many MiB (below 4096).
-        files_dir: The directory, `s3://` or `http(s)://` prefix that relative paths and patterns
-            start from. Absolute paths and URLs ignore it. All files must be in its store. With
-            `None`, they start from the working directory, and the files are in the store of
-            `manifest_dir`.
+        root_dir: Where relative paths and patterns start: a directory, or an `s3://` or
+            `http(s)://` prefix. Absolute paths and URLs ignore it. `None` starts from the working
+            directory. All files must be in its store, or in that of `manifest_dir` with `None`.
         endpoint: The URL of an S3-compatible service. `None` uses AWS.
 
     Returns:
@@ -175,7 +174,7 @@ def index_tokens(
     Raises:
         ValueError: No files match, a header is not one `format` reads, the dtype is missing or
             differs between files, or a file is not a whole number of ids."""
-    dataset_uri, out = written_to(manifest_dir, files_dir)
+    dataset_uri, out = written_to(manifest_dir, root_dir)
     dataset_uri = location(dataset_uri)
     files = path_str(file_paths) if isinstance(file_paths, os.PathLike) else file_paths
     path = fields_from_path
@@ -183,7 +182,7 @@ def index_tokens(
         raise ValueError("index.tokens(piece_mb=): between 1 and 4095")
     if dtype is not None and dtype not in _TOKEN_DTYPES:
         raise ValueError(f"index.tokens(dtype=): one of {[d.name for d in _TOKEN_DTYPES]}")
-    resolve = resolver(manifest_dir, files_dir)
+    resolve = resolver(manifest_dir, root_dir)
     if isinstance(files, str):
         glob = any(c in files for c in "*?[")
         pattern = resolve(files)
@@ -359,7 +358,7 @@ def main(argv: Sequence[str] | None = None) -> None:
     ap.add_argument("--format", choices=[f.value for f in TokenFormat])
     ap.add_argument("--dtype", choices=[d.value for d in _TOKEN_DTYPES])
     ap.add_argument("--piece-mb", type=int, default=1024)
-    ap.add_argument("--files-dir", help="what relative paths and patterns start from")
+    ap.add_argument("--root-dir", help="what relative paths and patterns start from")
     ap.add_argument("--endpoint")
     a = ap.parse_args(argv)
     ix = index_tokens(
@@ -368,7 +367,7 @@ def main(argv: Sequence[str] | None = None) -> None:
         format=TokenFormat(a.format) if a.format else None,
         dtype=DType(a.dtype) if a.dtype else None,
         piece_mb=a.piece_mb,
-        files_dir=a.files_dir,
+        root_dir=a.root_dir,
         endpoint=a.endpoint,
     )
     print(f"{ix.dataset.dataset_dir}: {ix.manifest_path}")

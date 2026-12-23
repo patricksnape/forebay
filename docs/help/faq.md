@@ -82,9 +82,9 @@ The other common cause is a read arena too small for the batch. Its size is the 
 ### Relative file paths in `index.table` / `index.files`
 
 Relative paths and patterns, and relative paths in a table's file columns, start from the working directory. When they are
-relative to another directory, such as the folder of the CSV that lists them, pass it as `files_dir=`. The error
+relative to another directory, such as the folder of the CSV that lists them, pass it as `root_dir=`. The error
 `... is not in the working directory (...), where relative paths start, but it is in 'data/ds'` means that the
-paths are relative to the dataset's directory: pass `files_dir="data/ds"`.
+paths are relative to the dataset's directory: pass `root_dir="data/ds"`.
 
 ### `RuntimeError: forebay: Image(resize_on=forebay.ResizeOn.GPU) needs a CUDA device, and this pipeline runs on the CPU ...`
 

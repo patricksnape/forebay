@@ -1,4 +1,4 @@
-"""A relative path or pattern starts from the working directory, or from `files_dir=`."""
+"""A relative path or pattern starts from the working directory, or from `root_dir=`."""
 
 from __future__ import annotations
 
@@ -36,20 +36,20 @@ def _table(ds: str, paths: list[str], **kw: Any) -> forebay.index.Indexed:
     return forebay.index.table(ds, {"x": paths}, file_columns={"x": forebay.index.File()}, **kw)
 
 
-def _file_dir(ds: str, paths: list[str], files_dir: str | None = None) -> forebay.index.Indexed:
-    spec = forebay.index.File(files_dir=files_dir)
+def _file_dir(ds: str, paths: list[str], root_dir: str | None = None) -> forebay.index.Indexed:
+    spec = forebay.index.File(root_dir=root_dir)
     return forebay.index.table(ds, {"x": paths}, file_columns={"x": spec})
 
 
 @pytest.mark.parametrize("index", [_files, _table, _file_dir])
-def test_files_from_the_working_directory_or_files_dir(
+def test_files_from_the_working_directory_or_root_dir(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, index: Index
 ) -> None:
     _npy(tmp_path / "a" / "x")
     (tmp_path / "b").mkdir()
     monkeypatch.chdir(tmp_path / "a")
     here = index("ds", ["x/0.npy", "x/1.npy"])
-    there = index("ds2", ["0.npy", "1.npy"], files_dir="x")
+    there = index("ds2", ["0.npy", "1.npy"], root_dir="x")
     # The manifests read the same files from another working directory.
     root = tmp_path / "a"
     monkeypatch.chdir(tmp_path / "b")
@@ -64,9 +64,9 @@ def test_a_path_that_starts_from_the_dataset_names_the_fix(
 ) -> None:
     _npy(tmp_path / "ds" / "x")
     monkeypatch.chdir(tmp_path)
-    with pytest.raises(FileNotFoundError, match=r"it is in 'ds': pass files_dir='ds'"):
+    with pytest.raises(FileNotFoundError, match=r"it is in 'ds': pass root_dir='ds'"):
         index("ds", ["x/0.npy", "x/1.npy"])
-    assert _values(index("ds", ["x/0.npy", "x/1.npy"], files_dir="ds").dataset) == [0, 1]
+    assert _values(index("ds", ["x/0.npy", "x/1.npy"], root_dir="ds").dataset) == [0, 1]
 
 
 def test_a_moved_dataset_reads_its_files(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -85,8 +85,8 @@ def test_lists_of_text_and_token_files(tmp_path: Path, monkeypatch: pytest.Monke
     monkeypatch.chdir(tmp_path)
     for index, name in ((forebay.index.tokens, "t.npy"), (forebay.index.lines, "l.jsonl")):
         assert index(f"{name}-1", [f"d/{name}"]).rows == 1
-        assert index(f"{name}-2", [name], files_dir="d").rows == 1
-        with pytest.raises(FileNotFoundError, match="pass files_dir='d'"):
+        assert index(f"{name}-2", [name], root_dir="d").rows == 1
+        with pytest.raises(FileNotFoundError, match="pass root_dir='d'"):
             index("d", [name])
 
 
@@ -99,12 +99,12 @@ def test_a_file_that_lists_paths(tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 
 
 def test_a_relative_path_beside_a_remote_manifest() -> None:
-    with pytest.raises(ValueError, match="starts from the working directory.*pass files_dir="):
+    with pytest.raises(ValueError, match="starts from the working directory.*pass root_dir="):
         _files("s3://bucket/ds", ["x/0.npy"])
 
 
 @pytest.mark.parametrize("absolute", [False, True])
-def test_patterns_start_from_files_dir_and_absolute_ones_ignore_it(
+def test_patterns_start_from_root_dir_and_absolute_ones_ignore_it(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, absolute: bool
 ) -> None:
     d = tmp_path / "data"
@@ -117,10 +117,10 @@ def test_patterns_start_from_files_dir_and_absolute_ones_ignore_it(
     monkeypatch.chdir(tmp_path)
     at = f"{d}/" if absolute else ""
     base = "elsewhere" if absolute else "data"
-    files = forebay.index.files("a", at + "[01].npy", column="x", files_dir=base)
+    files = forebay.index.files("a", at + "[01].npy", column="x", root_dir=base)
     assert _values(files.dataset) == [0, 1]
     if not absolute:
-        listed = forebay.index.files("b", "list.txt", column="x", files_dir=base)
+        listed = forebay.index.files("b", "list.txt", column="x", root_dir=base)
         assert _values(listed.dataset) == [0, 1]
     for k, (index, pattern) in enumerate(
         (
@@ -130,10 +130,10 @@ def test_patterns_start_from_files_dir_and_absolute_ones_ignore_it(
             (forebay.index.tfrecord, "*.tfrecord"),
         )
     ):
-        assert index(f"c{k}", at + pattern, files_dir=base).rows == 1
+        assert index(f"c{k}", at + pattern, root_dir=base).rows == 1
 
 
-def test_tokenize_starts_from_files_dir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_tokenize_starts_from_root_dir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     tokenizers = pytest.importorskip("tokenizers")
     words = tokenizers.models.WordLevel({"one": 0, "two": 1, "?": 2}, unk_token="?")
     tok = tokenizers.Tokenizer(words)
@@ -142,20 +142,20 @@ def test_tokenize_starts_from_files_dir(tmp_path: Path, monkeypatch: pytest.Monk
     (tmp_path / "data" / "l.jsonl").write_text('{"text": "one two"}\n')
     monkeypatch.chdir(tmp_path)
     for k, paths in enumerate(("*.jsonl", ["l.jsonl"], str(tmp_path / "data" / "*.jsonl"))):
-        assert forebay.index.tokenize(f"ds{k}", paths, tok, files_dir="data").rows == 1
+        assert forebay.index.tokenize(f"ds{k}", paths, tok, root_dir="data").rows == 1
 
 
-@pytest.mark.parametrize("files_dir", [None, "data"])
+@pytest.mark.parametrize("root_dir", [None, "data"])
 def test_no_match_names_the_directory_searched(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, files_dir: str | None
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, root_dir: str | None
 ) -> None:
     (tmp_path / "data").mkdir()
     monkeypatch.chdir(tmp_path)
-    root = tmp_path if files_dir is None else tmp_path / files_dir
+    root = tmp_path if root_dir is None else tmp_path / root_dir
     where = re.escape(f"no files match '*.nope', searched from {root.as_posix()}") + "$"
     ix = forebay.index
     for index in (ix.files, ix.tokens, ix.lines, ix.tfrecord):
         with pytest.raises(ValueError, match=where):
-            index("ds", "*.nope", files_dir=files_dir)
+            index("ds", "*.nope", root_dir=root_dir)
     with pytest.raises(ValueError, match=where):
-        ix.tokenize("ds", "*.nope", "unused", files_dir=files_dir)
+        ix.tokenize("ds", "*.nope", "unused", root_dir=root_dir)

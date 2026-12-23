@@ -92,11 +92,12 @@ All notable changes to forebay are recorded here. The format follows
   `forebay.index.lance(manifest_dir, lance_dir)`, which was `forebay.lance.index`. To keep the manifest beside the
   data, pass its directory twice. Their commands take the same two: `python -m forebay.tools.index_shards
   MANIFEST_DIR SHARDS_DIR`, `python -m forebay.tools.index_lance MANIFEST_DIR LANCE_DIR`.
-- A relative path or pattern given to `forebay.index.files`, `tokens`, `lines`, `tfrecord` or `tokenize`, and a relative
-  path in a file column of `index.table`, starts from `files_dir=`, or from the working directory without it. Listed paths
-  started from `manifest_dir` in `index.files` and `index.table` (pass `files_dir=manifest_dir` for that), and patterns
-  ignored `files_dir=`. Absolute paths and URLs ignore it. `index.tokenize` takes `files_dir=` too, and a pattern that
-  matches nothing raises an error with the directory searched. Manifests are unchanged: they record absolute paths.
+- A relative path or pattern given to `forebay.index.files`, `tokens`, `lines`, `tfrecord` or `tokenize`, and a
+  relative path in a file column of `index.table`, starts from `root_dir=` (was `files_dir=`, and `--root-dir` was
+  `--files-dir`), or from the working directory without it. Listed paths started from `manifest_dir` in `index.files`
+  and `index.table` (pass `root_dir=manifest_dir` for that), and patterns ignored `files_dir=`. Absolute paths and
+  URLs ignore it. `index.tokenize` takes `root_dir=` too, and a pattern that matches nothing raises an error with the
+  directory searched. Manifests are unchanged: they record absolute paths.
 - Optional arguments of the declarations and of the data-in functions are given by name. A call takes by position only
   the arguments it needs, or its first when it needs none: `forebay.Plan(dataset, global_batch_size=256)`,
   `forebay.Clips(16, stride=4)`, `forebay.Tensor("depth", dtype=...)`, `forebay.prime(source, dataset_dir, columns=...)`.

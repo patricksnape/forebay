@@ -32,7 +32,7 @@ forebay.index.table(
 
 The manifest (`MANIFEST_DIR/_forebay`) points at the files themselves: every source reads them with
 ranged reads, nothing is copied. Files live in one store (one filesystem / bucket / host), relative
-paths starting from `files_dir` (default: the working directory); an `http(s)://` `files_dir` takes
+paths starting from `root_dir` (default: the working directory); an `http(s)://` `root_dir` takes
 a local or `s3://` `manifest_dir`. Rows of a table may share files or ranges (Sintel's clean / final
 pairs share one flow file, neighbouring pairs share frames).
 """
@@ -69,8 +69,8 @@ class File:
         offset: The bytes to skip at the start of every file, such as 12 for the header of a `.flo`
             file.
         length: The bytes to read. `None` reads to the end.
-        files_dir: The directory, `s3://` or `http(s)://` prefix that relative paths start from.
-            Absolute paths and URLs ignore it. `None` uses the table's `files_dir`.
+        root_dir: Where relative paths start: a directory, or an `s3://` or `http(s)://` prefix.
+            Absolute paths and URLs ignore it. `None` uses the table's `root_dir`.
         kind: What the files hold. `None` infers it from the extension. A column of whole `.npy`
             files is read as their arrays' data: each header is read once, when the column is
             indexed, and the kind is rows of the arrays' dtype, the first axis ragged
@@ -81,7 +81,7 @@ class File:
     offset: int = 0
     _: KW_ONLY
     length: int | None = None
-    files_dir: str | os.PathLike[str] | None = None
+    root_dir: str | os.PathLike[str] | None = None
     kind: "Kind | None" = None
     fields_from_path: "Template | None" = None
 
@@ -101,7 +101,7 @@ def index_table(
     *,
     file_columns: Mapping[str, File] | None = None,
     scalars: Sequence[str] | None = None,
-    files_dir: str | os.PathLike[str] | None = None,
+    root_dir: str | os.PathLike[str] | None = None,
     endpoint: str | None = None,
     key: str | None = None,
     rows_path: str | os.PathLike[str] | None = None,
@@ -138,10 +138,9 @@ def index_table(
             stay nulls. Give `rows` or `rows_path`, not both.
         file_columns: The columns that hold files. `None` or empty for a table of values only.
         scalars: The other columns to keep. `None` keeps all of them.
-        files_dir: The directory, `s3://` or `http(s)://` prefix that relative paths and patterns
-            start from. Absolute paths and URLs ignore it. All files must be in its store. With
-            `None`, they start from the working directory, and the files are in the store of
-            `manifest_dir`.
+        root_dir: Where relative paths and patterns start: a directory, or an `s3://` or
+            `http(s)://` prefix. Absolute paths and URLs ignore it. `None` starts from the working
+            directory. All files must be in its store, or in that of `manifest_dir` with `None`.
         endpoint: The URL of an S3-compatible service.
         key: The column that identifies rows. `None` uses the paths of the first file column, or row
             numbers if there are no files.
@@ -172,7 +171,7 @@ def index_table(
             f"forebay.index.table: file_columns={file_columns!r} is not a dict of the columns that "
             'hold files, such as {"image": forebay.index.File()}'
         )
-    dataset_uri, out = written_to(manifest_dir, files_dir)
+    dataset_uri, out = written_to(manifest_dir, root_dir)
     table = rows_path if rows is None else rows
     assert table is not None
     return _index_table(
@@ -185,7 +184,7 @@ def index_table(
         key,
         classes=classes,
         resolvers={
-            c: resolver(manifest_dir, files_dir if spec.files_dir is None else spec.files_dir)
+            c: resolver(manifest_dir, root_dir if spec.root_dir is None else spec.root_dir)
             for c, spec in (file_columns or {}).items()
         },
     )
@@ -499,7 +498,7 @@ def index_files(
     *,
     column: str = "image",
     fields_from_path: Template | None = None,
-    files_dir: str | os.PathLike[str] | None = None,
+    root_dir: str | os.PathLike[str] | None = None,
     endpoint: str | None = None,
 ) -> Indexed:
     """Index a collection of files, with one row per file.
@@ -525,15 +524,14 @@ def index_files(
             result with `forebay.Dataset(manifest_dir)`.
         file_paths: A pattern such as `data/**/*.jpg`, a list of paths, or a `.txt`, `.lst` or
             `.list` file with one path per line. Relative ones, in a list or such a file too, start
-            from `files_dir`, or from the working directory without it.
+            from `root_dir`, or from the working directory without it.
         column: The name of the column that holds the files.
         fields_from_path: How to read labels and other columns from each path. `IMAGE_FOLDER` uses
             the first folder as the class, and `PARENT` the folder that each file is in. Write a
             [`Template`][forebay.index.Template] for other layouts.
-        files_dir: The directory, `s3://` or `http(s)://` prefix that relative paths and patterns
-            start from. Absolute paths and URLs ignore it. All files must be in its store. With
-            `None`, they start from the working directory, and the files are in the store of
-            `manifest_dir`.
+        root_dir: Where relative paths and patterns start: a directory, or an `s3://` or
+            `http(s)://` prefix. Absolute paths and URLs ignore it. `None` starts from the working
+            directory. All files must be in its store, or in that of `manifest_dir` with `None`.
         endpoint: The URL of an S3-compatible service.
 
     Returns:
@@ -549,7 +547,7 @@ def index_files(
         manifest_dir = path_str(manifest_dir)
     if isinstance(file_paths, os.PathLike):
         file_paths = path_str(file_paths)
-    resolve = resolver(manifest_dir, files_dir)
+    resolve = resolver(manifest_dir, root_dir)
     paths = _paths("forebay.index.files", file_paths, resolve, endpoint)
     rows: dict[str, list[Any]] = {column: paths}
     # (Video files: index_table writes their media indexes, under DATASET/_forebay_media/.)
@@ -565,7 +563,7 @@ def index_files(
             else common_dir(canon)
         )
         rows.update(fields_from_path.columns(canon, root.rstrip("/") + "/" if root else ""))
-    dataset_uri, out = written_to(manifest_dir, files_dir)
+    dataset_uri, out = written_to(manifest_dir, root_dir)
     return _index_table(
         dataset_uri,
         rows,
@@ -666,7 +664,7 @@ def _report_missing(gone: Sequence[str], of: int) -> None:
     if len(gone) == of:
         raise FileNotFoundError(
             f"forebay.index: none of the {of} files exists ({shown}); relative paths start from "
-            "files_dir=, or from the working directory without it"
+            "root_dir=, or from the working directory without it"
         )
     warnings.warn(
         f"forebay.index: {len(gone)} of {of} files do not exist ({shown}). Their rows are kept, "
@@ -785,7 +783,7 @@ def main(argv: Sequence[str] | None = None) -> None:
         "--file-column", action="append", default=[], help="table mode: columns holding paths"
     )
     ap.add_argument(
-        "--files-dir",
+        "--root-dir",
         default=None,
         help="what relative paths and patterns start from (default: the working directory)",
     )
@@ -795,7 +793,7 @@ def main(argv: Sequence[str] | None = None) -> None:
         out = index_table(
             a.manifest_dir,
             file_columns={c: File() for c in a.file_column},
-            files_dir=a.files_dir,
+            root_dir=a.root_dir,
             endpoint=a.endpoint,
             rows_path=a.file_paths,
         )
@@ -808,7 +806,7 @@ def main(argv: Sequence[str] | None = None) -> None:
             a.file_paths,
             column=a.column,
             fields_from_path=tpl,
-            files_dir=a.files_dir,
+            root_dir=a.root_dir,
             endpoint=a.endpoint,
         )
     print(f"manifest: {out.manifest_path} ({out.rows} rows)")

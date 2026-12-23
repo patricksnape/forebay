@@ -129,7 +129,7 @@ def test_a_manifest_published_elsewhere_reads_the_files_where_they_are(tmp_path)
     r = forebay.index.files(
         str(tmp_path / "elsewhere"),
         str(tmp_path / "files" / "*.txt"),
-        files_dir=str(tmp_path / "files"),
+        root_dir=str(tmp_path / "files"),
     )
     assert (
         r.dataset.dataset_dir == str(tmp_path / "elsewhere")

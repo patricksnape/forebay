@@ -20,7 +20,7 @@ dataset = forebay.index.table(
     "data/ing_dataframe",
     df,
     file_columns={"image": forebay.index.File()},
-    files_dir="data/images",
+    root_dir="data/images",
 ).dataset
 
 pipe = forebay.Pipeline(

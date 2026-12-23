@@ -29,7 +29,7 @@ rows = [
 forebay.index.table(
     root,
     rows,
-    files_dir=root,  # what the rows' relative paths start from
+    root_dir=root,  # what the rows' relative paths start from
     file_columns={
         "img": forebay.index.File(),
         "flow": forebay.index.File(offset=12),

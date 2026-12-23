@@ -434,7 +434,7 @@ def tokenize(
     eos: int | None = None,
     shard_mb: int = 1024,
     threads: int = 0,
-    files_dir: str | os.PathLike[str] | None = None,
+    root_dir: str | os.PathLike[str] | None = None,
 ) -> Indexed:
     """Tokenize text files into Megatron shards under `dataset_dir`, and index them.
 
@@ -442,7 +442,7 @@ def tokenize(
         dataset_dir: The local directory to write the shards (`00000.bin`, `00000.idx`, ...) and
             manifest into.
         text_paths: A glob (`**` recursive), or a list of paths in document order. Relative ones
-            start from `files_dir`, or from the working directory without it.
+            start from `root_dir`, or from the working directory without it.
         tokenizer: A transformers fast tokenizer, a `tokenizers.Tokenizer`, a tokenizer.json path or
             directory, or a Hugging Face hub id (as `forebay.text.Tokenizer` takes).
         column: The field of each record holding its text (its response, with `prompt`), a
@@ -456,8 +456,8 @@ def tokenize(
             whose template ends each turn.
         shard_mb: The size of each shard, in MiB of ids.
         threads: Tokenizer threads for text columns. 0: one per core.
-        files_dir: The directory that relative paths and patterns start from. Absolute paths ignore
-            it. With `None`, they start from the working directory.
+        root_dir: Where relative paths and patterns start: a directory. Absolute paths ignore it.
+            `None` starts from the working directory.
 
     Returns:
         An `Indexed`: the dataset as `.dataset`, ready for `forebay.Plan`.
@@ -477,7 +477,7 @@ def tokenize(
         )
     dest = location(dataset_dir)
     files = path_str(text_paths) if isinstance(text_paths, os.PathLike) else text_paths
-    resolve = resolver(dataset_dir, files_dir)
+    resolve = resolver(dataset_dir, root_dir)
     if isinstance(files, str):
         pattern = resolve(files)
         paths = sorted(glob.glob(pattern, recursive=True))
@@ -557,7 +557,7 @@ def main(argv: Sequence[str] | None = None) -> None:
     ap.add_argument("--prompt")
     ap.add_argument("--eos", type=int)
     ap.add_argument("--shard-mb", type=int, default=1024)
-    ap.add_argument("--files-dir", help="what relative paths and patterns start from")
+    ap.add_argument("--root-dir", help="what relative paths and patterns start from")
     a = ap.parse_args(argv)
     ix = tokenize(
         a.dataset_dir,
@@ -567,7 +567,7 @@ def main(argv: Sequence[str] | None = None) -> None:
         prompt=a.prompt,
         eos=a.eos,
         shard_mb=a.shard_mb,
-        files_dir=a.files_dir,
+        root_dir=a.root_dir,
     )
     print(f"{ix.dataset.dataset_dir}: {ix.rows} rows, {ix.manifest_path}")
 

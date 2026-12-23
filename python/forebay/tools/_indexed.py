@@ -35,12 +35,12 @@ class Indexed:
 
 
 def written_to(
-    manifest_dir: str | os.PathLike[str], files_dir: str | os.PathLike[str] | None
+    manifest_dir: str | os.PathLike[str], root_dir: str | os.PathLike[str] | None
 ) -> tuple[str, str | None]:
-    """The indexers' `(dataset_uri, out)` for a manifest in `manifest_dir` of files in `files_dir`.
+    """The indexers' `(dataset_uri, out)` for a manifest in `manifest_dir` of files in `root_dir`.
 
     `dataset_uri` is what relative paths start from and `out` the `_forebay` directory the manifest
-    is published to, `None` when that is the dataset's own (`files_dir` `None` or
+    is published to, `None` when that is the dataset's own (`root_dir` `None` or
     `manifest_dir`)."""
     from forebay._paths import location, path_str
 
@@ -50,35 +50,33 @@ def written_to(
             f"{type(manifest_dir).__name__}: pass the files or the table second"
         )
     manifest_dir = path_str(manifest_dir)
-    files_dir = None if files_dir is None else path_str(files_dir)
-    if files_dir is None or location(files_dir).rstrip("/\\") == location(manifest_dir).rstrip(
-        "/\\"
-    ):
+    root_dir = None if root_dir is None else path_str(root_dir)
+    if root_dir is None or location(root_dir).rstrip("/\\") == location(manifest_dir).rstrip("/\\"):
         return manifest_dir, None
     sep = "/" if "://" in manifest_dir else os.sep
-    return files_dir, manifest_dir.rstrip("/\\") + sep + "_forebay"
+    return root_dir, manifest_dir.rstrip("/\\") + sep + "_forebay"
 
 
 def resolver(
-    manifest_dir: str | os.PathLike[str], files_dir: str | os.PathLike[str] | None
+    manifest_dir: str | os.PathLike[str], root_dir: str | os.PathLike[str] | None
 ) -> Callable[[str], str]:
     """What makes a caller's paths and patterns absolute, one at a time.
 
-    An absolute path or a URL is returned as it is. A relative one starts from `files_dir`, or from
+    An absolute path or a URL is returned as it is. A relative one starts from `root_dir`, or from
     the working directory without it. The manifest records the absolute path, so it reads the same
     files from any working directory.
 
     Args:
         manifest_dir: Where the manifest is written, for the messages.
-        files_dir: The caller's `files_dir=`.
+        root_dir: The caller's `root_dir=`.
 
     Returns:
         The function of one path. For the first relative path, it raises FileNotFoundError when the
         file is in `manifest_dir` and not in the working directory, and ValueError when
-        `manifest_dir` is a URL and `files_dir` is `None`."""
+        `manifest_dir` is a URL and `root_dir` is `None`."""
     from forebay._paths import location, path_str
 
-    base = None if files_dir is None else location(files_dir).rstrip("/\\")
+    base = None if root_dir is None else location(root_dir).rstrip("/\\")
     checked = False
 
     def resolve(path: str) -> str:
@@ -96,13 +94,13 @@ def resolver(
             if "://" in root and not root.startswith("file://"):
                 raise ValueError(
                     f"{path!r}: a relative path starts from the working directory, and the "
-                    f"manifest is of files in {root}'s store: pass files_dir= with the prefix that "
+                    f"manifest is of files in {root}'s store: pass root_dir= with the prefix that "
                     "the paths start from, or full URLs"
                 )
             if not os.path.exists(found) and os.path.exists(os.path.join(location(root), path)):
                 raise FileNotFoundError(
                     f"{path!r} is not in the working directory ({os.getcwd()}), where relative "
-                    f"paths start, but it is in {root!r}: pass files_dir={root!r}"
+                    f"paths start, but it is in {root!r}: pass root_dir={root!r}"
                 )
         return found
 

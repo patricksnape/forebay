@@ -48,7 +48,7 @@ srv, url = serve("/")
 d3 = os.path.join(scratch, "http")
 shutil.rmtree(d3, ignore_errors=True)
 os.makedirs(d3)
-fb.index.files(d3, [url + p for p in src], fields_from_path=fb.index.PARENT, files_dir=url + "/")
+fb.index.files(d3, [url + p for p in src], fields_from_path=fb.index.PARENT, root_dir=url + "/")
 # Serve the manifest next to the files: a directory tree at / with _forebay at the URL root is not
 # writable here, so point a second server at a tree that has both (symlinks).
 tree = os.path.join(scratch, "httptree")

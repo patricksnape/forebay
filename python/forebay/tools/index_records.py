@@ -194,7 +194,7 @@ def index_tfrecord(
     file_paths: str | os.PathLike[str] | Sequence[str | os.PathLike[str]],
     *,
     features: Mapping[str, Bytes | Str | Int | Float | FloatList] | None = None,
-    files_dir: str | os.PathLike[str] | None = None,
+    root_dir: str | os.PathLike[str] | None = None,
     endpoint: str | None = None,
 ) -> Indexed:
     """Index TFRecord files in place, with one row per record.
@@ -205,15 +205,14 @@ def index_tfrecord(
 
     Args:
         manifest_dir: Where to write the manifest: a directory, or an `s3://` prefix.
-        file_paths: A glob, or a list of TFRecord files, in the store of `files_dir`. Relative
-            ones start from `files_dir`, or from the working directory without it.
+        file_paths: A glob, or a list of TFRecord files, in the store of `root_dir`. Relative
+            ones start from `root_dir`, or from the working directory without it.
         features: `{feature key: spec}`, where each spec is a `Bytes`, `Str`, `Int`, `Float` or
             `FloatList` that names the column it becomes. `None` indexes whole records, as a
             `record` blob of serialised `tf.Example` bytes, for `Python`.
-        files_dir: The directory, `s3://` or `http(s)://` prefix that relative paths and patterns
-            start from. Absolute paths and URLs ignore it. All files must be in its store. With
-            `None`, they start from the working directory, and the files are in the store of
-            `manifest_dir`.
+        root_dir: Where relative paths and patterns start: a directory, or an `s3://` or
+            `http(s)://` prefix. Absolute paths and URLs ignore it. `None` starts from the working
+            directory. All files must be in its store, or in that of `manifest_dir` with `None`.
         endpoint: The object-store endpoint for `s3://` paths.
 
     Returns:
@@ -225,8 +224,8 @@ def index_tfrecord(
             is not packed or does not have `prod(shape)` values."""
     from forebay.tools.index_files import _paths
 
-    dataset_uri, out = written_to(manifest_dir, files_dir)
-    resolve = resolver(manifest_dir, files_dir)
+    dataset_uri, out = written_to(manifest_dir, root_dir)
+    resolve = resolver(manifest_dir, root_dir)
     uris = _paths("forebay.index.tfrecord", file_paths, resolve, endpoint)
     M.check_same_store(dataset_uri, uris)
     blobs: dict[str, tuple[list[int], list[int], list[int]]] = {}
@@ -335,7 +334,7 @@ def index_lines(
     file_paths: str | os.PathLike[str] | Sequence[str | os.PathLike[str]],
     *,
     fields: Sequence[str] | None = None,
-    files_dir: str | os.PathLike[str] | None = None,
+    root_dir: str | os.PathLike[str] | None = None,
     endpoint: str | None = None,
     skip_header: bool = False,
 ) -> Indexed:
@@ -347,13 +346,12 @@ def index_lines(
 
     Args:
         manifest_dir: Where to write the manifest: a directory, or an `s3://` prefix.
-        file_paths: A glob, or a list of text files, in the store of `files_dir`. Relative ones
-            start from `files_dir`, or from the working directory without it.
+        file_paths: A glob, or a list of text files, in the store of `root_dir`. Relative ones
+            start from `root_dir`, or from the working directory without it.
         fields: The JSON keys to store as scalar columns. `None` parses nothing.
-        files_dir: The directory, `s3://` or `http(s)://` prefix that relative paths and patterns
-            start from. Absolute paths and URLs ignore it. All files must be in its store. With
-            `None`, they start from the working directory, and the files are in the store of
-            `manifest_dir`.
+        root_dir: Where relative paths and patterns start: a directory, or an `s3://` or
+            `http(s)://` prefix. Absolute paths and URLs ignore it. `None` starts from the working
+            directory. All files must be in its store, or in that of `manifest_dir` with `None`.
         endpoint: The object-store endpoint for `s3://` paths.
         skip_header: Skip the first line of each file.
 
@@ -365,8 +363,8 @@ def index_lines(
         ValueError: No files match `file_paths`."""
     from forebay.tools.index_files import _paths
 
-    dataset_uri, out = written_to(manifest_dir, files_dir)
-    resolve = resolver(manifest_dir, files_dir)
+    dataset_uri, out = written_to(manifest_dir, root_dir)
+    resolve = resolver(manifest_dir, root_dir)
     uris = _paths("forebay.index.lines", file_paths, resolve, endpoint)
     M.check_same_store(dataset_uri, uris)
     blobs: dict[str, tuple[list[int], list[int], list[int]]] = {"line": ([], [], [])}
