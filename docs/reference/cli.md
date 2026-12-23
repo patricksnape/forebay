@@ -70,7 +70,7 @@ These copy the data into a new dataset.
 
 | Command | What it does |
 |---|---|
-| `forebay info` | Prints [`forebay.capabilities()`][forebay.capabilities]: the version, the GPUs, and what works on them. Add it to a bug report. |
+| `forebay info` | Prints [`forebay.capabilities()`][forebay.capabilities.capabilities]: the version, the GPUs, and what works on them. Add it to a bug report. |
 | `forebay calibrate` | Measures this machine's video decoders and its copies to the GPU. The estimates of `Pipeline.explain` and `PlanView.estimate` then use the numbers. `--videos` measures your own files too. |
 | `forebay video-savings FRAMES_DIRS...` | Measures how much smaller image sequences are as near-lossless video, and how exact the pixels stay. |
 | `forebay report DATASET_DIR` | Writes the HTML report of [`forebay.quality.compare`][forebay.quality.compare] for a dataset of images. `--json` prints its numbers. |
