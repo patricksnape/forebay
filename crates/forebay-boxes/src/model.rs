@@ -131,7 +131,7 @@ impl BoxConfig {
 
     /// Whether the engine keeps decoded chunks for later steps.
     pub fn pools_chunks(&self) -> bool {
-        self.decoded_pool_bytes > 0 && !self.gpu_decompress
+        self.decoded_pool_bytes > 0
     }
 }
 
@@ -532,10 +532,18 @@ impl Sizes {
         if cfg.pools_chunks() {
             v.push(Use::new(
                 "decoded pool",
-                Place::Host,
+                if cfg.gpu_decompress {
+                    Place::Gpu
+                } else {
+                    Place::Host
+                },
                 cfg.decoded_pool_bytes as u64,
                 false,
-                "pools.decoded_pool_mb",
+                if cfg.gpu_decompress {
+                    "pools.gpu_pool_mb"
+                } else {
+                    "pools.decoded_pool_mb"
+                },
             ));
         }
         v

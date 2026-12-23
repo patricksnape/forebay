@@ -462,14 +462,16 @@ pub struct TokenBatch {
     pub epochs: Vec<u64>,
     /// Each sample's dataset row: the shard holding its first token.
     pub rows: Vec<u64>,
-    /// Document boundaries of the inputs (empty unless asked for): `cu_seqlens` over the flattened `[B * seq]`
-    /// inputs and its longest segment, and `segment_ids` / `position_ids` as `[B, seq]`.
-    pub cu_seqlens: Vec<i32>,
+    /// Document boundaries of the real samples' inputs (None unless asked for): int32 `cu_seqlens` over the flattened
+    /// `[valid * seq]` inputs and its longest segment, and int32 `segment_ids` / `position_ids` as `[B, seq]`.
+    pub cu_seqlens: Option<BatchTensor>,
     pub max_seqlen: i32,
-    pub segment_ids: Vec<i32>,
-    pub position_ids: Vec<i32>,
-    /// `[B, seq]`: 1 where the target (`tokens[:, 1:]`) counts in the loss (empty unless asked for).
-    pub loss_mask: Vec<f32>,
+    pub segment_ids: Option<BatchTensor>,
+    pub position_ids: Option<BatchTensor>,
+    /// float32 `[B, seq]`: 1 where the target (`tokens[:, 1:]`) counts in the loss (None unless asked for).
+    pub loss_mask: Option<BatchTensor>,
+    /// Each sample's targets that count in the loss (empty without a loss mask).
+    pub supervised: Vec<u32>,
 }
 
 /// A chunk's tokens in its source's stream: `[first, first + bytes.len() / token_bytes)`.
@@ -490,17 +492,86 @@ struct Staged {
     windows: Vec<u64>,
     epochs: Vec<u64>,
     rows: Vec<u64>,
-    cu_seqlens: Vec<i32>,
+    /// The values in the region's `cu_seqlens`.
+    cu: usize,
     max_seqlen: i32,
-    segment_ids: Vec<i32>,
-    position_ids: Vec<i32>,
-    loss_mask: Vec<f32>,
+    supervised: Vec<u32>,
+}
+
+/// What a staging region holds: the ids, then the companions asked for, each at its byte offset.
+#[derive(Debug, Clone, Copy)]
+struct Layout {
+    ids: usize,
+    loss: Option<usize>,
+    seg: Option<usize>,
+    pos: Option<usize>,
+    cu: Option<usize>,
+    /// The bytes of one `[batch, seq]` companion.
+    companion: usize,
+    bytes: usize,
+}
+
+impl Layout {
+    fn of(cfg: &TokenLaneConfig) -> Layout {
+        let ids = cfg.batch * (cfg.seq as usize + 1) * cfg.id_bytes();
+        let companion = cfg.batch * cfg.seq as usize * 4;
+        let mut bytes = ids;
+        let mut place = |on: bool, n: usize| {
+            on.then(|| {
+                bytes += n;
+                bytes - n
+            })
+        };
+        let loss = place(cfg.loss_mask, companion);
+        let seg = place(cfg.docs.segment_ids, companion);
+        let pos = place(cfg.docs.position_ids, companion);
+        // (at most a segment per id, and the end)
+        let cu = place(cfg.docs.cu_seqlens, companion + 4);
+        Layout {
+            ids,
+            loss,
+            seg,
+            pos,
+            cu,
+            companion,
+            bytes,
+        }
+    }
+}
+
+/// The output buffers of a batch's ids and of its companions.
+struct Pools {
+    ids: BufferPool,
+    /// `loss_mask`, `segment_ids`, `position_ids` and `cu_seqlens`.
+    companions: [Option<BufferPool>; 4],
+}
+
+impl Pools {
+    fn new(ctx: &Arc<CudaContext>, layout: &Layout, cap: usize, waiting: &Waiting) -> Pools {
+        let pool = |bytes| BufferPool::new(ctx.clone(), bytes, cap, waiting);
+        let Layout { loss, seg, pos, .. } = *layout;
+        let n = layout.companion;
+        Pools {
+            ids: pool(layout.ids),
+            companions: [
+                loss.map(|_| pool(n)),
+                seg.map(|_| pool(n)),
+                pos.map(|_| pool(n)),
+                layout.cu.map(|_| pool(n + 4)),
+            ],
+        }
+    }
+
+    fn close(&self) {
+        self.ids.close();
+        self.companions.iter().flatten().for_each(BufferPool::close);
+    }
 }
 
 struct Cuda {
     ctx: Arc<CudaContext>,
     stream: Arc<CudaStream>,
-    pool: BufferPool,
+    pools: Arc<Pools>,
     /// Staging regions whose upload is queued: returned to the worker once their event completes.
     inflight: VecDeque<(CudaEvent, Arc<PinnedRegion>)>,
 }
@@ -1252,16 +1323,11 @@ fn staging_regions(cfg: &TokenLaneConfig) -> usize {
     cfg.lookahead.max(1) + 2
 }
 
-/// The bytes of one token batch (`[batch, seq + 1]` ids).
-fn batch_bytes(cfg: &TokenLaneConfig) -> usize {
-    cfg.batch * (cfg.seq as usize + 1) * cfg.id_bytes()
-}
-
 /// What a token lane holds while it runs (see forebay_runtime::footprint).
 pub fn footprint(cfg: &TokenLaneConfig) -> Vec<forebay_runtime::footprint::Use> {
     use forebay_runtime::footprint::{Place, Use, staging_place};
     let gpu = cfg.device != Device::Cpu;
-    let batch = batch_bytes(cfg) as u64;
+    let batch = Layout::of(cfg).bytes as u64;
     vec![
         Use::new(
             "read arena",
@@ -1465,7 +1531,7 @@ where
                 Some(ctx)
             }
         };
-        let batch_bytes = batch_bytes(&cfg);
+        let layout = Layout::of(&cfg);
         let arena = match &ctx {
             Some(c) => forebay_gpu::pinned::local_pinned_arena(c, READ_ARENA)?,
             None => forebay_core::Arena::heap(READ_ARENA),
@@ -1484,7 +1550,7 @@ where
         let (free_tx, free_rx) = sync_channel::<Arc<PinnedRegion>>(regions);
         for _ in 0..regions {
             free_tx
-                .send(Arc::new(PinnedRegion::new(ctx.as_ref(), batch_bytes)?))
+                .send(Arc::new(PinnedRegion::new(ctx.as_ref(), layout.bytes)?))
                 .map_err(|e| Error::Other(e.to_string()))?;
         }
         let waiting = Waiting::default();
@@ -1492,7 +1558,7 @@ where
             Some(ctx) => Some(Cuda {
                 ctx: ctx.clone(),
                 stream: ctx.new_stream()?,
-                pool: BufferPool::new(ctx.clone(), batch_bytes, cfg.max_batches_out, &waiting),
+                pools: Arc::new(Pools::new(ctx, &layout, cfg.max_batches_out, &waiting)),
                 inflight: VecDeque::new(),
             }),
             None => None,
@@ -1500,7 +1566,7 @@ where
         let host = match cuda {
             None => Some(HostFree::new(
                 cfg.max_batches_out + 2,
-                batch_bytes,
+                layout.bytes,
                 &waiting,
             )),
             Some(_) => None,
@@ -1511,12 +1577,12 @@ where
         let stop = Stop::new();
         {
             let host = host.clone();
-            let pool = cuda.as_ref().map(|c| c.pool.clone());
+            let pools = cuda.as_ref().map(|c| c.pools.clone());
             stop.on_stop(move || {
                 if let Some(h) = &host {
                     h.close();
                 }
-                if let Some(p) = &pool {
+                if let Some(p) = &pools {
                     p.close();
                 }
             });
@@ -1611,53 +1677,79 @@ impl TokenLane {
                 Err(_) => return Err(Error::Other("token engine stopped".into())),
             }
         };
-        let (b, t) = (self.cfg.batch, self.cfg.seq as usize + 1);
-        let shape = vec![b as i64, t as i64];
-        let tokens = match (&mut self.cuda, &self.host) {
+        let (b, seq) = (self.cfg.batch as i64, self.cfg.seq as i64);
+        let l = Layout::of(&self.cfg);
+        let companions = [
+            (l.loss, DType::F32, vec![b, seq]),
+            (l.seg, DType::I32, vec![b, seq]),
+            (l.pos, DType::I32, vec![b, seq]),
+            (l.cu, DType::I32, vec![st.cu as i64]),
+        ];
+        let (shape, dtype) = (vec![b, seq + 1], self.cfg.id_dtype());
+        let (tokens, companions) = match (&mut self.cuda, &self.host) {
             (Some(cu), _) => {
                 cu.ctx.bind_to_thread()?;
-                let out = cu.pool.get(&cu.stream)?;
-                let dst = out.device_ptr(&cu.stream).0;
-                // SAFETY: the staging region holds b * t int32 (assembled by the worker, which is done with it); it
-                // stays alive (inflight) until the copy's event completes, and the pooled buffer holds b * t ids.
-                unsafe {
-                    sys::cuMemcpyHtoDAsync_v2(
-                        dst,
-                        st.region.as_ptr() as *const std::ffi::c_void,
-                        b * t * self.cfg.id_bytes(),
-                        cu.stream.cu_stream(),
-                    )
-                };
                 let ready = Arc::new(cu.ctx.new_event(None)?);
+                let copy = |pool: &BufferPool, at: usize, shape: Vec<i64>, dtype: DType| {
+                    let out = pool.get(&cu.stream)?;
+                    let bytes = shape.iter().product::<i64>() as usize * dtype.size();
+                    // SAFETY: the worker is done with the region, which holds these bytes at `at` and stays alive
+                    // (inflight) until the copies' event completes; the pool's buffers hold the largest `shape`.
+                    unsafe {
+                        sys::cuMemcpyHtoDAsync_v2(
+                            out.device_ptr(&cu.stream).0,
+                            st.region.as_ptr().add(at) as *const std::ffi::c_void,
+                            bytes,
+                            cu.stream.cu_stream(),
+                        )
+                    }
+                    .result()?;
+                    Ok::<_, Error>(BatchTensor::Cuda(DeviceTensor::new(
+                        out,
+                        pool.clone(),
+                        cu.stream.clone(),
+                        shape,
+                        dtype,
+                        ready.clone(),
+                        cu.ctx.ordinal() as i32,
+                    )))
+                };
+                let tokens = copy(&cu.pools.ids, 0, shape, dtype)?;
+                let mut made = [const { None }; 4];
+                for ((m, pool), (at, dtype, shape)) in
+                    made.iter_mut().zip(&cu.pools.companions).zip(companions)
+                {
+                    if let (Some(pool), Some(at)) = (pool, at) {
+                        *m = Some(copy(pool, at, shape, dtype)?);
+                    }
+                }
                 ready.record(&cu.stream)?;
                 let done = cu.ctx.new_event(None)?;
                 done.record(&cu.stream)?;
                 cu.inflight.push_back((done, st.region.clone()));
-                BatchTensor::Cuda(DeviceTensor::new(
-                    out,
-                    cu.pool.clone(),
-                    cu.stream.clone(),
-                    shape,
-                    self.cfg.id_dtype(),
-                    ready,
-                    cu.ctx.ordinal() as i32,
-                ))
+                (tokens, made)
             }
             (None, Some(free)) => {
                 let out = free.take()?;
-                // SAFETY: both regions hold b * t int32; the output is ours alone until handed out.
+                // (`cu_seqlens` is last, and filled as far as it goes)
+                let bytes = l.cu.map_or(l.bytes, |at| at + st.cu * 4);
+                // SAFETY: both regions hold a batch's layout; the output is ours alone until handed out.
                 unsafe {
-                    std::ptr::copy_nonoverlapping(
-                        st.region.as_ptr(),
-                        out.as_ptr(),
-                        b * t * self.cfg.id_bytes(),
-                    );
+                    std::ptr::copy_nonoverlapping(st.region.as_ptr(), out.as_ptr(), bytes);
                 }
                 let _ = self.free_tx.send(st.region.clone());
-                BatchTensor::Host(HostTensor::lane(out, 0, free, shape, self.cfg.id_dtype())?)
+                let tokens = HostTensor::lane(out, 0, free, shape, dtype)?;
+                let mut made = [const { None }; 4];
+                for (m, (at, dtype, shape)) in made.iter_mut().zip(companions) {
+                    if let Some(at) = at {
+                        *m = Some(BatchTensor::Host(tokens.view(at, shape, dtype)?));
+                    }
+                }
+                (BatchTensor::Host(tokens), made)
             }
             (None, None) => unreachable!("an output on the host or the GPU"),
         };
+        let [loss_mask, segment_ids, position_ids, cu_seqlens] = companions;
         Ok(TokenBatch {
             step: st.step,
             valid: st.valid,
@@ -1667,11 +1759,12 @@ impl TokenLane {
             windows: st.windows,
             epochs: st.epochs,
             rows: st.rows,
-            cu_seqlens: st.cu_seqlens,
+            cu_seqlens,
             max_seqlen: st.max_seqlen,
-            segment_ids: st.segment_ids,
-            position_ids: st.position_ids,
-            loss_mask: st.loss_mask,
+            segment_ids,
+            position_ids,
+            loss_mask,
+            supervised: st.supervised,
         })
     }
 }
@@ -1771,8 +1864,9 @@ impl<'a> Shaped<'a> {
         }
     }
 
-    /// Sample `slot`'s segment starts (over its `seq + 1` ids, 0 first) and targets' loss mask.
-    fn push(&mut self, slot: usize, starts: Vec<usize>, mask: Vec<f32>) {
+    /// Sample `slot`'s segment starts (over its `seq + 1` ids, 0 first) and targets' loss mask. The boundaries leave
+    /// out padding (not `real`).
+    fn push(&mut self, slot: usize, real: bool, starts: Vec<usize>, mask: Vec<f32>) {
         self.loss.extend(mask);
         if !self.docs.any() {
             return;
@@ -1782,7 +1876,7 @@ impl<'a> Shaped<'a> {
         let base = (slot * seq) as i32;
         for (k, &a) in starts.iter().enumerate() {
             let b = starts.get(k + 1).copied().unwrap_or(seq);
-            if self.docs.cu_seqlens {
+            if self.docs.cu_seqlens && real {
                 self.cu.push(base + a as i32);
                 self.max_seqlen = self.max_seqlen.max((b - a) as i32);
             }
@@ -1795,9 +1889,30 @@ impl<'a> Shaped<'a> {
         }
     }
 
-    fn finish(&mut self, batch: usize) {
+    /// End the boundaries after the `valid` real samples, and put everything in the region at `base`.
+    ///
+    /// # Safety
+    /// `base` holds a batch's layout, `l`, and is the caller's alone.
+    unsafe fn finish(&mut self, valid: usize, l: &Layout, base: *mut u8) {
+        /// # Safety
+        /// `base + at` holds `v`'s bytes.
+        unsafe fn put<T: Copy>(base: *mut u8, at: Option<usize>, v: &[T]) {
+            if let Some(at) = at {
+                // SAFETY: the caller's.
+                unsafe {
+                    std::ptr::copy_nonoverlapping(v.as_ptr().cast(), base.add(at), size_of_val(v));
+                }
+            }
+        }
         if self.docs.cu_seqlens {
-            self.cu.push((batch * self.seq) as i32);
+            self.cu.push((valid * self.seq) as i32);
+        }
+        // SAFETY: each has at most its place's length: a value per input, and one more boundary.
+        unsafe {
+            put(base, l.loss, &self.loss);
+            put(base, l.seg, &self.seg);
+            put(base, l.pos, &self.pos);
+            put(base, l.cu, &self.cu);
         }
     }
 }
@@ -2030,6 +2145,7 @@ where
         let mut pending: FastSet<ChunkKey> = FastSet::default();
         let mut ahead: VecDeque<Planned<F::Handle>> = VecDeque::new();
         let t1 = self.cfg.seq as usize + 1;
+        let layout = Layout::of(&self.cfg);
         // Chunks read or held at most: a pool per source and two rounds of reads (the scheduler runs `io_limit` at
         // once), so a new pool's chunks are read before its first step needs them.
         let budget =
@@ -2164,9 +2280,14 @@ where
                         *w = i64::from(n);
                     }
                 }
-                out.push(slot, starts, mask);
+                out.push(slot, slot < valid, starts, mask);
             }
-            out.finish(items.len());
+            // SAFETY: the region holds a batch's layout, ours until sent.
+            unsafe { out.finish(valid, &layout, region.as_ptr()) };
+            let supervised = match self.cfg.loss_mask {
+                true => out.loss.chunks_exact(seq),
+                false => [].chunks_exact(seq),
+            };
             // Chunks whose pool this rank's stream has passed: its later samples of the source are past every sample
             // that reads them. (Packing plans also drop a chunk once its documents are used, in bin_into.)
             let reached: HashMap<u32, u64> =
@@ -2202,11 +2323,11 @@ where
                         self.rows_of[it.source() as usize][shard as usize]
                     })
                     .collect(),
-                cu_seqlens: out.cu,
+                cu: out.cu.len(),
                 max_seqlen: out.max_seqlen,
-                segment_ids: out.seg,
-                position_ids: out.pos,
-                loss_mask: out.loss,
+                supervised: supervised
+                    .map(|m| m.iter().filter(|&&x| x != 0.0).count() as u32)
+                    .collect(),
             };
             if self.tx.send(Ok(staged)).is_err() {
                 return;
@@ -2413,6 +2534,15 @@ mod tests {
         (dir, shards.iter().map(|&(s, _)| s).collect())
     }
 
+    /// A host batch's int32 values.
+    fn i32s(t: &Option<BatchTensor>) -> Vec<i32> {
+        let Some(BatchTensor::Host(t)) = t else {
+            panic!("int32 values on the host")
+        };
+        let b = t.as_bytes().as_chunks::<4>().0;
+        b.iter().map(|&v| i32::from_le_bytes(v)).collect()
+    }
+
     /// A host batch's ids, `[B, seq + 1]` int32.
     fn ids(b: &TokenBatch, n: usize) -> Vec<i32> {
         let BatchTensor::Host(t) = &b.tokens else {
@@ -2449,7 +2579,7 @@ mod tests {
                 let at = (100usize).checked_sub(first).filter(|&a| a > 0 && a < 16);
                 if let Some(a) = at {
                     assert!(
-                        b.cu_seqlens.contains(&((slot * 16 + a) as i32)),
+                        i32s(&b.cu_seqlens).contains(&((slot * 16 + a) as i32)),
                         "step {step}"
                     );
                 }
@@ -2882,7 +3012,7 @@ mod tests {
                 // Each document start inside the window's inputs is a segment boundary.
                 for (i, id) in row.iter().enumerate().take(16).skip(1) {
                     if docs.iter().any(|d| d.0 == *id) {
-                        assert!(b.cu_seqlens.contains(&((slot * 16 + i) as i32)));
+                        assert!(i32s(&b.cu_seqlens).contains(&((slot * 16 + i) as i32)));
                     }
                 }
                 assert_eq!(b.rows[slot], u64::from(row[0] >= 600));
@@ -2937,7 +3067,7 @@ mod tests {
         for _ in 0..10 {
             let (a, b) = (fresh.next_batch().unwrap(), again.next_batch().unwrap());
             assert_eq!(ids(&a, 4 * 17), ids(&b, 4 * 17));
-            assert_eq!(a.cu_seqlens, b.cu_seqlens);
+            assert_eq!(i32s(&a.cu_seqlens), i32s(&b.cu_seqlens));
         }
         drop((lane, fresh, again));
         let _ = std::fs::remove_dir_all(dir);

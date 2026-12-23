@@ -2,13 +2,18 @@
 //! into its pinned staging once, however many boxes use them; the consumer uploads the staging with the frame
 //! tables, nvCOMP decompresses every frame in one call, and the gather kernel (`forebay.kernels.patch.patch_gather`)
 //! cuts each box from the decompressed chunks into the batch buffers (an image of `C` channels and a uint8 label).
+//! A chunk the decoded pool keeps is decompressed into device memory of its own ([`DeviceChunk`]), and later steps
+//! cut from it there.
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 
 use cudarc::driver::{CudaSlice, CudaStream, DevicePtr, sys};
 use forebay_core::{Buf, Region};
+use forebay_gpu::kernels::PatchChunkDesc;
 use forebay_gpu::pinned::PinnedRegion;
+use forebay_runtime::decoded_pool::Filler;
 
+use crate::engine::Kept;
 use crate::model::GPU_ALIGN;
 use crate::store::Grid;
 use crate::{Error, Result};
@@ -24,6 +29,48 @@ pub(crate) struct StagedChunk {
     blobs: Vec<Option<StagedBlob>>,
     /// Its extent per box axis.
     size: [u32; 3],
+}
+
+/// A decompressed chunk that stays on the device: its blobs one after another, written on the lane's stream before
+/// any later step reads them there.
+pub(crate) struct DeviceChunk {
+    data: CudaSlice<u8>,
+    /// Its descriptor, with offsets into `data`.
+    desc: PatchChunkDesc,
+}
+
+/// Where a step gets a chunk from.
+pub(crate) enum GatherChunk<'a> {
+    /// Decompressed for this step, and kept when the pool asks for it. None: not staged.
+    Staged(Option<&'a StagedChunk>, Option<Filler<Kept>>),
+    /// The pool's. None: its fill failed.
+    Pooled(Option<Arc<Kept>>),
+}
+
+/// The alignment of a decompressed blob.
+const BLOB_ALIGN: usize = 256;
+
+/// A staged chunk whose blobs decompress to what the gather kernel reads: the bytes it takes and its descriptor,
+/// with offsets from its start.
+fn described(c: &StagedChunk) -> Option<(usize, PatchChunkDesc)> {
+    let elem = |h: &forebay_codec::Header| match h.filter {
+        forebay_codec::Filter::None => Some(0),
+        forebay_codec::Filter::Shuffle { elem } => Some(elem as i32),
+        forebay_codec::Filter::Rgb8 { .. } => None,
+    };
+    let [Some(image), Some(label), ..] = &c.blobs[..] else {
+        return None;
+    };
+    let lab = image.header.total.next_multiple_of(BLOB_ALIGN);
+    let desc = PatchChunkDesc {
+        cs: c.size.map(|x| x as i32),
+        img: 0,
+        lab: lab as u64,
+        img_elem: elem(&image.header)?,
+        lab_elem: elem(&label.header)?,
+        ok: 1,
+    };
+    Some((lab + label.header.total.next_multiple_of(BLOB_ALIGN), desc))
 }
 
 /// A slot's chunk table: its first chunk coordinate and extent along each axis (its chunks are the slot's, in C
@@ -150,7 +197,7 @@ impl BoxGpu {
         stream: &Arc<CudaStream>,
         staging: &PinnedRegion,
         used: usize,
-        chunks: &[Option<&StagedChunk>],
+        chunks: Vec<GatherChunk<'_>>,
         slots: &[Option<GatherSlot<'_>>],
         failed: &mut [bool],
         size: [u32; 3],
@@ -159,34 +206,22 @@ impl BoxGpu {
         pad: &[u8],
         out: (u64, u64),
     ) -> Result<(usize, usize)> {
-        use forebay_gpu::kernels::{PatchChunkDesc, PatchSlotDesc};
+        use forebay_gpu::kernels::PatchSlotDesc;
 
         let g = self;
-        let elem = |h: &forebay_codec::Header| match h.filter {
-            forebay_codec::Filter::None => Some(0),
-            forebay_codec::Filter::Shuffle { elem } => Some(elem as i32),
-            forebay_codec::Filter::Rgb8 { .. } => None,
-        };
-        // Decompressed layout: each staged blob of each step chunk once, at a 256-aligned offset; its frames at
-        // i x frame size.
+        // Each chunk the step decompresses: into the pool's own memory, or at an offset of the step's.
         let mut cur = 0usize;
-        let offs: Vec<Vec<Option<usize>>> = chunks
-            .iter()
-            .map(|c| {
-                c.map_or_else(Vec::new, |c| {
-                    c.blobs
-                        .iter()
-                        .map(|b| {
-                            b.as_ref().map(|b| {
-                                let o = cur;
-                                cur += b.header.total.next_multiple_of(256);
-                                o
-                            })
-                        })
-                        .collect()
-                })
-            })
-            .collect();
+        let mut placed = Vec::with_capacity(chunks.len());
+        for c in &chunks {
+            placed.push(match c {
+                GatherChunk::Staged(Some(s), keep) => described(s).map(|(bytes, desc)| {
+                    let at = keep.is_none().then_some(cur);
+                    cur += at.map_or(0, |_| bytes);
+                    (bytes, desc, at)
+                }),
+                _ => None,
+            });
+        }
         if g.dec.as_ref().is_none_or(|d| d.len() < cur.max(1)) {
             // SAFETY: every byte the gather reads is written by the decompression first.
             g.dec = Some(unsafe { stream.alloc::<u8>(cur.max(1) + cur / 4) }?);
@@ -195,39 +230,66 @@ impl BoxGpu {
         let decp = g.dec.as_ref().unwrap().device_ptr(stream).0;
         let mut frames = Vec::new();
         let mut max_frame = 1usize;
-        // (each chunk's descriptor once, then copied into every slot's table that names it)
-        let descs: Vec<Option<PatchChunkDesc>> = chunks
-            .iter()
-            .zip(&offs)
-            .map(|(c, o)| {
-                let c = (*c)?;
-                let (Some(Some(bi)), Some(Some(bl)), Some(Some(o1)), Some(Some(o2))) =
-                    (c.blobs.first(), c.blobs.get(1), o.first(), o.get(1))
-                else {
-                    return None;
-                };
-                let (e1, e2) = (elem(&bi.header)?, elem(&bl.header)?);
-                for (b, base) in [(bi, *o1), (bl, *o2)] {
-                    max_frame = max_frame.max(b.header.chunk);
-                    for (j, &(so, len)) in b.frames.iter().enumerate() {
-                        frames.push((
-                            dbase + so as u64,
-                            len as usize,
-                            decp + (base + j * b.header.chunk) as u64,
-                            b.header.chunk_len(j),
-                        ));
-                    }
+        // The pool's chunks are held until the gather that reads them is queued.
+        let mut held: Vec<Arc<Kept>> = Vec::new();
+        // (each chunk's descriptor once, with addresses, then copied into every slot's table that names it)
+        let mut descs: Vec<Option<PatchChunkDesc>> = Vec::with_capacity(chunks.len());
+        let at = |d: &PatchChunkDesc, base: u64| PatchChunkDesc {
+            img: base + d.img,
+            lab: base + d.lab,
+            ..*d
+        };
+        for (c, place) in chunks.into_iter().zip(placed) {
+            descs.push(match c {
+                GatherChunk::Pooled(Some(kept)) => {
+                    let Kept::Device(d) = &*kept else {
+                        unreachable!("the pool of a lane that decompresses on the GPU");
+                    };
+                    let desc = at(&d.desc, d.data.device_ptr(stream).0);
+                    held.push(kept);
+                    Some(desc)
                 }
-                Some(PatchChunkDesc {
-                    cs: c.size.map(|x| x as i32),
-                    img: *o1 as u64,
-                    lab: *o2 as u64,
-                    img_elem: e1,
-                    lab_elem: e2,
-                    ok: 1,
-                })
-            })
-            .collect();
+                GatherChunk::Staged(Some(c), keep) => match place {
+                    Some((bytes, desc, offset)) => {
+                        let own = match offset {
+                            // SAFETY: the decompression below writes it before any step reads it.
+                            None => Some(unsafe { stream.alloc::<u8>(bytes) }?),
+                            Some(_) => None,
+                        };
+                        let base = match (&own, offset) {
+                            (Some(o), _) => o.device_ptr(stream).0,
+                            (None, o) => decp + o.unwrap_or(0) as u64,
+                        };
+                        let made = at(&desc, base);
+                        for (b, to) in c.blobs.iter().flatten().zip([made.img, made.lab]) {
+                            max_frame = max_frame.max(b.header.chunk);
+                            for (j, &(so, len)) in b.frames.iter().enumerate() {
+                                frames.push((
+                                    dbase + so as u64,
+                                    len as usize,
+                                    to + (j * b.header.chunk) as u64,
+                                    b.header.chunk_len(j),
+                                ));
+                            }
+                        }
+                        if let (Some(data), Some(keep)) = (own, keep) {
+                            let kept = Arc::new(Kept::Device(DeviceChunk { data, desc }));
+                            held.push(kept.clone());
+                            keep.put(kept);
+                        }
+                        Some(made)
+                    }
+                    None => None,
+                },
+                _ => None,
+            });
+        }
+        // (the kernel reads offsets from one base: the lowest address)
+        let decp = descs.iter().flatten().map(|d| d.img).min().unwrap_or(decp);
+        for d in descs.iter_mut().flatten() {
+            d.img -= decp;
+            d.lab -= decp;
+        }
         let mut sdesc = Vec::with_capacity(slots.len());
         let mut cdesc: Vec<PatchChunkDesc> = Vec::new();
         for (i, s) in slots.iter().enumerate() {
@@ -242,8 +304,9 @@ impl BoxGpu {
                     Some(d) => cdesc.push(d),
                     None => {
                         ok = false;
+                        // (not read: the kernel divides by its extents all the same)
                         cdesc.push(PatchChunkDesc {
-                            cs: chunks[k].map_or([0; 3], |c| c.size.map(|x| x as i32)),
+                            cs: [1; 3],
                             ..Default::default()
                         });
                     }
@@ -263,7 +326,10 @@ impl BoxGpu {
             });
         }
         // Tables, statuses and descriptors after the staged chunks, uploaded with them.
-        let words = forebay_gpu::nvcomp::table_words(&frames);
+        let words = match frames.is_empty() {
+            true => Vec::new(),
+            false => forebay_gpu::nvcomp::table_words(&frames),
+        };
         let mut at = used.next_multiple_of(64);
         let mut put = |bytes: &[u8], align: usize| -> Result<usize> {
             let o = at.next_multiple_of(align);
@@ -302,42 +368,44 @@ impl BoxGpu {
         if r != sys::CUresult::CUDA_SUCCESS {
             return Err(Error::Other(format!("H2D: {r:?}")));
         }
-        if g.zstd
-            .as_ref()
-            .is_none_or(|z| z.max_chunks() < frames.len())
-        {
-            g.zstd = Some(
-                forebay_gpu::nvcomp::ZstdBatch::new(
-                    g.nvcomp.clone(),
+        if !frames.is_empty() {
+            if g.zstd
+                .as_ref()
+                .is_none_or(|z| z.max_chunks() < frames.len())
+            {
+                g.zstd = Some(
+                    forebay_gpu::nvcomp::ZstdBatch::new(
+                        g.nvcomp.clone(),
+                        stream,
+                        frames.len() + frames.len() / 4 + 16,
+                        max_frame,
+                    )
+                    .map_err(Error::Other)?,
+                );
+            }
+            g.zstd
+                .as_mut()
+                .unwrap()
+                .decompress(
                     stream,
-                    frames.len() + frames.len() / 4 + 16,
-                    max_frame,
+                    frames.len(),
+                    dbase + t_off as u64,
+                    dbase + st_off as u64,
                 )
-                .map_err(Error::Other)?,
-            );
-        }
-        g.zstd
-            .as_mut()
-            .unwrap()
-            .decompress(
-                stream,
-                frames.len(),
-                dbase + t_off as u64,
-                dbase + st_off as u64,
-            )
-            .map_err(Error::Other)?;
-        // SAFETY: statuses back to the same offset of the (pinned) staging, on the stream after the
-        // decompression; checked once this step's upload event completes.
-        let r = unsafe {
-            sys::cuMemcpyDtoHAsync_v2(
-                staging.as_ptr().add(st_off).cast(),
-                dbase + st_off as u64,
-                4 * frames.len(),
-                stream.cu_stream(),
-            )
-        };
-        if r != sys::CUresult::CUDA_SUCCESS {
-            return Err(Error::Other(format!("status copy: {r:?}")));
+                .map_err(Error::Other)?;
+            // SAFETY: statuses back to the same offset of the (pinned) staging, on the stream after the
+            // decompression; checked once this step's upload event completes.
+            let r = unsafe {
+                sys::cuMemcpyDtoHAsync_v2(
+                    staging.as_ptr().add(st_off).cast(),
+                    dbase + st_off as u64,
+                    4 * frames.len(),
+                    stream.cu_stream(),
+                )
+            };
+            if r != sys::CUresult::CUDA_SUCCESS {
+                return Err(Error::Other(format!("status copy: {r:?}")));
+            }
         }
         let [pd, ph, pw] = size.map(|x| x as i32);
         let mut padv = 0u64;
@@ -377,6 +445,7 @@ impl BoxGpu {
             )
         }
         .map_err(Error::Other)?;
+        drop(held);
         Ok((st_off, frames.len()))
     }
 }

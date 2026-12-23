@@ -107,7 +107,7 @@ def _tuning_issues(pipe: Pipeline) -> list[Issue]:
         "video": {"video"},
         "tensor": {"tensor"},
         "python": {"python"},
-        "pools": {"audio", "patches", "windows"},
+        "pools": {"audio", "patches", "tensor", "windows"},
     }
     out: list[Issue] = []
     for name, needs in want.items():

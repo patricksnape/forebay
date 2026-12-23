@@ -959,7 +959,7 @@ class KernelStage:
         ]
         for o in self.outputs:
             dtypes[o.column] = _out_dtype(o, dtypes)
-        outs = [o.column for o in self._kept]
+        outs = [columns.get(o.column, (None, o.column)) for o in self._kept]
         for o in self.outputs:
             if not o.keep:
                 del dtypes[o.column]

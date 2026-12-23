@@ -1383,10 +1383,7 @@ impl Scheduler {
                     };
                     match AbortOnDrop(tokio::spawn(timed)).await {
                         Ok(r) => r,
-                        Err(e) => (
-                            Err(Error::new(ErrorKind::Fatal, format!("read task: {e}"))),
-                            Instant::now(),
-                        ),
+                        Err(e) => (Err(lost("read task", &e)), Instant::now()),
                     }
                 }
             }
@@ -1430,10 +1427,7 @@ impl Scheduler {
                     match AbortOnDrop(tokio::spawn(async move { (f.await, Instant::now()) })).await
                     {
                         Ok(x) => x,
-                        Err(e) => (
-                            Err(Error::new(ErrorKind::Fatal, format!("part task: {e}"))),
-                            Instant::now(),
-                        ),
+                        Err(e) => (Err(lost("part task", &e)), Instant::now()),
                     }
                 }
             }
@@ -1482,7 +1476,7 @@ impl Scheduler {
                     done = done.max(at);
                     r
                 }
-                Err(e) => Err(Error::new(ErrorKind::Fatal, format!("part task: {e}"))),
+                Err(e) => Err(lost("part task", &e)),
             };
             match r {
                 Ok(p) => match &mut whole {
@@ -1527,6 +1521,15 @@ impl Scheduler {
         }
         res
     }
+}
+
+/// The error of a read whose task ended without a result: cancelled when the runtime is shutting down, else a panic.
+fn lost(what: &str, e: &tokio::task::JoinError) -> Error {
+    let kind = match e.is_cancelled() {
+        true => ErrorKind::Cancelled,
+        false => ErrorKind::Fatal,
+    };
+    Error::new(kind, format!("{what}: {e}"))
 }
 
 /// How [`Scheduler::read_many`] merges `reqs`: ranges of one object at most `gap` bytes apart, up

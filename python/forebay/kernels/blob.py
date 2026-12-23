@@ -6,6 +6,8 @@ after nvCOMP's batched zstd decompression:
 - blob_unshuffle: byte un-shuffle; each input row holds all elements' byte 0, then all byte 1, ...
   (`elem` planes of `n` bytes); the output row gets the elements back in order. Grid
   (ceil(n / BLOCK), rows).
+- rows_gather: rows of a pool of equal rows, by number, one after another. Grid (ceil(n / BLOCK),
+  rows); `n` elements a row.
 - blob_unfilter_rgb8: undo forebay_codec's Rgb8 filter in place: stored bytes are (R - G, G, B - G)
   minus the row above (mod 256); a running sum down each column restores them, adding G back gives
   RGB. Grid (ceil(max width / BLOCK), images); descriptors are the Rgb8Image array (16 bytes: u64
@@ -24,6 +26,15 @@ def blob_unshuffle(inp, out, n, elem, in_stride, out_stride, BLOCK: tl.constexpr
     dst = out + row * out_stride + i * elem
     for k in range(0, elem):
         tl.store(dst + k, tl.load(src + k * n + i, mask=live, other=0), mask=live)
+
+
+@triton.jit
+def rows_gather(pool, index, out, n, BLOCK: tl.constexpr):
+    i = tl.program_id(0).to(tl.int64) * BLOCK + tl.arange(0, BLOCK)
+    slot = tl.program_id(1).to(tl.int64)
+    live = i < n
+    x = tl.load(pool + tl.load(index + slot) * n + i, mask=live)
+    tl.store(out + slot * n + i, x, mask=live)
 
 
 @triton.jit

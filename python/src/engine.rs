@@ -3075,7 +3075,8 @@ fn parse_dtype(s: &str) -> PyResult<DType> {
 }
 
 /// (step, [(name, tensor)], rows, positions, failures, epochs, real items, [(field, tensor)], ragged lengths, failed
-/// examples ([`Settled`])): rows, positions, epochs and lengths as int64 buffers.
+/// examples ([`Settled`]), draw keys (from a delivery thread)): rows, positions, epochs, lengths and draw keys as
+/// int64 buffers.
 pub(crate) type NextTensors<'py> = (
     u64,
     Vec<(String, LaneTensor)>,
@@ -3087,6 +3088,7 @@ pub(crate) type NextTensors<'py> = (
     Vec<(String, LaneTensor)>,
     Vec<Bound<'py, PyByteArray>>,
     Settled,
+    Option<Bound<'py, PyByteArray>>,
 );
 
 /// Precomputed-tensor lane: Lance blob columns of raw tensors -> device batches, streamed in chunks.
@@ -3444,6 +3446,7 @@ pub(crate) fn tuning_of(
         local_window: kwarg(d, "local_window", None)?,
         remote_window: kwarg(d, "remote_window", None)?,
         tensor_pinned: kwarg(d, "tensor_pinned", None)?,
+        gpu_pool: kwarg(d, "gpu_pool", None)?,
         inline_first: kwarg(d, "inline_first", None)?,
         max_inflight_bytes: kwarg(d, "max_inflight_bytes", None)?,
         coalesce_gap: kwarg(d, "coalesce_gap", None)?,
@@ -3793,6 +3796,8 @@ impl RowSource {
 
 #[pyclass(module = "forebay._forebay")]
 pub struct TensorLane {
+    /// Its delivery thread (`deliver`), which ends before the lane.
+    delivery: Unattached<crate::delivery::Thread>,
     /// None once closed: `close` frees the engine at once, not when the object is collected.
     pub(crate) lane: Unattached<Arc<Mutex<Option<TLane>>>>,
     /// The lane's stop handle, outside its lock: `close` signals it before it waits for the lock.
@@ -3967,6 +3972,7 @@ impl TensorLane {
             .map_err(err)?;
         let len = lane.len();
         Ok(TensorLane {
+            delivery: Unattached::new(crate::delivery::Thread::default()),
             stop: lane.stop_handle(),
             lane: Unattached::new(Arc::new(Mutex::new(Some(lane)))),
             len,
@@ -3982,6 +3988,7 @@ impl TensorLane {
     /// before it waits for the lock, so a pending `next` returns. A second call does nothing.
     fn close(&self, py: Python<'_>) -> PyResult<()> {
         self.stop.stop();
+        py.detach(|| self.delivery.close());
         close_lane(py, &self.lane)
     }
 
@@ -3997,9 +4004,53 @@ impl TensorLane {
     }
 
     fn next<'py>(&self, py: Python<'py>) -> PyResult<NextTensors<'py>> {
-        let b = open_lane(py, &self.lane, "tensor", |l| l.next_batch())?
-            .map_err(crate::failures::engine_err)?;
-        Ok(tensor_next(py, b))
+        let Some(b) = self.delivery.next(py) else {
+            let b = open_lane(py, &self.lane, "tensor", |l| l.next_batch())?
+                .map_err(crate::failures::engine_err)?;
+            return Ok(tensor_next(py, b, None));
+        };
+        let b = b
+            .ok_or_else(|| closed("tensor"))?
+            .map_err(crate::delivery::Error::raise)?;
+        let crate::delivery::Batch {
+            mut parts,
+            draws,
+            made,
+            ..
+        } = b;
+        let Some(crate::join::Part::Tensor(mut b)) = parts.pop() else {
+            unreachable!("a tensor lane delivers tensors");
+        };
+        b.fields.extend(made);
+        Ok(tensor_next(py, b, Some(draws)))
+    }
+
+    /// Finish the batches on a thread of the lane's own (see `ImageLane.deliver`).
+    #[pyo3(signature = (stages, *, draws, seed, trim, depth))]
+    fn deliver(
+        &self,
+        stages: Vec<PyRef<'_, crate::delivery::DeliveryStage>>,
+        draws: &str,
+        seed: u64,
+        trim: bool,
+        depth: usize,
+    ) -> PyResult<()> {
+        let finish = crate::delivery::Finish {
+            keys: crate::delivery::Keys {
+                draws: parse_draws(draws)?,
+                seed,
+            },
+            cut: trim,
+            stages: &stages,
+            depth,
+        };
+        let lane = Arc::clone(&self.lane);
+        self.delivery.over_tensors(lane, finish, self.stop.clone())
+    }
+
+    /// Each delivery stage's (name, host time in ns, batches) so far.
+    fn stage_times(&self, py: Python<'_>) -> Vec<(String, u64, u64)> {
+        self.delivery.stage_times(py)
     }
 }
 
@@ -4007,6 +4058,7 @@ impl TensorLane {
 pub(crate) fn tensor_next(
     py: Python<'_>,
     b: forebay_tensor::tensor::TensorBatch,
+    draws: Option<Vec<u64>>,
 ) -> NextTensors<'_> {
     let ts = b
         .tensors
@@ -4030,6 +4082,7 @@ pub(crate) fn tensor_next(
             .map(|l| i64_buffer(py, l.iter().copied()))
             .collect::<Vec<_>>(),
         (b.replaced, b.zeroed),
+        draws.map(|d| i64_buffer(py, d.into_iter().map(|k| k as i64))),
     )
 }
 

@@ -12,7 +12,7 @@ use forebay_gpu::pinned::PinnedRegion;
 use forebay_gpu::triton::{self, Arg};
 
 use crate::{Error, ExecResult as Result};
-use forebay_runtime::device::{DType, DeviceTensor, Imported, View};
+use forebay_runtime::device::{DType, DeviceTensor, Imported, Recycler, View};
 
 /// Pinned slots in flight: a slot is rewritten only once its previous copy completed.
 const RING: usize = 4;
@@ -176,6 +176,8 @@ impl Drop for Uploader {
 pub(crate) struct ExecStream {
     ctx: Arc<CudaContext>,
     pub(crate) stream: Arc<CudaStream>,
+    /// The outputs' buffers.
+    recycler: Recycler,
     retire: Arc<Retire>,
 }
 
@@ -281,6 +283,7 @@ impl ExecStream {
         Ok(ExecStream {
             ctx: ctx.clone(),
             stream: ctx.new_stream()?,
+            recycler: Recycler::default(),
             retire,
         })
     }
@@ -297,7 +300,7 @@ impl ExecStream {
     pub(crate) fn alloc(&self, bytes: usize) -> Result<CudaSlice<u8>> {
         // SAFETY: every byte of an output is written by the executor's kernels before its ready
         // event.
-        Ok(unsafe { self.stream.alloc::<u8>(bytes.max(1)) }?)
+        Ok(unsafe { self.recycler.get(&self.stream, bytes.max(1)) }?)
     }
 
     /// `v` made contiguous on this stream (array_copy), when it is not: the copy's buffer (freed
@@ -378,6 +381,7 @@ impl ExecStream {
             dtype,
             ready,
         )
+        .recycled(&self.recycler)
     }
 }
 

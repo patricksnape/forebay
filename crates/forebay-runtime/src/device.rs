@@ -305,6 +305,68 @@ impl BufferPool {
     }
 }
 
+/// The largest buffer a [`Recycler`] keeps, and the bytes and buffers it keeps idle in all.
+const RECYCLED: usize = 16 << 20;
+const RECYCLED_IDLE: usize = 64 << 20;
+const RECYCLED_BUFFERS: usize = 64;
+
+/// Small device buffers of one stream, of any size, used again instead of freed: allocating and freeing one costs tens
+/// of microseconds, on the thread that drops the batch. A buffer is used again once the consumer's work on it is done;
+/// until then a request gets a new one, so nothing waits.
+#[derive(Clone, Default)]
+pub struct Recycler(Arc<Mutex<Idle>>);
+
+#[derive(Default)]
+struct Idle(Vec<Free>);
+
+impl Recycler {
+    /// A buffer of `bytes` on `stream`, always the same one.
+    ///
+    /// # Safety
+    /// Its bytes are whatever they were: the caller writes them, on `stream`, before anything reads them.
+    pub unsafe fn get(&self, stream: &Arc<CudaStream>, bytes: usize) -> Result<CudaSlice<u8>> {
+        let idle = {
+            let mut g = self.0.lock().unwrap();
+            let done = |f: &Free| f.released.as_ref().is_none_or(|e| e.is_complete());
+            let i = g.0.iter().position(|f| f.buf.len() == bytes && done(f));
+            i.map(|i| g.0.remove(i).buf)
+        };
+        match idle {
+            Some(buf) => Ok(buf),
+            // SAFETY: the caller's.
+            None => Ok(unsafe { stream.alloc::<u8>(bytes) }?),
+        }
+    }
+
+    fn put(&self, buf: CudaSlice<u8>, released: Option<CudaEvent>) {
+        if buf.len() > RECYCLED {
+            return free_after(buf, released);
+        }
+        let mut old = Vec::new();
+        {
+            let mut g = self.0.lock().unwrap();
+            g.0.push(Free { buf, released });
+            let mut held: usize = g.0.iter().map(|f| f.buf.len()).sum();
+            while held > RECYCLED_IDLE || g.0.len() > RECYCLED_BUFFERS {
+                let f = g.0.remove(0);
+                held -= f.buf.len();
+                old.push(f);
+            }
+        }
+        for f in old {
+            free_after(f.buf, f.released);
+        }
+    }
+}
+
+impl Drop for Idle {
+    fn drop(&mut self) {
+        for f in self.0.drain(..) {
+            free_after(f.buf, f.released);
+        }
+    }
+}
+
 /// Free `buf` once the consumer's work on it (up to `released`) is done: cudarc orders the free on
 /// the buffer's own (lane) stream, so that stream waits for the consumer's event first.
 fn free_after(buf: CudaSlice<u8>, released: Option<CudaEvent>) {
@@ -318,8 +380,10 @@ fn free_after(buf: CudaSlice<u8>, released: Option<CudaEvent>) {
 /// A device tensor backed by a pooled buffer, valid once `ready` has completed on the lane stream.
 pub struct DeviceTensor {
     buf: Option<CudaSlice<u8>>,
-    /// None: an owned buffer (freed, not pooled, after the consumer's release).
+    /// None: an owned buffer (freed or recycled, not pooled, after the consumer's release).
     pool: Option<BufferPool>,
+    /// Where an owned buffer goes when it is small (None: it is freed).
+    recycler: Option<Recycler>,
     ctx: Arc<CudaContext>,
     /// Element strides (None: contiguous).
     pub strides: Option<Vec<i64>>,
@@ -358,6 +422,7 @@ impl DeviceTensor {
             buf: Some(buf),
             ctx: pool.0.ctx.clone(),
             pool: Some(pool),
+            recycler: None,
             strides: None,
             stream,
             shape,
@@ -386,6 +451,7 @@ impl DeviceTensor {
         DeviceTensor {
             buf: Some(buf),
             pool: None,
+            recycler: None,
             device: ctx.ordinal() as i32,
             ctx,
             strides,
@@ -398,6 +464,12 @@ impl DeviceTensor {
             host: None,
             unordered: false,
         }
+    }
+
+    /// The tensor's buffer came from `r`, on the tensor's stream, and goes back to it.
+    pub fn recycled(mut self, r: &Recycler) -> Self {
+        self.recycler = Some(r.clone());
+        self
     }
 
     pub fn ptr(&self) -> u64 {
@@ -733,9 +805,10 @@ impl Drop for DeviceTensor {
             let r = unsafe { sys::cuEventRecord(ev.cu_event(), s) };
             (r == sys::CUresult::CUDA_SUCCESS).then_some(ev)
         });
-        match &self.pool {
-            Some(p) => p.put(buf, released),
-            None => free_after(buf, released),
+        match (&self.pool, &self.recycler) {
+            (Some(p), _) => p.put(buf, released),
+            (None, Some(r)) => r.put(buf, released),
+            (None, None) => free_after(buf, released),
         }
     }
 }
@@ -1374,6 +1447,8 @@ impl Drop for Imported {
 /// (a pageable copy would wait for the batch's kernels queued before it).
 #[derive(Default)]
 pub struct Uploads {
+    /// The device buffers of [`Uploads::upload`].
+    recycler: Recycler,
     free: Vec<PinnedRegion>,
     inflight: std::collections::VecDeque<(CudaEvent, Held)>,
 }
@@ -1424,7 +1499,7 @@ impl Uploads {
         let host = unsafe { std::slice::from_raw_parts_mut(region.as_ptr(), n) };
         host[..bytes.len()].copy_from_slice(bytes);
         // SAFETY: written by the copy below before any reader (the batch's ready event follows it).
-        let mut dst = unsafe { stream.alloc::<u8>(n) }?;
+        let mut dst = unsafe { self.recycler.get(stream, n) }?;
         stream.memcpy_htod(&host[..], &mut dst)?;
         let done = ctx.new_event(None)?;
         done.record(stream)?;
@@ -1775,7 +1850,7 @@ pub fn field_tensors(
             let f = match cuda.as_mut() {
                 Some((ctx, stream, up)) => {
                     let buf = up.upload(ctx, stream, &bytes)?;
-                    FieldOut::Device(buf, dtype, keep.then_some(bytes))
+                    FieldOut::Device(buf, dtype, keep.then_some(bytes), up.recycler.clone())
                 }
                 None => FieldOut::Host(bytes, dtype),
             };
@@ -1849,7 +1924,7 @@ pub fn field_batch(
 /// A field's batch values before they become a [`BatchTensor`] (device ones once the batch's ready event exists).
 pub enum FieldOut {
     /// (and the host memory it was uploaded from, where a stage may want it: padded lists)
-    Device(CudaSlice<u8>, DType, Option<Vec<u8>>),
+    Device(CudaSlice<u8>, DType, Option<Vec<u8>>, Recycler),
     Host(Vec<u8>, DType),
 }
 
@@ -1861,7 +1936,7 @@ impl FieldOut {
         cuda: Option<(&Arc<CudaContext>, &Arc<CudaStream>, &Arc<CudaEvent>)>,
     ) -> Result<BatchTensor> {
         Ok(match (self, cuda) {
-            (FieldOut::Device(buf, dtype, host), Some((ctx, stream, ready))) => {
+            (FieldOut::Device(buf, dtype, host, recycler), Some((ctx, stream, ready))) => {
                 let mut t = DeviceTensor::owned(
                     ctx.clone(),
                     buf,
@@ -1870,7 +1945,8 @@ impl FieldOut {
                     None,
                     dtype,
                     ready.clone(),
-                );
+                )
+                .recycled(&recycler);
                 t.host = host;
                 BatchTensor::Cuda(t)
             }

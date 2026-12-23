@@ -68,6 +68,16 @@ All notable changes to forebay are recorded here. The format follows
 - `.mosaic` runs there as well, for boxes and classes the dataset stores (`forebay.Tensor(..., pad=n)`) beside one image
   column, and so do the other stages that move or read padded lists. With 16 images of 320x320 and up to 20 boxes each, a
   loop runs at 1,050 steps/s instead of 390 (same machine).
+- Batches of images, tokens and fixed-shape tensors with no stages are finished on that thread too, and
+  `forebay.Normalize` on `forebay.Pixels` runs there.
+- `forebay.tuning.Pools(gpu_pool_mb=)` keeps the volume chunks that patches decompress on the GPU in VRAM, and later
+  patches are cut from them there. For `forebay.Tensor` columns stored raw it keeps every row there, when they fit, and
+  each batch is gathered on the GPU. `forebay.tune` tries both.
+- Small `forebay.Tensor` items (up to 32 KiB a row) are read a batch at a time and uploaded with one copy per column.
+- `forebay.Normalize` takes `forebay.Tensor` image columns of any number of channels, such as grayscale arrays.
+- A batch's small GPU buffers are used again instead of allocated and freed. With MNIST's 28x28 arrays, 64 a batch, a loop
+  runs at 10,600 steps/s, and at 12,700 from the GPU pool (same machine).
+- Reads that a closing pipeline cuts off are no longer logged as failed samples.
 - Datasets of videos must be indexed again: the media index records each video's rotation, bit depth and chroma. A dataset
   indexed by an earlier version fails with a message that says so.
 - A video with a rotation in its display matrix, as phones write, is delivered upright, and its `width` and `height` are

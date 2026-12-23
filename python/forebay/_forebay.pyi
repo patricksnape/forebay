@@ -1437,6 +1437,7 @@ _NextTensors: TypeAlias = tuple[
     list[tuple[str, GpuTensor | HostTensor]],
     list[bytearray],
     _Settled,
+    bytearray | None,
 ]
 #: AudioLane.next: (step, audio [B, C, T], lengths, rows, positions, bucket, failures, epochs, real
 #: items, [(field, tensor)], failed examples (`_Settled`)); lengths, rows, positions and epochs as
@@ -1516,7 +1517,7 @@ class DeliveryStage:
     def kernels(
         exec: KernelExec,
         inputs: list[tuple[int | None, str | None] | tuple[bytes, str, list[int]]],
-        outputs: list[str],
+        outputs: list[tuple[int | None, str | None]],
         name: str,
     ) -> DeliveryStage: ...
 
@@ -1954,7 +1955,14 @@ _NextTokens: TypeAlias = tuple[
     bytearray,
     bytearray,
     bytearray,
-    tuple[bytearray, int, bytearray, bytearray, bytearray],
+    tuple[
+        GpuTensor | HostTensor | None,
+        int,
+        GpuTensor | HostTensor | None,
+        GpuTensor | HostTensor | None,
+        GpuTensor | HostTensor | None,
+        bytearray,
+    ],
 ]
 
 @final
@@ -2001,6 +2009,8 @@ class TokenLane:
         plan: TokenPlan | None = ...,
     ) -> Self: ...
     def io_stats(self) -> str: ...
+    #: Upload batches on a thread of the lane's own, up to `depth` ahead of `next`.
+    def deliver(self, depth: int) -> None: ...
     def next(self) -> _NextTokens: ...
     def stop(self) -> None: ...
     def close(self) -> None: ...
@@ -2228,6 +2238,11 @@ class TensorLane:
     def len(self) -> int: ...
     def io_stats(self) -> str: ...
     def step(self) -> int: ...
+    #: Finish batches on a thread of the lane's own, after `stages` (see `ImageLane.deliver`).
+    def deliver(
+        self, stages: list[DeliveryStage], *, draws: str, seed: int, trim: bool, depth: int
+    ) -> None: ...
+    def stage_times(self) -> list[tuple[str, int, int]]: ...
     def next(self) -> _NextTensors: ...
     def stop(self) -> None: ...
     def close(self) -> None: ...

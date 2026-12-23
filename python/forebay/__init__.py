@@ -176,6 +176,7 @@ if TYPE_CHECKING:
     from forebay.arrays import Library
     from forebay.check import CheckReport
     from forebay.explain import Report
+    from forebay.pixels import PixelNormalize
     from forebay.plan_view import Ceiling, EstimateKw, PlanView
     from forebay.quality import PlanQuality
     from forebay.python_stage import Sample, Worker, _Python
@@ -2857,6 +2858,30 @@ class Pipeline:
         self._state[k] = hw
         return hw
 
+    def _tensor_pixels(
+        self, columns: Sequence[str], rest: Sequence[object]
+    ) -> PixelNormalize | None:
+        """The stage of `Normalize` alone on tensor columns `[C, H, W]` of other than 3 channels.
+
+        `None` for other transforms and columns: `Augment` takes RGB."""
+        from forebay.augment import Normalize
+        from forebay.pixels import SCALE, PixelNormalize
+
+        if len(rest) != 1 or not isinstance(rest[0], Normalize):
+            return None
+        kinds = {
+            (int(shape[0]), dt)
+            for name, dt, shape, ragged, _ in self._tensors
+            if name in columns and len(shape) == 3 and not ragged
+        }
+        held = {name for name, *_ in self._tensors}
+        if len(kinds) != 1 or not held.issuperset(columns):
+            return None
+        ((channels, dt),) = kinds
+        if channels == 3 or dt not in SCALE:
+            return None
+        return PixelNormalize(rest[0], tuple(columns), channels, dt)
+
     def _pixel_stages(
         self, specs: Sequence[_Image], rest: Sequence[object], dtype: DTypeArg | None
     ) -> Pipeline:
@@ -3315,17 +3340,31 @@ class Pipeline:
             endpoint=p.dataset.endpoint,
             region=p.dataset.region,
         )
-        if self._device is None:
+        pools = None if self._tuning is None else self._tuning.pools
+        host_pool = pools is not None and bool(pools.decoded_pool_mb)
+        gpu_pool = pools is not None and bool(pools.gpu_pool_mb)
+        if gpu_pool and (host_pool or self._device is None or pa.decompress is Decompress.CPU):
+            raise ValueError(
+                "forebay.tuning.Pools(gpu_pool_mb=) keeps the chunks that the GPU decompresses: it "
+                "needs an output on a GPU, not decompress=forebay.Decompress.CPU, and no "
+                "decoded_pool_mb"
+            )
+        if host_pool and pa.decompress is Decompress.GPU:
+            raise ValueError(
+                "forebay.tuning.Pools(decoded_pool_mb=) keeps chunks in host memory, and "
+                "decompress=forebay.Decompress.GPU never has them there: set gpu_pool_mb instead"
+            )
+        if self._device is None or host_pool:
             # CPU workers decompress.
             pass
-        elif pa.decompress is Decompress.AUTO and _volume_frame_kb(p.dataset) > 16:
+        elif pa.decompress is Decompress.AUTO and not gpu_pool and _volume_frame_kb(p.dataset) > 16:
             # Large or unknown frames: CPU.
             pass
         elif pa.decompress is not Decompress.CPU:
             lib = _nvcomp_path()
-            if lib is None and pa.decompress is Decompress.GPU:
+            if lib is None and (gpu_pool or pa.decompress is Decompress.GPU):
                 raise ImportError(
-                    "patches(decompress=forebay.Decompress.GPU) needs nvCOMP: pip install "
+                    "decompressing patches on the GPU needs nvCOMP: pip install "
                     "nvidia-libnvcomp-cu13 or -cu12"
                 )
             if lib is not None:
@@ -4213,6 +4252,8 @@ class Pipeline:
         ]
         if native:
             return p._pixel_stages(native, rest, dtype)
+        if dtype is None and (arrays := p._tensor_pixels(ecols, rest)) is not None:
+            return replace(p, _maps=p._maps + (arrays,))
         if (
             rest
             and dtype is None
@@ -4500,6 +4541,7 @@ class Pipeline:
         from forebay.mixup import MixupStage
         from forebay.mosaic import MosaicStage
         from forebay.offsets import Offsets
+        from forebay.pixels import PixelNormalize
 
         builtin = (
             Geometric,
@@ -4510,6 +4552,7 @@ class Pipeline:
             KernelStage,
             HeatmapStage,
             MixupStage,
+            PixelNormalize,
         )
         if all(isinstance(f, builtin) for f in self._maps):
             return 2
@@ -6148,10 +6191,12 @@ class Pipeline:
             run = lambda p: iter_windows(p, lanes)
         elif engine is E.IMAGE:
             ran, run = self._native_run(lanes, Pipeline._iter_image)
+        elif engine is E.TENSOR:
+            ran, run = self._native_run(lanes, Pipeline._iter_tensors)
+        elif engine is E.TOKENS:
+            ran, run = self._native_run(lanes, Pipeline._iter_tokens)
         else:
             run = {
-                E.TENSOR: lambda p: p._iter_tensors(lanes),
-                E.TOKENS: lambda p: p._iter_tokens(lanes),
                 E.BOXES: lambda p: p._iter_patches(lanes),
                 E.AUDIO: lambda p: p._iter_audio(lanes),
                 E.VIDEO: lambda p: p._iter_video(lanes),
@@ -6545,9 +6590,11 @@ class Pipeline:
 
         return lane, of
 
-    def _iter_tensors(self, lanes: list[_Lane]) -> _Gen:
-        """The tensor engine's batches."""
+    def _iter_tensors(self, lanes: list[_Lane], todo: _Ahead | None = None) -> _Gen:
+        """The tensor engine's batches, after the stages of `todo` on its delivery thread."""
         lane, batch_of = self._tensor_lane(lanes)
+        if todo is not None:
+            self._deliver(lane, todo)
         while True:
             step, batch = _trace.next_batch(lane, batch_of)
             self._propose(step + 1)
@@ -6584,9 +6631,19 @@ class Pipeline:
         lanes.append(lane)
 
         def batch_of(got: Any) -> _Step:
-            step, tensors, row_b, pos_b, failures, epoch_b, valid, field_ts, len_bs, (_, zeroed) = (
-                got
-            )
+            (
+                step,
+                tensors,
+                row_b,
+                pos_b,
+                failures,
+                epoch_b,
+                valid,
+                field_ts,
+                len_bs,
+                (_, zeroed),
+                draws,
+            ) = got
             rows = np.frombuffer(row_b, np.int64)
             batch = {name: lib.wrap(t) for name, t in tensors}
             batch.update(
@@ -6600,6 +6657,8 @@ class Pipeline:
             )
             if lane_fields:
                 batch.update({n: lib.wrap(t) for n, t in field_ts})
+            if draws is not None:
+                batch[Meta.DRAW.value] = np.frombuffer(draws, np.int64)
             for (name, _dt, _shape, ragged, _dec), len_b in zip(self._tensors, len_bs):
                 if ragged:
                     batch[length_of(name)] = lib.host(np.frombuffer(len_b, np.int64))
@@ -6809,13 +6868,15 @@ class Pipeline:
             )
         return (p.dataset._root, p.local_batch_size, tk.seq_len, codes, weights), kw
 
-    def _iter_tokens(self, lanes: list[_Lane]) -> _Gen:
+    def _iter_tokens(self, lanes: list[_Lane], todo: _Ahead | None = None) -> _Gen:
         lib = self._lib
         tk = self._tokens
         assert tk is not None
         args, kw = self._token_args()
         lane = _forebay.TokenLane(*args, **kw, plan=self._shared_token_plan())
         lanes.append(lane)
+        if todo is not None:
+            lane.deliver(todo.depth)
         if "_planner" not in self._state:
             self._state["_planner"] = self._planner()
         planner = self._state["_planner"]
@@ -6831,12 +6892,12 @@ class Pipeline:
                 win_b,
                 ep_b,
                 row_b,
-                (cu_b, max_seqlen, seg_b, pid_b, loss_b),
+                (cu, max_seqlen, segments, position_ids, loss_mask, supervised_b),
             ) = lane.next()
             t0 = _trace.start()
             positions = np.frombuffer(pos_b, np.int64)
             # A Last.PARTIAL epoch's last step: its real samples are a prefix, the rest padding.
-            n, seq = int(planner.valid(step)), tk.seq_len
+            n = int(planner.valid(step))
             per_sample: dict[str, Any] = {
                 TokenKey.TOKENS.value: lib.wrap(tokens),
                 Meta.POSITION.value: positions,
@@ -6846,39 +6907,25 @@ class Pipeline:
                 TokenKey.WINDOW.value: np.frombuffer(win_b, np.int64),
                 TokenKey.SOURCE_EPOCH.value: np.frombuffer(ep_b, np.int64),
             }
-            if tk.loss_mask:
-                mask = np.frombuffer(loss_b, np.float32).reshape(local, seq)
-                per_sample[TokenKey.LOSS_MASK.value] = mask
-                # Counted on the host, before the upload: no device sync.
-                if supervised is not None:
-                    src = per_sample[TokenKey.SOURCE.value][:n]
-                    supervised.append(
-                        (
-                            np.bincount(src, weights=mask[:n].sum(axis=1), minlength=n_sources),
-                            np.bincount(src, minlength=n_sources) * seq,
-                        )
+            for k, t in (
+                (TokenKey.LOSS_MASK, loss_mask),
+                (TokenKey.SEGMENT_IDS, segments),
+                (TokenKey.POSITION_IDS, position_ids),
+            ):
+                if t is not None:
+                    per_sample[k.value] = lib.wrap(t)
+            if supervised is not None:
+                src = per_sample[TokenKey.SOURCE.value][:n]
+                counted = np.frombuffer(supervised_b, np.int64)[:n]
+                supervised.append(
+                    (
+                        np.bincount(src, weights=counted, minlength=n_sources),
+                        np.bincount(src, minlength=n_sources) * tk.seq_len,
                     )
-            docs = tk.documents
-            if docs is not None and docs.segment_ids:
-                per_sample[TokenKey.SEGMENT_IDS.value] = np.frombuffer(seg_b, np.int32).reshape(
-                    local, seq
-                )
-            if docs is not None and docs.position_ids:
-                per_sample[TokenKey.POSITION_IDS.value] = np.frombuffer(pid_b, np.int32).reshape(
-                    local, seq
                 )
             batch = _narrow(per_sample, n, local) if n < local else per_sample
-            for k in (TokenKey.LOSS_MASK, TokenKey.SEGMENT_IDS, TokenKey.POSITION_IDS):
-                if k.value in batch:
-                    dt = "float32" if k is TokenKey.LOSS_MASK else "int32"
-                    batch[k.value] = lib.device(np.ascontiguousarray(batch[k.value]), dt)
-            if docs is not None and docs.cu_seqlens:
-                cu = np.frombuffer(cu_b, np.int32)
-                # Each padding sample is one segment: the real samples' end is a boundary.
-                if n < local:
-                    cu = cu[cu <= n * seq]
-                    max_seqlen = int(np.diff(cu).max()) if len(cu) > 1 else 0
-                batch[TokenKey.CU_SEQLENS.value] = lib.device(cu, "int32")
+            if cu is not None:
+                batch[TokenKey.CU_SEQLENS.value] = lib.wrap(cu)
                 batch[TokenKey.MAX_SEQLEN.value] = int(max_seqlen)
             batch[Meta.FAILURES.value] = 0
             batch["_valid"] = n
@@ -8322,19 +8369,19 @@ class Pipeline:
     def _native_columns(self) -> dict[str, _Column] | None:
         """The columns a delivery thread's stages can read, by batch key.
 
-        None when the engines have no such thread: it takes images, and tensors joined with them,
-        on a GPU. Without the fields."""
+        None when the engines have no such thread: it takes images and tensors, on a GPU. Without
+        the fields."""
         images = [*([] if self._image is None else [self._image]), *self._more_images]
         if (
-            not images
-            or self._device is None
-            or not self._maps
+            self._device is None
             or self._media is not None
             or any(m.clips is not None or m.buckets for m in images)
         ):
             return None
         route = self._route()
         E = _routing.Engine
+        if not images and (route.joined or route.engine is not E.TENSOR):
+            return None
 
         def images_of(m: _Image, part: int) -> _Column:
             dtype = "uint8" if m.pixels is None or m.pixels.rgb8 else m.pixels.dtype.value
@@ -8343,6 +8390,13 @@ class Pipeline:
             return _Column((part, None), dtype, None if varies else m.size)
 
         by_column = {m.column: m for m in images}
+        if not images:
+            if _list_fields(self) or any(ragged for *_, ragged, _ in self._tensors):
+                return None
+            return {
+                self._key_of(name): _Column((0, name), dtype.value, tuple(shape))
+                for name, dtype, shape, _, _ in self._tensors
+            }
         if not route.joined:
             (m,) = images
             return {self._key_of(m.column): images_of(m, 0)} if route.engine is E.IMAGE else None
@@ -8393,11 +8447,13 @@ class Pipeline:
         from forebay.kernel import KernelStage
         from forebay.mixup import MixupStage
         from forebay.mosaic import MosaicStage
+        from forebay.pixels import PixelNormalize
 
         columns = self._native_columns()
         if columns is None:
             return 0
         images = {k: c.dtype for k, c in columns.items() if c.at[1] is None}
+        tensors = {k: c.dtype for k, c in columns.items() if c.at[1] is not None}
         padded = self._native_lists()
         ragged = {self._key_of(c) for c in _list_fields(self)} - padded.keys()
         # (points and boxes move as float32)
@@ -8436,6 +8492,11 @@ class Pipeline:
                 known.add(f.hm.key)
             elif isinstance(f, MixupStage) and self._mixes(f.mx, images, known):
                 known.add(f.mx.key)
+            elif isinstance(f, PixelNormalize) and all(
+                {**tensors, **images}.get(c) == f.dtype.value for c in f.columns
+            ):
+                for c in f.columns:
+                    (images if c in images else tensors)[c] = "float32"
             elif (
                 isinstance(f, KernelStage)
                 and not ragged
@@ -8523,10 +8584,17 @@ class Pipeline:
         return v is not None and v.ndim == 1 and v.dtype.name in ("int64", "int32")
 
     def _native_ahead(self) -> int:
-        """The finished batches the delivery thread keeps ahead (0: the engine has none)."""
-        if not self._native_prefix():
+        """The finished batches the delivery thread keeps ahead (0: there is none)."""
+        if self._native_prefix():
+            return 2 if self._prefetch is None else max(1, int(self._prefetch))
+        if self._maps or not (self._native_columns() is not None or self._uploads_tokens()):
             return 0
-        return 2 if self._prefetch is None else max(1, int(self._prefetch))
+        return 2 if self._prefetch is None else int(self._prefetch)
+
+    def _uploads_tokens(self) -> bool:
+        """Whether the pipeline is a token engine's on a GPU, whose thread uploads batches ahead."""
+        branches = () if self._device is None else self._route().branches
+        return len(branches) == 1 and branches[0].engine is _routing.Engine.TOKENS
 
     def _native_stages(self) -> list[_forebay.DeliveryStage]:
         """The stages of `_native_prefix`, compiled for the pipeline's GPU."""
@@ -8537,6 +8605,7 @@ class Pipeline:
         from forebay.kernel import KernelStage
         from forebay.mixup import MixupStage
         from forebay.mosaic import MosaicStage
+        from forebay.pixels import PixelNormalize
 
         n, found = self._native_prefix(), self._native_columns()
         if not n or found is None:
@@ -8565,6 +8634,9 @@ class Pipeline:
             elif isinstance(f, Augment):
                 out.append(f._native(columns, self._device))
                 dtypes.update(dict.fromkeys(f.columns, dtype_name(f.dtype)))
+            elif isinstance(f, PixelNormalize):
+                out.extend(f._native(columns, self._device))
+                dtypes.update(dict.fromkeys(f.columns, "float32"))
             else:
                 assert isinstance(f, (KernelStage, MixupStage))
                 out.append(f._native(dtypes, columns, self._device))
@@ -8578,7 +8650,7 @@ class Pipeline:
         import copy
 
         n, ahead = self._native_prefix(), self._native_ahead()
-        if not n:
+        if not ahead:
             return self, lambda p: run(p, lanes, None)
         todo = _Ahead(self._native_stages(), ahead)
         # (a copy that shares this pipeline's state)
@@ -8593,7 +8665,9 @@ class Pipeline:
         }
         return left, lambda p: run(p, lanes, todo)
 
-    def _deliver(self, engine: _forebay.ImageLane | _forebay.Join, todo: _Ahead) -> None:
+    def _deliver(
+        self, engine: _forebay.ImageLane | _forebay.TensorLane | _forebay.Join, todo: _Ahead
+    ) -> None:
         """Start `engine`'s delivery thread."""
         engine.deliver(
             todo.stages,

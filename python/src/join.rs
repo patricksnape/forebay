@@ -597,7 +597,10 @@ impl Join {
                         .into_pyobject(py)?
                         .into_any()
                         .unbind(),
-                    Part::Tensor(b) => tensor_next(py, b).into_pyobject(py)?.into_any().unbind(),
+                    Part::Tensor(b) => tensor_next(py, b, None)
+                        .into_pyobject(py)?
+                        .into_any()
+                        .unbind(),
                     Part::Boxes(b) => box_next(py, b).into_pyobject(py)?.into_any().unbind(),
                     Part::Video(b) => video_next(py, b).into_pyobject(py)?.into_any().unbind(),
                     Part::Audio(b) => audio_next(py, b).into_pyobject(py)?.into_any().unbind(),

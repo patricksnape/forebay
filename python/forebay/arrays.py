@@ -252,10 +252,29 @@ class TorchLibrary(Library):
         self.torch = torch
         self.overlap = self.index is not None
         self.dev = torch.device("cpu") if self.index is None else torch.device("cuda", self.index)
+        # (private to torch: without it, `current_stream`)
+        self._current = getattr(torch._C, "_cuda_getCurrentStream", None)
+        self._handles: dict[tuple[int, ...], int] = {}
 
     def wrap(self, t: DLPack) -> Array:
         """As [`Library.wrap`][forebay.arrays.Library.wrap]."""
-        return self.torch.utils.dlpack.from_dlpack(t)
+        if self.index is None:
+            return self.torch.utils.dlpack.from_dlpack(t)
+        # (what from_dlpack does with a CUDA tensor, without parsing its device for every column)
+        return self.torch.utils.dlpack.from_dlpack(t.__dlpack__(stream=self._stream()))
+
+    def _stream(self) -> int:
+        """The current stream's handle, as DLPack takes it.
+
+        `current_stream` builds a `Stream` object each time; its key is much cheaper to get."""
+        key = self._current(self.index) if self._current is not None else None
+        handle = self._handles.get(key) if key is not None else None
+        if handle is None:
+            # (0, the default stream, is 1 in DLPack)
+            handle = int(self.torch.cuda.current_stream(self.index).cuda_stream) or 1
+            if key is not None:
+                self._handles[key] = handle
+        return handle
 
     def host(self, a: npt.ArrayLike, dtype: str | None = None) -> Array:
         """As [`Library.host`][forebay.arrays.Library.host]."""

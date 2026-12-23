@@ -22,6 +22,8 @@ pub struct Tuning {
     /// Tensor lane on a GPU: the pinned memory (bytes) its compressed items decoded on the CPU go into, for their
     /// upload (default 256 MiB; past it an item decodes into pageable memory and is copied once more).
     pub tensor_pinned: Option<usize>,
+    /// Tensor lane on a GPU: device memory (bytes) for every row of its raw columns, used when they all fit.
+    pub gpu_pool: Option<usize>,
     /// Poll single-part reads once on the caller's task first (sequential readers).
     pub inline_first: Option<bool>,
     /// Cap on bytes requested but not yet received.

@@ -21,7 +21,7 @@ you can size a container and know which knob to turn when memory runs short or a
 | local disk or host, cache | optional: a remote dataset's items (`forebay.tuning.IO(cache_mb=)`), on disk or in host memory (`cache_store`) | what you set | on disk: kept for later runs; in memory: when the process ends |
 | GPU, output pools | one buffer per batch in flight, per output column | batch bytes x `max_batches_out`, or the batches your loop keeps if more | when the pipeline is closed |
 | GPU, device staging | the source's upload target, the same size as one staging region | batch bytes | when the pipeline is closed |
-| GPU, decoded pool | optional: whole decoded images or video frames (`forebay.tuning.Image(gpu_pool_mb=)`, `forebay.tuning.Video(gpu_pool_mb=)`) | what you set | when the pipeline is closed |
+| GPU, decoded pool | optional: whole decoded images or video frames (`forebay.tuning.Image(gpu_pool_mb=)`, `forebay.tuning.Video(gpu_pool_mb=)`), or decompressed volume chunks and tensor columns (`forebay.tuning.Pools(gpu_pool_mb=)`) | what you set | when the pipeline is closed |
 | page cache | every file the pipeline read, for as long as the kernel keeps it | the data read | by the kernel, under pressure |
 | page cache, manifest | the rows' locations and labels, decompressed once per machine into `~/.cache/forebay/manifests` and memory-mapped: shared by every process on the machine, not copied into each ([The manifest](manifest.md#how-a-job-reads-the-manifest)) | rows, about 24 bytes each on disk | by the kernel, under pressure |
 
@@ -87,7 +87,7 @@ takes its full size in host memory when on. What it holds and when it pays is in
   up to `loader.max_batches_out` of them (4 by default). Image, video, audio, tensor, box and window sources
   each have their own pools, and a tensor source has one per tensor column. With `loader.prefetch` (2 by
   default, gathered ahead on helper threads) the cap becomes `max_batches_out + 2 x prefetch + 2`, which is
-  10. A pipeline of image and fixed-shape tensor sources with no stages but `.transform`, `.mosaic`,
+  10. A pipeline of image, token and fixed-shape tensor sources with no stages but `.transform`, `.mosaic`,
   `.heatmaps`, `.mixup` and `.kernel` finishes its batches on the engine's own thread instead, and its cap is
   `max_batches_out + prefetch + 2`, which is 8. Batches waiting ahead count, not only the ones your loop
   holds. A loop that keeps more batches grows the pool beyond the cap ([What holding batches
@@ -255,6 +255,7 @@ The window plan's knobs are on `StorageWindow`.
 | `tensor.local_staged_mb`, `tensor.remote_staged_mb` | the tensor source's bytes of chunks staged in flight | 8, 64 | `forebay.tune` finds it; keep the local one small so chunks stay in cache |
 | `python.pinned_mb`, `tensor.pinned_mb` | the pinned memory that a decoder, or the tensor source's CPU decompression, decodes into on a GPU | python: sized to the steps held; tensor: 256 | pinned memory is capped (lower it: what does not fit takes one more copy) |
 | `pools.decoded_pool_mb` | the host decoded pool for audio, boxes and windows | 0 (off) | rows repeat within the pool's reach (oversampled audio, overlapping boxes); `pipe.view()` shows the hits |
+| `pools.gpu_pool_mb` | the GPU pool of decompressed volume chunks, for boxes, or of whole raw tensor columns | 0 (off) | many boxes come from the same volumes, or every tensor row fits, and VRAM is spare; for boxes, leave `pools.decoded_pool_mb` off with it |
 | `video.gpu_pool_mb`, `image.gpu_pool_mb` | the GPU decoded pool in VRAM (video; images with a window plan) | 0 (off) | frames or images repeat (keyframe-aligned clips, oversampled rows) and VRAM is spare |
 | `video.hybrid_extra_mb` | VRAM for the output batches that the CPU workers decode ahead in hybrid video decode | 1024 | VRAM is tight (lower it) |
 | `StorageWindow(pool_mb=)`, `block_mb=` | the window plan's compressed pool (the arena is `4 x (pool + block) + 2 x block`) | 256, 16 | host memory is short (lower `pool_mb`); blocks are large relative to the pool |

@@ -20,4 +20,10 @@ pub enum Error {
     Runtime(#[from] forebay_runtime::Error),
 }
 
+impl From<String> for Error {
+    fn from(e: String) -> Self {
+        Error::Other(e)
+    }
+}
+
 pub type Result<T> = std::result::Result<T, Error>;

@@ -297,6 +297,18 @@ def declarations() -> list[Kernel]:
             name="blob_unshuffle",
         ),
         _k(
+            "forebay.kernels.blob:rows_gather",
+            {
+                "pool": In("pool"),
+                "index": In("index", DType.INT64),
+                "out": In("out"),
+                "n": I64,
+            },
+            {"BLOCK": 256},
+            name=Name("rows_gather", "pool"),
+            variants=tuple({"pool": d, "out": d} for d in (DType.UINT8, DType.INT32)),
+        ),
+        _k(
             "forebay.kernels.patch:patch_gather",
             {
                 "dec": In("dec", DType.UINT8),

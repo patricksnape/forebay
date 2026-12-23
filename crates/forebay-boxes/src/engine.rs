@@ -40,7 +40,9 @@ use forebay_source::{
 };
 use futures::StreamExt;
 
-use crate::gpu::{BoxGpu, GatherSlot, SlotGpu, StagedChunk, slot_table, stage_chunk};
+use crate::gpu::{
+    BoxGpu, DeviceChunk, GatherChunk, GatherSlot, SlotGpu, StagedChunk, slot_table, stage_chunk,
+};
 use crate::model::{BoxConfig, BoxModel, Sizes, SlotPlan, StepPlan, outputs};
 use crate::store::{ChunkKey, Decoded, MAX_AXES, Out, cut, pad};
 use crate::unit::BoxUnit;
@@ -74,16 +76,23 @@ pub struct BoxBatch {
     pub fields: Vec<(String, BatchTensor)>,
 }
 
+/// A chunk in the decoded pool.
+pub(crate) enum Kept {
+    Host(Arc<Decoded>),
+    /// Of a lane that decompresses on the GPU.
+    Device(DeviceChunk),
+}
+
 /// How a step gets one of its chunks.
 enum Get {
     /// Not stored: its fill value.
     Fill,
     /// From the decoded pool (its fill by an earlier step).
-    Hit(Arc<HostCell<Decoded>>),
+    Hit(Arc<HostCell<Kept>>),
     /// Read: its stored blobs (one per array), and the pool's filler when the pool keeps it.
     Load {
         bufs: std::result::Result<Vec<Buf>, Why>,
-        fill: Mutex<Option<Filler<Decoded>>>,
+        fill: Mutex<Option<Filler<Kept>>>,
     },
 }
 
@@ -417,7 +426,7 @@ where
 
         // IO: steps in order, `lookahead` reading at once; each step's boxes go to the workers.
         let mut placement = cfg.pools_chunks().then(|| {
-            HostPlacement::<ChunkKey, Decoded>::new(
+            HostPlacement::<ChunkKey, Kept>::new(
                 cfg.decoded_pool_bytes as u64,
                 Some(model.pool_uses(cfg.start_step)),
             )
@@ -588,15 +597,15 @@ type Placed = (StepPlan, Vec<Pre>, Vec<Read>, Vec<(usize, usize)>);
 /// How the IO task places a chunk before its reads complete.
 enum Pre {
     Fill,
-    Hit(Arc<HostCell<Decoded>>),
-    Load(Option<Filler<Decoded>>),
+    Hit(Arc<HostCell<Kept>>),
+    Load(Option<Filler<Kept>>),
 }
 
 /// Place a step's distinct chunks in the decoded pool (in step order) and list the reads of those it loads.
 fn place(
     m: &BoxModel,
     p: StepPlan,
-    mut pool: Option<&mut HostPlacement<ChunkKey, Decoded>>,
+    mut pool: Option<&mut HostPlacement<ChunkKey, Kept>>,
 ) -> Placed {
     let store = &m.store;
     let mut pre = Vec::with_capacity(p.chunks.len());
@@ -769,12 +778,12 @@ fn cut_slot(
                 cut_all(&mut outs, c, None);
                 Ok(())
             }
-            Get::Hit(cell) => match cell.wait() {
-                Some(d) => {
-                    cut_all(&mut outs, c, Some(&d));
+            Get::Hit(cell) => match cell.wait().as_deref() {
+                Some(Kept::Host(d)) => {
+                    cut_all(&mut outs, c, Some(d));
                     Ok(())
                 }
-                None => Err("its pooled decode failed".into()),
+                _ => Err("its pooled decode failed".into()),
             },
             Get::Load { bufs, fill } => match &ch.once {
                 Some(once) => {
@@ -783,7 +792,7 @@ fn cut_slot(
                         decode(m, ch.key, bufs, &mut d, &mut scratch.1, ctr)?;
                         let d = Arc::new(d);
                         if let Some(f) = fill.lock().unwrap().take() {
-                            f.put(d.clone());
+                            f.put(Arc::new(Kept::Host(d.clone())));
                         }
                         Ok(d)
                     });
@@ -796,7 +805,7 @@ fn cut_slot(
                         let mut d = Vec::new();
                         decode(m, ch.key, bufs, &mut d, &mut scratch.1, ctr).map(|()| {
                             let d = Arc::new(d);
-                            f.put(d.clone());
+                            f.put(Arc::new(Kept::Host(d.clone())));
                             cut_all(&mut outs, c, Some(&d));
                         })
                     }
@@ -826,6 +835,9 @@ fn stage_slot(m: &BoxModel, bt: &Staged, i: usize, cap: usize) -> std::result::R
     let grid = m.store.grid(s.u.row);
     for &(c, k) in &s.chunks {
         let ch = &bt.chunks[k as usize];
+        if let Get::Hit(_) = &ch.get {
+            continue;
+        }
         ch.staged.get_or_init(|| {
             let bufs = match &ch.get {
                 Get::Load { bufs: Ok(b), .. } => Some(&b[..]),
@@ -1327,7 +1339,18 @@ fn gpu_step(
             "GPU decompression gathers boxes of volumes".into(),
         ));
     };
-    let chunks: Vec<Option<&StagedChunk>> = bt.chunks.iter().map(|c| c.staged.get()).collect();
+    // (steps come here in the order the pool placed them, so a hit's fill is done)
+    let chunks: Vec<GatherChunk<'_>> = bt
+        .chunks
+        .iter()
+        .map(|c| match &c.get {
+            Get::Hit(cell) => GatherChunk::Pooled(cell.wait()),
+            Get::Load { fill, .. } => {
+                GatherChunk::Staged(c.staged.get(), fill.lock().unwrap().take())
+            }
+            Get::Fill => GatherChunk::Staged(None, None),
+        })
+        .collect();
     let tables = bt.gpu_slots.lock().unwrap().clone();
     let mut failed = bt.failed.lock().unwrap();
     let slots: Vec<Option<GatherSlot<'_>>> = bt
@@ -1351,7 +1374,7 @@ fn gpu_step(
         stream,
         &bt.staging,
         bt.gpu_used.load(Relaxed),
-        &chunks,
+        chunks,
         &slots,
         &mut failed,
         *size,

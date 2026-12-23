@@ -8,6 +8,7 @@ float32 samples are not scaled) and normalises each channel as `(x - mean) / std
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from typing import TYPE_CHECKING
 
 import numpy as np
@@ -17,6 +18,7 @@ from forebay.options import DType
 from forebay._typing import Array, Batch
 
 if TYPE_CHECKING:
+    from forebay import _forebay as F
     from forebay import kernel as K
     from forebay.augment import Normalize
     from forebay.kernel import KernelStage
@@ -124,6 +126,30 @@ class PixelNormalize:
 
             self._stage = KernelStage(kernels("x", SCALE[self.dtype]))
         return self._stage({"x": x, "_mean": self.mean, "_istd": self.istd})["y"]
+
+    def _native(
+        self, columns: Mapping[str, tuple[int | None, str | None]], device: int
+    ) -> list[F.DeliveryStage]:
+        """The stages for an engine's delivery thread, one per column, each replacing its column.
+
+        `columns` says where each is (`_forebay.DeliveryStage`)."""
+        from forebay import _forebay
+        from forebay.kernel import KernelStage
+
+        stage = KernelStage(kernels("x", SCALE[self.dtype]))
+        dtypes = {"x": self.dtype.value, "_mean": "float32", "_istd": "float32"}
+        names = [v for _, v in stage.inputs if isinstance(v, str)]
+        exec_ = stage._prepare(tuple(dtypes[n] for n in names), device)
+        tables = {
+            n: (v.tobytes(), "float32", [len(v)])
+            for n, v in (("_mean", self.mean), ("_istd", self.istd))
+        }
+        return [
+            _forebay.DeliveryStage.kernels(
+                exec_, [tables.get(n, columns[c]) for n in names], [columns[c]], "PixelNormalize"
+            )
+            for c in self.columns
+        ]
 
     def __call__(self, batch: Batch) -> Batch:
         """Normalise the batch's image columns.

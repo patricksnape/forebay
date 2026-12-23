@@ -2,6 +2,7 @@
 //! features, read from blob columns into device or host batches) and the `npy` decoder ([`npy`]: one NumPy `.npy`
 //! array per row, on the CPU decoder extension point).
 pub mod npy;
+mod packed;
 pub mod tensor;
 
 #[derive(Debug, thiserror::Error)]

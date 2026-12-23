@@ -17,7 +17,7 @@ use forebay_plan::{Draws, draw_key};
 use forebay_runtime::decode::ValuePool;
 use forebay_runtime::device::{BatchTensor, DType, Imported};
 use forebay_source::{Engine, Stop};
-use forebay_tensor::tensor::TensorBatch;
+use forebay_tensor::tensor::{TensorBatch, TensorLane};
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use std::sync::{Arc, Mutex};
@@ -29,6 +29,7 @@ use crate::join::{LaneError, Part};
 #[derive(Debug)]
 pub(crate) enum Error {
     Image(forebay_image::Error),
+    Tensor(forebay_tensor::Error),
     Join(forebay_pipeline::join::Error<LaneError>),
     Stage(String),
     /// Data a stage cannot take: Python's ValueError.
@@ -48,6 +49,7 @@ impl std::fmt::Display for Error {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Error::Image(e) => e.fmt(f),
+            Error::Tensor(e) => e.fmt(f),
             Error::Join(e) => e.fmt(f),
             Error::Stage(e) | Error::Value(e) => f.write_str(e),
         }
@@ -58,6 +60,7 @@ impl std::error::Error for Error {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Error::Image(e) => Some(e),
+            Error::Tensor(e) => Some(e),
             Error::Join(e) => Some(e),
             Error::Stage(_) | Error::Value(_) => None,
         }
@@ -411,7 +414,8 @@ struct Kernels {
     exec: Arc<Mutex<KernelExec>>,
     spec: KernelSpec,
     inputs: Vec<Input>,
-    outputs: Vec<String>,
+    /// Where each goes: a column it replaces, or a new one.
+    outputs: Vec<At>,
 }
 
 impl Stage<Batch, Error> for Kernels {
@@ -435,8 +439,16 @@ impl Stage<Batch, Error> for Kernels {
             })
             .collect::<Result<_, Error>>()?;
         let out = exec.run(&self.spec, xs, &[], &b.draws)?;
-        let out = out.into_iter().map(BatchTensor::Cuda);
-        b.made.extend(self.outputs.iter().cloned().zip(out));
+        for (at, t) in self
+            .outputs
+            .iter()
+            .zip(out.into_iter().map(BatchTensor::Cuda))
+        {
+            match at {
+                At(None, Some(name)) => b.made.push((name.clone(), t)),
+                at => *b.column(at)? = t,
+            }
+        }
         Ok(())
     }
 }
@@ -720,7 +732,7 @@ impl Stage<Batch, Error> for Mosaic {
     }
 }
 
-/// A stage for `ImageLane.deliver` or `Join.deliver`.
+/// A stage for the `deliver` of `ImageLane`, `TensorLane` or `Join`.
 #[pyclass(module = "forebay._forebay", frozen)]
 pub struct DeliveryStage(Made);
 
@@ -832,13 +844,13 @@ impl DeliveryStage {
         }))
     }
 
-    /// The kernels of `exec` on `inputs`, in its spec's order; `outputs` names what they return, and
+    /// The kernels of `exec` on `inputs`, in its spec's order; `outputs` says where what they return goes, and
     /// `name` is the stage's in reports.
     #[staticmethod]
     fn kernels(
         exec: &crate::engine::KernelExec,
         inputs: Vec<InputArg>,
-        outputs: Vec<String>,
+        outputs: Vec<At>,
         name: String,
     ) -> PyResult<Self> {
         let inputs = inputs
@@ -880,6 +892,46 @@ pub(crate) struct Thread {
     ended: Mutex<Vec<StageTime>>,
 }
 
+/// An engine's batches made ahead with no stage on them, once it is started.
+pub(crate) struct Ahead<L: Engine>(Mutex<Option<Delivery<L::Batch, L::Error>>>);
+
+impl<L: Engine> Default for Ahead<L> {
+    fn default() -> Self {
+        Ahead(Mutex::new(None))
+    }
+}
+
+impl<L> Ahead<L>
+where
+    L: Engine<Batch: Send, Error: From<String> + Send> + Send + 'static,
+{
+    /// Keep up to `depth` of `lane`'s batches ready.
+    pub(crate) fn start(
+        &self,
+        lane: Arc<Mutex<Option<L>>>,
+        depth: usize,
+        stop: Stop,
+    ) -> PyResult<()> {
+        let next = move || {
+            let mut lane = lane.lock().unwrap();
+            lane.as_mut().map(|l| l.next_batch()).transpose()
+        };
+        let d = Delivery::start(depth, next, Vec::new(), stop).map_err(err)?;
+        *self.0.lock().unwrap() = Some(d);
+        Ok(())
+    }
+
+    /// The next batch; None without a thread, `Some(None)` after its end.
+    pub(crate) fn next(&self, py: Python<'_>) -> Option<Option<Result<L::Batch, L::Error>>> {
+        locked(py, &self.0, |d| d.as_mut().map(|d| d.next_batch()))
+    }
+
+    /// End the thread, before its engine closes. The engine's stop must be set.
+    pub(crate) fn close(&self) {
+        drop(self.0.lock().unwrap().take());
+    }
+}
+
 /// The engines' next batch: its parts, and a join's decisions. None once they are closed.
 type Next = Option<(Vec<Part>, Option<(Joined, Vec<Arc<ValuePool>>)>)>;
 
@@ -893,6 +945,20 @@ impl Thread {
     ) -> PyResult<()> {
         let next = move || match lane.lock().unwrap().as_mut().map(|l| l.next_batch()) {
             Some(b) => Ok(Some((vec![Part::Image(b.map_err(Error::Image)?)], None))),
+            None => Ok(None),
+        };
+        self.start(next, finish, stop)
+    }
+
+    /// Deliver `lane`'s batches.
+    pub(crate) fn over_tensors(
+        &self,
+        lane: Arc<Mutex<Option<TensorLane>>>,
+        finish: Finish<'_, '_>,
+        stop: Stop,
+    ) -> PyResult<()> {
+        let next = move || match lane.lock().unwrap().as_mut().map(|l| l.next_batch()) {
+            Some(b) => Ok(Some((vec![Part::Tensor(b.map_err(Error::Tensor)?)], None))),
             None => Ok(None),
         };
         self.start(next, finish, stop)

@@ -10,8 +10,9 @@ use forebay_tokens::tokens::{
 use pyo3::prelude::*;
 use pyo3::types::{PyByteArray, PyDict};
 
+use crate::delivery::Ahead;
 use crate::engine::{
-    LaneTensor, Unattached, Values, close_lane, err, i64_buffer, open_lane, tuning_of,
+    LaneTensor, Unattached, Values, close_lane, closed, err, i64_buffer, open_lane, tuning_of,
 };
 
 /// A token plan computed once for a pipeline (its windows or packed bins, its steps): the planner that previews it
@@ -122,9 +123,17 @@ fn token_cfg(
     Ok(cfg)
 }
 
-/// (step, tokens int32 [B, seq + 1], positions, sources, windows, epochs, rows, (cu_seqlens, max_seqlen,
-/// segment_ids, position_ids, loss_mask)): int64 buffers per sample, then int32 buffers of the boundaries and the
-/// float32 loss mask (empty unless asked).
+/// (cu_seqlens, max_seqlen, segment_ids, position_ids, loss_mask, each sample's supervised targets as int64).
+type Companions<'py> = (
+    Option<LaneTensor>,
+    i32,
+    Option<LaneTensor>,
+    Option<LaneTensor>,
+    Option<LaneTensor>,
+    Bound<'py, PyByteArray>,
+);
+
+/// (step, tokens [B, seq + 1], positions, sources, windows, epochs, rows, companions): int64 buffers per sample.
 type NextTokens<'py> = (
     u64,
     LaneTensor,
@@ -133,21 +142,17 @@ type NextTokens<'py> = (
     Bound<'py, PyByteArray>,
     Bound<'py, PyByteArray>,
     Bound<'py, PyByteArray>,
-    (
-        Bound<'py, PyByteArray>,
-        i32,
-        Bound<'py, PyByteArray>,
-        Bound<'py, PyByteArray>,
-        Bound<'py, PyByteArray>,
-    ),
+    Companions<'py>,
 );
 
 /// Token lane: windows of token shards as int64 (or int32) [B, seq + 1] batches.
 #[pyclass(module = "forebay._forebay")]
 pub struct TokenLane {
+    /// The thread that uploads batches ahead (`deliver`), which ends before the lane.
+    ahead: Unattached<Ahead<Lane>>,
     /// The started lane; `None` once closed (closing frees its arena and buffers at once, not when Python collects
     /// the lane object).
-    lane: Unattached<Mutex<Option<Lane>>>,
+    lane: Unattached<std::sync::Arc<Mutex<Option<Lane>>>>,
     /// The lane's stop handle, outside its lock: `close` signals it before it waits for the lock.
     stop: Stop,
     /// The plan the lane reads.
@@ -257,7 +262,8 @@ impl TokenLane {
             .map_err(err)?;
         Ok(TokenLane {
             stop: lane.stop_handle(),
-            lane: Unattached::new(Mutex::new(Some(lane))),
+            ahead: Unattached::new(Ahead::default()),
+            lane: Unattached::new(std::sync::Arc::new(Mutex::new(Some(lane)))),
             plans,
         })
     }
@@ -268,15 +274,12 @@ impl TokenLane {
     }
 
     fn next<'py>(&self, py: Python<'py>) -> PyResult<NextTokens<'py>> {
-        let b = open_lane(py, &self.lane, "token", |l| l.next_batch())?
-            .map_err(crate::failures::engine_err)?;
+        let b = match self.ahead.next(py) {
+            Some(b) => b.ok_or_else(|| closed("token"))?,
+            None => open_lane(py, &self.lane, "token", |l| l.next_batch())?,
+        }
+        .map_err(crate::failures::engine_err)?;
         let buf = |v: &[u64]| i64_buffer(py, v.iter().map(|&x| x as i64));
-        let i32s = |v: &[i32]| {
-            PyByteArray::new(
-                py,
-                &v.iter().flat_map(|x| x.to_le_bytes()).collect::<Vec<u8>>(),
-            )
-        };
         Ok((
             b.step,
             LaneTensor::from(b.tokens),
@@ -286,19 +289,21 @@ impl TokenLane {
             buf(&b.epochs),
             buf(&b.rows),
             (
-                i32s(&b.cu_seqlens),
+                b.cu_seqlens.map(LaneTensor::from),
                 b.max_seqlen,
-                i32s(&b.segment_ids),
-                i32s(&b.position_ids),
-                PyByteArray::new(
-                    py,
-                    &b.loss_mask
-                        .iter()
-                        .flat_map(|x| x.to_le_bytes())
-                        .collect::<Vec<u8>>(),
-                ),
+                b.segment_ids.map(LaneTensor::from),
+                b.position_ids.map(LaneTensor::from),
+                b.loss_mask.map(LaneTensor::from),
+                i64_buffer(py, b.supervised.iter().map(|&x| x as i64)),
             ),
         ))
+    }
+
+    /// Upload the batches on a thread of the lane's own, up to `depth` ahead of `next`. Call it once, before the
+    /// first `next`.
+    fn deliver(&self, depth: usize) -> PyResult<()> {
+        let lane = std::sync::Arc::clone(&self.lane);
+        self.ahead.start(lane, depth, self.stop.clone())
     }
 
     /// Signal the lane to stop, without waiting for it: a pending `next` returns with an error.
@@ -311,6 +316,7 @@ impl TokenLane {
     /// other method after it raises.
     fn close(&self, py: Python<'_>) -> PyResult<()> {
         self.stop.stop();
+        py.detach(|| self.ahead.close());
         close_lane(py, &self.lane)
     }
 

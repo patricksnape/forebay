@@ -324,3 +324,32 @@ def test_windows_come_with_their_origins(grid: tuple[str, np.ndarray], device: s
             np.testing.assert_array_equal(w, values[t : t + 4, y : y + 6, x : x + 5])
             seen.add((int(t), int(y), int(x)))
     assert seen == {(t, y, x) for t in (0, 2, 4) for y in (0, 3, 6) for x in (0, 5)}
+
+
+@gpu
+def test_chunks_kept_on_the_gpu_do_not_change_the_batches(vols: str) -> None:
+    plain = _steps(_out(_patches(vols, decompress=forebay.Decompress.GPU), "cuda"))
+    tuning = forebay.Tuning(pools=forebay.tuning.Pools(gpu_pool_mb=1))
+    p = _patches(vols, decompress=forebay.Decompress.GPU).to_torch("cuda:0", tuning=tuning)
+    pooled = _steps(p)
+    assert len(plain) == len(pooled) > 0
+    for (s, a), (t, b) in zip(plain, pooled, strict=True):
+        assert s == t and a.keys() == b.keys()
+        for k in a:
+            np.testing.assert_array_equal(a[k], b[k], err_msg=f"{k} of step {s}")
+
+
+@gpu
+def test_later_epochs_are_cut_from_the_gpu_pool(vols: str) -> None:
+    tuning = forebay.Tuning(pools=forebay.tuning.Pools(gpu_pool_mb=64))
+    p = _patches(vols).to_torch("cuda:0", tuning=tuning)
+    with pytest.raises(ValueError, match="gpu_pool_mb"):
+        next(iter(p))
+    p = _patches(vols, decompress=forebay.Decompress.GPU).to_torch("cuda:0", tuning=tuning)
+    it = iter(p)
+    for _ in range(30):
+        next(it)
+    counters = p._state["stats"]["lanes"][0].counters()
+    it.close()
+    # Every chunk is read once, and there are 27 a volume.
+    assert 0 < counters["chunk_reads"] <= 27 * VOLUMES < counters["pool_hits"]

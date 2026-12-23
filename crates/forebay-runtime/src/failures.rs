@@ -35,6 +35,8 @@ pub struct Why {
     /// Not the sample's fault (the store is down, a file changed, an option is too small): the run stops, whatever
     /// its failure budget.
     pub stops: bool,
+    /// The read was cut off because the engine is closing: no one is told.
+    pub closing: bool,
 }
 
 impl From<forebay_io::Error> for Why {
@@ -43,6 +45,10 @@ impl From<forebay_io::Error> for Why {
             forebay_io::ErrorKind::Unavailable | forebay_io::ErrorKind::Changed => Why {
                 stops: true,
                 ..Why::read(e.msg)
+            },
+            forebay_io::ErrorKind::Cancelled => Why {
+                closing: true,
+                ..Why::read(e)
             },
             _ => Why::read(e),
         }
@@ -55,6 +61,7 @@ impl Why {
             stage: Stage::Read,
             reason: e.to_string(),
             stops: false,
+            closing: false,
         }
     }
 
@@ -63,6 +70,7 @@ impl Why {
             stage: Stage::Decode,
             reason: e.to_string(),
             stops: false,
+            closing: false,
         }
     }
 
@@ -130,8 +138,11 @@ impl FailureLog {
     }
 
     /// Record a failed sample, and log it: each at debug, a count with the newest every ten seconds, and one that
-    /// will stop the run as a warning. Engines work ahead, so `step` may not be delivered yet.
+    /// will stop the run as a warning. A read cut off by the engine's closing is neither. Engines work ahead, so `step` may not be delivered yet.
     pub fn record(&self, step: u64, row: u64, why: Why) {
+        if why.closing {
+            return;
+        }
         static SUMMARY: Throttle = Throttle::new(10_000);
         let what = format_args!(
             "{:?}, step {step}, row {row}: {} failed: {}",
@@ -228,5 +239,12 @@ mod tests {
         }
         let got = log.failures();
         assert_eq!((got.len(), got[0].step), (KEPT, 2));
+    }
+    #[test]
+    fn a_read_cut_off_by_closing_is_not_a_failed_sample() {
+        let log = FailureLog::default();
+        let e = forebay_io::Error::new(forebay_io::ErrorKind::Cancelled, "cancelled");
+        log.record(0, 1, e.into());
+        assert!(log.kept.lock().unwrap().is_empty());
     }
 }

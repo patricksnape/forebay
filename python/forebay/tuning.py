@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import gc
 import json
+import math
 import os
 import statistics
 import threading
@@ -26,10 +27,10 @@ from dataclasses import asdict, dataclass, field, fields, replace
 from typing import TYPE_CHECKING, Any, cast
 
 from forebay.host import available_ram_bytes, cores, rss_bytes as _rss_bytes  # noqa: F401
-from forebay.options import CacheStore, Jpeg, Option, Placement, VideoDecode
+from forebay.options import CacheStore, Decompress, Jpeg, Option, Placement, VideoDecode
 
 if TYPE_CHECKING:
-    from forebay import Pipeline
+    from forebay import Dataset, Pipeline
     from forebay.arrays import Library
 
 _MB = 1 << 20
@@ -262,14 +263,21 @@ class Tensor:
 
 @dataclass(frozen=True)
 class Pools:
-    """Keep decoded data in host memory, so that later uses of it need no reading or decoding.
+    """Keep decoded data in memory, so that later uses of it need no reading or decoding.
 
     Args:
         decoded_pool_mb: The size of the pool for audio, patches and array windows, in MiB (default
             0, off). When it is full, it drops the data that the plan needs furthest ahead. The
-            batches do not depend on it."""
+            batches do not depend on it.
+        gpu_pool_mb: The size of a pool in GPU memory, in MiB (default 0, off). For patches it keeps
+            the volume chunks decompressed there (`forebay.Decompress.GPU`), and later patches are
+            cut from it with no read, upload or decompression; it works as `decoded_pool_mb` does,
+            and a pipeline takes one of the two. For `forebay.Tensor` columns of raw items it keeps
+            every row, when they all fit: they are loaded once, and each batch is gathered on the
+            GPU."""
 
     decoded_pool_mb: int | None = None
+    gpu_pool_mb: int | None = None
 
 
 @dataclass(frozen=True)
@@ -452,6 +460,8 @@ class Tuning:
 
         Args:
             engine: `"audio"`, `"patches"`, `"video"` or `"image"`; other engines get none."""
+        if engine == "patches" and self.pools.gpu_pool_mb:
+            return {"decoded_pool_mb": int(self.pools.gpu_pool_mb)}
         if engine in ("audio", "patches") and self.pools.decoded_pool_mb is not None:
             return {"decoded_pool_mb": int(self.pools.decoded_pool_mb)}
         if engine == "video" and self.video.gpu_pool_mb is not None:
@@ -476,6 +486,7 @@ class Tuning:
             local_window=te.local_window,
             remote_window=te.remote_window,
             tensor_pinned=b(te.pinned_mb),
+            gpu_pool=b(self.pools.gpu_pool_mb),
             inline_first=io.inline_first,
             max_inflight_bytes=b(io.max_inflight_mb),
             coalesce_gap=None if io.coalesce_kb is None else int(io.coalesce_kb * 1024),
@@ -663,6 +674,47 @@ def loop_cache_cpus() -> set[int] | None:
     return near if near and near != allowed else None
 
 
+def _raw_tensor_bytes(pipe: "Pipeline") -> int | None:
+    """Every row's bytes in the pipeline's tensor columns (`None`: one is compressed)."""
+    import numpy as np
+
+    from forebay.options import Codec, DType
+
+    codecs = pipe._tensor_codecs(t[0] for t in pipe._tensors)
+    if any(c is Codec.FBZC for c in codecs.values()):
+        return None
+    row = sum(
+        (2 if d is DType.BFLOAT16 else np.dtype(d.value).itemsize)
+        * math.prod(max(int(n), 0) for n in shape)
+        for _, d, shape, _, _ in pipe._tensors
+    )
+    try:
+        return row * len(cast("Dataset", pipe.plan.dataset))
+    except (OSError, RuntimeError, TypeError, ValueError):
+        return None
+
+
+def _pool_grid(pipe: "Pipeline", lanes: set[str]) -> dict[str, list[Any]]:
+    """The pools worth trying.
+
+    Volumes' chunks where they are decompressed, tensors that all fit in GPU memory, or audio."""
+    from forebay import _nvcomp_path
+
+    set_already = pipe._tuning.pools if pipe._tuning is not None else Pools()
+    if pipe._patches is not None and not set_already.decoded_pool_mb:
+        on_gpu = pipe._device is not None and pipe._patches.decompress is not Decompress.CPU
+        if on_gpu and _nvcomp_path() is not None:
+            return {"pools.gpu_pool_mb": [1024, 4096]}
+    if "tensor" in lanes and pipe._device is not None and pipe.plan.window is None:
+        need = _raw_tensor_bytes(pipe)
+        # (the least that holds them: a smaller pool is left off)
+        if need is not None and need <= 4096 * _MB:
+            return {"pools.gpu_pool_mb": [max(1, -(-need // _MB))]}
+    if lanes & {"patches", "audio"} and not set_already.gpu_pool_mb:
+        return {"pools.decoded_pool_mb": [1024, 4096]}
+    return {}
+
+
 def default_grid(pipe: "Pipeline") -> dict[str, list[Any]]:
     """Return the knobs worth sweeping for `pipe`'s engines and source, in sweep order.
 
@@ -688,6 +740,7 @@ def default_grid(pipe: "Pipeline") -> dict[str, list[Any]]:
     if "python" in lanes:
         g["python.steps_in_flight"] = [1, 2, 3, 4]
         g["python.threads"] = sorted({max(2, c // 2), c, 2 * c})
+    g |= _pool_grid(pipe, lanes)
     if lanes & {"image", "patches", "audio"}:
         # (A100 box: as-is peaked at 3/4 of the cores, a primed dataset at all of them)
         g["loader.threads"] = sorted({max(2, c // 2), max(2, 3 * c // 4), c, 3 * c // 2})

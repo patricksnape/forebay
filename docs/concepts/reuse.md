@@ -88,6 +88,12 @@ repeated use skips the decode too. Turn one on when decode is the bottleneck and
   volume's decompressed chunks, in host memory ([Audio](../guides/audio.md)). The plan says when each value
   is used again, so a full pool drops the value needed furthest ahead, and does not keep a value needed later
   than everything it holds. That is the most hits a pool of its size can give.
+- **Boxes on the GPU**: `forebay.tuning.Pools(gpu_pool_mb=)` keeps the volume chunks that nvCOMP decompressed in
+  VRAM, dropped by the same rule. A box whose chunks are all there needs no read and no upload: the GPU cuts it
+  from the pool.
+- **Tensors on the GPU**: with the same setting, `forebay.Tensor` columns stored raw (embeddings, features, small
+  images) stay in VRAM whole, when every row fits in the pool. They are loaded before the first batch, and each batch
+  is then gathered on the GPU. When they do not fit, the pipeline warns and reads them as usual.
 
 The pools are tuning, not part of the data: they change the speed, never the batches. They are off by
 default, because when nothing repeats their memory is better spent elsewhere. `pipe.view()` models their hits

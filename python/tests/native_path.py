@@ -29,7 +29,7 @@ def path(native: bool) -> Iterator[None]:
         if native:
             yield
         else:
-            with mock.patch.object(forebay.Pipeline, "_native_prefix", lambda self: 0):
+            with mock.patch.object(forebay.Pipeline, "_native_ahead", lambda self: 0):
                 yield
     assert bool(started) == native, "the loop took the other path"
 
