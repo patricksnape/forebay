@@ -325,7 +325,7 @@ def _spec_checks(pipe: Pipeline) -> list[Issue]:
     win = p.window
     if w is not None:
         kept = (w > 0).mean()
-        if kept < 0.01:
+        if kept < 0.01 and p.where is not None:
             out.append(
                 Issue(
                     Severity.WARNING,

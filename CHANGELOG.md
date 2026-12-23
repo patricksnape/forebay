@@ -135,6 +135,8 @@ All notable changes to forebay are recorded here. The format follows
 - A video batch that did not fit in GPU memory stopped the loop with only "engine stopped". The error names the size, and
   `forebay.tune` counts it as a setting that does not fit.
 - Each NVDEC session kept a blank clip in GPU memory, 400 MB for 145 frames of 720p. It is gone.
+- `Plan(rows=)` with few rows of a large dataset, which priming uses to compare pixels, no longer warns about a `where=`
+  that nobody gave.
 - In a container with a memory limit, forebay counted the page cache as used memory. After a loop had read its files,
   `forebay.tune` stopped for lack of memory, and the cache and priming advice assumed a machine with almost none free.
 - A batch kept after its loop ended could, rarely, crash the process when it was freed, if a kernel or another GPU

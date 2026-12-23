@@ -24,6 +24,7 @@ class _Plan:
     window: object = None
     rule: object = "none"
     dataset: object = None
+    where: str | None = None
     source: _Src = field(default_factory=_Src)
 
 
@@ -77,6 +78,12 @@ def test_spec_checks():
     assert "batch not divisible" in titles(
         _spec_checks(_Pipe(_Plan(global_batch_size=10, world_size=4, rank=0)))
     )
+
+
+def test_few_rows_are_reported_only_with_a_filter():
+    w = [1.0] * 2 + [0.0] * 998
+    assert "where keeps almost nothing" in titles(_spec_checks(_Pipe(_Plan(where="a > 1"), w)))
+    assert "where keeps almost nothing" not in titles(_spec_checks(_Pipe(_Plan(), w)))
 
 
 def test_rule_share():
