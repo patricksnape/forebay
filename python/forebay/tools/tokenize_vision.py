@@ -52,28 +52,29 @@ def _processor(source: object) -> Any:
     )
 
 
+def _longest_edge(size: Any) -> int | None:
+    """The `longest_edge` of a processor's size, a mapping or transformers' `SizeDict`, or None."""
+    # (a SizeDict has a mapping's `get` and is not a Mapping)
+    edge = size.get("longest_edge") if hasattr(size, "get") else None
+    return None if edge is None else int(edge)
+
+
 class _Rule:
     """The resize-and-split rule of an Idefics3-family image processor (SmolVLM, Idefics3)."""
 
     def __init__(self, ip: Any) -> None:
         kind = type(ip).__name__
-        size = getattr(ip, "size", None)
-        tile = getattr(ip, "max_image_size", None)
-        if not (
-            isinstance(size, Mapping)
-            and "longest_edge" in size
-            and isinstance(tile, Mapping)
-            and "longest_edge" in tile
-            and hasattr(ip, "do_image_splitting")
-        ):
+        longest = _longest_edge(getattr(ip, "size", None))
+        tile = _longest_edge(getattr(ip, "max_image_size", None))
+        if longest is None or tile is None or not hasattr(ip, "do_image_splitting"):
             raise ValueError(
                 f"forebay.index.Chat(images=): the image processor {kind} is not one forebay "
                 "delivers pixels for: those that resize to a longest edge and split into square "
                 "tiles (Idefics3ImageProcessor: SmolVLM, Idefics3)"
             )
         self.resize = bool(getattr(ip, "do_resize", True))
-        self.longest = int(size["longest_edge"])
-        self.tile = int(tile["longest_edge"])
+        self.longest = longest
+        self.tile = tile
         self.split = bool(ip.do_image_splitting)
 
     def sizes(self, w: int, h: int) -> tuple[tuple[int, int], tuple[int, int], tuple[int, int]]:

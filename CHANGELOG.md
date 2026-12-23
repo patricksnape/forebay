@@ -222,6 +222,8 @@ All notable changes to forebay are recorded here. The format follows
   itself. `help(forebay.Pipeline)` shows `*sources`, and type checkers refuse a source
   that is not one. `dir(forebay)` lists `check`, `explain`, `kernels`, `plan_view`, `random`, `sources`, `sql`,
   `tradeoffs` and `units`, and no longer `heatmap`, `mixup`, `mosaic` and `randaugment`, which still work.
+- `forebay.index.tokenize(column=forebay.index.Chat(images=))` takes the SmolVLM and Idefics3 processors of transformers
+  versions that hold an image size as a `SizeDict`; it refused them as unsupported.
 - `forebay.text.Tokenizer` and `forebay.index.tokenize` read the `tokenizer.json` that version 1.0 of the `tokenizers`
   library writes (format version 2.0), and still read the earlier format. They refused such files with a parse error.
 - A video in MPEG-TS, which stores packets in pieces, was delivered with damaged pictures. Indexing names such files

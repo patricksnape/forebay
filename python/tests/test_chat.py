@@ -204,3 +204,24 @@ def test_check_counts_documents_that_packing_cuts_past_their_answer(tmp_path: Pa
     # Without a loss mask every target counts: the cut is information only.
     nomask = forebay.Pipeline(plan, forebay.Tokens()).to_numpy()
     assert not [i for i in nomask.check(raise_on=None) if "cut" in i.title]
+
+
+def test_the_size_of_an_image_processor_is_a_mapping_or_a_size_dict() -> None:
+    """transformers gives an image processor's sizes as dicts or as its own `SizeDict`."""
+    from types import SimpleNamespace
+
+    from forebay.tools.tokenize_vision import _Rule
+
+    image_utils = pytest.importorskip("transformers.image_utils")
+    size_dict = getattr(image_utils, "SizeDict", dict)
+    for kind in (dict, size_dict):
+        ip = SimpleNamespace(
+            size=kind(longest_edge=1456),
+            max_image_size=kind(longest_edge=364),
+            do_image_splitting=True,
+        )
+        rule = _Rule(ip)
+        assert (rule.longest, rule.tile) == (1456, 364)
+        ip.size = kind(height=224, width=224)
+        with pytest.raises(ValueError, match="is not one forebay delivers pixels for"):
+            _Rule(ip)
