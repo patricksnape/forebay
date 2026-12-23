@@ -244,8 +244,6 @@ def test_a_join_on_the_gpu_delivers_the_host_joins_batches(rows: str) -> None:
 
 def test_fields_come_with_patches_by_row(tmp_path: Any) -> None:
     """Fields beside patches are each box's row's, gathered by the delivered rows."""
-    from forebay.ingest import _volumes as ingest_volumes
-
     cases = [
         (
             np.full((8, 8, 8), r, np.float32),
@@ -253,11 +251,11 @@ def test_fields_come_with_patches_by_row(tmp_path: Any) -> None:
         )
         for r in range(4)
     ]
-    ds = ingest_volumes.ingest(str(tmp_path / "vols"), cases, chunk=4)
+    ds = forebay.ingest.volumes(str(tmp_path / "vols"), cases, chunk=4)
     units = forebay.Boxes(
         size=(4, 4, 4), per_row=2, center=forebay.Foreground("label", fraction=0.5)
     )
-    plan = forebay.Plan(forebay.Dataset(ds), global_batch_size=4, seed=0, units=units)
+    plan = forebay.Plan(ds.dataset, global_batch_size=4, seed=0, units=units)
     pipe = forebay.Pipeline(
         plan,
         forebay.Tensor("image", role=forebay.Role.IMAGE),

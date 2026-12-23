@@ -1,7 +1,7 @@
 """A chunked array says so in its kind, and a tensor of it on boxes or windows is cut by the box
 engine.
 
-`forebay.ingest._volumes` records `Codec.VOLUME` for a volume's image and label, and
+`forebay.ingest.volumes` records `Codec.VOLUME` for a volume's image and label, and
 `forebay.index.zarr` records `Codec.ZARR` for the array it indexes. Under `forebay.Boxes`, or over a
 Zarr array's windows, a `forebay.Tensor` of such a column is the box engine's box of it, checked
 against the volume or array cut by hand; a tensor of any other kind is read whole per row by the
@@ -33,10 +33,10 @@ def _volume(r: int) -> tuple[np.ndarray, np.ndarray]:
 
 @pytest.fixture(scope="module")
 def vols(tmp_path_factory: pytest.TempPathFactory) -> str:
-    from forebay.ingest._volumes import ingest
-
     d = str(tmp_path_factory.mktemp("chunked") / "vols")
-    return ingest(d, [_volume(r) for r in range(VOLUMES)], chunk=4)
+    return forebay.ingest.volumes(
+        d, [_volume(r) for r in range(VOLUMES)], chunk=4
+    ).dataset.dataset_dir
 
 
 def _box_of(vol: np.ndarray, image: np.ndarray) -> tuple[int, int, int]:

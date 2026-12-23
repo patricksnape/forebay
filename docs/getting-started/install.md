@@ -84,7 +84,7 @@ index video. If you use 0.1.0rc3, video indexing needs `ffprobe` on your `PATH`.
 For an x264 encode or an audio transcode during ingest, forebay calls the `ffmpeg` program. Install
 `ffmpeg` from your system's package manager (`apt install ffmpeg`, `brew install ffmpeg` or `winget install
 ffmpeg`), or use a static build. forebay looks for `ffmpeg` on your `PATH`. To use another executable, set its path
-with `forebay.writer.Video(ffmpeg=)` or `ingest_video --ffmpeg`.
+with `forebay.writer.Video(ffmpeg=)` or `forebay.ingest.video(ffmpeg=)`.
 
 ## Docker
 

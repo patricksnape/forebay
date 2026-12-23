@@ -295,13 +295,11 @@ class Data:
     @staticmethod
     def _volumes(d: Path) -> str:
         """ROWS 16^3 volumes of value 100 + i (labels 1). Failures are injected (`_inject`)."""
-        from forebay.ingest._volumes import ingest
-
         vols = [
             (np.full((16, 16, 16), 100 + i, np.int16), np.ones((16, 16, 16), np.uint8), f"case{i}")
             for i in range(ROWS)
         ]
-        ingest(str(d / "vols"), vols, chunk=16)
+        forebay.ingest.volumes(str(d / "vols"), vols, chunk=16)
         return str(d / "vols")
 
 

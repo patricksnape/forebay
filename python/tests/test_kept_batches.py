@@ -235,13 +235,11 @@ def test_video_lane_with_audio(videos: str, device: str) -> None:
 
 @pytest.mark.parametrize("device", DEVICES)
 def test_patch_lane(tmp_path: Any, device: str) -> None:
-    from forebay.ingest._volumes import ingest
-
     rng = np.random.default_rng(0)
     img = rng.integers(-1000, 1000, (20, 20, 20)).astype(np.int16)
     lab = np.zeros(img.shape, np.uint8)
     lab[5:10, 5:10, 5:10] = 1
-    ingest(
+    fb.ingest.volumes(
         str(tmp_path / "vols"), [(img, lab, "case0"), (img[::-1].copy(), lab, "case1")], chunk=16
     )
     units = fb.Boxes(size=(8, 8, 8), per_row=1, center=fb.Foreground("label", fraction=0.5))

@@ -1,7 +1,7 @@
 # Data
 
 A dataset is a directory with a manifest, which records where each sample is stored. Open one with
-[`forebay.Dataset`][forebay.Dataset]. To make one, index files that you already have, or write new data.
+[`forebay.Dataset`][forebay.Dataset]. To make one, index data that you already have, ingest it as a new dataset, or write new data.
 
 ## Open a dataset
 
@@ -114,6 +114,38 @@ A dataset is a directory with a manifest, which records where each sample is sto
       heading_level: 3
 
 ::: forebay.index.union
+    options:
+      heading_level: 3
+
+## Write existing data as a new dataset { #forebay.ingest }
+
+::: forebay.ingest
+    options:
+      members: false
+      show_root_heading: false
+      show_root_toc_entry: false
+
+::: forebay.ingest.images
+    options:
+      heading_level: 3
+
+::: forebay.ingest.video
+    options:
+      heading_level: 3
+
+::: forebay.ingest.tensors
+    options:
+      heading_level: 3
+
+::: forebay.ingest.parquet
+    options:
+      heading_level: 3
+
+::: forebay.ingest.volumes
+    options:
+      heading_level: 3
+
+::: forebay.ingest.msd_cases
     options:
       heading_level: 3
 

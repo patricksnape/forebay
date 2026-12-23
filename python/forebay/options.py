@@ -876,7 +876,7 @@ class Codec(Option):
     SHUFFLE_ZSTD = "shuffle-zstd"
     """Byte-shuffled zstd (image-clip extras: e.g. float32 optical flow)."""
     VOLUME = "volume"
-    """One array of a volume dataset (`forebay.ingest._volumes`): 3-D chunks compressed one by
+    """One array of a volume dataset (`forebay.ingest.volumes`): 3-D chunks compressed one by
     one, located by the row's chunk index. It is read box by box (`Boxes`), never whole."""
     ZARR = "zarr"
     """A Zarr v3 array indexed in place (`forebay.index.zarr`): read window by window

@@ -553,9 +553,7 @@ def test_tensor_lane_cpu_equals_gpu(tds):
 
 @pytest.fixture(scope="module")
 def vols(tmp_path_factory):
-    """4 int16 volumes (chunks of 16) with two label classes, via forebay.ingest._volumes."""
-    from forebay.ingest._volumes import ingest
-
+    """4 int16 volumes (chunks of 16) with two label classes, via forebay.ingest.volumes."""
     rng = np.random.default_rng(0)
     cases = []
     for i in range(4):
@@ -565,7 +563,7 @@ def vols(tmp_path_factory):
         lab[30:33, 30:40, 20:30] = 2
         cases.append((img, lab, f"case{i}"))
     uri = str(tmp_path_factory.mktemp("vols") / "vols")
-    ingest(uri, cases, chunk=16)
+    fb.ingest.volumes(uri, cases, chunk=16)
     return uri, cases
 
 

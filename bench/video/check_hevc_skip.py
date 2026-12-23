@@ -36,8 +36,7 @@ for name, enc in variants.items():
         subprocess.run(["ffmpeg", "-hide_banner", "-loglevel", "error", "-nostdin", "-y", "-i", s, "-an", *enc,
                         "-pix_fmt", "yuv420p", os.path.join(d, "mp4", os.path.basename(s))], check=True)
     lance_uri = os.path.join(d, "ds.lance")
-    subprocess.run([sys.executable, "-m", "forebay.ingest._video", lance_uri, os.path.join(d, "mp4"),
-                    "--seed", "-1"], check=True, capture_output=True)
+    fb.ingest.video(lance_uri, os.path.join(d, "mp4"), seed=None)
     out = {}
     for dec in (os.environ.get("DECODERS", "nvdec,cpu").split(",")):
         p = (fb.Pipeline(fb.Plan(fb.Dataset(lance_uri), global_batch_size=2, seed=0, units=fb.Clips(frames=8, stride=3)),

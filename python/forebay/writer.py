@@ -397,7 +397,7 @@ class Volume:
 
     Volumes are stored in chunks, so that a patch reads only the chunks it touches. Write them with
     [`forebay.index.from_loader`][forebay.index.from_loader], or from files with
-    `forebay.ingest._volumes`.
+    `forebay.ingest.volumes`.
 
     Args:
         label: Whether this column is the label map, with whole numbers from 0 to 255.

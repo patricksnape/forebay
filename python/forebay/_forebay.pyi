@@ -2892,7 +2892,7 @@ def host_memory() -> tuple[int | None, int | None]: ...
 def cache_domain_cpus() -> list[int]:
     """The CPUs that share the calling thread's last-level cache; empty where unknown."""
 
-# --- video encoding (src/encode.rs; forebay.ingest._video.encode_video and prime wrap them)
+# --- video encoding (src/encode.rs; forebay.ingest.video and prime wrap them)
 def encode_video(
     src: _Path,
     dst: _Path,

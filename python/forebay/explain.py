@@ -577,7 +577,7 @@ def _explain_video(pipe: Pipeline, st: _Stats, verdict: _Verdict) -> Report:
     )
     flags = (f" --gop {gop_s}" if long_gop else "") + (f" --short-side {side}" if oversized else "")
     uri = plan.dataset._root.rstrip("/")
-    ingest = f"python -m forebay.ingest._video {uri}-ds {uri}{flags}"
+    ingest = f"forebay ingest video {uri}-ds {uri}{flags}"
     # --- CPU decoders next to NVDEC: ~6.7 ns per source pixel per fed frame (Ryzen, K400 320p).
     import os
 
@@ -726,7 +726,7 @@ def _explain_video(pipe: Pipeline, st: _Stats, verdict: _Verdict) -> Report:
                 "reads fewer bytes)",
                 f"downscale while ingesting: {ingest}"
                 if facts["source"] == "folder"
-                else "re-ingest downscaled: python -m forebay.ingest._video NEW <sources> "
+                else "re-ingest downscaled: forebay ingest video NEW <sources> "
                 f"--short-side {side}",
                 gain=(picture_px + src_px) / (picture_px + new_px) if loader_bound else 1.0,
             )
@@ -879,7 +879,7 @@ def _explain_image(pipe: Pipeline, st: _Stats, verdict: _Verdict) -> Report:
                 "only ~1.4x smaller than PNG and 4-8x slower to decode",
                 "measure on your frames: python -m forebay._storage_probe <frame dirs>; then "
                 "encode with ffmpeg -c:v libx265 -pix_fmt yuv444p -x265-params crf=10:keyint=8 "
-                "and ingest_video",
+                "and write them with forebay.ingest.video",
                 kind=FindingKind.COST,
             )
         )

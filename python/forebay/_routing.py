@@ -103,7 +103,7 @@ ROUTES: dict[tuple[Content, Unit], Engine] = {
     (Content.FIELDS, Unit.ROWS): Engine.ROWS,
 }
 
-#: A volume dataset's array columns (`forebay.ingest._volumes`), which the box engine reads.
+#: A volume dataset's array columns (`forebay.ingest.volumes`), which the box engine reads.
 VOLUME_COLUMNS = ("image", "label")
 
 #: Engines that read several sources at once, in one branch.

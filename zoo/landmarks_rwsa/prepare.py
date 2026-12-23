@@ -2,7 +2,7 @@
 RwSa's training tsv, one region per face: its image's row, its crop box (the tsv centre and scale: a square of side
 200 x scale, pixel-index centre + 0.5 in continuous coordinates) and its 98 landmarks (pixel-index coordinates).
 
-    python -m forebay.ingest._images DATASET WFLW_IMAGES --seed 0
+    forebay ingest images DATASET WFLW_IMAGES --seed 0
     python zoo/landmarks_rwsa/prepare.py DATASET TRAIN_TSV OUT_DIR   # OUT_DIR/units.npz
     python zoo/landmarks_rwsa/prepare.py --faces DATASET OUT_DIR   # the faces as an annotation set of DATASET
 

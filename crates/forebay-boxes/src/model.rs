@@ -26,7 +26,7 @@ pub(crate) const GPU_ALIGN: usize = 16;
 /// Where the chunks are.
 #[derive(Debug, Clone)]
 pub enum StoreSpec {
-    /// The dataset's volumes (`forebay.ingest._volumes`).
+    /// The dataset's volumes (`forebay.ingest.volumes`).
     Volumes(VolumeOut),
     /// One Zarr array, indexed by `forebay.index.zarr`.
     Zarr(ArraySpec),
@@ -224,7 +224,7 @@ impl BoxModel {
             }
             (StoreSpec::Zarr(_), UnitSpec::Boxes { .. }) => {
                 return Err(Error::Other(
-                    "boxes centred by label classes read volumes (forebay.ingest._volumes)"
+                    "boxes centred by label classes read volumes (forebay.ingest.volumes)"
                         .into(),
                 ));
             }

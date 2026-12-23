@@ -80,7 +80,7 @@ template's string fields, [`writer.Category`][forebay.writer.Category] columns, 
 most half their values distinct. Other numbers and bools are
 numeric. Blob columns and unique keys such as paths are skipped.
 
-The row key is the `source` column (a path, for `index_files`), else `id`, or the key you give to
+The row key is the `source` column (a path, for `forebay.index.files`), else `id`, or the key you give to
 `annotate(key=)`. A set records the dataset's version and a fingerprint of its keys in row order, and
 loading checks both. A set made for an older version of the dataset still loads when every key is found,
 because it is re-joined by key. Loading fails loudly when keys are missing, or when two sets define the

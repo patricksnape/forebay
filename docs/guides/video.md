@@ -273,7 +273,7 @@ real numbers depend on the content. `explain` quotes +33% bytes for a 0.5 s GOP 
 choice and the re-encode in one go. `forebay.options.Gop.PER_VIDEO` chooses one GOP per video under the same byte
 budget. [Priming](../concepts/priming.md) covers the rest of `prime`: ordering, resume and verification. To
 re-encode on the way into a packed dataset instead, run
-`python -m forebay.ingest._video DATASET_DIR DIR --gop 0.5` ([Getting data in](ingest.md)).
+`forebay.ingest.video("data/ds", "videos/", gop=0.5)` ([Getting data in](ingest.md)).
 
 ## Folders of videos with no ingest
 
@@ -298,10 +298,10 @@ machine and not shared. There is no manifest, so
 clips placed from the manifest (`Clips(align=forebay.Align.EVEN)`, `views=`, `cover=`) fail on a folder source.
 `Clips(tile=)` works.
 
-`index_files` keeps the files where they are and writes the manifest and the per-file media indexes next
+`forebay.index.files` keeps the files where they are and writes the manifest and the per-file media indexes next
 to the dataset, once. `video_folder.py` above does this and prints the planner columns it gets:
 `duration`, `fps`, `frames`, `width`, `height` and `video_codec`. For a packed dataset, or to re-encode,
-use `ingest_video`. [Getting data in](ingest.md) lists all the options.
+use [`forebay.ingest.video`][forebay.ingest.video]. [Getting data in](ingest.md) lists all the options.
 
 ## Spans and windows: what an epoch is made of
 
@@ -420,7 +420,7 @@ cameras names them with `columns=`. Each column has its own size, frame
 count and crop. With `Plan(batching=forebay.Buckets(...))`, every camera of a clip takes that clip's bucket: the one
 nearest the first camera's aspect ratio (or `Buckets(of=)`), so each step holds one bucket in every camera. The
 dataset is built by
-`index_table(..., file_columns={"front": File(), "side": File()})` (see `make_toy_video.py` above), which indexes
+`forebay.index.table(..., file_columns={"front": File(), "side": File()})` (see `make_toy_video.py` above), which indexes
 every video file column in place. In the zoo, `lerobot_pusht` and `av2_cbgs` use several video columns.
 
 ## Offsets: deltas around an anchor

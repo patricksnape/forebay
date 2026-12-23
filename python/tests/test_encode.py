@@ -84,13 +84,11 @@ def test_encode_video_errors(tmp_path):
 
 @pytest.mark.parametrize("encoder", ENCODERS)
 def test_prime_reencode_verifies(tmp_path, encoder):
-    from forebay.ingest import _video as ingest_video
-
     os.makedirs(tmp_path / "videos")
     for i in range(3):
         _clip(str(tmp_path / "videos" / f"{i}.mp4"), hue=40 * i)
     ds = str(tmp_path / "ds.lance")
-    ingest_video.main([ds, str(tmp_path / "videos"), "--seed", "-1"])
+    fb.ingest.video(ds, tmp_path / "videos", seed=None)
     rep = fb.prime(
         fb.Dataset(ds),
         str(tmp_path / "primed"),

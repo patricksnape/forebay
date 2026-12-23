@@ -1,25 +1,18 @@
-"""Build a forebay image dataset from an ImageFolder tree (one directory per class).
-
-    python -m forebay.ingest._images DATASET_DIR IMAGES_DIR [--seed 0] [--endpoint URL]
-
-Each row keeps the original JPEG bytes verbatim in the media files (`image`; never one object per
-image) plus `label` (class index, sorted directory names), `width`, `height` and `source`; the
-manifest is written with them (`forebay.writer`). Rows are written in a seeded random order (as
-shard converters do) so runs of adjacent rows mix classes; pass --seed -1 to keep directory order.
-To read the images where they are instead, index them: `forebay.index.files`.
-"""
+"""`forebay.ingest.images`: an ImageFolder tree as one dataset of packed images."""
 
 from __future__ import annotations
 
-import argparse
 import os
 import pathlib
-import random
 import struct
 from collections.abc import Iterator, Sequence
 from typing import Any
 
 import numpy as np
+
+from forebay._indexed import Indexed
+from forebay._paths import path_str
+from forebay.ingest._common import Progress, shuffled
 
 
 def jpeg_size(b: bytes) -> tuple[int, int]:
@@ -70,44 +63,61 @@ def batches(items: Sequence[tuple[int, str, int]], rows: int = 1024) -> Iterator
         }
 
 
-def main(argv: Sequence[str] | None = None) -> None:
-    """Run the command.
+def images(
+    dataset_dir: str | os.PathLike[str],
+    images_dir: str | os.PathLike[str],
+    *,
+    seed: int | None = 0,
+    endpoint: str | None = None,
+) -> Indexed:
+    """Write a dataset from an ImageFolder tree: one directory per class, holding its images.
+
+    Each row has the image file's bytes, unchanged, as the column `image`, with `label` (the
+    class's position in the sorted directory names), `width`, `height` and `source`, the file's
+    path. A dataset already at `dataset_dir` is replaced. To read the images where they are
+    instead, use [`forebay.index.files`][forebay.index.files].
+
+    ```python
+    written = forebay.ingest.images("data/ds", "data/images")
+    plan = forebay.Plan(written.dataset, global_batch_size=256)
+    ```
 
     Args:
-        argv: Arguments; `None`: the process's."""
+        dataset_dir: Where to write the dataset: a directory, or an `s3://` prefix.
+        images_dir: The directory that holds one directory per class.
+        seed: The seed of the random order the rows are written in, so that rows stored next to
+            each other mix classes. `None` keeps the order of the sorted directories and files.
+        endpoint: The URL of an S3-compatible service. `None` uses AWS.
+
+    Returns:
+        An [`Indexed`][forebay.index.Indexed]: the written dataset as `.dataset`.
+
+    Raises:
+        ValueError: `images_dir` has no directory with files in it."""
     from forebay import writer
 
-    ap = argparse.ArgumentParser(
-        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
-    )
-    ap.add_argument("dataset_dir")
-    ap.add_argument("images_dir")
-    ap.add_argument("--seed", type=int, default=0)
-    ap.add_argument(
-        "--endpoint", default=None, help="object-store endpoint for an s3:// DATASET_DIR"
-    )
-    a = ap.parse_args(argv)
+    dataset_dir, images_dir = path_str(dataset_dir), path_str(images_dir)
     classes = sorted(
-        d for d in os.listdir(a.images_dir) if os.path.isdir(os.path.join(a.images_dir, d))
+        d for d in os.listdir(images_dir) if os.path.isdir(os.path.join(images_dir, d))
     )
     files = [
-        (os.path.join(a.images_dir, c, f), y)
+        (os.path.join(images_dir, c, f), y)
         for y, c in enumerate(classes)
-        for f in sorted(os.listdir(os.path.join(a.images_dir, c)))
+        for f in sorted(os.listdir(os.path.join(images_dir, c)))
     ]
-    if a.seed >= 0:
-        random.Random(a.seed).shuffle(files)
-    items = [(i, p, y) for i, (p, y) in enumerate(files)]
-    writer.write(
-        a.dataset_dir,
+    if not files:
+        raise ValueError(
+            f"forebay.ingest.images: {images_dir!r} has no class directory with files in it"
+        )
+    shuffled("forebay.ingest.images", files, seed)
+    progress = Progress("images", dataset_dir)
+    written = writer.write(
+        dataset_dir,
         schema(),
-        batches(items),
-        endpoint=a.endpoint,
+        progress.counted(batches([(i, p, y) for i, (p, y) in enumerate(files)])),
+        endpoint=endpoint,
         overwrite=True,
         builder="forebay.ingest.images",
     )
-    print(f"{len(items)} images, {len(classes)} classes -> {a.dataset_dir}")
-
-
-if __name__ == "__main__":
-    main()
+    progress.finish()
+    return written

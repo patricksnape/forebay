@@ -1,38 +1,25 @@
-r"""Ingest parquet with embedded media into a forebay dataset.
-
-For Hugging Face image / audio datasets, LAION / DataComp-style
-tables with image bytes.
-
-    python -m forebay.ingest._parquet DATASET_DIR 'data/train-*.parquet' --blob image \
-        [--blob audio]
-
-Parquet stores binary values inside encoded (usually compressed) pages, so they cannot be read as
-byte ranges; this copies each `--blob` column's bytes verbatim (no re-encode) into forebay's media
-files (`forebay.writer`) and keeps every other column (captions, labels, ids, metadata) as ordinary
-columns. A blob column may be plain binary or a Hugging Face struct {bytes, path} (the bytes are
-taken; a struct without bytes reads the file at `path`). Numbers, booleans, strings and lists of
-numbers keep their type; other column types (timestamps, structs, lists of strings) are stored as
-their text. All of them go into the manifest, where plans and `forebay.Text` read them. Needs
-pyarrow (to read the parquet).
-"""
+"""`forebay.ingest.parquet`: tables with embedded media as one dataset."""
 
 from __future__ import annotations
 
-import argparse
-import glob
 import os
 from collections.abc import Iterator, Sequence
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import numpy as np
-import pyarrow as pa
-import pyarrow.parquet as pq
 
-from forebay._paths import location
+from forebay._indexed import Indexed
+from forebay._paths import path_str
+from forebay.ingest._common import Progress, expand
+
+if TYPE_CHECKING:
+    import pyarrow as pa
 
 
 def _column_type(t: pa.DataType, fl: Any) -> Any:
     """The `forebay.writer` type of a parquet column (None: stored as text)."""
+    import pyarrow as pa
+
     if pa.types.is_boolean(t):
         return np.bool_
     if pa.types.is_integer(t) or pa.types.is_floating(t):
@@ -48,6 +35,8 @@ def _column_type(t: pa.DataType, fl: Any) -> Any:
 
 def _bytes_column(col: pa.ChunkedArray | pa.Array, root: str | None) -> list[bytes]:
     """Binary values of a blob column (binary, or HF struct {bytes, path})."""
+    import pyarrow as pa
+
     t = col.type
     vals = col.to_pylist()
     if pa.types.is_struct(t):
@@ -73,31 +62,60 @@ def _bytes_column(col: pa.ChunkedArray | pa.Array, root: str | None) -> list[byt
     raise ValueError(f"blob column of type {t}: binary or struct {{bytes, path}} expected")
 
 
-def ingest(
-    dataset_dir: str,
-    parquet_paths: str | Sequence[str],
+def parquet(
+    dataset_dir: str | os.PathLike[str],
+    parquet_paths: str | os.PathLike[str] | Sequence[str | os.PathLike[str]],
     blobs: Sequence[str],
+    *,
     key: str | None = None,
     rows_per_batch: int = 1024,
     endpoint: str | None = None,
-) -> str:
-    """Write the dataset `dataset_dir` from the files `parquet_paths` (paths or a glob).
+) -> Indexed:
+    """Write a dataset from Parquet files that hold media, as Hugging Face and LAION tables do.
 
-    A dataset already there is replaced.
+    Parquet keeps binary values inside encoded pages, so they cannot be read in place. The bytes of
+    each column of `blobs` are copied unchanged. Such a column is binary, or a Hugging Face struct
+    of `bytes` and `path`; without `bytes`, the file at `path` is read. The other columns keep their
+    type if they hold numbers, booleans, strings or lists of numbers, and are stored as text
+    otherwise. A dataset already at `dataset_dir` is replaced. Needs pyarrow.
 
-    `blobs`: the media columns. The rows' key column is `key` (default: an `id` column if present,
-    else a new row index)."""
+    ```python
+    written = forebay.ingest.parquet("data/ds", "data/train-*.parquet", ["image"])
+    ```
+
+    Args:
+        dataset_dir: Where to write the dataset: a directory, or an `s3://` prefix.
+        parquet_paths: A file, a glob, or a list of files.
+        blobs: The columns of media.
+        key: The column that names the rows. `None` uses the column `id`, or adds one that counts
+            the rows.
+        rows_per_batch: How many rows are read at a time.
+        endpoint: The URL of an S3-compatible service. `None` uses AWS.
+
+    Returns:
+        An [`Indexed`][forebay.index.Indexed]: the written dataset as `.dataset`.
+
+    Raises:
+        FileNotFoundError: A path does not exist.
+        ImportError: pyarrow is not installed.
+        ValueError: No files match, or a column of `blobs` is missing or holds no bytes."""
     from forebay import writer as fl
 
-    out = location(dataset_dir)
-    files = parquet_paths
-    paths = sorted(glob.glob(files)) if isinstance(files, str) else list(files)
-    if not paths:
-        raise ValueError(f"no parquet files match {files!r}")
+    try:
+        import pyarrow.parquet as pq
+    except ImportError as e:
+        raise ImportError("forebay.ingest.parquet needs pyarrow: pip install pyarrow") from e
+    if isinstance(blobs, str):
+        raise TypeError(f"forebay.ingest.parquet(blobs=): a list of columns, such as [{blobs!r}]")
+    dataset_dir = path_str(dataset_dir)
+    paths = expand("forebay.ingest.parquet(parquet_paths=)", parquet_paths)
     first = pq.ParquetFile(paths[0]).schema_arrow
     missing = [b for b in blobs if b not in first.names]
     if missing:
-        raise ValueError(f"no column(s) {missing} in {paths[0]} (have {first.names})")
+        raise ValueError(
+            f"forebay.ingest.parquet(blobs=): no column(s) {missing} in {paths[0]} (have "
+            f"{first.names})"
+        )
     add_id = key is None and "id" not in first.names
     sch: dict[str, Any] = {"id": np.int64} if add_id else {}
     as_text: set[str] = set()
@@ -129,35 +147,14 @@ def ingest(
                 n += rb.num_rows
                 yield cols
 
-    fl.write(
-        out,
+    progress = Progress("rows", dataset_dir)
+    written = fl.write(
+        dataset_dir,
         sch,
-        batches(),
+        progress.counted(batches()),
         endpoint=endpoint,
         overwrite=True,
         builder="forebay.ingest.parquet",
     )
-    return out
-
-
-def main(argv: Sequence[str] | None = None) -> None:
-    """Run the command.
-
-    Args:
-        argv: Arguments; `None`: the process's."""
-    ap = argparse.ArgumentParser(
-        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
-    )
-    ap.add_argument("dataset_dir")
-    ap.add_argument("parquet_paths", help="parquet path or glob")
-    ap.add_argument("--blob", action="append", required=True, help="media column (repeatable)")
-    ap.add_argument("--key", default=None)
-    ap.add_argument(
-        "--endpoint", default=None, help="object-store endpoint for an s3:// DATASET_DIR"
-    )
-    a = ap.parse_args(argv)
-    print(ingest(a.dataset_dir, a.parquet_paths, a.blob, a.key, endpoint=a.endpoint))
-
-
-if __name__ == "__main__":
-    main()
+    progress.finish()
+    return written

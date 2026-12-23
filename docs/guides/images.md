@@ -13,7 +13,7 @@ the toy ImageFolder from that page, indexed as `data/sized` with each image's `w
 attributes. Crop boxes, aspect buckets and detection canvases need those sizes.
 [`forebay.index.files`](ingest.md#files-and-folders) records them for local JPEG, PNG, AVIF, WebP, TIFF and
 JPEG 2000 files; for other data, supply them through
-[`index_table`](ingest.md#a-table-of-files-and-byte-ranges), a Lance ingest or [annotations](annotations.md).
+[`forebay.index.table`](ingest.md#a-table-of-files-and-byte-ranges), a Lance ingest or [annotations](annotations.md).
 
 ```python
 --8<-- "snippets/make_toy_sized.py"

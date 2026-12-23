@@ -453,7 +453,7 @@ The volumes are `forebay.Tensor` sources: `forebay.Tensor("image", role=forebay.
 
 The centres are drawn **when planning**, so `plan.view()` lists every box, with its row, class, centre
 and start, before a byte is read. A box reads only the chunks it touches. Volumes come from
-`forebay.ingest._volumes`, and `docs/snippets/make_toy_volumes.py` makes six small ones.
+`forebay.ingest.volumes`, and `docs/snippets/make_toy_volumes.py` makes six small ones.
 
 ```python
 --8<-- "snippets/augment_patches.py"

@@ -1,7 +1,9 @@
 """Make a dataset from data you already have, without copying it.
 
-Indexing records where each sample is stored, as a file or a range of bytes in one, together with
-its labels and metadata. The files stay where they are: on a local disk, on S3 or behind HTTP.
+The rule between the two modules: `forebay.index` leaves the data where it is and writes a manifest,
+and [`forebay.ingest`](#forebay.ingest) writes a new dataset. Indexing records where each sample is
+stored, as a file or a range of bytes in one, together with its labels and metadata. The files stay
+where they are: on a local disk, on S3 or behind HTTP.
 
 ```python
 # Images, with one folder per class.

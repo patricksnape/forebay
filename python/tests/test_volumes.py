@@ -5,6 +5,7 @@ import struct
 import numpy as np
 import pytest
 
+import forebay
 from forebay import _forebay
 
 needs_codec = pytest.mark.skipif(
@@ -65,13 +66,11 @@ def test_encode_case_roundtrip():
 @needs_codec
 @pytest.mark.skipif(not hasattr(_forebay, "PatchPlanner"), reason="built without the engine")
 def test_patch_planner(tmp_path):
-    from forebay.ingest._volumes import ingest
-
     vols = [synth(seed=i) for i in range(3)]
     # No foreground, thin.
     vols.append((vols[0][0][:, :, :20], np.zeros((40, 50, 20), np.uint8)))
     uri = str(tmp_path / "vols")
-    ingest(uri, [(im, lb, f"case{i}") for i, (im, lb) in enumerate(vols)], chunk=16)
+    forebay.ingest.volumes(uri, [(im, lb, f"case{i}") for i, (im, lb) in enumerate(vols)], chunk=16)
     size = (24, 24, 24)
     p = _forebay.PatchPlanner(uri, 4, size, samples=3, pos=2.0, neg=1.0, seed=5)
     assert p.len == 4 and p.epoch_patches == 12

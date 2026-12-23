@@ -24,7 +24,7 @@ B = 8
 
 
 def files():
-    from forebay.ingest._volumes import msd_cases
+    from forebay.ingest import msd_cases
 
     return [{"image": a, "label": b} for a, b, _ in list(msd_cases(task))[:8]]
 

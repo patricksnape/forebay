@@ -63,9 +63,8 @@ from local JPEG, PNG and AVIF headers, and batches then report each sample's cro
 (`batch["crop"]`, `batch["flip"]`). For remote files or WebP (and forebay releases before 0.1.0), `batch["crop"]`
 is NaN: index with `forebay.index.table` and give `width` and `height` per row yourself.
 
-Packing tools that copy (`python -m forebay.ingest._images`, `ingest_video`, `ingest_parquet`,
-`ingest_tensors`, `ingest_volumes`) are for many small objects on an object store, or for re-encoding. Every
-tool accepts `s3://` locations. Read `help(forebay.index.table)` for the exact arguments before calling it.
+`forebay.ingest.images`, `video`, `parquet`, `tensors` and `volumes` write a new dataset, a copy. They are for
+many small objects on an object store, or for re-encoding. Every function accepts `s3://` locations. Read `help(forebay.index.table)` for the exact arguments before calling it.
 
 Check the result: `forebay.Dataset("ds")` opens it, and `forebay.attributes(ds)` holds its columns.
 String columns become `int64` category codes numbered by **sorted** value, so `attrs.names["label"]` must

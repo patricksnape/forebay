@@ -5,12 +5,12 @@ import os
 import shutil
 import sys
 
-from forebay.ingest._volumes import ingest, msd_cases
+import forebay
 
 task, out = sys.argv[1:3]
-cases = list(msd_cases(task))[:8]
+cases = list(forebay.ingest.msd_cases(task))[:8]
 for name, thr in (("thr", -57.0), ("plain", None)):
     d = os.path.join(out, f"spleen8-{name}")
     shutil.rmtree(d, ignore_errors=True)
-    ingest(d, cases, image_threshold=thr)
+    forebay.ingest.volumes(d, cases, image_threshold=thr)
     print(d)

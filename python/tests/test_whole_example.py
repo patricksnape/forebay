@@ -685,8 +685,6 @@ def volumes(tmp_path_factory: pytest.TempPathFactory) -> str:
 
     Labels are 1 inside a centred 8^3 box (2 elsewhere), so every patch's voxels name its volume
     and start."""
-    from forebay.ingest._volumes import ingest
-
     z, y, x = np.meshgrid(np.arange(16), np.arange(16), np.arange(16), indexing="ij")
     lab = np.full((16, 16, 16), 2, np.uint8)
     lab[4:12, 4:12, 4:12] = 1
@@ -694,7 +692,7 @@ def volumes(tmp_path_factory: pytest.TempPathFactory) -> str:
         ((1000 * i + 256 * z + 16 * y + x).astype(np.int16), lab, f"case{i}") for i in range(SOUNDS)
     ]
     d = tmp_path_factory.mktemp("volumes")
-    ingest(str(d / "vols"), vols, chunk=8)
+    forebay.ingest.volumes(str(d / "vols"), vols, chunk=8)
     return str(d / "vols")
 
 

@@ -2,7 +2,7 @@
 //!
 //! - A [`store::ChunkStore`] says how an array is chunked and stored: where each chunk's bytes are, how they decode,
 //!   and what an unstored chunk holds. Two stores exist: [`volumes`] (FBVI volumes written by
-//!   `forebay.ingest._volumes`: an image and a label array per row, FBZC chunks) and [`zarr`] (one Zarr v3 array
+//!   `forebay.ingest.volumes`: an image and a label array per row, FBZC chunks) and [`zarr`] (one Zarr v3 array
 //!   indexed in place by `forebay.index.zarr`).
 //! - A [`unit::BoxUnit`] says where each sample's box is: [`unit::BoxUnit::Boxes`] draws it in its row's volume (a
 //!   centre by the label classes' odds), [`unit::BoxUnit::Grid`] takes the window its row names.

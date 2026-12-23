@@ -9,6 +9,11 @@ All notable changes to forebay are recorded here. The format follows
 
 ### Added
 
+- `forebay.ingest` writes a new dataset from data you have: `images`, `video`, `tensors`, `parquet` and `volumes`.
+  Images, videos and tensors had a command only. Each takes the output directory first and its options by name, takes a
+  `Path`, returns a `forebay.index.Indexed` as the indexers do, and logs its progress. `seed=None` keeps the order of the
+  input, which was `--seed -1`. `forebay.tools.ingest_volumes.ingest` and `ingest_parquet.ingest` are
+  `forebay.ingest.volumes` and `parquet`, and `msd_cases` is `forebay.ingest.msd_cases`.
 - Every path argument takes a `pathlib.Path` as well as a string: `forebay.Dataset`, `forebay.index.*`,
   `forebay.writer`, `forebay.prime`, `Tuning.save` and the others. Give a URL as a string: a `Path` drops one of its
   slashes, and raises.

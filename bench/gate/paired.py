@@ -228,8 +228,6 @@ def make_data(data: Path, images: Path) -> None:
                             file_columns={"audio": forebay.index.File()})
     if not (data / "volumes" / "_forebay").exists():
         # (32 int16 volumes of 128^3, smooth values and a labelled sphere, in chunks of 32^3; about 130 MB raw)
-        from forebay.ingest._volumes import ingest
-
         def volumes() -> Iterator[tuple[Any, Any, str]]:
             z, y, x = np.meshgrid(*(np.arange(128),) * 3, indexing="ij")
             sphere = ((z - 64) ** 2 + (y - 64) ** 2 + (x - 64) ** 2 < 40**2).astype(np.uint8)
@@ -238,7 +236,7 @@ def make_data(data: Path, images: Path) -> None:
                 v = 200 * np.sin(z / (9 + i % 5)) * np.cos(x / 11) + rng.normal(0, 4, (128, 128, 128))
                 yield v.astype(np.int16), sphere, f"case{i}"
 
-        ingest(str(data / "volumes"), volumes(), chunk=32)
+        forebay.ingest.volumes(str(data / "volumes"), volumes(), chunk=32)
     if not (data / "image" / "_forebay").exists():
         forebay.index.files(str(data / "image"), str(images / "**" / "*.JPEG"), fields_from_path=forebay.index.IMAGE_FOLDER)
     if not (data / "image-tensor" / "ds" / "_forebay").exists():

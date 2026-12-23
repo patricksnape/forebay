@@ -2,36 +2,36 @@
 
 A forebay source is a **manifest**: a few Arrow tables in one file under `<dataset>/_forebay/`. For every row, the
 manifest records where the row's bytes are (object, offset and length) and holds its scalar columns, such
-as labels, sizes and captions. Every source reads those byte ranges directly. Most indexers write only the
-manifest and leave your files where they are, while the ingesters write a new dataset of packed media files. This
-page covers every way to make a manifest. [Your first pipeline](../getting-started/first-pipeline.md) uses
+as labels, sizes and captions. Every source reads those byte ranges directly. The functions of
+`forebay.index` leave the data where it is and write a manifest. The functions of `forebay.ingest` write a new
+dataset, a copy of the data in packed media files. This page covers every way to make a manifest. [Your first pipeline](../getting-started/first-pipeline.md) uses
 the first one.
 
 ## Which to use
 
 | Your data | Use | Copies data? |
 |---|---|---|
-| Files in folders (images, video, audio), labelled by parent folder | [`index_files`](#files-and-folders) | no |
-| Files described by a table (a DataFrame, CSV, Parquet, JSONL or a list of dicts), with several files per row, byte ranges, shared files or attributes | [`index_table`](#a-table-of-files-and-byte-ranges) | no |
-| WebDataset `.tar` shards or stored `.zip` shards | [`index_shards`](#webdataset-shards) | no |
-| TFRecord, JSONL or text lines | [`index_records`](#tfrecord-and-lines) | no |
-| Hugging Face or LAION style Parquet with embedded media | [`ingest_parquet`](#parquet) | yes (media bytes, verbatim) |
-| An ImageFolder you want as one packed dataset | [`ingest_images`](#writing-a-dataset) | yes |
-| Video files you want packed, optionally re-encoded to a short GOP | [`ingest_video`](#writing-a-dataset) | yes |
-| `.safetensors` latents or embeddings | [`ingest_tensors`](#writing-a-dataset) | yes |
+| Files in folders (images, video, audio), labelled by parent folder | [`forebay.index.files`](#files-and-folders) | no |
+| Files described by a table (a DataFrame, CSV, Parquet, JSONL or a list of dicts), with several files per row, byte ranges, shared files or attributes | [`forebay.index.table`](#a-table-of-files-and-byte-ranges) | no |
+| WebDataset `.tar` shards or stored `.zip` shards | [`forebay.index.shards`](#webdataset-shards) | no |
+| TFRecord, JSONL or text lines | [`forebay.index.tfrecord`, `lines`](#tfrecord-and-lines) | no |
+| Hugging Face or LAION style Parquet with embedded media | [`forebay.ingest.parquet`](#parquet) | yes (media bytes, verbatim) |
+| An ImageFolder you want as one packed dataset | [`forebay.ingest.images`](#writing-a-dataset) | yes |
+| Video files you want packed, optionally re-encoded to a short GOP | [`forebay.ingest.video`](#writing-a-dataset) | yes |
+| `.safetensors` latents or embeddings | [`forebay.ingest.tensors`](#writing-a-dataset) | yes |
 | Columns you have in memory (decoded frames, encoded tensors) | [`forebay.writer`](#writing-a-dataset) | yes |
-| A Lance dataset, from another tool or published | [`index_lance`](#lance-datasets) | no |
-| 3D volumes for patch training | [`ingest_volumes`](#volumes) | yes (chunked FBZC) |
+| A Lance dataset, from another tool or published | [`forebay.index.lance`](#lance-datasets) | no |
+| 3D volumes for patch training | [`forebay.ingest.volumes`](#volumes) | yes (chunked FBZC) |
 | Several indexed datasets mixed together | [`forebay.index.union`](#union-of-datasets) | no |
 | A folder of videos, with no indexing step at all | [`SourceKind.FOLDER`](#video-folders-without-ingest) | no |
 | Images for a quick local benchmark of IO shapes | [`build_pack`](#image-packs) | yes |
 
-As a rule of thumb, start with `index_files` or `index_table`, which copy nothing and take seconds. Write a
+As a rule of thumb, start with `forebay.index.files` or `table`, which copy nothing and take seconds. Write a
 packed dataset when the files are many small objects on an object store, because one packed object is read with
 far fewer requests, or when you want the ingest to re-encode.
 
-Every tool on this page accepts an S3 location ([Object stores](#object-stores)). The indexers return a
-[`forebay.index.Indexed`][forebay.index.Indexed]: the indexed data as `.dataset`, ready for
+Every function on this page accepts an S3 location ([Object stores](#object-stores)). They return a
+[`forebay.index.Indexed`][forebay.index.Indexed]: the dataset as `.dataset`, ready for
 `forebay.Plan(indexed.dataset, ...)`, and the manifest version they published as `.manifest_path`.
 
 ## Files and folders
@@ -245,10 +245,9 @@ The files are given as a glob (`dir/*.jsonl`), a list, or a `.txt` list of paths
 
 ## Parquet
 
-`python -m forebay.ingest._parquet DATASET_DIR 'data/train-*.parquet' --blob image [--blob audio]` is for
-Hugging Face image and audio datasets and for LAION and DataComp style tables. Parquet stores binary values
+[`forebay.ingest.parquet`][forebay.ingest.parquet] is for Hugging Face image and audio datasets and for LAION and DataComp style tables. Parquet stores binary values
 inside compressed pages, so they cannot be read as byte ranges. The ingest therefore copies the bytes of
-each `--blob` column verbatim, without re-encoding, into packed media files. It keeps every other
+each column of `blobs` verbatim, without re-encoding, into packed media files. It keeps every other
 column, such as captions, labels and ids, as an ordinary column. A blob column may be plain binary or a
 Hugging Face `{bytes, path}` struct.
 
@@ -256,12 +255,8 @@ The ingest writes the manifest with them. Numbers, booleans, strings and lists o
 Other column types, such as timestamps, structs and lists of strings, are stored as text.
 [`forebay.Text`][forebay.Text] reads captions from the manifest ([Text](text.md)).
 
-```bash
-python -m forebay.ingest._parquet data/pq_ds 'data/pq/*.parquet' --blob image
-```
-
 ```python
-ds = forebay.Dataset("data/pq_ds")
+ds = forebay.ingest.parquet("data/pq_ds", "data/pq/*.parquet", ["image"]).dataset
 pipe = (
     forebay.Pipeline(forebay.Plan(ds, global_batch_size=4, seed=0), forebay.Image())
     .transform(forebay.RandomResizedCrop(32), forebay.HFlip())
@@ -271,7 +266,7 @@ pipe = (
 ```
 
 The ingest needs `pyarrow` to read the Parquet, so it is not one of the snippets the docs tests run. The
-command above was run on a toy 8-row table and iterates as shown.
+code above was run on a toy 8-row table and iterates as shown.
 
 ## Writing a dataset
 
@@ -280,25 +275,29 @@ Arrow media files in `data/`, everything else into the manifest. These are the s
 [priming](../concepts/priming.md) writes, so a written dataset reads like a primed one. A few large objects
 read by byte range beat millions of small objects on S3.
 
-| Tool | Input | Columns |
+| Function | Input | Columns |
 |---|---|---|
-| `ingest_images OUT ROOT` | ImageFolder tree | `image` (JPEG bytes verbatim), `label`, `width`, `height`, `source` |
-| `ingest_video OUT FILE_OR_DIR...` | video and audio files | `media` (container bytes verbatim), `media_index`, `label`, `class`, `duration_s`, `width`, `height`, `fps`, ... |
-| `ingest_tensors OUT FILE_OR_DIR...` | `.safetensors` (VAE latents, text embeddings) | one blob column per `--keys` entry, its dtype and shape recorded as the column's kind |
+| [`forebay.ingest.images`][forebay.ingest.images] | ImageFolder tree | `image` (JPEG bytes verbatim), `label`, `width`, `height`, `source` |
+| [`forebay.ingest.video`][forebay.ingest.video] | video and audio files | `media` (container bytes verbatim), `media_index`, `label`, `class`, `duration_s`, `width`, `height`, `fps`, ... |
+| [`forebay.ingest.tensors`][forebay.ingest.tensors] | `.safetensors` (VAE latents, text embeddings) | one blob column per tensor of `keys=`, its dtype and shape recorded as the column's kind |
 
-```bash
-python -m forebay.ingest._images data/img data/images
-python -m forebay.ingest._tensors data/lat data/lat_files --keys latent,text
+```python
+images = forebay.ingest.images("data/img", "data/images")
+latents = forebay.ingest.tensors(
+    "data/lat", "data/lat_files", keys=["latent", "text"]
+)
+plan = forebay.Plan(images.dataset, global_batch_size=256)
 ```
 
-Each tool writes the manifest too, and `--endpoint` writes to an S3-compatible store. Rows are written in a
+Each function writes the manifest too, replaces a dataset already in the directory, and logs how many rows it has
+written. `endpoint=` writes to an S3-compatible store. Rows are written in a
 seeded random order so that adjacent rows mix classes, which the cheaper shuffles rely on
-([Shuffling and IO cost](../concepts/shuffle.md)). `--seed -1` keeps the input order.
+([Shuffling and IO cost](../concepts/shuffle.md)). `seed=None` keeps the input order.
 
-`ingest_video` can re-encode on the way in. `--gop S` puts a keyframe every S seconds, and
-`--short-side N` re-encodes to H.264 with the audio copied. These are what
+`forebay.ingest.video` can re-encode on the way in, to H.264 with the audio copied. `gop=` puts a keyframe
+every so many seconds, and `short_side=` scales the pictures down. These are what
 [`Pipeline.explain()`][forebay.Pipeline.explain] suggests for long-GOP or oversized sources.
-`--transcode-audio flac|aac` remuxes audio that forebay cannot decode and leaves the video untouched.
+`transcode_audio=forebay.Codec.FLAC` encodes audio that forebay cannot decode again and leaves the video untouched.
 
 From Python, [`forebay.writer`](../reference/data.md#forebay.writer) writes any columns: media as
 `writer.Blob()`, lists of numbers as `writer.List(dtype)`, numbers as their NumPy dtype, and strings as one of
@@ -338,8 +337,8 @@ as `forebay.index.files` writes them. A schema with several, such as an image co
 gets `<column>_width` and `<column>_height` for each. Each source looks for its column's own pair first, then for
 `width` and `height`, so every column is read with its own sizes.
 
-These tools read real media folders and take a while, so they are not part of the docs' tested snippets.
-The dataset is then opened with `forebay.Dataset("data/img")`.
+These functions read real media folders and take a while, so they are not part of the docs' tested snippets.
+The dataset is opened later with `forebay.Dataset("data/img")`.
 
 ## Lance datasets
 
@@ -362,11 +361,11 @@ goes into the manifest.
 
 ## Volumes
 
-`forebay.ingest._volumes` writes a dataset for patch training on 3D images with label maps, such
-as the Medical Segmentation Decathlon. From the command line, run
-`python -m forebay.ingest._volumes DATASET_DIR --msd Task09_Spleen --chunk 32`. From Python, call
-`ingest(dataset_dir, [(image, label), ...], preprocess=fn)` with NIfTI paths (read through `nibabel`) or numpy
-arrays.
+[`forebay.ingest.volumes`][forebay.ingest.volumes] writes a dataset for patch training on 3D images with label maps, such
+as the Medical Segmentation Decathlon. Call
+`forebay.ingest.volumes(dataset_dir, [(image, label), ...], preprocess=fn)` with NIfTI paths (read through
+`nibabel`) or numpy arrays. [`forebay.ingest.msd_cases`][forebay.ingest.msd_cases] lists the cases of a task of the
+Decathlon.
 
 Each volume is stored as a grid of independently compressed FBZC chunks, so a
 [`forebay.Tensor`][forebay.Tensor] source under `Plan(units=forebay.Boxes(...))` reads only the chunks a box
@@ -414,7 +413,7 @@ The mixture's proportion sets each part's share, and spreads it evenly, so every
 `s3://`, as a dataset with no ingest step. Labels come from the first sub-directory. Indexes are built the
 first time a file is touched and cached in `~/.cache/forebay/index`; S3 objects are
 downloaded whole for this. `pipe.explain()` says what that costs and what ingesting would save. For
-anything beyond a first run, run `index_files` over the videos to build the same indexes once, up front.
+anything beyond a first run, run `forebay.index.files` over the videos to build the same indexes once, up front.
 
 ```python
 --8<-- "snippets/ingest_video.py"
@@ -518,7 +517,7 @@ The random flow in the example is a worst case for compression; smooth fields co
 - Zero-copy indexers need the files to stay where they were indexed, and all the files of a dataset must
   be in one store.
 - Parquet cannot be read as byte ranges, so forebay does not read it in place. Ingest it with
-  `ingest_parquet`.
+  `forebay.ingest.parquet`.
 - Compressed TFRecords are refused. Zip members must be stored or deflated: deflated members cost one
   inflate per read, and other compression methods are refused.
-- `ingest_parquet` needs `pyarrow` to read the Parquet.
+- `forebay.ingest.parquet` needs `pyarrow` to read the Parquet.

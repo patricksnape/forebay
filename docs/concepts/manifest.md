@@ -241,7 +241,7 @@ Python's `zipfile` and pyarrow:
 | WebDataset tar / zip shards | [`forebay.index.shards`][forebay.index.shards] |
 | TFRecords, JSONL / text | [`forebay.index.tfrecord`][forebay.index.tfrecord], [`forebay.index.lines`][forebay.index.lines] |
 | a Lance dataset | [`forebay.index.lance`][forebay.index.lance] (needs pylance) |
-| columns in memory, or media re-encoded on the way in | [`forebay.writer`](../reference/data.md#forebay.writer) and the `ingest_*` tools |
+| columns in memory, or media re-encoded on the way in | [`forebay.writer`](../reference/data.md#forebay.writer) and the functions of `forebay.ingest` |
 | a primed dataset | [`forebay.prime`][forebay.prime], [`forebay.priming.prime_for`][forebay.priming.prime_for] |
 
 [Getting data in](../guides/ingest.md) has each in detail.

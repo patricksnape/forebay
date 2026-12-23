@@ -17,7 +17,6 @@ import pytest
 from PIL import Image
 
 import forebay
-from forebay.ingest import _video as ingest_video
 
 EP, BUCKET = os.environ.get("FOREBAY_S3_ENDPOINT"), os.environ.get("FOREBAY_S3_BUCKET")
 pytestmark = pytest.mark.skipif(
@@ -292,7 +291,7 @@ def remote_video(tmp_path_factory):
         )
         paths.append(p)
     uri = f"s3://{BUCKET}/disk-cache-video-{uuid.uuid4().hex[:8]}"
-    ingest_video.main([uri, *paths, "--endpoint", EP, "--seed", "-1"])
+    forebay.ingest.video(uri, paths, endpoint=EP, seed=None)
     yield uri
     _remove(uri)
 

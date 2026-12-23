@@ -300,13 +300,13 @@ class Data:
 
     @staticmethod
     def _volumes(d: Path) -> str:
-        from forebay.ingest._volumes import ingest
-
         rng = np.random.default_rng(0)
         img = rng.integers(-1000, 1000, (20, 20, 20)).astype(np.int16)
         lab = np.zeros(img.shape, np.uint8)
         lab[5:10, 5:10, 5:10] = 1
-        ingest(str(d / "vols"), [(img, lab, "case0"), (img[::-1].copy(), lab, "case1")], chunk=16)
+        forebay.ingest.volumes(
+            str(d / "vols"), [(img, lab, "case0"), (img[::-1].copy(), lab, "case1")], chunk=16
+        )
         return str(d / "vols")
 
 

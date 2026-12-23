@@ -238,7 +238,7 @@ def _write_sample(
 def _write_sample(
     out: str, paths: Sequence[str], workers: int, per_row: bool = False
 ) -> tuple[int, float] | tuple[list[int], list[float]]:
-    """Write a video dataset (`forebay.writer`, ingest_video layout) of `paths` (row i = paths[i]).
+    """Write a video dataset, as `forebay.ingest.video` does, of `paths` (row i = paths[i]).
 
     Writes in chunks. Returns (total bytes, total seconds), or per_row: ([bytes], [seconds])."""
     import concurrent.futures as cf

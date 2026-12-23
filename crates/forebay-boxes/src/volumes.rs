@@ -1,4 +1,4 @@
-//! Volumes (`forebay.ingest._volumes`): each row is a volume, an image of `C` channels and a uint8 label over
+//! Volumes (`forebay.ingest.volumes`): each row is a volume, an image of `C` channels and a uint8 label over
 //! one 3D chunk grid, each chunk compressed independently (FBZC), plus an index (`patch_index`, "FBVI": shape,
 //! chunk offsets and the sorted voxel indices of every label value).
 //!
@@ -370,7 +370,7 @@ impl Volumes {
             .map(|c| {
                 m.blob(c).ok_or_else(|| {
                     Error::Other(format!(
-                        "manifest has no blob column `{c}` (a volume dataset: forebay.ingest._volumes)"
+                        "manifest has no blob column `{c}` (a volume dataset: forebay.ingest.volumes)"
                     ))
                 })
             })
@@ -567,7 +567,7 @@ impl ChunkStore for Volumes {
 mod tests {
     use super::*;
 
-    /// An FBVI index (as ingest_volumes writes it) of a volume with the given fg voxels (class 1).
+    /// An FBVI index (as forebay.ingest.volumes writes it) of a volume with the given fg voxels (class 1).
     pub(crate) fn index(dims: [u32; 3], chunk: u32, fg: &[u32]) -> VolumeIndex {
         let grid = dims.map(|d| d.div_ceil(chunk));
         let n = (grid[0] * grid[1] * grid[2]) as usize;

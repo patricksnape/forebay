@@ -23,7 +23,7 @@ crop of frame 0 [34.6, 35.7, 51.7, 51.7] frame 3 [34.6, 35.7, 51.7, 51.7]
 ```
 
 The data are the toy episode frames from `make_toy_video.py` (see [Video](video.md)): 256 JPEG rows
-indexed with `index_table`, holding the frames of four 64-frame episodes back to back.
+indexed with `forebay.index.table`, holding the frames of four 64-frame episodes back to back.
 
 ## Runs of rows
 

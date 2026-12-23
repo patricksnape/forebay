@@ -473,6 +473,7 @@ _SUBMODULES = (
     "geometric",
     "gop",
     "index",
+    "ingest",
     "kernel",
     "kernels",
     "kinds",
@@ -507,6 +508,7 @@ if TYPE_CHECKING:
     from forebay import (
         check,
         explain,
+        ingest,
         kernels,
         plan_view,
         python_stage,
@@ -1087,7 +1089,7 @@ def _nvjpeg_path() -> str | None:
 
 
 def _volume_frame_kb(source: Dataset | Pack) -> int:
-    """FBZC frame size of a volume dataset's chunks (ingest_volumes' volumes.arrow), else 64 KiB."""
+    """FBZC frame size of a volume dataset's chunks (its volumes.arrow), else 64 KiB."""
     from forebay import _table
 
     try:

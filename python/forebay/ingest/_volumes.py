@@ -1,10 +1,4 @@
-"""Build a forebay volume dataset for patch training (`forebay.Boxes`).
-
-3D images with label maps,
-e.g. CT / MRI segmentation (NIfTI via nibabel, or numpy arrays).
-
-    python -m forebay.ingest._volumes DATASET_DIR --msd Task09_Spleen [--chunk 32]
-    forebay.ingest._volumes.ingest(dataset_dir, [(image, label), ...], preprocess=fn)
+"""`forebay.ingest.volumes`: 3D images with label maps as a dataset of chunks, for `forebay.Boxes`.
 
 One row per case. Blob columns:
 - `image`: the volume ([C,] D, H, W) as a grid of chunk^3 chunks (edge chunks their real size),
@@ -14,30 +8,27 @@ One row per case. Blob columns:
 - `patch_index` (FBVI): dtypes, shape, chunk shape, every chunk's end offset in `image` and `label`,
   and per label value 1..K its sorted voxel indices (FBZC of the deltas), so patch centres are drawn
   when planning, before any read.
-
-`preprocess(image, label) -> (image, label)` runs before chunking (orientation, resampling,
-intensity windows, foreground crop: prime them in once). Arrays are taken in the order given
-(nibabel's: x, y, z); `image` may have a leading channel axis.
 """
 
 from __future__ import annotations
 
-import argparse
 import json
 import os
 import pathlib
 import struct
-import time
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
+from dataclasses import replace
 from typing import Any, TypeAlias
 
 import numpy as np
 
 from forebay._typing import NDArray
-from forebay._paths import location
+from forebay._indexed import Indexed
+from forebay._paths import location, path_str
+from forebay.ingest._common import Progress
 
 #: A case: (image, label[, name]); image / label are paths (NIfTI) or arrays.
-_Case: TypeAlias = Sequence[str | NDArray]
+_Case: TypeAlias = Sequence[str | os.PathLike[str] | NDArray]
 
 DTYPES = {
     np.dtype("uint8"): 0,
@@ -50,7 +41,7 @@ DTYPES = {
 MAGIC = b"FBVI"
 
 
-def _load(x: str | NDArray) -> NDArray:
+def _load(x: str | os.PathLike[str] | NDArray) -> NDArray:
     if isinstance(x, np.ndarray):
         return x
     import nibabel as nib
@@ -172,8 +163,18 @@ def encode_case(
     return b"".join(ib), b"".join(lb), b"".join(parts)
 
 
-def msd_cases(task_dir: str, split: str = "training") -> Iterator[tuple[str, str, str]]:
-    """(image path, label path, case name) of a Medical Segmentation Decathlon task folder."""
+def msd_cases(
+    task_dir: str | os.PathLike[str], *, split: str = "training"
+) -> Iterator[tuple[str, str, str]]:
+    """The cases of a task of the Medical Segmentation Decathlon, for `volumes(cases=)`.
+
+    Args:
+        task_dir: The task's directory, such as `Task09_Spleen`, which holds `dataset.json`.
+        split: The list of `dataset.json` to read.
+
+    Yields:
+        Each case's image path, label path and name."""
+    task_dir = path_str(task_dir)
     meta = json.loads(pathlib.Path(task_dir, "dataset.json").read_text())
     for c in meta[split]:
         yield (
@@ -183,27 +184,55 @@ def msd_cases(task_dir: str, split: str = "training") -> Iterator[tuple[str, str
         )
 
 
-def ingest(
-    dataset_dir: str,
+def volumes(
+    dataset_dir: str | os.PathLike[str],
     cases: Iterable[_Case],
-    chunk: int = 32,
+    *,
     preprocess: Callable[[NDArray, NDArray], tuple[NDArray, NDArray]] | None = None,
+    chunk: int = 32,
     level: int = 3,
-    endpoint: str | None = None,
-    rows_per_batch: int = 4,
     frame_kb: int = 16,
     image_threshold: float | None = None,
-) -> str:
-    """Write `cases` ((image, label[, name]) of paths or arrays, streamed) as `dataset_dir`.
+    rows_per_batch: int = 4,
+    endpoint: str | None = None,
+) -> Indexed:
+    """Write a dataset of 3D images with label maps, for `Plan(units=forebay.Boxes(...))`.
 
-    The dataset is written with `forebay.writer`. `forebay.log` has each case at level
-    debug, and at level info a count every minute (`forebay.log.set_progress`) and at the end."""
+    Each volume is stored as a grid of chunks, compressed one by one without loss, so a box reads
+    only the chunks it touches. The positions of each label's voxels are stored too, so boxes can be
+    centered on a label when they are planned. A dataset already at `dataset_dir` is replaced.
+    `forebay.log` has a line for each case at level debug.
+
+    ```python
+    cases = [("ct0.nii.gz", "seg0.nii.gz"), ("ct1.nii.gz", "seg1.nii.gz")]
+    written = forebay.ingest.volumes("data/ds", cases)
+    ```
+
+    Args:
+        dataset_dir: Where to write the dataset: a directory, or an `s3://` prefix.
+        cases: The cases, each `(image, label)` or `(image, label, name)`. An image or a label is an
+            array or the path of a NIfTI file, which needs nibabel. They are read one by one, so a
+            generator can make them. The image may have a first axis of channels.
+        preprocess: Changes each image and label before they are stored, such as orientation,
+            resampling and intensity windows: `preprocess(image, label) -> (image, label)`.
+        chunk: The length of a chunk's sides, in voxels.
+        level: The Zstandard compression level.
+        frame_kb: The size of a chunk's compression frames, in KiB. Small frames decompress faster
+            on a GPU.
+        image_threshold: Center the boxes of the background only where the image is above this
+            value, so that none is centered in air. `None` uses all of the background.
+        rows_per_batch: How many volumes are held in memory at a time.
+        endpoint: The URL of an S3-compatible service. `None` uses AWS.
+
+    Returns:
+        An [`Indexed`][forebay.index.Indexed]: the written dataset as `.dataset`."""
     from forebay import log
     from forebay import writer as fl
     from forebay.kinds import Kind
     from forebay.options import Codec
 
-    out = location(dataset_dir)
+    out = location(path_str(dataset_dir))
+    progress = Progress("volumes", out)
     sch = {
         "id": np.int64,
         "source": str,
@@ -217,12 +246,11 @@ def ingest(
     def batches() -> Iterator[dict[str, Any]]:
         # (the cases stream: one batch of rows_per_batch volumes in memory at a time)
         rows: list[tuple[int, str, list[int], int, bytes, bytes, bytes]] = []
-        logged, done = time.monotonic(), 0
         for i, c in enumerate(cases):
             img, lab = _load(c[0]), _load(c[1])
             if preprocess is not None:
                 img, lab = preprocess(img, lab)
-            name = c[2] if len(c) > 2 else (c[0] if isinstance(c[0], str) else f"case{i}")
+            name = c[2] if len(c) > 2 else (f"case{i}" if isinstance(c[0], np.ndarray) else c[0])
             a, b, x = encode_case(img, lab, chunk, level, frame_kb, image_threshold)
             shp = (1, *np.shape(img)) if np.ndim(img) == 3 else tuple(np.shape(img))
             rows.append((i, str(name), list(map(int, shp)), int(np.max(lab)), a, b, x))
@@ -231,10 +259,7 @@ def ingest(
                 "ingest",
                 f"{name}: {shp} -> {len(a) / 2**20:.1f} MB image, {len(x) / 2**10:.0f} KB index",
             )
-            done += 1
-            if (now := time.monotonic()) - logged >= log._progress_s:
-                logged = now
-                log._emit(log.Level.INFO, "ingest", f"{done:,} volumes encoded for {out}")
+            progress.add(1)
             if len(rows) == rows_per_batch:
                 yield dict(zip(sch, (list(col) for col in zip(*rows))))
                 rows = []
@@ -253,13 +278,13 @@ def ingest(
         builder="forebay.ingest.volumes",
         kinds={"image": chunked, "label": chunked},
     )
-    _write_codec(out, {"chunk": chunk, "frame_kb": frame_kb, "level": level}, endpoint)
-    log._emit(log.Level.INFO, "ingest", f"{written.rows:,} volumes written to {out}")
-    return out
+    version = _write_codec(out, {"chunk": chunk, "frame_kb": frame_kb, "level": level}, endpoint)
+    progress.finish()
+    return replace(written, manifest_path=version)
 
 
-def _write_codec(out: str, info: Mapping[str, int], endpoint: str | None = None) -> None:
-    """<out>/_forebay/volumes.arrow (one row): how the chunks were encoded.
+def _write_codec(out: str, info: Mapping[str, int], endpoint: str | None = None) -> str:
+    """Add <out>/_forebay/volumes.arrow (one row), how the chunks were encoded: the new version.
 
     patches(decompress=forebay.Decompress.AUTO) reads
     frame_kb: GPU decompression needs small frames to pay."""
@@ -269,7 +294,7 @@ def _write_codec(out: str, info: Mapping[str, int], endpoint: str | None = None)
 
     from forebay import _manifest as M
 
-    M.amend(
+    return M.amend(
         out.rstrip("/") + "/_forebay",
         {
             "volumes.arrow": _table.encode(
@@ -278,32 +303,3 @@ def _write_codec(out: str, info: Mapping[str, int], endpoint: str | None = None)
         },
         endpoint,
     )
-
-
-def main(argv: Sequence[str] | None = None) -> None:
-    ap = argparse.ArgumentParser(
-        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
-    )
-    ap.add_argument("dataset_dir")
-    ap.add_argument(
-        "--msd", required=True, help="Medical Segmentation Decathlon task folder (dataset.json)"
-    )
-    ap.add_argument("--chunk", type=int, default=32)
-    ap.add_argument("--level", type=int, default=3)
-    ap.add_argument("--frame-kb", type=int, default=16, help="FBZC frame size (KiB) of chunk blobs")
-    ap.add_argument("--limit", type=int, default=0)
-    ap.add_argument(
-        "--endpoint", default=None, help="object-store endpoint for an s3:// DATASET_DIR"
-    )
-    a = ap.parse_args(argv)
-    cases = list(msd_cases(a.msd))
-    if a.limit:
-        cases = cases[: a.limit]
-    ingest(
-        a.dataset_dir, cases, chunk=a.chunk, level=a.level, endpoint=a.endpoint, frame_kb=a.frame_kb
-    )
-    print(f"{len(cases)} cases -> {a.dataset_dir}")
-
-
-if __name__ == "__main__":
-    main()

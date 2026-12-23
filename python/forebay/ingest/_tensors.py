@@ -1,28 +1,18 @@
-r"""Build a forebay tensor dataset from safetensors files.
-
-E.g. cached VAE latents and text
-embeddings, one file per sample, as musubi-tuner / finetrainers write them).
-
-    python -m forebay.ingest._tensors DATASET_DIR FILE_OR_DIR... [--keys latent,text] \
-        [--seed 0]
-
-Each tensor key becomes a blob column of its raw bytes (little endian, row-major), stored in the
-media files (`forebay.writer`); its dtype and shape are the column's kind
-(`forebay.kinds.Kind(forebay.Codec.RAW, dtype=, shape=)`), which the tensor engine reads. Every file
-must hold the listed keys with the same dtype and shape.
-"""
+"""`forebay.ingest.tensors`: safetensors files as one dataset of raw tensors."""
 
 from __future__ import annotations
 
-import argparse
 import json
 import os
-import random
 import struct
 from collections.abc import Iterator, Sequence
 from typing import Any
 
 import numpy as np
+
+from forebay._indexed import Indexed
+from forebay._paths import path_str
+from forebay.ingest._common import Progress, expand, shuffled
 
 DTYPES = {"BF16": "bfloat16", "F16": "float16", "F32": "float32", "U8": "uint8", "I64": "int64"}
 
@@ -44,73 +34,97 @@ def read_safetensors(
         return out
 
 
-def main(argv: Sequence[str] | None = None) -> None:
-    """Run the command.
+def tensors(
+    dataset_dir: str | os.PathLike[str],
+    tensor_paths: str | os.PathLike[str] | Sequence[str | os.PathLike[str]],
+    *,
+    keys: Sequence[str] | None = None,
+    seed: int | None = 0,
+    rows_per_batch: int = 64,
+    endpoint: str | None = None,
+) -> Indexed:
+    """Write a dataset from `.safetensors` files, such as cached latents and text embeddings.
+
+    Each file is a row. Each of its tensors is a column of raw bytes (little endian, row-major)
+    whose kind has the data type and shape, which [`forebay.Tensor`][forebay.Tensor] reads. Every
+    file must hold the same tensors, with the same data types and shapes. A dataset already at
+    `dataset_dir` is replaced.
+
+    ```python
+    written = forebay.ingest.tensors("data/ds", "data/latents", keys=["latent", "text"])
+    ```
 
     Args:
-        argv: Arguments; `None`: the process's."""
+        dataset_dir: Where to write the dataset: a directory, or an `s3://` prefix.
+        tensor_paths: A file, a directory of `.safetensors` files, a glob, or a list of files and
+            directories.
+        keys: The tensors to write. `None` writes all those of the first file.
+        seed: The seed of the random order the rows are written in. `None` keeps the order of
+            `tensor_paths`.
+        rows_per_batch: How many files are read at a time.
+        endpoint: The URL of an S3-compatible service. `None` uses AWS.
+
+    Returns:
+        An [`Indexed`][forebay.index.Indexed]: the written dataset as `.dataset`.
+
+    Raises:
+        FileNotFoundError: A path does not exist.
+        ValueError: There are no files, or a file lacks a tensor or has it with another data type or
+            shape than the first."""
     from forebay import writer
     from forebay.kinds import Kind
     from forebay.options import Codec, DType
 
-    ap = argparse.ArgumentParser(
-        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
-    )
-    ap.add_argument("dataset_dir")
-    ap.add_argument("inputs", nargs="+")
-    ap.add_argument(
-        "--keys", default=None, help="comma-separated tensor keys (default: all in the first file)"
-    )
-    ap.add_argument("--seed", type=int, default=0)
-    ap.add_argument("--rows", type=int, default=64, help="rows per write batch")
-    ap.add_argument(
-        "--endpoint", default=None, help="object-store endpoint for an s3:// DATASET_DIR"
-    )
-    a = ap.parse_args(argv)
+    dataset_dir = path_str(dataset_dir)
     files: list[str] = []
-    for p in a.inputs:
+    for p in expand("forebay.ingest.tensors(tensor_paths=)", tensor_paths):
         files += (
             sorted(os.path.join(p, f) for f in os.listdir(p) if f.endswith(".safetensors"))
             if os.path.isdir(p)
             else [p]
         )
-    if a.seed >= 0:
-        random.Random(a.seed).shuffle(files)
-    keys = a.keys.split(",") if a.keys else None
+    if not files:
+        raise ValueError(f"forebay.ingest.tensors: no .safetensors files in {tensor_paths!r}")
+    shuffled("forebay.ingest.tensors", files, seed)
     first = read_safetensors(files[0], keys)
-    keys = keys or sorted(first)
-    spec: dict[str, tuple[str, list[int]]] = {k: (first[k][0], list(first[k][1])) for k in keys}
-    sch: dict[str, Any] = {"id": np.int64, "source": str, **{k: writer.Blob() for k in keys}}
+    if absent := [k for k in keys or () if k not in first]:
+        raise ValueError(f"forebay.ingest.tensors(keys=): {files[0]} has no {absent}")
+    names = list(keys or sorted(first))
+    spec: dict[str, tuple[str, list[int]]] = {k: (first[k][0], list(first[k][1])) for k in names}
+    sch: dict[str, Any] = {"id": np.int64, "source": str, **{k: writer.Blob() for k in names}}
 
     def batches() -> Iterator[dict[str, Any]]:
-        for s in range(0, len(files), a.rows):
-            chunk = files[s : s + a.rows]
-            data = [read_safetensors(f, keys) for f in chunk]
+        for s in range(0, len(files), rows_per_batch):
+            chunk = files[s : s + rows_per_batch]
+            data = [read_safetensors(f, names) for f in chunk]
             for f, d in zip(chunk, data):
-                for k in keys:
+                for k in names:
+                    if k not in d:
+                        raise ValueError(f"forebay.ingest.tensors: {f} has no {k!r}")
                     if (d[k][0], list(d[k][1])) != spec[k]:
-                        raise ValueError(f"{f}: {k} is {d[k][0]} {d[k][1]}, expected {spec[k]}")
+                        raise ValueError(
+                            f"forebay.ingest.tensors: {f}: {k} is {d[k][0]} {d[k][1]}, expected "
+                            f"{spec[k]}"
+                        )
             yield {
                 "id": list(range(s, s + len(chunk))),
                 "source": chunk,
-                **{k: [d[k][2] for d in data] for k in keys},
+                **{k: [d[k][2] for d in data] for k in names},
             }
 
     kinds = {
         k: Kind(Codec.RAW, dtype=DType(spec[k][0]), shape=tuple(int(x) for x in spec[k][1]))
-        for k in keys
+        for k in names
     }
-    writer.write(
-        a.dataset_dir,
+    progress = Progress("files", dataset_dir)
+    written = writer.write(
+        dataset_dir,
         sch,
-        batches(),
-        endpoint=a.endpoint,
+        progress.counted(batches()),
+        endpoint=endpoint,
         overwrite=True,
         builder="forebay.ingest.tensors",
         kinds=kinds,
     )
-    print(f"{len(files)} samples, tensors {spec} -> {a.dataset_dir}")
-
-
-if __name__ == "__main__":
-    main()
+    progress.finish()
+    return written

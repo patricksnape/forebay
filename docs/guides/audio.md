@@ -33,7 +33,7 @@ fixed-rate video, set `seconds` explicitly.
 ## An audio dataset
 
 The dataset here has a blob column `audio` with one audio file per row. It holds the toy FLAC files,
-indexed with `index_table(..., file_columns={"audio": File()})` plus an integer `duration` column; see
+indexed with `forebay.index.table(..., file_columns={"audio": File()})` plus an integer `duration` column; see
 `make_toy_video.py` in [Video](video.md).
 
 ```python
@@ -129,5 +129,5 @@ clips/s tuned (`zoo/README.md`).
   it. Audio on S3 needs the column in the table.
 - With video, the audio is always one window per clip. Variable-length audio next to a fixed clip is not
   available.
-- Codecs forebay cannot decode, such as AC-3, are flagged at ingest. `ingest_video
-  --transcode-audio flac|aac` remuxes them ([Getting data in](ingest.md)).
+- Codecs forebay cannot decode, such as AC-3, are flagged at ingest.
+  `forebay.ingest.video(transcode_audio=forebay.Codec.FLAC)` encodes them again ([Getting data in](ingest.md)).

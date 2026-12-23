@@ -330,7 +330,7 @@ def _write_volumes(
 
     Raises:
         ValueError: The schema is not an image and a label volume (and a key)."""
-    from forebay.ingest import _volumes as ingest_volumes
+    from forebay.ingest import volumes
 
     image, label = schema.get("image"), schema.get("label")
     others = set(schema) - {"image", "label"} - ({key} if key is not None else set())
@@ -352,17 +352,8 @@ def _write_volumes(
             rows[0] = i + 1
             yield rec["image"], rec["label"], str(rec[key]) if key is not None else f"case{i}"
 
-    ingest_volumes.ingest(out, cases(), chunk=image.chunk, level=image.level)
-    if rows[0] == 0:
-        raise ValueError("from_loader: the loader has no samples")
-    return indexed(
-        out,
-        M.manifest_path(os.path.join(out, "_forebay")),
-        rows[0],
-        ("image", "label", "patch_index", "id", "source", "shape", "label_max"),
-        None,
-        None,
-    )
+    written = volumes(out, cases(), chunk=image.chunk, level=image.level)
+    return written
 
 
 def _write_tokens(
