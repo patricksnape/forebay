@@ -8,7 +8,7 @@ print(
     forebay.prime(
         src,
         "data/by-class",
-        order="class",
+        order=forebay.priming.ByColumn("class"),
         transcode={"image": spec},
         dry_run=True,
     )
@@ -17,7 +17,11 @@ print(
 # The same prime for real, rows grouped by the "class" attribute, downscaled to
 # short side 128.
 report = forebay.prime(
-    src, "data/by-class", order="class", transcode={"image": spec}, verify=8
+    src,
+    "data/by-class",
+    order=forebay.priming.ByColumn("class"),
+    transcode={"image": spec},
+    verify=8,
 )
 print(report)
 

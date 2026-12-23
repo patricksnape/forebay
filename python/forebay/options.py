@@ -914,18 +914,6 @@ class Role(Option):
 # --- primes
 
 
-class PrimeOrder(Option):
-    """Choose the row order of a primed dataset, for `forebay.prime(order=)`.
-
-    The argument also accepts a pipeline, whose read order is then used, a column to group by, or a
-    list of rows."""
-
-    STORAGE = "storage"
-    """The dataset's storage order."""
-    PLAN = "plan"
-    """The plan's read order."""
-
-
 class PrimeStore(Option):
     """Choose what `forebay.priming.prime_for(store=)` writes."""
 
@@ -1172,7 +1160,6 @@ __all__ = [
     "Coords",
     "Codec",
     "Role",
-    "PrimeOrder",
     "PrimeStore",
     "Reads",
     "Gop",

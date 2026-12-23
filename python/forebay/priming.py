@@ -6,7 +6,7 @@ The view is any forebay manifest: Lance, indexed files / shards / records, union
 report = forebay.prime(
     forebay.Dataset("sintel-index/"),
     "sintel-primed/",
-    order="scene",
+    order=forebay.priming.ByColumn("scene"),
     transcode={
         "img1": forebay.writer.Image(forebay.Codec.FBZC),
         "img2": forebay.writer.Image(forebay.Codec.FBZC),
@@ -31,7 +31,7 @@ pipe = forebay.Pipeline(
 ```
 
 Layout: `DATASET_DIR/data/` holds the media as Arrow IPC files, rows in the order they are read
-(`order`: `forebay.options.PrimeOrder.STORAGE`, an attribute to group by (e.g. `"scene"`), row
+(`order`: `None` for the dataset's, `ByColumn("scene")` to group by an attribute, row
 indices, or a `Pipeline`: its epoch-0 first-use order), `group_rows` rows per record batch with each
 column of a batch one contiguous range. A blob several rows use (a Sintel frame two pairs share, one
 flow field the clean and final passes share) is stored once, at its first use; the other uses' slots
@@ -64,7 +64,6 @@ import numpy as np
 
 from forebay._typing import JSON, I64, NDArray
 from forebay.options import (
-    PrimeOrder,
     PrimeStore,
     Codec,
     Crop,
@@ -93,6 +92,19 @@ if TYPE_CHECKING:
     from forebay.writer import Video
     from forebay.kinds import Kind
     from forebay.tradeoffs import TradeoffRow
+
+
+@dataclass(frozen=True)
+class ByColumn:
+    """Order a primed dataset by a column, for `forebay.prime(order=)`.
+
+    Rows with the same value are stored together, so a plan that reads them together makes few
+    reads. Rows of one value keep the dataset's order.
+
+    Args:
+        column: The column to group by, such as `"scene"`."""
+
+    column: str
 
 
 @dataclass(frozen=True)
@@ -294,28 +306,25 @@ class PrimeReport:
 
 
 def _order(
-    rows_tbl: "_table.Table", order: "PrimeOrder | str | Sequence[int] | NDArray", n: int
+    rows_tbl: "_table.Table", order: "ByColumn | Sequence[int] | NDArray | None", n: int
 ) -> I64:
+    if order is None:
+        return np.arange(n)
+    if isinstance(order, ByColumn):
+        if order.column not in rows_tbl:
+            raise ValueError(f"prime(order=): the dataset has no column {order.column!r}")
+        col = _table.tolist(rows_tbl[order.column])
+        return np.asarray(sorted(range(n), key=lambda i: (str(col[i]), i)), np.int64)
     if isinstance(order, (list, tuple, np.ndarray)):
         o = np.asarray(order, np.int64)
         if sorted(o.tolist()) != list(range(n)):
-            raise ValueError("order: a permutation of the rows")
+            raise ValueError("prime(order=): the list holds every row number once")
         return o
-    if order is PrimeOrder.STORAGE:
-        return np.arange(n)
-    if order is PrimeOrder.PLAN:
-        raise ValueError(
-            "order=forebay.options.PrimeOrder.PLAN: pass the Pipeline (order=pipe) whose epoch-0 "
-            "order to prime"
-        )
-    if isinstance(order, str):
-        if any(order == o.value for o in PrimeOrder) and order not in rows_tbl:
-            # Raises, naming the member.
-            PrimeOrder.of(order, "prime(order=)")
-        col = _table.tolist(rows_tbl[order])
-        return np.asarray(sorted(range(n), key=lambda i: (str(col[i]), i)), np.int64)
-    raise ValueError(
-        "order: forebay.options.PrimeOrder.STORAGE, an attribute name, row indices, or a Pipeline"
+    given: object = order
+    hint = f"forebay.priming.ByColumn({given!r})" if isinstance(given, str) else "a pipeline"
+    raise TypeError(
+        f"prime(order=): not {given!r}; pass {hint}, a forebay.priming.ByColumn, a list of all "
+        "row numbers, or None for the dataset's order"
     )
 
 
@@ -556,7 +565,7 @@ def prime(
     source: "Dataset | Pack",
     dataset_dir: str | os.PathLike[str],
     *,
-    order: "PrimeOrder | str | Sequence[int] | NDArray | Pipeline" = PrimeOrder.STORAGE,
+    order: "ByColumn | Sequence[int] | NDArray | Pipeline | None" = None,
     columns: Sequence[str] | None = None,
     transcode: "Mapping[str, writer.Image | Video] | None" = None,
     group_rows: int = 64,
@@ -582,7 +591,7 @@ def prime(
     report = forebay.prime(
         forebay.Dataset("data/sintel"),
         "data/sintel-primed",
-        order="scene",
+        order=forebay.priming.ByColumn("scene"),
         transcode={"img1": fbzc, "img2": fbzc},
     )
     ```
@@ -595,8 +604,9 @@ def prime(
     Args:
         source: The dataset to copy.
         dataset_dir: The directory, or `s3://` prefix, to write the copy to.
-        order: The order of the rows: a pipeline whose first epoch to follow, a column to group by,
-            a list of all row numbers, or `PrimeOrder.STORAGE` to keep the order.
+        order: The order of the rows: a pipeline whose first epoch to follow,
+            [`ByColumn`][forebay.priming.ByColumn] to group them by a column, or a list of all row
+            numbers. `None` keeps the dataset's order.
         columns: The columns to copy. `None` copies all of them.
         transcode: How to re-encode columns, as `{column: forebay.writer.Image(...)}` or
             `forebay.writer.Video(...)`. Other columns are copied unchanged.
@@ -630,7 +640,7 @@ def prime(
             version.
         RuntimeError: A source file changed during priming.
         TypeError: An option has the wrong type.
-        ValueError: `order` is neither a column nor a complete list of rows, a column cannot be
+        ValueError: `order` names no column or is not a complete list of rows, a column cannot be
             re-encoded as asked, or `dataset_dir` is not writable storage."""
     dataset_dir = path_str(dataset_dir)
     temp_dir = None if temp_dir is None else path_str(temp_dir)

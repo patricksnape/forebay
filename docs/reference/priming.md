@@ -16,6 +16,10 @@ Start with `prime_for`, which chooses the layout for a pipeline. See [Priming](.
     options:
       heading_level: 3
 
+::: forebay.priming.ByColumn
+    options:
+      heading_level: 3
+
 ::: forebay.priming.plan_prime
     options:
       heading_level: 3

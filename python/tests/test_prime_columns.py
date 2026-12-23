@@ -4,6 +4,7 @@ between rows."""
 import io
 
 import numpy as np
+import pytest
 from PIL import Image
 
 import forebay
@@ -46,3 +47,17 @@ def test_prime_for_skips_unread_columns(tmp_path):
     assert gaps.max() < 1024
     step, b = next(iter(rep.pipeline.to_numpy()))
     assert b["image"].shape == (16, 3, 32, 32)
+
+
+def test_order_by_a_column_is_a_spec_and_a_string_says_so(tmp_path):
+    """Rows of one value are stored together, in the dataset's order within it."""
+    schema = {"x": forebay.writer.Tensor(np.float32, (2,)), "scene": str}
+    batch = {"x": np.ones((6, 2), np.float32), "scene": ["b", "a", "b", "a", "c", "b"]}
+    ds = forebay.writer.write(tmp_path / "ds", schema, [batch]).dataset
+    out = tmp_path / "out"
+    forebay.prime(ds, out, order=forebay.priming.ByColumn("scene"))
+    assert forebay.source_rows(forebay.Dataset(out)).tolist() == [1, 3, 0, 2, 5, 4]
+    with pytest.raises(TypeError, match=r"pass forebay\.priming\.ByColumn\('scene'\)"):
+        forebay.prime(ds, out, order="scene")
+    with pytest.raises(ValueError, match="no column 'secne'"):
+        forebay.prime(ds, out, order=forebay.priming.ByColumn("secne"))

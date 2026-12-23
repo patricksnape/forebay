@@ -241,13 +241,6 @@ belong to. Those used most are also available directly under `forebay`.
 
 ## Priming
 
-::: forebay.options.PrimeOrder
-    options:
-      heading_level: 3
-      show_labels: false
-      show_attribute_values: false
-      show_bases: false
-
 ::: forebay.options.PrimeStore
     options:
       heading_level: 3
