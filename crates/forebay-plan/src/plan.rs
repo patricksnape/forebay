@@ -11,7 +11,8 @@
 //! epoch's last step either is not planned (Drop) or ends with padding slots (Partial: the epoch's
 //! first items again, which consumers trim; see [`Plan::valid`]). Resume = ask for the next step;
 //! there is no iterator state to restore.
-use crate::items::{Repeats, Unit, Units};
+use crate::blend::{Blend, Spread};
+use crate::items::{PerSample, Repeats, Unit, Units};
 use crate::keys::{Draws, ItemKeys};
 use crate::order::{EpochSeq, Order};
 use crate::sampler::{Sampler, Selection};
@@ -80,6 +81,38 @@ pub struct Plan<U: Units> {
     seqs: Mutex<Vec<(u32, Arc<EpochSeq>)>>,
     /// Digest of every unit's bucket (computed on first use by the cursor fingerprint).
     pub(crate) bucket_digest: OnceLock<u64>,
+    /// Groups blended by share, which replace the shuffle and the repeats (built on first use).
+    group_spec: Option<GroupSpec>,
+    groups: OnceLock<Groups>,
+}
+
+/// Groups of units blended by share (a mixture), as a plan takes them ([`Plan::with_groups`]).
+#[derive(Debug, Clone, PartialEq)]
+pub struct GroupSpec {
+    /// Each unit's group (`u32::MAX`: in none, never planned).
+    pub group_of: Vec<u32>,
+    /// Each unit's expected uses per epoch. A group's sum is its share of the first phase; within a group
+    /// they are relative (a group's pass uses each of its units once, scaled by its weight).
+    pub uses: Vec<f64>,
+    /// Later phases: from each global step on, the groups' shares then. Each group's stream goes on from where the
+    /// phases before left it.
+    pub phases: Vec<(u64, Vec<f64>)>,
+    pub spread: Spread,
+    /// Positions per blend block: each block holds each group's share exactly.
+    pub block: u64,
+}
+
+/// A plan's groups: each group's own plan over its units (its shuffle, repeats and passes), and the blend that
+/// gives each position of the stream to a group.
+struct Groups {
+    /// Per group: its units, in the plan's numbering.
+    members: Vec<Vec<u64>>,
+    /// Per unit: its group and its index among the group's units.
+    of: Vec<Option<(u32, u64)>>,
+    plans: Vec<Plan<PerSample>>,
+    blend: Blend,
+    /// Items per epoch over every group.
+    epoch_len: u64,
 }
 
 /// Consecutive empty epochs (fractional weights) after which a step is deemed never planned.
@@ -105,7 +138,127 @@ impl<U: Units> Plan<U> {
             explicit: None,
             seqs: Mutex::new(Vec::new()),
             bucket_digest: OnceLock::new(),
+            group_spec: None,
+            groups: OnceLock::new(),
         }
+    }
+
+    /// The same plan with its units in groups blended by share ([`GroupSpec`]): each position of the stream draws
+    /// from the group the blend gives it, and each group goes through its own units in passes of its own shuffle.
+    /// `None` leaves the plan as it is.
+    ///
+    /// # Panics
+    /// A spec of another number of units, or no unit with uses.
+    pub fn with_groups(mut self, spec: Option<GroupSpec>) -> Self {
+        if let Some(s) = &spec {
+            assert!(
+                s.group_of.len() as u64 == self.units.len() && s.uses.len() == s.group_of.len(),
+                "a group and uses per unit"
+            );
+            assert!(s.uses.iter().sum::<f64>() >= 1.0, "no unit has uses");
+        }
+        self.group_spec = spec;
+        self
+    }
+
+    /// The plan's groups, built from its spec on first use (after [`Plan::with_last`]).
+    fn groups(&self) -> Option<&Groups> {
+        let spec = self.group_spec.as_ref()?;
+        Some(self.groups.get_or_init(|| self.build_groups(spec)))
+    }
+
+    fn build_groups(&self, spec: &GroupSpec) -> Groups {
+        let n = spec
+            .group_of
+            .iter()
+            .filter(|&&g| g != u32::MAX)
+            .max()
+            .map_or(0, |&g| g + 1);
+        let mut members: Vec<Vec<u64>> = vec![Vec::new(); n as usize];
+        let mut uses: Vec<Vec<f64>> = vec![Vec::new(); n as usize];
+        for (u, (&g, &w)) in spec.group_of.iter().zip(&spec.uses).enumerate() {
+            if g != u32::MAX && w > 0.0 {
+                members[g as usize].push(u as u64);
+                uses[g as usize].push(w);
+            }
+        }
+        // (a group's pass goes through its units once: its weights relative, its share their sum)
+        let first: Vec<f64> = uses.iter().map(|u| u.iter().sum()).collect();
+        for u in uses.iter_mut() {
+            let scale = u.len() as f64 / u.iter().sum::<f64>().max(f64::MIN_POSITIVE);
+            u.iter_mut()
+                .for_each(|w| *w = (*w * scale).min(crate::keys::MAX_COPY as f64));
+        }
+        // (a group with no uses takes no position: the blend skips it)
+        let kept: Vec<usize> = (0..n as usize)
+            .filter(|&g| !members[g].is_empty())
+            .collect();
+        let mut of = vec![None; spec.group_of.len()];
+        for (k, &g) in kept.iter().enumerate() {
+            for (i, &u) in members[g].iter().enumerate() {
+                of[u as usize] = Some((k as u32, i as u64));
+            }
+        }
+        let plans = kept
+            .iter()
+            .map(|&g| {
+                let cfg = Config {
+                    seed: self.cfg.seed ^ (g as u64 + 1).wrapping_mul(0x9E37_79B9_7F4A_7C15),
+                    global_batch: 1,
+                    ..self.cfg.clone()
+                };
+                Plan::new(
+                    PerSample(members[g].len() as u64),
+                    Repeats::weighted(&uses[g]),
+                    cfg,
+                )
+            })
+            .collect();
+        let shares = |w: &[f64]| -> Vec<f64> { kept.iter().map(|&g| w[g]).collect() };
+        let epoch_len = spec.uses.iter().sum::<f64>().round() as u64;
+        // (a phase starts at its step's first stream index: steps hold whole batches, Drop / Partial within an
+        // epoch)
+        let g = self.cfg.global_batch;
+        let owned = match self.last {
+            Last::Wrap => 0,
+            Last::Drop => (epoch_len / g).max(1),
+            Last::Partial => epoch_len.div_ceil(g).max(1),
+        };
+        let index_of = |step: u64| match self.last {
+            Last::Wrap => step * g,
+            _ => step / owned * epoch_len + step % owned * g,
+        };
+        let phases: Vec<(u64, Vec<f64>)> = std::iter::once((0, shares(&first)))
+            .chain(spec.phases.iter().map(|(s, w)| (index_of(*s), shares(w))))
+            .collect();
+        let blend = Blend::phased(
+            &phases,
+            spec.block.max(kept.len() as u64),
+            spec.spread,
+            self.cfg.seed,
+        );
+        Groups {
+            members: kept
+                .iter()
+                .map(|&g| std::mem::take(&mut members[g]))
+                .collect(),
+            of,
+            plans,
+            blend,
+            epoch_len,
+        }
+    }
+
+    /// (unit, copy) at index `t` of the groups' stream (`epoch_len` per epoch).
+    fn grouped(&self, gs: &Groups, t: u64) -> (u64, u32) {
+        let (g, i) = gs.blend.source_of(t);
+        let sub = &gs.plans[g as usize];
+        let (e, q) = sub.locate(i);
+        let slot = sub.slot(e, q);
+        let (m, c) = sub.repeats.locate(sub.cfg.seed, e, slot);
+        // (each pass of the group is a copy of its own: a unit used in two passes of an epoch is two uses)
+        let copy = c.wrapping_add(e.wrapping_mul(1 << 12)) & 0xFF_FFFF;
+        (gs.members[g as usize][m as usize], copy)
     }
 
     /// The same plan with each epoch's units given by `order` (the shuffle and repeats no longer
@@ -230,6 +383,9 @@ impl<U: Units> Plan<U> {
 
     /// Items in epoch `e`.
     pub fn epoch_len(&self, e: u32) -> u64 {
+        if let Some(gs) = self.groups() {
+            return gs.epoch_len;
+        }
         match &self.explicit {
             Some(_) => self.seq(e).units.len() as u64,
             None => self.repeats.epoch_len(self.cfg.seed, e),
@@ -301,6 +457,10 @@ impl<U: Units> Plan<U> {
             let (unit, copy) = self.ordered(epoch, q);
             return (epoch, unit, copy);
         }
+        if let Some(gs) = self.groups() {
+            let (unit, copy) = self.grouped(gs, epoch as u64 * gs.epoch_len + q);
+            return (epoch, unit, copy);
+        }
         let slot = match cache {
             Some((e, ord)) if *e == epoch => ord.slot(q),
             _ => {
@@ -324,6 +484,8 @@ impl<U: Units> Plan<U> {
         let (epoch, q) = self.locate_stream(p);
         let (unit, copy) = if self.explicit.is_some() {
             self.ordered(epoch, q)
+        } else if let Some(gs) = self.groups() {
+            self.grouped(gs, epoch as u64 * gs.epoch_len + q)
         } else {
             let slot = self.slot(epoch, q);
             self.repeats.locate(self.cfg.seed, epoch, slot)
@@ -336,6 +498,9 @@ impl<U: Units> Plan<U> {
     pub fn positions_of(&self, unit: u64, e: u32) -> Option<Vec<u64>> {
         if self.explicit.is_some() {
             return None;
+        }
+        if let Some(gs) = self.groups() {
+            return Some(self.grouped_positions(gs, unit, e));
         }
         let n = self.epoch_len(e);
         let slots = self.repeats.slots(self.cfg.seed, e, unit);
@@ -358,6 +523,39 @@ impl<U: Units> Plan<U> {
             .collect();
         out.sort_unstable();
         Some(out)
+    }
+
+    /// [`Plan::positions_of`] with groups: the unit's uses in its group's passes that the epoch's stream reaches.
+    fn grouped_positions(&self, gs: &Groups, unit: u64, e: u32) -> Vec<u64> {
+        let Some((g, m)) = gs.of[unit as usize] else {
+            return Vec::new();
+        };
+        let (lo, hi) = (e as u64 * gs.epoch_len, (e as u64 + 1) * gs.epoch_len);
+        let (a, b) = (gs.blend.count_before(g, lo), gs.blend.count_before(g, hi));
+        if a == b {
+            return Vec::new();
+        }
+        let sub = &gs.plans[g as usize];
+        let first = match self.last {
+            Last::Wrap => lo,
+            _ => self.epoch_first_step(e) * self.cfg.global_batch,
+        };
+        let mut out = Vec::new();
+        for se in sub.locate(a).0..=sub.locate(b - 1).0 {
+            for i in sub.positions_of(m, se).unwrap_or_default() {
+                if i < a || i >= b {
+                    continue;
+                }
+                let q = gs.blend.position_of(g, i) - lo;
+                let p = first + q;
+                // (Drop: a position past the epoch's whole steps is not delivered)
+                if self.locate_stream(p) == (e, q) {
+                    out.push(p);
+                }
+            }
+        }
+        out.sort_unstable();
+        out
     }
 
     /// The item for a given (unit, copy) of `epoch` at stream `position`: the same keys and
@@ -435,6 +633,104 @@ mod tests {
             aug_epoch_offset: 0,
             draws: Default::default(),
         }
+    }
+
+    /// 300 units of group 0 and 100 of group 1 (units 300..400), each used once per epoch: a 3:1 mixture.
+    fn mixed(g: u64, spread: Spread, phases: Vec<(u64, Vec<f64>)>, last: Last) -> Plan<PerSample> {
+        let group_of = (0..400).map(|u| u32::from(u >= 300)).collect();
+        Plan::new(PerSample(400), Repeats::once(400), cfg(g, Shuffle::GLOBAL))
+            .with_last(last)
+            .with_groups(Some(GroupSpec {
+                group_of,
+                uses: vec![1.0; 400],
+                phases,
+                spread,
+                block: 64,
+            }))
+    }
+
+    #[test]
+    fn a_mixture_places_each_groups_share_evenly_or_at_random() {
+        for (spread, exact) in [(Spread::Even, true), (Spread::Random, false)] {
+            let p = mixed(16, spread, vec![], Last::Wrap);
+            assert_eq!(p.epoch_len(0), 400);
+            let per_batch: Vec<usize> = (0..100)
+                .map(|s| p.global_batch(s).iter().filter(|it| it.unit >= 300).count())
+                .collect();
+            assert_eq!(
+                per_batch.iter().all(|&n| n == 4),
+                exact,
+                "{spread:?}: {per_batch:?}"
+            );
+            // (each block of 64 positions holds the share exactly, whatever the spread)
+            assert_eq!(per_batch.iter().sum::<usize>(), 400);
+        }
+    }
+
+    #[test]
+    fn each_group_goes_through_whole_passes_of_its_units() {
+        for spread in [Spread::Even, Spread::Random] {
+            let p = mixed(16, spread, vec![], Last::Wrap);
+            // 800 positions: two passes of group 0 (300 units) and two of group 1 (100 units).
+            let units: Vec<u64> = (0..800).map(|q| p.item(q).unit).collect();
+            for (lo, hi) in [(0u64, 300u64), (300, 400)] {
+                let mine: Vec<u64> = units
+                    .iter()
+                    .copied()
+                    .filter(|&u| u >= lo && u < hi)
+                    .collect();
+                let n = (hi - lo) as usize;
+                assert_eq!(mine.len(), 2 * n);
+                for pass in mine.chunks(n) {
+                    let mut pass = pass.to_vec();
+                    pass.sort_unstable();
+                    assert_eq!(pass, (lo..hi).collect::<Vec<_>>(), "{spread:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn positions_of_is_the_inverse_of_a_mixtures_items() {
+        for last in [Last::Wrap, Last::Drop, Last::Partial] {
+            for spread in [Spread::Even, Spread::Random] {
+                let p = mixed(48, spread, vec![(5, vec![1.0, 1.0])], last);
+                for e in 0..3 {
+                    let mut want: HashMap<u64, Vec<u64>> = HashMap::new();
+                    let first = p.epoch_first_step(e) * 48;
+                    let end = p.epoch_first_step(e + 1) * 48;
+                    for pos in first.saturating_sub(48)..end + 48 {
+                        if p.locate_stream(pos).0 == e && p.valid(pos / 48, 1, 0) > pos % 48 {
+                            want.entry(p.item(pos).unit).or_default().push(pos);
+                        }
+                    }
+                    for u in 0..400 {
+                        let got = p.positions_of(u, e).unwrap();
+                        let w = want.remove(&u).unwrap_or_default();
+                        assert_eq!(got, w, "{last:?} {spread:?} epoch {e} unit {u}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_later_phase_goes_on_with_each_groups_pass() {
+        // 3:1 for 10 steps of 16, then 1:1: group 1 (100 units) is in its first pass at step 10 (40 used).
+        let p = mixed(16, Spread::Even, vec![(10, vec![1.0, 1.0])], Last::Wrap);
+        let ones: Vec<u64> = (0..160 + 120)
+            .map(|q| p.item(q).unit)
+            .filter(|&u| u >= 300)
+            .collect();
+        assert_eq!(ones.len(), 40 + 60);
+        let mut first: Vec<u64> = ones[..100].to_vec();
+        first.sort_unstable();
+        // (the pass the first phase began is finished by the second, with no unit repeated or skipped)
+        assert_eq!(first, (300..400).collect::<Vec<_>>());
+        let after: Vec<usize> = (10..20)
+            .map(|s| p.global_batch(s).iter().filter(|it| it.unit >= 300).count())
+            .collect();
+        assert!(after.iter().all(|&n| n == 8), "{after:?}");
     }
 
     fn shapes() -> Vec<Shuffle> {

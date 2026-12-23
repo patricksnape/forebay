@@ -106,6 +106,7 @@ from forebay.options import (
     OnFailure,
     Placement,
     Reads,
+    Spread,
     ResizeOn,
     Role,
     RulePolicy,
@@ -306,6 +307,7 @@ from forebay.spec import (
     PerBatch,
     RepeatFactor,
     Rule,
+    Schedule,
     Term,
     Weight,
 )
@@ -375,6 +377,8 @@ __all__ = [
     "attributes",
     "Balance",
     "Mixture",
+    "Schedule",
+    "Spread",
     "RepeatFactor",
     "Weight",
     "Distinct",
@@ -769,6 +773,8 @@ class _FactsLane(_CountingLane, Protocol):
 
 #: `Pipeline._state` key of the progress proposed with a batch, committed on delivery.
 _NEXT_STEP = "_next_step"
+#: Samples per block of a mixture: each block holds each group's share exactly.
+_MIX_BLOCK = 4096
 
 
 class _Stats(TypedDict):
@@ -1718,6 +1724,24 @@ class Plan:
                 )
             if self.order.keys and not isinstance(self.units, Rows):
                 raise ValueError("Order.from_keys names rows; a plan with units= takes unit ids")
+        from forebay.spec import mixture_parts
+
+        parts = mixture_parts(self.weights) if isinstance(self.weights, Term) else None
+        if parts is not None and len(parts.phases) > 1:
+            way = [
+                name
+                for name, v in (
+                    ("window", self.window),
+                    ("rule", self.rule),
+                    ("batching", self.batching),
+                )
+                if v is not None
+            ]
+            if way:
+                raise ValueError(
+                    "Plan(weights=forebay.Schedule(...)) changes the shares at steps; "
+                    f"Plan({', '.join(way)}=) composes batches its own way: drop one of them"
+                )
 
     def __getstate__(self) -> dict[str, Any]:
         """Pickle a plan (format version 2): its fields, the dataset by location (no credentials).
@@ -5101,9 +5125,14 @@ class Pipeline:
                     "'plan' key to resume at the step regardless"
                 )
             fp, fields = self._plan_fingerprint()
-            if state["plan"] != fp:
-                old = state.get("plan_fields") or {}
-                changed = [k for k in sorted({*fields, *old}) if old.get(k) != fields.get(k)]
+            old = state.get("plan_fields") or {}
+            changed = [k for k in sorted({*fields, *old}) if old.get(k) != fields.get(k)]
+            # (a schedule's phases after the saved step may be added or changed)
+            if changed == ["schedule"] and _resume.schedule_matches(
+                old.get("schedule"), fields.get("schedule"), int(state["step"])
+            ):
+                changed = []
+            if state["plan"] != fp and changed:
                 parts = list(dict.fromkeys(_resume.part_of(k).value for k in changed))
                 diff = [f"{k}: {old.get(k, '-')} -> {fields.get(k, '-')}" for k in changed]
                 raise ValueError(
@@ -6847,11 +6876,12 @@ class Pipeline:
                 "Blocks or Shuffle.NONE)"
             )
         if p.weights is not None and not (
-            isinstance(p.weights, Mixture) and p.weights.proportion is not None
+            (isinstance(p.weights, Mixture) and p.weights.proportion is not None)
+            or isinstance(p.weights, Schedule)
         ):
             raise ValueError(
                 "forebay: Tokens blends sources with Plan(weights=forebay.Mixture(attr, "
-                "proportion={...}))"
+                "proportion={...})), or a forebay.Schedule of them"
             )
 
     def _token_sources(self) -> tuple[NDArray, list[float]]:
@@ -6872,10 +6902,16 @@ class Pipeline:
         selected = None if p.rows is None else _working.selection(p.rows, n)
         if selected is not None and not selected.any():
             raise ValueError("forebay: Tokens: Plan(rows=) selects no rows")
+        phases: list[tuple[int, list[float]]] = []
         if p.weights is None:
             out: tuple[NDArray, list[float]] = (np.zeros(n, np.uint32), [1.0])
         else:
-            mix = cast(Mixture, p.weights)
+            mixes = (
+                list(p.weights.phases.items())
+                if isinstance(p.weights, Schedule)
+                else [(0, cast(Mixture, p.weights))]
+            )
+            mix = mixes[0][1]
             assert mix.proportion is not None
             attrs = self._attributes()
             g, _, _ = _groups(attrs, mix.attr)
@@ -6890,12 +6926,6 @@ class Pipeline:
                         f"forebay: Tokens: Plan(rows=) selects no rows of {mix.attr} {empty}: "
                         "select rows of every source, or index without them"
                     )
-            named = {
-                int(np.searchsorted(uniq, _code_of(attrs, mix.attr, k))): float(v)
-                for k, v in mix.proportion.items()
-            }
-            if any(not v >= 0 for v in named.values()):
-                raise ValueError("Mixture(proportion=): shares must be non-negative")
             # Natural shares: each source's windows (even weights read only the manifest).
             listed = (
                 codes
@@ -6907,27 +6937,40 @@ class Pipeline:
             # The windows per source do not depend on the order.
             kw.pop("shuffle_documents", None)
             windows = np.asarray(_forebay.TokenPlanner(*args, **kw).sources()["windows"], float)
-            total_named = sum(named.values())
-            scale = 1.0 / total_named if total_named > 1 else 1.0
-            rest = [i for i in range(len(uniq)) if i not in named]
-            left = max(0.0, 1.0 - total_named * scale)
-            if not rest and left > 0:
-                scale = 1.0 / total_named
-            weights = [named.get(i, 0.0) * scale for i in range(len(uniq))]
-            natural = float(windows[rest].sum()) if rest else 0.0
-            for i in rest:
-                weights[i] = left * float(windows[i]) / natural if natural else 0.0
-            keep = [w > 0 for w in weights]
-            if not all(keep):
-                raise ValueError(
-                    "Mixture(proportion=): every source needs a positive share (zero for "
-                    f"{[str(uniq[i]) for i, k in enumerate(keep) if not k]}); index without them "
-                    "instead"
-                )
-            out = (codes, weights)
+
+            def shares(m: Mixture) -> list[float]:
+                assert m.proportion is not None
+                named = {
+                    int(np.searchsorted(uniq, _code_of(attrs, m.attr, k))): float(v)
+                    for k, v in m.proportion.items()
+                }
+                if any(not v >= 0 for v in named.values()):
+                    raise ValueError("Mixture(proportion=): shares must be non-negative")
+                total_named = sum(named.values())
+                scale = 1.0 / total_named if total_named > 1 else 1.0
+                rest = [i for i in range(len(uniq)) if i not in named]
+                left = max(0.0, 1.0 - total_named * scale)
+                if not rest and left > 0:
+                    scale = 1.0 / total_named
+                w = [named.get(i, 0.0) * scale for i in range(len(uniq))]
+                natural = float(windows[rest].sum()) if rest else 0.0
+                for i in rest:
+                    w[i] = left * float(windows[i]) / natural if natural else 0.0
+                keep = [x > 0 for x in w]
+                if not all(keep):
+                    raise ValueError(
+                        "Mixture(proportion=): every source needs a positive share (zero for "
+                        f"{[str(uniq[i]) for i, k in enumerate(keep) if not k]}); index without "
+                        "them instead"
+                    )
+                return w
+
+            out = (codes, shares(mix))
+            phases = [(step, shares(m)) for step, m in mixes[1:]]
         if selected is not None:
             out = (np.where(selected, out[0], _UNSELECTED).astype(np.uint32), out[1])
         self._state["_token_sources"] = out
+        self._state["_token_phases"] = phases
         return out
 
     def _token_args(
@@ -6977,6 +7020,14 @@ class Pipeline:
             column=tk.column,
             last=p.last.value,
         )
+        if sources is None and p.weights is not None:
+            from forebay.spec import mixture_parts
+
+            # (the blend's later phases and spread, which a source count of its own leaves out)
+            mixture = mixture_parts(p.weights)
+            assert mixture is not None
+            kw["phases"] = self._state.get("_token_phases", [])
+            kw["spread"] = mixture.spread.value
         if self._tuning is not None:
             kw["tuning"] = self._tuning.as_kw()
         docs, fim = tk.documents, tk.fim
@@ -7686,6 +7737,61 @@ class Pipeline:
         self._state["_buckets"] = b
         return b
 
+    def _mixture(self, uses: NDArray, rule: str | None) -> tuple[Any, ...] | None:
+        """The engines' groups of the plan's mixture.
+
+        None when the plan has no mixture, or places its samples its own way (a window plan,
+        buckets, a budget, an order). Otherwise: each unit's group (-1 for none), each unit's
+        expected uses per epoch (`uses`), the later phases as (first step, each group's share),
+        the spread, and the samples per block."""
+        from forebay.spec import _groups, compile_weights, mixture_parts
+
+        p = self.plan
+        parts = mixture_parts(p.weights)
+        if (
+            parts is None
+            or p.window is not None
+            or rule is not None
+            or p.batching is not None
+            or p.order is not None
+            or self._media is not None
+            or (self._video is not None and self._video.buckets is not None)
+        ):
+            return None
+        units = self._unit_attributes()
+        attrs = units or self._attributes()
+        codes = np.asarray(_groups(attrs, parts.attr)[0], np.int64)
+        keep = None
+        if p.rows is not None:
+            sel = _working.selection(p.rows, self._attributes().rows)
+            keep = sel[units.row] if units is not None else sel
+        vid = (
+            np.asarray(self._units.video, np.int64) if isinstance(self._units, _UnitTable) else None
+        )
+        if vid is not None:
+            codes = codes[vid]
+        if len(codes) != len(uses):
+            raise AssertionError(f"{len(codes)} groups for {len(uses)} units")
+        n = int(codes.max()) + 1 if len(codes) else 0
+        live = codes >= 0
+        first = np.bincount(codes[live], weights=uses[live], minlength=n)
+        phases = []
+        for step, term in parts.phases[1:]:
+            w = compile_weights(attrs, p.where, term, keep=keep)
+            if vid is not None:
+                w = w[vid]
+            shares = np.bincount(codes[live], weights=w[live], minlength=n)
+            names = attributes(p.dataset).names.get(parts.attr) or list(range(n))
+            for g in range(n):
+                if (first[g] > 0) != (shares[g] > 0):
+                    raise ValueError(
+                        f"Schedule: {parts.attr} {names[g]!r} has a share at step 0 or at step "
+                        f"{step}, and none at the other; give it a small share in both, or leave "
+                        "it out of the plan with where="
+                    )
+            phases.append((step, shares.tolist()))
+        return (codes, uses, phases, parts.spread.value, _MIX_BLOCK)
+
     def _spec_kw(self) -> _LaneKw:
         """Engine arguments for the plan's sampling spec (weights, window plan, rule)."""
         p = self.plan
@@ -7703,6 +7809,9 @@ class Pipeline:
             kw["tuning"] = self._tuning.as_kw()
         if weights is not None:
             kw["weights"] = weights
+            mixture = self._mixture(np.asarray(weights, np.float64), rule)
+            if mixture is not None:
+                kw["mixture"] = mixture
         # A budget's PARTIAL end is its own.
         if p.last is not Last.WRAP and not isinstance(p.batching, Budget):
             self._check_last(weights)
@@ -8087,7 +8196,7 @@ class Pipeline:
         p = self.plan
         if p.weights is None:
             return ["all"]
-        mix = cast(Mixture, p.weights)
+        mix = p.weights.first if isinstance(p.weights, Schedule) else cast(Mixture, p.weights)
         g, _, names = _groups(self._attributes(), mix.attr)
         uniq = np.unique(np.asarray(g))
         return [str(names[int(u)]) if names else str(u) for u in uniq]

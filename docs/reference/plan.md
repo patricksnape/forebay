@@ -130,6 +130,15 @@ effects.
       heading_level: 3
       members: false
 
+::: forebay.Spread
+    options:
+      heading_level: 3
+
+::: forebay.Schedule
+    options:
+      heading_level: 3
+      members: false
+
 ::: forebay.RepeatFactor
     options:
       heading_level: 3

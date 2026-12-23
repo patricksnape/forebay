@@ -98,7 +98,7 @@ time and stays exactly resumable ([Sampling and balance](../concepts/sampling.md
 ```text
 where only:      {'cat': 738, 'dog': 811, 'fox': 786, 'owl': 225}
 + Balance:       {'cat': 642, 'dog': 637, 'fox': 637, 'owl': 644}
-Mixture 50% owl: {'cat': 407, 'dog': 445, 'fox': 427, 'owl': 1281}
+Mixture 50% owl: {'cat': 405, 'dog': 446, 'fox': 429, 'owl': 1280}
 ```
 
 The counts are uses over 40 steps of 64. Each plan argument does the following:

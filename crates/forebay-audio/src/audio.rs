@@ -72,6 +72,8 @@ pub struct AudioConfig {
     pub plan_window: Option<forebay_runtime::window_io::WindowSpec>,
     /// Expected uses per epoch of each row (0 = excluded); None: every row once.
     pub weights: Option<Vec<f64>>,
+    /// The mixture's groups blended by share, placing the weights' uses ([`forebay_plan::GroupSpec`]).
+    pub mixture: Option<forebay_plan::GroupSpec>,
     /// An epoch's last step when the epoch is not a multiple of the global batch.
     pub last: forebay_plan::Last,
     /// Each epoch's units, explicitly (replaces the shuffle and the weights).
@@ -197,6 +199,7 @@ impl AudioConfig {
             io_limit: 32,
             plan_window: None,
             weights: None,
+            mixture: None,
             last: forebay_plan::Last::Wrap,
             order: None,
             tuning: Default::default(),
@@ -705,7 +708,8 @@ fn audio_plan(
     Ok(Arc::new(
         Plan::new(units, repeats_of(cfg, n)?, pcfg)
             .with_last(cfg.last)
-            .with_order(cfg.order.clone()),
+            .with_order(cfg.order.clone())
+            .with_groups(cfg.mixture.clone()),
     ))
 }
 
@@ -727,7 +731,8 @@ fn row_plan(cfg: &AudioConfig, n: u64) -> Result<Plan<PerSample>> {
         },
     )
     .with_last(cfg.last)
-    .with_order(cfg.order.clone()))
+    .with_order(cfg.order.clone())
+    .with_groups(cfg.mixture.clone()))
 }
 
 /// The steps of a join's shared row groups (a feed error is recorded in `failed` and ends the steps).

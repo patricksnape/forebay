@@ -46,6 +46,11 @@ pub struct TokenLaneConfig {
     pub sources: Vec<u32>,
     /// Each source's weight.
     pub weights: Vec<f64>,
+    /// Later phases of the blend: from each step on, the sources' weights then (`Schedule`). Each source's stream
+    /// goes on from where the phases before left it.
+    pub phases: Vec<(u64, Vec<f64>)>,
+    /// Where each block of samples places each source's share.
+    pub spread: forebay_plan::blend::Spread,
     /// Bytes per token id (2: uint16, 4: uint32 / int32).
     pub token_bytes: usize,
     pub seq: u64,
@@ -419,6 +424,8 @@ impl TokenLaneConfig {
             column: "tokens".into(),
             sources,
             weights: vec![1.0; n],
+            phases: Vec::new(),
+            spread: Default::default(),
             token_bytes: 4,
             seq,
             chunk: 0,
@@ -600,6 +607,8 @@ struct PlanKey {
     column: String,
     sources: Vec<u32>,
     weights: Vec<f64>,
+    phases: Vec<(u64, Vec<f64>)>,
+    spread: forebay_plan::blend::Spread,
     token_bytes: usize,
     seq: u64,
     chunk: u64,
@@ -620,6 +629,8 @@ impl PlanKey {
             column: cfg.column.clone(),
             sources: cfg.sources.clone(),
             weights: cfg.weights.clone(),
+            phases: cfg.phases.clone(),
+            spread: cfg.spread,
             token_bytes: cfg.token_bytes,
             seq: cfg.seq,
             chunk: cfg.chunk,
@@ -1066,7 +1077,7 @@ fn plan_tokens(
             })
             .collect()
     };
-    let plan = Arc::new(TokenPlan::new(TokenConfig {
+    let plan = TokenPlan::new(TokenConfig {
         sources: rows_of
             .iter()
             .map(|rows| Source {
@@ -1081,10 +1092,10 @@ fn plan_tokens(
         seed: cfg.seed,
         ordered: cfg.ordered,
         documents: cfg.shuffle_documents.then(bounds),
-    }));
+    });
     let docs_plan = match cfg.packing {
         None => None,
-        Some(_) => Some(Arc::new(DocPlan::new(DocConfig {
+        Some(_) => Some(DocPlan::new(DocConfig {
             bounds: bounds(),
             weights: cfg.weights.clone(),
             rule: forebay_plan::CostRule::new(
@@ -1099,7 +1110,7 @@ fn plan_tokens(
             block: cfg.block.max(n_src as u64),
             seed: cfg.seed,
             ordered: cfg.ordered,
-        }))),
+        })),
     };
     let per_epoch: u64 = match &docs_plan {
         Some(dp) => dp.bins().iter().sum(),
@@ -1120,6 +1131,29 @@ fn plan_tokens(
     if let Some(d) = doc_starts {
         let _ = starts.set(Arc::new(d));
     }
+    // (phases start at steps: their samples are known once the epoch's are)
+    let (plan, docs_plan) = if cfg.phases.is_empty() && cfg.spread == Default::default() {
+        (plan, docs_plan)
+    } else {
+        let phases: Vec<(u64, Vec<f64>)> = std::iter::once((0, cfg.weights.clone()))
+            .chain(
+                cfg.phases
+                    .iter()
+                    .map(|(step, w)| (steps.sample(step * steps.global), w.clone())),
+            )
+            .collect();
+        let blend = forebay_plan::blend::Blend::phased(
+            &phases,
+            cfg.block.max(n_src as u64),
+            cfg.spread,
+            cfg.seed,
+        );
+        (
+            plan.with_blend(blend.clone()),
+            docs_plan.map(|d| d.with_blend(blend)),
+        )
+    };
+    let (plan, docs_plan) = (Arc::new(plan), docs_plan.map(Arc::new));
     Ok(TokenPlans {
         key: PlanKey::of(cfg),
         plan,

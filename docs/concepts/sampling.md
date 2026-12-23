@@ -231,16 +231,16 @@ as stored
   web      cat 180  dog  78  fox  39  owl   8
 Balance('kind') * Mixture('origin', proportion={'internal': 0.5})
 400 uses in the epoch
-  internal cat  53  dog  46  fox  48  owl  43
-  web      cat  51  dog  54  fox  52  owl  53
+  internal cat  53  dog  48  fox  47  owl  44
+  web      cat  53  dog  58  fox  45  owl  52
 Balance('kind') * Mixture('origin', repeat={'internal': 3}), no epoch_size
 6 uses in the epoch
-  internal cat   1  dog   0  fox   2  owl   0
-  web      cat   1  dog   1  fox   0  owl   1
+  internal cat   0  dog   1  fox   2  owl   0
+  web      cat   1  dog   2  fox   0  owl   0
 the same with epoch_size=400
 400 uses in the epoch
-  internal cat  53  dog  46  fox  46  owl  41
-  web      cat  51  dog  54  fox  53  owl  56
+  internal cat  52  dog  46  fox  45  owl  42
+  web      cat  55  dog  61  fox  46  owl  53
 ```
 
 !!! warning "Absolute terms in a product need `epoch_size`"
@@ -248,6 +248,35 @@ the same with epoch_size=400
     weights sum to 1 per group, so the epoch above is `4 groups x (a few uses)`, which comes to **6 uses**.
     Whenever you multiply `Balance` by `RepeatFactor`, or by `Mixture` with `repeat` or `count`, set
     `epoch_size`.
+
+### Mixtures
+
+A `Mixture` draws from each of its groups in passes of the group's own: each pass goes through the group's rows once,
+in a fresh order, so a small group weighted up repeats while a large one is still in its first pass. Every block of
+4,096 samples holds each group's share exactly. `spread=` says where within the block:
+
+- [`forebay.Spread.EVEN`][forebay.Spread], the default, spreads each group as evenly as its share allows, so every
+  batch holds its share to within a sample or two. A small group is in every batch.
+- `forebay.Spread.RANDOM` places the samples at random within the block, so batches vary around the share, as with
+  PyTorch's `WeightedRandomSampler`.
+
+[`forebay.Schedule`][forebay.Schedule] changes the shares at given steps. Each group's pass goes on across the change,
+so no sample is skipped or seen twice:
+
+```python
+--8<-- "snippets/sampling_mixture.py"
+```
+
+```text
+even spread:   10 10 10 10 10 10
+random spread:  9 13 13 10 16 10
+10% owls, then 50% from step 3:  4  4  4 20 20 20
+```
+
+A checkpoint loads into a plan whose schedule has the same phases up to the checkpoint's step, so phases after it can
+be added or changed during a run. Every phase is a `Mixture(attr, proportion=)` of the same attribute and spread, so
+the epoch keeps its length. A plan with a `window`, a `rule` or `batching=` composes its batches from what it reads,
+and keeps a mixture's shares over each epoch; a schedule does not apply to it.
 
 ## What a batch may hold: rules
 

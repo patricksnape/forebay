@@ -233,6 +233,8 @@ pub struct TensorConfig {
     pub plan_window: Option<forebay_runtime::window_io::WindowSpec>,
     /// Expected uses per epoch of each row (0 = excluded); None: every row once.
     pub weights: Option<Vec<f64>>,
+    /// The mixture's groups blended by share, placing the weights' uses ([`forebay_plan::GroupSpec`]).
+    pub mixture: Option<forebay_plan::GroupSpec>,
     /// An epoch's last step when the epoch is not a multiple of the global batch.
     pub last: forebay_plan::Last,
     /// Each epoch's units, explicitly (replaces the shuffle and the weights).
@@ -280,6 +282,7 @@ impl TensorConfig {
             io_limit: 32,
             plan_window: None,
             weights: None,
+            mixture: None,
             last: forebay_plan::Last::Wrap,
             order: None,
             tuning: Default::default(),
@@ -450,7 +453,8 @@ fn tensor_plan(cfg: &TensorConfig, shuffle: Shuffle, n: u64) -> Arc<Plan<PerSamp
             },
         )
         .with_last(cfg.last)
-        .with_order(cfg.order.clone()),
+        .with_order(cfg.order.clone())
+        .with_groups(cfg.mixture.clone()),
     )
 }
 

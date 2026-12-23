@@ -395,15 +395,15 @@ that is text in every part that has it stays text. All the parts and the output 
 
 ```text
 128 rows; ['dataset', 'height', 'width'] ['cats', 'dogs']
-0 share of cats: 0.65625
-1 share of cats: 0.65625
-2 share of cats: 0.8125
-3 share of cats: 0.875
+0 share of cats: 0.75
+1 share of cats: 0.75
+2 share of cats: 0.75
+3 share of cats: 0.75
 ```
 
-The mixture's proportion sets each part's share of the epoch, so a 32-item batch holds about 75% cats on
-average. Individual batches vary, because batches are draws, not quotas
-([Sampling and balance](../concepts/sampling.md)).
+The mixture's proportion sets each part's share, and spreads it evenly, so every 32-item batch holds 24 cats.
+`forebay.Mixture(..., spread=forebay.Spread.RANDOM)` places them at random instead, so batches vary around the share
+([Mixtures](../concepts/sampling.md#mixtures)).
 
 ## Video folders without ingest
 

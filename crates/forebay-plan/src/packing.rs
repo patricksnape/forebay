@@ -15,9 +15,9 @@ use std::collections::BTreeSet;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
+use crate::blend::Blend;
 use crate::cost::{CostRule, Fill, Oversized, Quantity};
 use crate::feistel::Feistel;
-use crate::tokens::Blend;
 
 /// A packing plan's settings.
 #[derive(Debug, Clone)]
@@ -125,6 +125,17 @@ impl DocPlan {
     /// The blend of the sources over sample positions.
     pub fn blend(&self) -> &Blend {
         &self.blend
+    }
+
+    /// The same plan with the sources blended by `blend` (phases, placement) instead of the weights alone.
+    pub fn with_blend(mut self, blend: Blend) -> Self {
+        assert_eq!(
+            blend.shares().len(),
+            self.cfg.bounds.len(),
+            "a blend of every source"
+        );
+        self.blend = blend;
+        self
     }
 
     /// Each source's documents.

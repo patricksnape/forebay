@@ -58,6 +58,8 @@ pub struct BoxConfig {
     pub shuffle: Shuffle,
     /// Expected uses per epoch of each row; None: 1 each.
     pub weights: Option<Vec<f64>>,
+    /// The mixture's groups blended by share, placing the weights' uses ([`forebay_plan::GroupSpec`]).
+    pub mixture: Option<forebay_plan::GroupSpec>,
     /// An epoch's last step when the epoch is not a multiple of the global batch.
     pub last: forebay_plan::Last,
     /// Each epoch's units, explicitly (replaces the shuffle and the weights).
@@ -108,6 +110,7 @@ impl BoxConfig {
             rank: forebay_runtime::Rank::default(),
             shuffle: Shuffle::GLOBAL,
             weights: None,
+            mixture: None,
             last: forebay_plan::Last::Wrap,
             order: None,
             plan_window: None,
@@ -240,7 +243,8 @@ impl BoxModel {
                 },
             )
             .with_last(cfg.last)
-            .with_order(cfg.order.clone()),
+            .with_order(cfg.order.clone())
+            .with_groups(cfg.mixture.clone()),
         );
         let window = match &cfg.plan_window {
             None => None,

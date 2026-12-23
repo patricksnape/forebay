@@ -59,6 +59,8 @@ fn box_cfg(
     c.region = kwarg(kw, "region", "us-east-1".to_string())?;
     c.manifest = kwarg(kw, "manifest", None::<String>)?.map(Into::into);
     c.weights = kwarg(kw, "weights", None::<Vec<f64>>)?;
+    c.mixture =
+        crate::engine::mixture_spec(kwarg(kw, "mixture", None::<crate::engine::MixtureT>)?)?;
     c.last = parse_last(&kwarg(kw, "last", String::from("wrap"))?)?;
     c.draws = parse_draws(&kwarg(kw, "draws", String::from("per-use"))?)?;
     c.order = kwarg(kw, "order", None::<Py<EpochOrders>>)?.map(|o| o.get().order());
@@ -149,6 +151,9 @@ fn volume_cfg(
     let mut c = box_cfg(uri, batch, store, unit, kw, report_failures)?;
     if samples > 1 {
         let s = samples as f64;
+        if let Some(m) = c.mixture.as_mut() {
+            m.uses.iter_mut().for_each(|u| *u *= s);
+        }
         c.weights = Some(match c.weights.take() {
             Some(w) => w.iter().map(|x| x * s).collect(),
             None => {

@@ -9,6 +9,9 @@ All notable changes to forebay are recorded here. The format follows
 
 ### Added
 
+- `forebay.Schedule({0: Mixture(...), step: Mixture(...)})` changes a mixture's shares at given steps, for row and
+  token plans. Each group's pass goes on across a change: no sample is skipped or seen twice. A checkpoint loads into
+  a plan whose schedule matches up to the checkpoint's step, so later phases can be added during a run.
 - `forebay.add_to_torch_trace(torch_trace_path)` adds forebay's timeline to a trace that `torch.profiler` exported, on the
   same clock. While a torch profiler records, the wait for a batch and each `.map` stage are ranges of it
   (`forebay.wait`, `forebay.map.<Stage>`). `forebay.trace()` without a path records for it.
@@ -56,6 +59,12 @@ All notable changes to forebay are recorded here. The format follows
 
 ### Changed
 
+- A `Mixture` spreads each group's share evenly over the stream of samples, so every batch holds it to within a
+  sample or two (16 of a batch of 64 for a quarter), for images, video and audio as for tokens. Each group goes
+  through its rows in passes of its own. `Mixture(spread=forebay.Spread.RANDOM)` places the samples at random within
+  each block of 4,096 instead. Row plans drew every batch at random, so batches held from 6 to 32 of 64 for a quarter;
+  the same seed gives other batches than before, and states saved by earlier versions are refused (fingerprint
+  format 3). A plan with a window, a rule or `batching=` keeps the shares over each epoch.
 - `forebay.index.files` and `forebay.index.table` add a `duration` column for local audio files: the length they decode
   to. A FLAC file states it; other formats are decoded, MP3 at about 1,000 files a second on a Ryzen 5 3600. Spans,
   duration buckets and budgets plan by it, and audio indexed this way had none.

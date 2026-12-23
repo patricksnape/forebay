@@ -31,7 +31,7 @@ if TYPE_CHECKING:
 
 
 #: The version of the fingerprint's digest: a state saved under another version is refused.
-FORMAT = 2
+FORMAT = 3
 
 
 class Part(enum.Enum):
@@ -271,6 +271,28 @@ def data_identity(plan: Plan) -> str | None:
     return hashlib.sha256("\n".join(members).encode()).hexdigest()[:16]
 
 
+def _later_phases(v: Any) -> tuple[Any, list[tuple[int, Any]]]:
+    """`Plan(weights=)` with a schedule's first phase in place of the schedule.
+
+    It also returns the schedule's later phases as `(step, mixture)`: none without a schedule."""
+    from forebay.spec import Product, Schedule
+
+    if isinstance(v, Schedule):
+        return v.first, list(v.phases.items())[1:]
+    if isinstance(v, Product) and any(isinstance(t, Schedule) for t in v.terms):
+        s = next(t for t in v.terms if isinstance(t, Schedule))
+        return Product([s.first if t is s else t for t in v.terms]), list(s.phases.items())[1:]
+    return v, []
+
+
+def schedule_matches(old: str | None, new: str | None, step: int) -> bool:
+    """Whether two plans' `schedule` fields (see `fingerprint`) agree up to `step`.
+
+    A state saved at `step` then resumes the same samples under either."""
+    upto = [[[s, h] for s, h in json.loads(x or "[]") if int(s) <= step] for x in (old, new)]
+    return upto[0] == upto[1]
+
+
 def fingerprint(plan: Plan, pipeline: dict[str, Any] | None = None) -> tuple[str, dict[str, str]]:
     """`(fingerprint, short form of each field)` of `plan` (see the module docs).
 
@@ -294,6 +316,21 @@ def fingerprint(plan: Plan, pipeline: dict[str, Any] | None = None) -> tuple[str
         # Arrow, NumPy or list: the same membership, the same fingerprint.
         if f.name == "rows" and v is not None:
             v = selected_rows(v)
+        if f.name == "weights":
+            # (a schedule's later phases are their own field: a resume compares them up to its step)
+            v, later = _later_phases(v)
+            if later:
+                fields["schedule"] = json.dumps(
+                    [
+                        [
+                            s,
+                            hashlib.sha256(
+                                json.dumps(_canon(m), sort_keys=True).encode()
+                            ).hexdigest()[:16],
+                        ]
+                        for s, m in later
+                    ]
+                )
         values[f.name] = v
     values.update(pipeline or {})
     for name, v in values.items():

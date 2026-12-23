@@ -25,6 +25,7 @@
 //! number of windows or tokens.
 use std::sync::{Arc, Mutex};
 
+pub use crate::blend::{Blend, Spread};
 use crate::feistel::Feistel;
 
 /// One source of a token plan: its shards' token counts, in stream order.
@@ -82,62 +83,6 @@ struct SourcePlan {
     chunks: u64,
     /// Windows of the last chunk (`chunk` unless the stream ends mid-chunk).
     last: u64,
-}
-
-/// Sources blended by weight: each block of `block` positions holds each source's share (the weights rounded by
-/// largest remainder), interleaved by smooth weighted round robin.
-#[derive(Debug, Clone)]
-pub struct Blend {
-    block: u64,
-    /// The block's sources, position by position.
-    order: Vec<u32>,
-    /// Per source: its count among the block's first `i` positions (`block + 1` entries).
-    counts: Vec<Vec<u64>>,
-    /// Per source: its positions in a block.
-    per_block: Vec<u64>,
-}
-
-impl Blend {
-    /// # Panics
-    /// A weight that is not positive, or more sources than `block` positions.
-    pub fn new(weights: &[f64], block: u64) -> Self {
-        let per_block = block_shares(weights, block);
-        let order = interleave(&per_block);
-        let mut counts = vec![vec![0u64; order.len() + 1]; weights.len()];
-        for (i, &s) in order.iter().enumerate() {
-            for (t, c) in counts.iter_mut().enumerate() {
-                c[i + 1] = c[i] + u64::from(t == s as usize);
-            }
-        }
-        Blend {
-            block,
-            order,
-            counts,
-            per_block,
-        }
-    }
-
-    /// Each source's positions per block.
-    pub fn shares(&self) -> &[u64] {
-        &self.per_block
-    }
-
-    /// How many of the positions `[0, p)` source `s` takes.
-    pub fn count_before(&self, s: u32, p: u64) -> u64 {
-        let (k, r) = (p / self.block, (p % self.block) as usize);
-        k * self.per_block[s as usize] + self.counts[s as usize][r]
-    }
-
-    /// The source of global sample position `p`, and its index in that source's stream (how many earlier positions
-    /// the source took).
-    pub fn source_of(&self, p: u64) -> (u32, u64) {
-        let (k, r) = (p / self.block, (p % self.block) as usize);
-        let s = self.order[r];
-        (
-            s,
-            k * self.per_block[s as usize] + self.counts[s as usize][r],
-        )
-    }
 }
 
 pub struct TokenPlan {
@@ -220,6 +165,17 @@ impl TokenPlan {
     /// The blend of the sources over sample positions.
     pub fn blend(&self) -> &Blend {
         &self.blend
+    }
+
+    /// The same plan with the sources blended by `blend` (phases, spread) instead of the weights alone.
+    pub fn with_blend(mut self, blend: Blend) -> Self {
+        assert_eq!(
+            blend.shares().len(),
+            self.src.len(),
+            "a blend of every source"
+        );
+        self.blend = blend;
+        self
     }
 
     /// Whether every epoch shuffles the documents before cutting windows.
@@ -420,61 +376,6 @@ impl TokenPlan {
 /// The epoch key of source `s`.
 fn key(s: u32, epoch: u64) -> u32 {
     (epoch as u32).wrapping_mul(0x9E37_79B1) ^ s.rotate_left(24) ^ (epoch >> 32) as u32
-}
-
-/// Each source's positions per block of `block`: the weights' shares, rounded by largest remainder (each source with
-/// a positive weight gets at least one).
-fn block_shares(weights: &[f64], block: u64) -> Vec<u64> {
-    assert!(
-        weights.iter().all(|w| w.is_finite() && *w > 0.0),
-        "weights must be positive: {weights:?}"
-    );
-    assert!(
-        weights.len() as u64 <= block,
-        "a block of {block} holds fewer positions than {} sources",
-        weights.len()
-    );
-    let total: f64 = weights.iter().sum();
-    let exact: Vec<f64> = weights.iter().map(|w| w / total * block as f64).collect();
-    let mut n: Vec<u64> = exact.iter().map(|x| (x.floor() as u64).max(1)).collect();
-    let mut order: Vec<usize> = (0..weights.len()).collect();
-    order.sort_by(|&a, &b| {
-        (exact[b] - exact[b].floor())
-            .total_cmp(&(exact[a] - exact[a].floor()))
-            .then(a.cmp(&b))
-    });
-    let mut have: u64 = n.iter().sum();
-    let mut i = 0;
-    while have < block {
-        n[order[i % order.len()]] += 1;
-        have += 1;
-        i += 1;
-    }
-    while have > block {
-        // (more than the block from the at-least-one floors: take from the largest)
-        let j = (0..n.len()).max_by_key(|&j| n[j]).unwrap();
-        n[j] -= 1;
-        have -= 1;
-    }
-    n
-}
-
-/// A block's positions, interleaved by smooth weighted round robin: each source as evenly spread as its share allows.
-fn interleave(shares: &[u64]) -> Vec<u32> {
-    let total: i64 = shares.iter().sum::<u64>() as i64;
-    let mut current = vec![0i64; shares.len()];
-    (0..total)
-        .map(|_| {
-            for (c, &w) in current.iter_mut().zip(shares) {
-                *c += w as i64;
-            }
-            let s = (0..shares.len())
-                .max_by(|&a, &b| current[a].cmp(&current[b]).then(b.cmp(&a)))
-                .unwrap();
-            current[s] -= total;
-            s as u32
-        })
-        .collect()
 }
 
 #[cfg(test)]

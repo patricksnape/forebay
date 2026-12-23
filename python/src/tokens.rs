@@ -77,6 +77,8 @@ fn token_cfg(
     int64: bool,
     last: &str,
     shuffle_documents: bool,
+    phases: Vec<(u64, Vec<f64>)>,
+    spread: &str,
 ) -> PyResult<TokenLaneConfig> {
     let mut cfg = TokenLaneConfig::new(uri, batch, seq, sources);
     cfg.weights = weights;
@@ -87,6 +89,8 @@ fn token_cfg(
     cfg.seed = seed;
     cfg.ordered = ordered;
     cfg.shuffle_documents = shuffle_documents;
+    cfg.phases = phases;
+    cfg.spread = crate::engine::parse_spread(spread)?;
     cfg.start_step = start_step;
     cfg.rank = Rank {
         size: dp_size,
@@ -175,7 +179,7 @@ impl TokenLane {
         start_step=0, dp_size=1, dp_rank=0, device=Some(0), max_batches_out=3, lookahead=4, io_limit=32, endpoint=None,
         region="us-east-1", manifest=None, column="tokens", tuning=None, eos=None, cu_seqlens=false, segment_ids=false,
         position_ids=false, fim=None, loss_mask=false, packing=None, int64=true, last="wrap",
-        shuffle_documents=false, plan=None, on_failure="replace", failure_log=None))]
+        shuffle_documents=false, phases=Vec::new(), spread="even", plan=None, on_failure="replace", failure_log=None))]
     #[allow(clippy::too_many_arguments)]
     fn new(
         py: Python<'_>,
@@ -212,6 +216,8 @@ impl TokenLane {
         int64: bool,
         last: &str,
         shuffle_documents: bool,
+        phases: Vec<(u64, Vec<f64>)>,
+        spread: &str,
         plan: Option<PyRef<'_, TokenPlan>>,
         on_failure: &str,
         failure_log: Option<PyRef<'_, crate::failures::FailureLog>>,
@@ -255,6 +261,8 @@ impl TokenLane {
             int64,
             last,
             shuffle_documents,
+            phases,
+            spread,
         )?;
         cfg.failures = forebay_source::example::Policy::parse(on_failure, false).map_err(err)?;
         if let Some(l) = failure_log {
@@ -351,7 +359,7 @@ impl TokenPlanner {
         start_step=0, dp_size=1, dp_rank=0, device=None, max_batches_out=3, lookahead=4, io_limit=32, endpoint=None,
         region="us-east-1", manifest=None, column="tokens", tuning=None, eos=None, cu_seqlens=false, segment_ids=false,
         position_ids=false, fim=None, loss_mask=false, packing=None, int64=true, last="wrap",
-        shuffle_documents=false, plan=None))]
+        shuffle_documents=false, phases=Vec::new(), spread="even", plan=None))]
     #[allow(clippy::too_many_arguments)]
     fn new(
         py: Python<'_>,
@@ -388,6 +396,8 @@ impl TokenPlanner {
         int64: bool,
         last: &str,
         shuffle_documents: bool,
+        phases: Vec<(u64, Vec<f64>)>,
+        spread: &str,
         plan: Option<PyRef<'_, TokenPlan>>,
     ) -> PyResult<Self> {
         let cfg = token_cfg(
@@ -426,6 +436,8 @@ impl TokenPlanner {
             int64,
             last,
             shuffle_documents,
+            phases,
+            spread,
         )?;
         let shared = plan.map(|p| p.0.clone());
         let planner = py.detach(|| Planner::new_with(&cfg, shared)).map_err(err)?;

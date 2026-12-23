@@ -163,6 +163,8 @@ pub struct VideoConfig {
     /// Expected repeats per epoch (fractional allowed): per video, or per unit for a unit table
     /// (one value per table entry; a table may still take one value per video).
     pub weights: Option<Vec<f64>>,
+    /// The mixture's groups blended by share, placing the weights' uses ([`forebay_plan::GroupSpec`]).
+    pub mixture: Option<forebay_plan::GroupSpec>,
     /// An epoch's last step when the epoch is not a multiple of the global batch.
     pub last: forebay_plan::Last,
     /// Each epoch's units, explicitly (replaces the shuffle and the weights).
@@ -328,6 +330,7 @@ impl VideoConfig {
             source: SourceKind::Manifest,
             units: VideoUnits::PerVideo,
             weights: None,
+            mixture: None,
             last: forebay_plan::Last::Wrap,
             order: None,
             align: Align::Random,
@@ -3037,7 +3040,8 @@ fn video_plan(
             },
         )
         .with_last(cfg.last)
-        .with_order(cfg.order.clone()),
+        .with_order(cfg.order.clone())
+        .with_groups(cfg.mixture.clone()),
     );
     Ok((plan, nu, bucket_videos, repeats))
 }

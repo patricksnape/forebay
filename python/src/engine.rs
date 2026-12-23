@@ -1393,6 +1393,7 @@ fn image_cfg(
     rule: &str,
     rule_policy: &str,
     weights: Option<Vec<f64>>,
+    mixture: Option<MixtureT>,
     last: &str,
     draws: &str,
     order: Option<Py<EpochOrders>>,
@@ -1450,6 +1451,7 @@ fn image_cfg(
     cfg.gpu_decompress = gpu_decompress;
     cfg.merge_batches = merge_batches;
     cfg.weights = weights;
+    cfg.mixture = mixture_spec(mixture)?;
     cfg.last = parse_last(last)?;
     cfg.draws = parse_draws(draws)?;
     cfg.order = order.map(|o| o.get().order());
@@ -1523,7 +1525,7 @@ impl ImageLane {
         lookahead=4, device=Some(0), max_batches_out=4, io_limit=16, endpoint=None, region="us-east-1",
         kind="manifest", resize="gpu", clip_frames=0, clip_units=None,
         clip_jitter=(0.0, 0.0), clip_extra=None, staging_mb=0, clip_extra_rows=None, format="auto", gpu_decompress=false, nvcomp_lib=None, merge_batches=0, window_reuse=0,
-        window_pool_mb=256, window_block_mb=16, rule="none", rule_policy="carry", weights=None, last="wrap", draws="per-use", order=None,
+        window_pool_mb=256, window_block_mb=16, rule="none", rule_policy="carry", weights=None, mixture=None, last="wrap", draws="per-use", order=None,
         groups=None, gpu_pool_mb=0, crop_mode="random_resized", crop_resize=None, letterbox=false, buckets=None, sample_buckets=None, blob="image", tuning=None, window_columns=None, window_plan=None, jpeg_decode="cpu", jpeg_share=0.25, nvjpeg_lib=None, short_edge=None, item_sizes=None, interpolation="bilinear", fields=None, pixels=None, jpeg2000="cpu", nvjpeg2k_lib=None, tiff="cpu", nvtiff_lib=None, pool_sizes=None, on_failure="replace", report_failures=false, failure_log=None, feed=None, media=None))]
     #[allow(clippy::too_many_arguments)]
     fn new(
@@ -1565,6 +1567,7 @@ impl ImageLane {
         rule: &str,
         rule_policy: &str,
         weights: Option<Values<f64>>,
+        mixture: Option<MixtureT>,
         last: &str,
         draws: &str,
         order: Option<Py<EpochOrders>>,
@@ -1646,6 +1649,7 @@ impl ImageLane {
             rule,
             rule_policy,
             weights,
+            mixture,
             last,
             draws,
             order,
@@ -2090,7 +2094,7 @@ impl ImagePlanner {
         lookahead=4, device=Some(0), max_batches_out=4, io_limit=16, endpoint=None, region="us-east-1",
         kind="manifest", resize="gpu", clip_frames=0, clip_units=None,
         clip_jitter=(0.0, 0.0), clip_extra=None, staging_mb=0, clip_extra_rows=None, format="auto", gpu_decompress=false, nvcomp_lib=None, merge_batches=0, window_reuse=0,
-        window_pool_mb=256, window_block_mb=16, rule="none", rule_policy="carry", weights=None, last="wrap", draws="per-use", order=None,
+        window_pool_mb=256, window_block_mb=16, rule="none", rule_policy="carry", weights=None, mixture=None, last="wrap", draws="per-use", order=None,
         groups=None, blob="image", tuning=None, window_columns=None, window_plan=None, gpu_pool_mb=0, pool_sizes=None, pixels=None))]
     #[allow(clippy::too_many_arguments)]
     #[allow(unused_variables)]
@@ -2133,6 +2137,7 @@ impl ImagePlanner {
         rule: &str,
         rule_policy: &str,
         weights: Option<Values<f64>>,
+        mixture: Option<MixtureT>,
         last: &str,
         draws: &str,
         order: Option<Py<EpochOrders>>,
@@ -2185,6 +2190,7 @@ impl ImagePlanner {
             rule,
             rule_policy,
             weights,
+            mixture,
             last,
             draws,
             order,
@@ -2326,6 +2332,7 @@ fn video_cfg(
     segments: Option<(f64, f64, f64)>,
     table: Option<UnitTable>,
     weights: Option<Vec<f64>>,
+    mixture: Option<MixtureT>,
     last: &str,
     draws: &str,
     order: Option<Py<EpochOrders>>,
@@ -2411,6 +2418,7 @@ fn video_cfg(
         (None, None) => VideoUnits::PerVideo,
     };
     cfg.weights = weights;
+    cfg.mixture = mixture_spec(mixture)?;
     cfg.last = parse_last(last)?;
     cfg.draws = parse_draws(draws)?;
     cfg.order = order.map(|o| o.get().order());
@@ -2553,7 +2561,7 @@ impl VideoPlanner {
     #[pyo3(signature = (uri, batch, frames, stride=None, fps=None, size=(224, 224), seed=0, start_step=0, dp_size=1, dp_rank=0,
         shuffle="global", sessions=1, lookahead=32, device=Some(0), max_batches_out=3, io_limit=16,
         arena_mb=256, endpoint=None, region="us-east-1", manifest=None, audio_rate=None, audio_channels=1, audio_seconds=None, feats=Vec::new(), 
-        source="manifest", align="random", short="pad", segments=None, table=None, weights=None, last="wrap", draws="per-use", order=None, buckets=None,
+        source="manifest", align="random", short="pad", segments=None, table=None, weights=None, mixture=None, last="wrap", draws="per-use", order=None, buckets=None,
         sample_buckets=None, index_cache=true, index_builders=0, cpu_decoders=0, crops=None,
         crops_per_unit=false, crop_jitter=(0.0, 0.0), fit="squash", pad=None, window_reuse=0, window_pool_mb=256, window_block_mb=16,
         rule="none", rule_policy="carry", groups=None, offsets=None, spread=None, whole=false, tuning=None, gpu_pool_mb=0, unit_clamp=None, blob="media", clock=None))]
@@ -2591,6 +2599,7 @@ impl VideoPlanner {
         segments: Option<(f64, f64, f64)>,
         table: Option<UnitTable>,
         weights: Option<Values<f64>>,
+        mixture: Option<MixtureT>,
         last: &str,
         draws: &str,
         order: Option<Py<EpochOrders>>,
@@ -2652,6 +2661,7 @@ impl VideoPlanner {
             segments,
             table,
             weights,
+            mixture,
             last,
             draws,
             order,
@@ -2780,7 +2790,7 @@ impl VideoLane {
     #[pyo3(signature = (uri, batch, frames, stride=None, fps=None, size=(224, 224), seed=0, start_step=0, dp_size=1, dp_rank=0,
         shuffle="global", sessions=1, lookahead=32, device=Some(0), max_batches_out=3, io_limit=16,
         arena_mb=256, endpoint=None, region="us-east-1", manifest=None, audio_rate=None, audio_channels=1, audio_seconds=None, feats=Vec::new(), 
-        source="manifest", align="random", short="pad", segments=None, table=None, weights=None, last="wrap", draws="per-use", order=None, buckets=None,
+        source="manifest", align="random", short="pad", segments=None, table=None, weights=None, mixture=None, last="wrap", draws="per-use", order=None, buckets=None,
         sample_buckets=None, index_cache=true, index_builders=0, cpu_decoders=0, crops=None,
         crops_per_unit=false, crop_jitter=(0.0, 0.0), fit="squash", pad=None, window_reuse=0, window_pool_mb=256, window_block_mb=16,
         rule="none", rule_policy="carry", groups=None, offsets=None, spread=None, whole=false, tuning=None, gpu_pool_mb=0, unit_clamp=None, blob="media", clock=None, fields=None, fields_by_unit=false, on_failure="replace",
@@ -2818,6 +2828,7 @@ impl VideoLane {
         segments: Option<(f64, f64, f64)>,
         table: Option<UnitTable>,
         weights: Option<Values<f64>>,
+        mixture: Option<MixtureT>,
         last: &str,
         draws: &str,
         order: Option<Py<EpochOrders>>,
@@ -2915,6 +2926,7 @@ impl VideoLane {
             segments,
             table,
             weights,
+            mixture,
             last,
             draws,
             order,
@@ -3119,6 +3131,7 @@ fn tensor_cfg(
     rule: &str,
     rule_policy: &str,
     weights: Option<Vec<f64>>,
+    mixture: Option<MixtureT>,
     last: &str,
     draws: &str,
     order: Option<Py<EpochOrders>>,
@@ -3170,6 +3183,7 @@ fn tensor_cfg(
     cfg.region = region.into();
     cfg.manifest = manifest.map(Into::into);
     cfg.weights = weights;
+    cfg.mixture = mixture_spec(mixture)?;
     cfg.last = parse_last(last)?;
     cfg.draws = parse_draws(draws)?;
     cfg.order = order.map(|o| o.get().order());
@@ -3238,7 +3252,7 @@ impl TensorPlanner {
     #[pyo3(signature = (uri, batch, tensors, seed=0, start_step=0, dp_size=1, dp_rank=0, shuffle="global", items_in_flight=0,
         chunk_mb=1, window=0, arena_mb=256, device=Some(0), max_batches_out=3, io_limit=32, endpoint=None,
         region="us-east-1", manifest=None, window_reuse=0, window_pool_mb=256, window_block_mb=16, rule="none",
-        rule_policy="carry", weights=None, last="wrap", draws="per-use", order=None, groups=None, tuning=None, window_columns=None, window_plan=None,
+        rule_policy="carry", weights=None, mixture=None, last="wrap", draws="per-use", order=None, groups=None, tuning=None, window_columns=None, window_plan=None,
         threads=0, nvcomp_lib=None))]
     #[allow(clippy::too_many_arguments)]
     #[allow(unused_variables)]
@@ -3268,6 +3282,7 @@ impl TensorPlanner {
         rule: &str,
         rule_policy: &str,
         weights: Option<Values<f64>>,
+        mixture: Option<MixtureT>,
         last: &str,
         draws: &str,
         order: Option<Py<EpochOrders>>,
@@ -3305,6 +3320,7 @@ impl TensorPlanner {
             rule,
             rule_policy,
             weights,
+            mixture,
             last,
             draws,
             order,
@@ -3561,6 +3577,7 @@ pub(crate) fn row_config(
     c.region = kwarg(kw, "region", "us-east-1".to_string())?;
     c.manifest = kwarg(kw, "manifest", None::<String>)?.map(Into::into);
     c.weights = kwarg(kw, "weights", None::<Vec<f64>>)?;
+    c.mixture = mixture_spec(kwarg(kw, "mixture", None::<MixtureT>)?)?;
     c.last = parse_last(&kwarg(kw, "last", String::from("wrap"))?)?;
     c.draws = parse_draws(&kwarg(kw, "draws", String::from("per-use"))?)?;
     c.order = kwarg(kw, "order", None::<Py<EpochOrders>>)?.map(|o| o.get().order());
@@ -3812,7 +3829,7 @@ impl TensorLane {
     #[pyo3(signature = (uri, batch, tensors, seed=0, start_step=0, dp_size=1, dp_rank=0, shuffle="global", items_in_flight=0,
         chunk_mb=1, window=0, arena_mb=256, device=Some(0), max_batches_out=3, io_limit=32, endpoint=None,
         region="us-east-1", manifest=None, window_reuse=0, window_pool_mb=256, window_block_mb=16, rule="none",
-        rule_policy="carry", weights=None, last="wrap", draws="per-use", order=None, groups=None, tuning=None, window_columns=None, window_plan=None, fields=None,
+        rule_policy="carry", weights=None, mixture=None, last="wrap", draws="per-use", order=None, groups=None, tuning=None, window_columns=None, window_plan=None, fields=None,
         threads=0, nvcomp_lib=None, on_failure="replace", report_failures=false, failure_log=None, feed=None, media=None, shapes=None))]
     #[allow(clippy::too_many_arguments)]
     fn new(
@@ -3841,6 +3858,7 @@ impl TensorLane {
         rule: &str,
         rule_policy: &str,
         weights: Option<Values<f64>>,
+        mixture: Option<MixtureT>,
         last: &str,
         draws: &str,
         order: Option<Py<EpochOrders>>,
@@ -3893,6 +3911,7 @@ impl TensorLane {
             rule,
             rule_policy,
             weights,
+            mixture,
             last,
             draws,
             order,
@@ -4133,6 +4152,7 @@ fn audio_cfg(
     rule: &str,
     rule_policy: &str,
     weights: Option<Vec<f64>>,
+    mixture: Option<MixtureT>,
     last: &str,
     draws: &str,
     order: Option<Py<EpochOrders>>,
@@ -4160,6 +4180,7 @@ fn audio_cfg(
     cfg.endpoint = endpoint;
     cfg.region = region.into();
     cfg.weights = weights;
+    cfg.mixture = mixture_spec(mixture)?;
     cfg.last = parse_last(last)?;
     cfg.draws = parse_draws(draws)?;
     cfg.order = order.map(|o| o.get().order());
@@ -4225,7 +4246,7 @@ impl AudioPlanner {
     #[pyo3(signature = (uri, batch, rate=16000, channels=1, max_seconds=30.0, window=None, bucket_edges=None,
         blob="audio", seed=0, start_step=0, dp_size=1, dp_rank=0, shuffle="global", threads=6, lookahead=4,
         device=Some(0), max_batches_out=4, io_limit=32, endpoint=None, region="us-east-1", window_reuse=0,
-        window_pool_mb=256, window_block_mb=16, rule="none", rule_policy="carry", weights=None, last="wrap", draws="per-use", order=None, groups=None, tuning=None, decoded_pool_mb=0, budget=None))]
+        window_pool_mb=256, window_block_mb=16, rule="none", rule_policy="carry", weights=None, mixture=None, last="wrap", draws="per-use", order=None, groups=None, tuning=None, decoded_pool_mb=0, budget=None))]
     #[allow(clippy::too_many_arguments)]
     #[allow(unused_variables)]
     fn new(
@@ -4256,6 +4277,7 @@ impl AudioPlanner {
         rule: &str,
         rule_policy: &str,
         weights: Option<Values<f64>>,
+        mixture: Option<MixtureT>,
         last: &str,
         draws: &str,
         order: Option<Py<EpochOrders>>,
@@ -4293,6 +4315,7 @@ impl AudioPlanner {
             rule,
             rule_policy,
             weights,
+            mixture,
             last,
             draws,
             order,
@@ -4391,7 +4414,7 @@ impl AudioLane {
     #[pyo3(signature = (uri, batch, rate=16000, channels=1, max_seconds=30.0, window=None, bucket_edges=None,
         blob="audio", seed=0, start_step=0, dp_size=1, dp_rank=0, shuffle="global", threads=6, lookahead=4,
         device=Some(0), max_batches_out=4, io_limit=32, endpoint=None, region="us-east-1", window_reuse=0,
-        window_pool_mb=256, window_block_mb=16, rule="none", rule_policy="carry", weights=None, last="wrap", draws="per-use", order=None, groups=None, tuning=None, decoded_pool_mb=0, budget=None, fields=None, on_failure="replace", report_failures=false, failure_log=None, feed=None))]
+        window_pool_mb=256, window_block_mb=16, rule="none", rule_policy="carry", weights=None, mixture=None, last="wrap", draws="per-use", order=None, groups=None, tuning=None, decoded_pool_mb=0, budget=None, fields=None, on_failure="replace", report_failures=false, failure_log=None, feed=None))]
     #[allow(clippy::too_many_arguments)]
     fn new(
         py: Python<'_>,
@@ -4421,6 +4444,7 @@ impl AudioLane {
         rule: &str,
         rule_policy: &str,
         weights: Option<Values<f64>>,
+        mixture: Option<MixtureT>,
         last: &str,
         draws: &str,
         order: Option<Py<EpochOrders>>,
@@ -4466,6 +4490,7 @@ impl AudioLane {
             rule,
             rule_policy,
             weights,
+            mixture,
             last,
             draws,
             order,
@@ -4980,6 +5005,39 @@ impl AugmentExec {
 /// An array argument read through the buffer protocol: a NumPy array's values with no Python
 /// object per value, as the per-batch executors take draw keys, labels and crops. A list or tuple
 /// also works (read item by item).
+/// A mixture's groups as Python gives them: (each unit's group, -1 for none; each unit's expected uses per epoch;
+/// later phases as (first step, the groups' shares then); the spread; positions per blend block).
+pub(crate) type MixtureT = (Values<i64>, Values<f64>, Vec<(u64, Vec<f64>)>, String, u64);
+
+/// The planner's groups of a mixture ([`MixtureT`]).
+pub(crate) fn mixture_spec(m: Option<MixtureT>) -> PyResult<Option<forebay_plan::GroupSpec>> {
+    m.map(|(groups, uses, phases, spread, block)| {
+        Ok(forebay_plan::GroupSpec {
+            group_of: groups
+                .0
+                .iter()
+                .map(|&g| u32::try_from(g).unwrap_or(u32::MAX))
+                .collect(),
+            uses: uses.0,
+            phases,
+            spread: parse_spread(&spread)?,
+            block,
+        })
+    })
+    .transpose()
+}
+
+/// A `forebay.Spread` value.
+pub(crate) fn parse_spread(s: &str) -> PyResult<forebay_plan::Spread> {
+    match s {
+        "even" => Ok(forebay_plan::Spread::Even),
+        "random" => Ok(forebay_plan::Spread::Random),
+        other => Err(PyValueError::new_err(format!(
+            "spread {other:?}: even or random"
+        ))),
+    }
+}
+
 pub(crate) struct Values<T>(pub Vec<T>);
 
 impl<'a, 'py, T> FromPyObject<'a, 'py> for Values<T>

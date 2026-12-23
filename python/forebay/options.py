@@ -984,6 +984,19 @@ class Placement(Option):
     them costs time."""
 
 
+class Spread(Option):
+    """Choose where a mixture's groups fall within the stream of samples (`Mixture(spread=)`).
+
+    Either way each block of 4,096 samples holds each group's share exactly."""
+
+    EVEN = "even"
+    """As evenly as each share allows, so every batch holds each group's share to within a sample
+    or two: 16 of a batch of 64 for a quarter. A small group is in every batch."""
+    RANDOM = "random"
+    """At random places in each block, so batches differ around the share, as with PyTorch's
+    `WeightedRandomSampler`."""
+
+
 class CacheStore(Option):
     """Choose where a remote dataset's local cache is kept (`forebay.tuning.IO(cache_store=)`)."""
 

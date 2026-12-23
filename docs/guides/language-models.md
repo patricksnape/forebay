@@ -359,9 +359,11 @@ The order is a function of the seed and the position. Any position's window is c
 
 `Plan(weights=forebay.Mixture(attr, proportion={...}))` blends the sources that an attribute names. Each block
 of 4096 samples (positions 0 to 4095, 4096 to 8191, and so on) holds each source's share exactly, and within a
-block the sources are spread as evenly as whole samples allow. Sources not named in `proportion` share what is left, by their token counts. Each source
-cycles through its own epochs, so a small source that is weighted up repeats, each pass in a fresh order, while
-a large one is still in its first.
+block the sources are spread as evenly as whole samples allow (`spread=forebay.Spread.RANDOM` places them at
+random instead). Sources not named in `proportion` share what is left, by their token counts. Each source cycles
+through its own epochs, so a small source that is weighted up repeats, each pass in a fresh order, while a large one
+is still in its first. [`forebay.Schedule`][forebay.Schedule] changes the shares at given steps, as for an anneal
+on high-quality data: each source goes on from where it was ([Mixtures](../concepts/sampling.md#mixtures)).
 
 An epoch of the pipeline (`pipe.epoch(e)`, `plan.steps(e)`) is as many samples as all the sources'
 windows together. `batch["epoch"]` counts these epochs, and `batch["source_epoch"]` counts each source's own
@@ -395,7 +397,7 @@ says how many tokens are missing in its `shortfall`.
 A token plan's units are [`forebay.TokenWindows`][forebay.TokenWindows]: the window length, packing, document order
 and the column of ids. It also takes `seed`, `global_batch_size`, `world_size`, `rank`, `shuffle`, `weights`, `rows`
 and `last`. It raises for `window`, `rule`, `where`, `order`, `epoch_size`, `draws`, `shuffle=forebay.Runs(...)`,
-and weights other than a `Mixture` with `proportion`.
+and weights other than a `Mixture` with `proportion` or a `Schedule` of them.
 
 `Plan(rows=)` keeps only the rows it names. The streams are built from those rows alone, so no window holds a
 token of a row left out: a window that reaches the end of a kept row runs on into the next kept row of its

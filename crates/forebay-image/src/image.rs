@@ -621,6 +621,8 @@ pub struct ImageConfig {
     /// Expected uses per epoch of each planned item (0 = excluded); None: every item once. Used by
     /// the classic and window plans alike.
     pub weights: Option<Vec<f64>>,
+    /// The mixture's groups blended by share, placing the weights' uses ([`forebay_plan::GroupSpec`]).
+    pub mixture: Option<forebay_plan::GroupSpec>,
     /// An epoch's last step when the epoch is not a multiple of the global batch.
     pub last: forebay_plan::Last,
     /// Each epoch's units, explicitly (replaces the shuffle and the weights).
@@ -699,6 +701,7 @@ impl ImageConfig {
             merge_batches: 0,
             window: None,
             weights: None,
+            mixture: None,
             last: forebay_plan::Last::Wrap,
             order: None,
             gpu_pool_bytes: 0,
@@ -4295,6 +4298,7 @@ fn image_plan(cfg: &ImageConfig, n_items: u64, shuffle: Shuffle) -> Plan<PerSamp
     )
     .with_last(cfg.last)
     .with_order(cfg.order.clone())
+    .with_groups(cfg.mixture.clone())
 }
 
 impl PreparedImage {

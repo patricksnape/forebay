@@ -41,7 +41,7 @@ from typing import Any, Protocol
 import numpy as np
 
 from forebay._typing import F64, I64, NDArray
-from forebay.options import AttrKind, Multi, RulePolicy
+from forebay.options import AttrKind, Multi, RulePolicy, Spread
 
 
 class AttrsLike(Protocol):
@@ -546,7 +546,9 @@ class Mixture(Term):
     )
     ```
 
-    Give exactly one of `proportion`, `repeat` and `count`.
+    Give exactly one of `proportion`, `repeat` and `count`. Each group is drawn from in passes of
+    its own, each pass in a fresh order, so a small group weighted up repeats while a large one is
+    still in its first pass.
 
     Args:
         attr: The column that names each row's group. It must be a category, not tags.
@@ -556,18 +558,26 @@ class Mixture(Term):
         repeat: How many times each row of a group is used per epoch. Rows of other groups are used
             once. The epoch becomes longer or shorter accordingly.
         count: How many samples to draw from each group per epoch, in total.
+        spread: Where each group's samples fall: [`Spread.EVEN`][forebay.Spread] gives every
+            batch its share, and `Spread.RANDOM` places them at random within each block of 4,096
+            samples. A plan with a `window` composes its batches from the pool, and keeps the
+            shares over each epoch.
 
     Raises:
+        TypeError: `spread` is not a `forebay.Spread`.
         ValueError: None, or more than one, of `proportion`, `repeat` and `count` is given."""
 
     attr: str
     proportion: Mapping[str, float] | None = None
     repeat: Mapping[str, float] | None = None
     count: Mapping[str, float] | None = None
+    spread: Spread = field(default=Spread.EVEN, kw_only=True)
 
     def __post_init__(self) -> None:
         if sum(x is not None for x in (self.proportion, self.repeat, self.count)) != 1:
             raise ValueError("Mixture: give exactly one of proportion=, repeat=, count=")
+        if not isinstance(self.spread, Spread):
+            raise TypeError(f"Mixture(spread=): a forebay.Spread, not {self.spread!r}")
 
     @property
     def absolute(self) -> bool:
@@ -608,6 +618,114 @@ class Mixture(Term):
             else:
                 out[sel] = (1 - s) * total / max(rest, 1.0)
         return out
+
+
+@dataclass
+class Schedule(Term):
+    """Change a mixture's shares at given steps, with each group going on from where it was.
+
+    ```python
+    # 20% code for the first 50,000 steps, then 50%.
+    plan = forebay.Plan(
+        ds,
+        global_batch_size=256,
+        weights=forebay.Schedule(
+            {
+                0: forebay.Mixture("corpus", proportion={"code": 0.2}),
+                50_000: forebay.Mixture("corpus", proportion={"code": 0.5}),
+            }
+        ),
+    )
+    ```
+
+    From each step on, the mixture of that step sets the shares. Each group's pass goes on across a
+    change: no sample of it is skipped or seen twice. A checkpoint loads into a plan whose schedule
+    has the same phases up to the checkpoint's step, so phases after it can be added or changed
+    during a run.
+
+    Args:
+        phases: From each step on, the mixture then, the first at step 0. Every mixture is a
+            `Mixture(attr, proportion=)` of the same attribute and spread.
+
+    Raises:
+        TypeError: A phase is not a `forebay.Mixture`, or a step not an integer.
+        ValueError: No phase at step 0, a negative step, or mixtures of different attributes,
+            spreads, or with `repeat` or `count`."""
+
+    phases: Mapping[int, Mixture]
+
+    def __post_init__(self) -> None:
+        for step, mix in self.phases.items():
+            if not isinstance(mix, Mixture):
+                raise TypeError(f"Schedule: a forebay.Mixture at each step, not {mix!r}")
+            if isinstance(step, bool) or not isinstance(step, (int, np.integer)):
+                raise TypeError(f"Schedule: integer steps, not {step!r}")
+        if 0 not in self.phases or any(int(s) < 0 for s in self.phases):
+            raise ValueError("Schedule: the first phase starts at step 0, and no step is negative")
+        first = self.phases[0]
+        for step, mix in self.phases.items():
+            if mix.proportion is None:
+                raise ValueError(
+                    f"Schedule: step {step}'s mixture gives proportion=: repeat= and count= change "
+                    "the epoch's length"
+                )
+            if (mix.attr, mix.spread) != (first.attr, first.spread):
+                raise ValueError(
+                    "Schedule: every mixture of one attribute and spread "
+                    f"(step 0: {first.attr!r}, {first.spread}; step {step}: {mix.attr!r}, "
+                    f"{mix.spread})"
+                )
+        object.__setattr__(
+            self, "phases", {int(s): self.phases[s] for s in sorted(self.phases, key=int)}
+        )
+
+    @property
+    def first(self) -> Mixture:
+        """The mixture of step 0."""
+        return self.phases[0]
+
+    def factors(self, attrs: AttrsLike, mask: NDArray) -> F64:
+        """The weight per row of the first phase's mixture."""
+        return self.first.factors(attrs, mask)
+
+
+@dataclass(frozen=True)
+class MixtureParts:
+    """A plan's mixture, as the planners take it.
+
+    It holds the attribute, the spread, and each phase's first step and weights, the plan's other
+    weight terms included."""
+
+    attr: str
+    spread: Spread
+    phases: list[tuple[int, Term]]
+
+
+def mixture_parts(weights: object) -> MixtureParts | None:
+    """The mixture of `Plan(weights=)`: a `Mixture` or `Schedule`, alone or in a product.
+
+    Raises:
+        ValueError: A product of several mixtures or schedules."""
+    if not isinstance(weights, Term):
+        return None
+    terms: list[Term] = weights.terms if isinstance(weights, Product) else [weights]
+    found = [t for t in terms if isinstance(t, (Mixture, Schedule))]
+    if not found:
+        return None
+    if len(found) > 1:
+        raise ValueError(
+            "Plan(weights=): one Mixture or Schedule: mix over one attribute (combine the columns "
+            "into one category)"
+        )
+    m = found[0]
+    rest = [t for t in terms if t is not m]
+    steps = list(m.phases.items()) if isinstance(m, Schedule) else [(0, m)]
+    first = steps[0][1]
+    return MixtureParts(
+        first.attr,
+        first.spread,
+        [(s, Product([*rest, mix]) if rest else mix) for s, mix in steps],
+    )
 
 
 @dataclass
