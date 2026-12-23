@@ -76,7 +76,7 @@ def prepare(case, data, store=None):
     if os.path.exists(os.path.join(out, "tuning.json")):
         return
     pipe = source_pipe(case, data)
-    if os.path.exists(os.path.join(out, "_forebay", "rows.arrow")):  # primed before: tune only
+    if os.path.exists(os.path.join(out, "_forebay")):  # primed before: tune only
         from forebay.priming import primed_pipeline
 
         tr = fb.tune(primed_pipeline(pipe, out), batches=60 if case != "image" else 150, repeats=2, min_gain=0.05)

@@ -68,7 +68,8 @@ def fb(pipe_of=base):
     return make
 
 
-up, up_set = _bench.best_loader(_bench.UPSTREAM, talkverse, prefetch=(1, 2), batch_gb=1.6, warm=2, own=(2, 2))
+# (a worker also holds a whole decoded video as images: count more than the 1.6 GB of a batch)
+up, up_set = _bench.best_loader(_bench.UPSTREAM, talkverse, prefetch=(1, 2), batch_gb=2.4, warm=2, own=(2, 2))
 opt, opt_set = _bench.best_loader(_bench.OPTIMIZED, lambda w, p: O.loader(R.dataset(root, repo), w, p),
                                   prefetch=(1, 2), batch_gb=0.4, warm=4)
 loaders = {_bench.UPSTREAM: up, _bench.OPTIMIZED: opt, _bench.DEFAULT: fb(lambda: base("NVDEC"))}
@@ -80,5 +81,5 @@ if primed_dir is not None:
     loaders[_bench.PRIMED] = fb(lambda: primed_pipeline(base("NVDEC"), primed_dir))
     loaders["forebay primed (CPU decode)"] = fb(lambda: primed_pipeline(base("CPU"), primed_dir))
 loaders["forebay default (CPU decode)"] = fb(lambda: base("CPU"))
-_bench.compare("s2v_talkverse", loaders, repeats=2, warm=3, missing=missing,
+_bench.compare("s2v_talkverse", loaders, repeats=3, warm=3, missing=missing,
                settings={_bench.UPSTREAM: up_set, _bench.OPTIMIZED: opt_set})
