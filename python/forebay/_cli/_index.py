@@ -193,7 +193,12 @@ def add(commands: Command) -> None:
     )
     p.positional("manifest_dir", _MANIFEST_DIR)
     p.positional("rows_path", "the table: a .csv, .parquet or .jsonl file")
-    p.several("file_columns", "COLUMN", "the columns that hold paths of files")
+    p.several(
+        "file_columns",
+        "COLUMN",
+        "the columns that hold paths of files, which are the samples' media (without it, a dataset "
+        "of the table's values only)",
+    )
     p.several("scalars", "COLUMN", "the other columns to keep (default: all)")
     p.option("key", "the column that identifies rows", metavar="COLUMN")
     p.root_dir().endpoint()

@@ -11,6 +11,7 @@ from typing import Any
 import numpy as np
 
 from forebay._indexed import Indexed
+from forebay._inputs import check_names, reading
 from forebay._output import check_output
 from forebay._paths import path_str
 from forebay.ingest._common import Progress, expand, shuffled
@@ -21,8 +22,17 @@ DTYPES = {"BF16": "bfloat16", "F16": "float16", "F32": "float32", "U8": "uint8",
 def read_safetensors(
     path: str, keys: Sequence[str] | None
 ) -> dict[str, tuple[str, list[int], bytes]]:
-    with open(path, "rb") as f:
+    """The tensors of a file, all or those of `keys`: (data type, shape, bytes) by name.
+
+    Raises:
+        ValueError: The file is not a safetensors file, or was cut short."""
+    with reading(path, "safetensors"), open(path, "rb") as f:
+        size = os.fstat(f.fileno()).st_size
+        if size < 8:
+            raise ValueError(f"it has {size} bytes")
         n = struct.unpack("<Q", f.read(8))[0]
+        if n > size - 8:
+            raise ValueError("its header ends past the end of the file")
         header = json.loads(f.read(n))
         base = 8 + n
         out: dict[str, tuple[str, list[int], bytes]] = {}
@@ -30,6 +40,8 @@ def read_safetensors(
             if k == "__metadata__" or (keys and k not in keys):
                 continue
             s, e = v["data_offsets"]
+            if base + e > size:
+                raise ValueError(f"it was cut short, inside its tensor {k!r}")
             f.seek(base + s)
             out[k] = (DTYPES.get(v["dtype"], v["dtype"]), v["shape"], f.read(e - s))
         return out
@@ -92,9 +104,10 @@ def tensors(
         raise ValueError(f"forebay.ingest.tensors: no .safetensors files in {tensor_paths!r}")
     check_output("forebay.ingest.tensors", dataset_dir, overwrite, endpoint, files)
     shuffled("forebay.ingest.tensors", files, seed)
-    first = read_safetensors(files[0], keys)
-    if absent := [k for k in keys or () if k not in first]:
-        raise ValueError(f"forebay.ingest.tensors(keys=): {files[0]} has no {absent}")
+    first = read_safetensors(files[0], None)
+    check_names("forebay.ingest.tensors(keys=)", keys or (), first, files[0])
+    if not first:
+        raise ValueError(f"forebay.ingest.tensors: {files[0]} has no tensors")
     names = list(keys or sorted(first))
     spec: dict[str, tuple[str, list[int]]] = {k: (first[k][0], list(first[k][1])) for k in names}
     sch: dict[str, Any] = {"id": np.int64, "source": str, **{k: writer.Blob() for k in names}}

@@ -72,6 +72,10 @@ All notable changes to forebay are recorded here. The format follows
 
 ### Changed
 
+- Bad input to `forebay.index` and `forebay.ingest` is an error that names the file, with the line of a JSONL file: an
+  empty CSV, a file of another format, a file cut short. A tar file cut inside a member was indexed up to there. A name
+  that nothing in the input has (`fields=`, `features=`, `scalars=`, `key=`, `keys=`, `blobs=`, `column=`, `split=`) is an
+  error that lists the names there are, and so is an input without rows.
 - `forebay.ingest.images` writes only the files that are images, by their headers, and warns about the others; an empty
   or unreadable file was a row that failed when read. It also searches the directories below a class's, records the size
   of every image format rather than of JPEG only, and writes the class names as `class`, as `forebay.index.files` does. A

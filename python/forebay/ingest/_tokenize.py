@@ -35,6 +35,7 @@ from typing import TYPE_CHECKING, IO, Any, ClassVar
 import numpy as np
 
 from forebay._paths import location, path_str
+from forebay._inputs import check_names, json_rows, reading
 from forebay._output import Output, check_output
 from forebay._indexed import Indexed, no_match, resolver
 
@@ -244,25 +245,36 @@ def _text(path: str, column: str, v: Any) -> str:
 
 
 def _rows(path: str, columns: Sequence[str]) -> Iterator[list[Any]]:
-    """Each record of a JSONL or Parquet file as its `columns`' values."""
+    """Each record of a JSONL or Parquet file as its `columns`' values.
+
+    Raises:
+        ValueError: The file cannot be read, or lacks a column."""
+    where = "forebay.ingest.tokenize"
     if path.endswith((".jsonl", ".jsonl.gz", ".json.gz", ".ndjson")):
         with _open_text(path) as f:
-            for line in f:
-                if line.strip():
-                    row: dict[str, Any] = json.loads(line)
-                    yield [row[c] for c in columns]
+            for i, row in json_rows(_lines(f, path), path):
+                if any(c not in row for c in columns):
+                    check_names(where, columns, row, f"{path}, line {i}")
+                yield [row[c] for c in columns]
     elif path.endswith(".parquet"):
         try:
             import pyarrow.parquet as pq
         except ImportError as e:
-            raise ValueError("forebay.ingest.tokenize: reading Parquet needs pyarrow") from e
-        for batch in pq.ParquetFile(path).iter_batches(columns=list(columns), batch_size=BATCH):
+            raise ImportError(f"{where}: reading Parquet needs pyarrow: pip install pyarrow") from e
+        with reading(path, "Parquet"):
+            table = pq.ParquetFile(path)
+        check_names(where, columns, table.schema_arrow.names, path)
+        for batch in table.iter_batches(columns=list(columns), batch_size=BATCH):
             cols = [batch.column(c).to_pylist() for c in columns]
             yield from (list(vals) for vals in zip(*cols))
     else:
-        raise ValueError(
-            f"{path}: forebay.ingest.tokenize reads .jsonl(.gz), .parquet and .txt files"
-        )
+        raise ValueError(f"{path}: {where} reads .jsonl(.gz), .parquet and .txt files")
+
+
+def _lines(f: IO[str], path: str) -> Iterator[str]:
+    """The lines of `f`, the open file at `path`."""
+    with reading(path, "text"):
+        yield from f
 
 
 def _records(path: str, columns: Sequence[str]) -> Iterator[list[str]]:
@@ -271,7 +283,9 @@ def _records(path: str, columns: Sequence[str]) -> Iterator[list[str]]:
         if len(columns) != 1:
             raise ValueError(f"{path}: a text file is one document: no prompt column")
         with _open_text(path) as f:
-            yield [f.read()]
+            text = "".join(_lines(f, path))
+        if text:
+            yield [text]
         return
     for vals in _rows(path, columns):
         yield [_text(path, c, v) for c, v in zip(columns, vals)]

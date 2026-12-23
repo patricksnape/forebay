@@ -24,6 +24,7 @@ import numpy as np
 
 from forebay._typing import NDArray
 from forebay._indexed import Indexed
+from forebay._inputs import check_names, reading
 from forebay._output import check_output
 from forebay._paths import location, path_str
 from forebay.ingest._common import Progress
@@ -45,11 +46,20 @@ MAGIC = b"FBVI"
 def _load(x: str | os.PathLike[str] | NDArray) -> NDArray:
     if isinstance(x, np.ndarray):
         return x
-    import nibabel as nib
+    try:
+        import nibabel as nib
+    except ImportError as e:
+        raise ImportError(
+            "forebay.ingest.volumes: reading NIfTI files needs nibabel: pip install nibabel"
+        ) from e
 
     # (nibabel types load() as FileBasedImage, which lacks dataobj; without nibabel, as in CI,
     # the ignore is unused)
-    a: NDArray = np.asanyarray(nib.load(x).dataobj)  # type: ignore[attr-defined, unused-ignore]
+    with reading(path_str(x), "NIfTI"):
+        try:
+            a: NDArray = np.asanyarray(nib.load(x).dataobj)  # type: ignore[attr-defined, unused-ignore]
+        except nib.filebasedimages.ImageFileError as e:
+            raise ValueError(e) from None
     return a
 
 
@@ -176,8 +186,14 @@ def msd_cases(
     Yields:
         Each case's image path, label path and name."""
     task_dir = path_str(task_dir)
-    meta = json.loads(pathlib.Path(task_dir, "dataset.json").read_text())
+    path = os.path.join(task_dir, "dataset.json")
+    with reading(path, "JSON"):
+        meta = json.loads(pathlib.Path(path).read_text())
+    lists = [k for k, v in meta.items() if isinstance(v, list)]
+    check_names("forebay.ingest.msd_cases(split=)", [split], lists, path)
     for c in meta[split]:
+        if not isinstance(c, dict) or "label" not in c:
+            raise ValueError(f"{path}: the cases of {split!r} have no labels")
         yield (
             os.path.join(task_dir, c["image"]),
             os.path.join(task_dir, c["label"]),

@@ -59,6 +59,7 @@ from typing import TYPE_CHECKING, Any, Literal, Self, TypeAlias, overload
 import numpy as np
 
 from forebay import _table
+from forebay._inputs import reading
 from forebay._typing import JSON, I32, ArrowStream, NDArray
 from forebay.options import AttrKind, Match
 
@@ -800,7 +801,8 @@ def _read_table(t: TableLike) -> dict[str, list[Any]]:
         }
     if isinstance(t, str):
         if t.endswith(".csv"):
-            return _read_csv(t)
+            with reading(t, "CSV"):
+                return _read_csv(t)
         if t.endswith(".parquet"):
             try:
                 import pyarrow.parquet as pq
@@ -808,9 +810,11 @@ def _read_table(t: TableLike) -> dict[str, list[Any]]:
                 raise ImportError(
                     "reading .parquet needs pyarrow (pip install pyarrow); .csv and .arrow do not"
                 ) from e
-            t = pq.read_table(t)
+            with reading(t, "Parquet"):
+                t = pq.read_table(t)
         else:
-            return {k: _table.tolist(v) for k, v in _table.read(t).items()}
+            with reading(t, "Arrow"):
+                return {k: _table.tolist(v) for k, v in _table.read(t).items()}
     # Any Arrow table, read in Rust as a file is.
     if hasattr(t, "__arrow_c_stream__"):
         from forebay import _forebay
@@ -839,6 +843,8 @@ def _read_csv(path: str) -> dict[str, list[Any]]:
     with open(path, newline="") as f:
         r = csv.reader(f)
         header = next(r, [])
+        if not header:
+            raise ValueError("it is empty")
         cols: list[list[Any]] = [[] for _ in header]
         for row in r:
             for i in range(len(header)):

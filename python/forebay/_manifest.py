@@ -1429,9 +1429,17 @@ def write_indexed(
     rows: int | None = None,
     categories: Categories = (),
 ) -> "Indexed":
-    """`write_manifest`, returning an indexer's result: the dataset and the published version."""
+    """`write_manifest`, returning an indexer's result: the dataset and the published version.
+
+    Raises:
+        ValueError: There are no rows."""
     from forebay._indexed import indexed
 
+    if rows is None:
+        first = next(iter(blobs.values()), None)
+        rows = len(first[0]) if first is not None else len(next(iter(scalars.values()), []))
+    if not rows:
+        raise ValueError(f"{builder}: there are no samples in what was given")
     path = write_manifest(
         dataset_uri,
         blobs,
@@ -1444,9 +1452,6 @@ def write_indexed(
         dataset_version,
         categories=categories,
     )
-    if rows is None:
-        first = next(iter(blobs.values()), None)
-        rows = len(first[0]) if first is not None else len(next(iter(scalars.values()), []))
     return indexed(dataset_uri, path, rows, tuple(blobs) + tuple(scalars), out, endpoint)
 
 

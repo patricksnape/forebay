@@ -35,6 +35,7 @@ from pathlib import Path
 from typing import IO, TYPE_CHECKING, Any
 
 from forebay import _manifest as M
+from forebay._inputs import reading
 from forebay._indexed import Indexed, written_to
 from forebay.index._template import Template
 from forebay._paths import location, path_str
@@ -55,16 +56,23 @@ def _split(name: str) -> tuple[str, str]:
 
 
 def _tar_members(
-    f: IO[bytes], keep: Callable[[str], bool] | None = None
+    f: IO[bytes], name: str, keep: Callable[[str], bool] | None = None
 ) -> Iterator[tuple[str, int, int, bytes | None]]:
-    """The regular members of a tar file (seekable file object).
+    """The regular members of the tar file `name` (seekable file object).
 
     Yields (member name, data offset, size, payload); payload: the bytes of members `keep(name)`
     selects (read while scanning, where they sit right after their header: no second pass over the
-    shard), else None."""
-    with tarfile.open(fileobj=f, mode="r:") as t:
+    shard), else None.
+
+    Raises:
+        ValueError: The file is not a tar file, or was cut short."""
+    size = f.seek(0, os.SEEK_END)
+    f.seek(0)
+    with reading(name, "an uncompressed tar file"), tarfile.open(fileobj=f, mode="r:") as t:
         for m in t:
             if m.isfile():
+                if m.offset_data + m.size > size:
+                    raise ValueError(f"it was cut short, inside its member {m.name!r}")
                 data = None
                 if keep is not None and keep(m.name):
                     member = t.extractfile(m)
@@ -72,6 +80,11 @@ def _tar_members(
                     assert member is not None
                     data = member.read()
                 yield m.name, m.offset_data, m.size, data
+        # tarfile takes a bad header after the first member for the end. The end is zeros, or none.
+        f.seek(t.offset)
+        head = f.read(tarfile.BLOCKSIZE)
+        if head and (len(head) < tarfile.BLOCKSIZE or head.strip(b"\0")):
+            raise ValueError(f"no member starts at byte {t.offset}, where the last one ends")
 
 
 def _zip_members(f: IO[bytes], name: str) -> Iterator[tuple[str, int, int, int | None]]:
@@ -81,7 +94,8 @@ def _zip_members(f: IO[bytes], name: str) -> Iterator[tuple[str, int, int, int |
     (None) are plain byte ranges, deflated ones the compressed range (inflated on read); other
     methods raise. The central directory comes from the end of the file, each member's data offset
     from its local header (whose extra field may differ from the central one)."""
-    z = zipfile.ZipFile(f)
+    with reading(name, "a zip file"):
+        z = zipfile.ZipFile(f)
     bad = [
         i.filename
         for i in z.infolist()
@@ -192,7 +206,7 @@ def index_shards(
             else:
                 members = [
                     (n, o, s, None, d)
-                    for n, o, s, d in _tar_members(f, lambda n: _split(n)[1] in text_ext)
+                    for n, o, s, d in _tar_members(f, u, lambda n: _split(n)[1] in text_ext)
                 ]
             need_text: list[tuple[Sample, str, int, int, int | None]] = []
             for name, off, size, packed, payload in members:

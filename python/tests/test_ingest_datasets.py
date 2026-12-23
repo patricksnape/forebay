@@ -73,7 +73,7 @@ def test_tensors(tmp_path: Path) -> None:
         )
         _, b = next(iter(pipe.to_numpy()))
         assert b["z"].dtype == np.float32 and b["z"][:, 0, 0].tolist() == [0, 1, 2]
-    with pytest.raises(ValueError, match=r"keys=\): .* has no \['y'\]"):
+    with pytest.raises(ValueError, match=r"keys=\): no 'y' in .*have 'z'"):
         ingest.tensors(tmp_path / "e", tmp_path / "t", keys=["y"])
     _tensor_file(tmp_path / "t" / "9.safetensors", 1, (3, 3))
     with pytest.raises(ValueError, match="z is float32"):

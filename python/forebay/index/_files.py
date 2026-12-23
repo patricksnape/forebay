@@ -44,6 +44,7 @@ from forebay import _manifest as M
 from forebay.index import _npy
 from forebay._indexed import Indexed, no_match, resolver, written_to
 from forebay.index._template import IMAGE_FOLDER, PARENT, Template, canonical, common_dir, glob_root
+from forebay._inputs import check_names, json_rows, reading
 from forebay._output import swapped
 from forebay._paths import location, path_str
 
@@ -204,17 +205,19 @@ def _index_table(
     from forebay.annotations import _read_table
 
     if isinstance(rows, str) and rows.endswith(".jsonl"):
-        import json
-
-        rows = [
-            json.loads(line) for line in pathlib.Path(rows).read_text().splitlines() if line.strip()
-        ]
+        with reading(rows, "text"):
+            text = pathlib.Path(rows).read_text(encoding="utf-8")
+        rows = [row for _, row in json_rows(text.splitlines(), rows)]
     cols: dict[str, list[Any]]
     if isinstance(rows, list):
         cols = {k: [r.get(k) for r in rows] for k in dict.fromkeys(k for r in rows for k in r)}
     else:
         cols = _read_table(rows)
-    n = len(next(iter(cols.values())))
+    n = len(next(iter(cols.values()), []))
+    if not n:
+        raise ValueError(f"{builder}: the table has no rows")
+    for name, given in (("scalars", scalars or ()), ("key", () if key is None else (key,))):
+        check_names(f"{builder}({name}=)", given, cols, "the table")
     for c in files:
         if c not in cols:
             raise ValueError(f"file_columns: no column {c!r} (have {sorted(cols)})")

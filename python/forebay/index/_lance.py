@@ -25,6 +25,7 @@ import numpy as np
 
 from forebay._paths import location, path_str
 from forebay import _manifest as M
+from forebay._inputs import check_names
 from forebay._indexed import Indexed, written_to
 
 #: Lance blob v2 descriptor kinds (lance-core `BlobKind`).
@@ -115,6 +116,9 @@ def index_lance(
     ds = lance.dataset(uri, version=version, storage_options=so)
     schema = ds.schema
     ids = {f.name(): f.id() for f in ds.lance_schema.fields()}
+
+    for name, given in (("blobs", blobs), ("columns", columns)):
+        check_names(f"forebay.index.lance({name}=)", given or (), schema.names, lance_dir)
 
     def is_blob(f: pa.Field) -> bool:
         return "blob" in str(f.type) or bool((f.metadata or {}).get(b"lance-encoding:blob"))

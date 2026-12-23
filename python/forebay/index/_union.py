@@ -110,8 +110,8 @@ def union(
 
     Raises:
         TypeError: A dataset is not a `forebay.Dataset`.
-        ValueError: The names are not distinct, or the datasets and `manifest_dir` are not in one
-            store.
+        ValueError: The names are not distinct or not one per dataset, or the datasets and
+            `manifest_dir` are not in one store.
     """
     manifest_dir = path_str(manifest_dir)
     from forebay import Dataset
@@ -123,6 +123,13 @@ def union(
                 f"union(datasets=): forebay.Dataset values, not {type(d).__name__} "
                 "(open a directory as forebay.Dataset(dataset_dir))"
             )
+    if not datasets:
+        raise ValueError("forebay.index.union(datasets=): the list is empty")
+    if names and len(names) != len(datasets):
+        raise ValueError(
+            f"forebay.index.union(names=): {len(names)} names for {len(datasets)} datasets: "
+            f"{', '.join(d.dataset_dir for d in datasets)}"
+        )
     uris = [d.dataset_dir for d in datasets]
     names = (
         list(names)

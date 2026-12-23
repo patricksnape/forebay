@@ -21,13 +21,13 @@ columns.
 from __future__ import annotations
 
 import os
-import json
 import struct
 from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import KW_ONLY, dataclass
 from typing import IO, Any
 
 from forebay import _manifest as M
+from forebay._inputs import check_names, json_object, reading
 from forebay._indexed import Indexed, resolver, written_to
 
 
@@ -174,16 +174,25 @@ def parse_example(
     return out
 
 
-def _records(f: IO[bytes]) -> Iterator[tuple[int, int]]:
-    """(data offset, length) of every record of a TFRecord file object."""
-    pos = 0
+def _records(f: IO[bytes], name: str) -> Iterator[tuple[int, int]]:
+    """(data offset, length) of every record of the TFRecord file `name`.
+
+    Raises:
+        ValueError: The file ends inside a record, or is not a TFRecord file."""
+    size, pos = f.seek(0, os.SEEK_END), 0
+    f.seek(0)
     while True:
         h = f.read(12)
         if not h:
             return
         if len(h) < 12:
-            raise ValueError("truncated TFRecord header")
+            raise ValueError(f"{name}: ends inside the header of a record, at byte {pos}")
         (n,) = struct.unpack("<Q", h[:8])
+        if pos + 12 + n + 4 > size:
+            raise ValueError(
+                f"{name}: the record at byte {pos} ends past the end of the file, so the "
+                "file was cut short or is no TFRecord file"
+            )
         yield pos + 12, n
         pos += 12 + n + 4
         f.seek(pos)
@@ -240,6 +249,8 @@ def index_tfrecord(
             scalars[spec.name] = []
     if features is None:
         blobs["record"] = ([], [], [])
+    # The features that any record has.
+    seen: dict[str, None] = {}
     for oi, u in enumerate(uris):
         with M.open_ranged(u, endpoint) as f:
             magic = f.read(2)
@@ -249,7 +260,7 @@ def index_tfrecord(
                     f"{u}: GZIP-compressed TFRecords cannot be read by range; "
                     "write them uncompressed"
                 )
-            for k, (off, n) in enumerate(_records(f)):
+            for k, (off, n) in enumerate(_records(f, u)):
                 scalars["source"].append(f"{M.object_name(u)}#{k}")
                 if features is None:
                     for x, v in zip(blobs["record"], (oi, off, n)):
@@ -258,7 +269,9 @@ def index_tfrecord(
                 f.seek(off)
                 rec = f.read(n)
                 f.seek(off + n + 4)
-                ex = parse_example(rec)
+                with reading(f"{u} record {k}", "a tf.Example"):
+                    ex = parse_example(rec)
+                seen.update(dict.fromkeys(ex))
                 for key, spec in specs.items():
                     kind, val = ex.get(key, (None, None))
                     if isinstance(spec, Bytes):
@@ -306,6 +319,8 @@ def index_tfrecord(
                             blobs[spec.name], (oi, off + a, z - a) if z > a else (0, 0, 0)
                         ):
                             x.append(v)
+    if scalars["source"]:
+        check_names("forebay.index.tfrecord(features=)", specs, seen, "any record")
     from forebay.kinds import Kind
     from forebay.options import Codec, DType
 
@@ -369,6 +384,8 @@ def index_lines(
     M.check_same_store(dataset_uri, uris)
     blobs: dict[str, tuple[list[int], list[int], list[int]]] = {"line": ([], [], [])}
     scalars: dict[str, list[Any]] = {"source": [], **{c: [] for c in (fields or [])}}
+    # The keys that any line has.
+    seen: dict[str, None] = {}
     for oi, u in enumerate(uris):
         with M.open_ranged(u, endpoint) as f:
             pos, k = 0, 0
@@ -383,11 +400,14 @@ def index_lines(
                     x.append(v)
                 scalars["source"].append(f"{M.object_name(u)}:{k}")
                 if fields:
-                    obj = json.loads(body)
+                    obj = json_object(body, u, k + 1)
+                    seen.update(dict.fromkeys(obj))
                     for c in fields:
                         scalars[c].append(obj.get(c))
                 pos += ln
                 k += 1
+    if scalars["source"]:
+        check_names("forebay.index.lines(fields=)", fields or (), seen, "any line")
     from forebay.kinds import Kind
     from forebay.options import Codec
 

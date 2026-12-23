@@ -9,6 +9,7 @@ from typing import TYPE_CHECKING, Any
 import numpy as np
 
 from forebay._indexed import Indexed
+from forebay._inputs import check_names, reading
 from forebay._output import check_output
 from forebay._paths import path_str
 from forebay.ingest._common import Progress, expand
@@ -116,13 +117,17 @@ def parquet(
     dataset_dir = path_str(dataset_dir)
     paths = expand("forebay.ingest.parquet(parquet_paths=)", parquet_paths, dataset_dir)
     check_output("forebay.ingest.parquet", dataset_dir, overwrite, endpoint, paths)
-    first = pq.ParquetFile(paths[0]).schema_arrow
-    missing = [b for b in blobs if b not in first.names]
-    if missing:
-        raise ValueError(
-            f"forebay.ingest.parquet(blobs=): no column(s) {missing} in {paths[0]} (have "
-            f"{first.names})"
-        )
+
+    def opened(p: str) -> pq.ParquetFile:
+        with reading(p, "Parquet"):
+            return pq.ParquetFile(p)
+
+    first = opened(paths[0]).schema_arrow
+    for name, given in (("blobs", blobs), ("key", () if key is None else (key,))):
+        check_names(f"forebay.ingest.parquet({name}=)", given, first.names, paths[0])
+    for p in paths[1:]:
+        have = opened(p).schema_arrow.names
+        check_names(f"forebay.ingest.parquet: the columns of {paths[0]}", first.names, have, p)
     add_id = key is None and "id" not in first.names
     sch: dict[str, Any] = {"id": np.int64} if add_id else {}
     as_text: set[str] = set()
