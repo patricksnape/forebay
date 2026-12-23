@@ -2,13 +2,51 @@
 `dir()` and editors list it), or one of its submodules."""
 
 import glob
+import inspect
 import os
 import re
+import subprocess
+import sys
 import types
 
 import forebay
 
 DOCS = os.path.join(os.path.dirname(__file__), "..", "..")
+
+
+def test_import_forebay_reaches_every_submodule():
+    """`forebay.check.CheckFailed` works after `import forebay` alone, in a new process."""
+    refs = set()
+    for f in glob.glob(os.path.join(DOCS, "docs", "**", "*.md"), recursive=True):
+        with open(f, encoding="utf-8") as fh:
+            refs |= set(re.findall(r"\]\[forebay\.([a-z_]+)\.\w+\]", fh.read()))
+    # (`capabilities` is the function of that name)
+    refs = sorted(m for m in refs - {"capabilities"} if not m.startswith("_"))
+    assert "check" in refs
+    code = (
+        "import forebay, types\n"
+        "missing = [n for n in dir(forebay) if not hasattr(forebay, n)]\n"
+        f"missing += [m for m in {refs} if not hasattr(forebay, m)]\n"
+        "assert not missing, missing\n"
+        "assert issubclass(forebay.check.CheckFailed, Exception)\n"
+        "assert not hasattr(forebay, 'nonsense')\n"
+    )
+    r = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr
+
+
+def test_dir_lists_the_submodules_and_the_public_names():
+    listed = [n for n in dir(forebay) if n not in forebay.__all__]
+    assert "check" in listed and "random" in listed
+    unlisted = {"heatmap", "host", "mixup", "mosaic", "python_stage", "quality", "randaugment"}
+    assert not unlisted & set(listed)
+
+
+def test_pipeline_signature_and_repr(tmp_path):
+    assert list(inspect.signature(forebay.Pipeline).parameters) == ["plan", "sources"]
+    ds = forebay.index.table(str(tmp_path), {"x": [1, 2]}).dataset
+    pipe = forebay.Pipeline(forebay.Plan(ds, global_batch_size=2), forebay.Fields("x"))
+    assert repr(pipe).startswith(f"forebay.Pipeline(Dataset({ds.dataset_dir!r}), ")
 
 
 def test_documented_names_are_exported():
@@ -65,6 +103,7 @@ UNITS = (
 BATCHING = ("Buckets", "BucketMetric", "Budget")
 #: Names the plan's units and the sources replace: none of them is reachable as `forebay.X`.
 GONE = (
+    "Crop",
     "Segments",
     "UnitTable",
     "Intervals",

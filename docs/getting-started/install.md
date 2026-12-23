@@ -60,7 +60,7 @@ optional: torch yes, jax no, pyarrow yes, triton yes, ffmpeg yes
 ```
 
 [`forebay.capabilities()`][forebay.capabilities.capabilities] returns the same information as data. Each
-[`Gpu`][forebay.capabilities.Gpu] lists the `forebay.Jpeg`, `forebay.Decompress` and `forebay.VideoDecode`
+[`Gpu`][forebay.Gpu] lists the `forebay.Jpeg`, `forebay.Decompress` and `forebay.VideoDecode`
 options that work on it, and `problems` says what is missing and how to install it. `python -m forebay`
 prints the report. Include it in bug reports.
 

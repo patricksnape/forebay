@@ -155,15 +155,15 @@ What forebay can use on this machine.
     options:
       heading_level: 3
 
-::: forebay.capabilities.gpu_available
+::: forebay.gpu_available
     options:
       heading_level: 3
 
-::: forebay.capabilities.Capabilities
+::: forebay.Capabilities
     options:
       heading_level: 3
 
-::: forebay.capabilities.Gpu
+::: forebay.Gpu
     options:
       heading_level: 3
 

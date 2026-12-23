@@ -184,6 +184,7 @@ if TYPE_CHECKING:
     from forebay.plan_view import Ceiling, EstimateKw, PlanView
     from forebay.quality import PlanQuality
     from forebay.python_stage import Sample, Worker, _Python
+    from forebay.sources import Source
     from forebay.spec import UnitAttributes
     from forebay.tools.plan_metrics import Across
     from forebay.tradeoffs import Candidate, Tradeoffs, TradeoffRow
@@ -462,36 +463,67 @@ __all__ = [
 ]
 
 #: The submodules a user reaches through `forebay.`: what `dir(forebay)` lists besides `__all__`.
+#: Those that `import forebay` does not load are loaded when they are first read.
 _SUBMODULES = (
     "annotations",
     "augment",
+    "check",
     "errors",
+    "explain",
     "geometric",
     "gop",
-    "heatmap",
     "index",
     "kernel",
+    "kernels",
     "kinds",
     "lance",
     "log",
-    "mixup",
-    "mosaic",
     "options",
+    "plan_view",
     "priming",
-    "randaugment",
+    "random",
     "resources",
     "schema",
     "sizing",
+    "sources",
+    "sql",
     "text",
     "token_budget",
+    "tradeoffs",
     "tuning",
+    "units",
     "writer",
 )
+#: Submodules that the documentation names for a type or a function; `dir(forebay)` leaves them out.
+_UNLISTED = ("host", "python_stage", "quality")
 
 
 def __dir__() -> list[str]:
     """List the public API: `__all__` and the submodules, not names imported for internal use."""
-    return sorted(__all__ + list(_SUBMODULES))
+    return sorted({*__all__, *_SUBMODULES})
+
+
+if TYPE_CHECKING:
+    from forebay import (
+        check,
+        explain,
+        kernels,
+        plan_view,
+        python_stage,
+        quality,
+        resources,
+        sql,
+        token_budget,
+        tradeoffs,
+    )
+else:
+    # (hidden from type checkers, which would take any `forebay.X` for a name that exists)
+    def __getattr__(name: str) -> Any:
+        if name in _SUBMODULES or name in _UNLISTED:
+            import importlib
+
+            return importlib.import_module(f"forebay.{name}")
+        raise AttributeError(f"module 'forebay' has no attribute {name!r}")
 
 
 def data_parallel(mesh: DeviceMesh, data: Sequence[str]) -> tuple[int, int]:
@@ -2479,7 +2511,7 @@ class Pipeline:
     #: What the keys `.map` stages add are (`map(targets=)`), by key: `forebay._declare.Source`.
     _declared: tuple[Any, ...] = ()
 
-    def __init__(self, plan: Plan, *sources: Any, **fields: Any) -> None:
+    def __init__(self, plan: Plan, *sources: Source, **fields: Any) -> None:
         for f in dataclasses.fields(self):
             if not f.init:
                 continue
@@ -2521,7 +2553,7 @@ class Pipeline:
         if self._library != "numpy":
             out += f"({'cpu' if self._device is None else f'cuda:{self._device}'})"
         return (
-            f"forebay.Pipeline({type(src).__name__}({getattr(src, 'uri', src)!r}), "
+            f"forebay.Pipeline({type(src).__name__}({src._root!r}), "
             f"global_batch_size={self.plan.global_batch_size}, units={self.plan.units!r}, "
             f"sources=[{', '.join(srcs)}], stages={stages}, output={out})"
         )
@@ -9263,7 +9295,10 @@ setattr(
     Pipeline,
     "__signature__",
     _inspect.Signature(
-        [_inspect.Parameter("plan", _inspect.Parameter.POSITIONAL_OR_KEYWORD, annotation="Plan")]
+        [
+            _inspect.Parameter("plan", _inspect.Parameter.POSITIONAL_OR_KEYWORD, annotation="Plan"),
+            _inspect.Parameter("sources", _inspect.Parameter.VAR_POSITIONAL, annotation="Source"),
+        ]
     ),
 )
 
