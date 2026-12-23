@@ -1,21 +1,24 @@
 # Priming
 
-A dataset is stored the way it was collected: full-resolution files in their original codec, in an order
-that has nothing to do with how training reads them. **Priming** rewrites it once, in the order, resolution
-and codec that one pipeline reads. Training then makes fewer, larger reads of images that are cheaper to
-decode. In the example below, one epoch drops from 256 GETs to 1.
+[Indexing](manifest.md) a folder of JPEGs tells Forebay where each image is.
+It still takes 256 separate requests to read 256 files from an object store.
+What if you could store the images in the order your pipeline reads them?
 
-Prime before a long run, when [`Pipeline.explain`][forebay.Pipeline.explain] shows that JPEG or PNG decode
-or the number of small reads is holding up training ([Explain and check](explain.md)), and the pipeline is
-not going to change much.
+*Priming* writes a separate copy of the dataset. It groups samples that the
+pipeline reads together and can also resize or re-encode them. The original
+files stay in place. You can open the copy like any other Forebay dataset
+with `forebay.Dataset("out/")`.
 
-A primed dataset is an ordinary forebay dataset. `forebay.Dataset("out/")` opens it, and every source reads it.
-Priming is optional: every other page of this site works on the data as it is.
+Start with your original files. If [`pipe.explain()`](explain.md) shows
+that small reads or image decoding slow down training, priming can save
+time on every epoch. The longer you expect to use the same pipeline, the
+easier it is to recover the time spent making the copy.
 
 ## Priming in one call
 
-[`forebay.priming.prime_for`][forebay.priming.prime_for] writes a dataset laid out for the pipeline and returns a
-[`PrimeReport`][forebay.priming.PrimeReport]. Its `pipeline` attribute is the same pipeline, reading the primed dataset.
+This example uses the [tutorial images](../getting-started/first-pipeline.md).
+[`prime_for`][forebay.priming.prime_for] returns a [`PrimeReport`][forebay.priming.PrimeReport].
+Use `report.pipeline` to read the new copy.
 
 ```python
 --8<-- "snippets/prime_for.py"
@@ -25,21 +28,23 @@ Priming is optional: every other page of this site works on the data as it is.
 --8<-- "snippets/output/prime_for.txt"
 ```
 
-What happened:
+Look at the lines labelled `in place` and `primed`. The original files take
+256 requests to read. The new copy takes one request, even though it’s larger
+(2.2 MB compared with 1.5 MB). The counts come from
+[`pipe.view()`](../guides/plan-view.md).
 
-- [`forebay.priming.plan_prime`][forebay.priming.plan_prime] chose the transcode for the image column. The pipeline crops
-  randomly, so the images are kept at a short side of 320 for a 224 output, which leaves 1.43x headroom
-  for the crop.
-- The rows were written into Arrow files under `data/primed/data/` in the order that the pipeline's epoch 0
-  reads them, so the epoch's reads are contiguous. In place, the epoch takes 256 GETs, one per file; primed,
-  it takes one. These counts come from `plan.view()`, which does no IO
-  ([Querying the plan](../guides/plan-view.md)). On this small toy set the primed dataset is 2.2 MB against the
-  source's 1.5 MB; what matters is the request count.
-- `verify=8` decoded eight sampled rows from both the source and the primed dataset and compared them
-  ([Checking a prime](#checking-a-prime)). A version that fails the check is not published.
-- `prime_for` also chose and measured a read plan: reading blocks rather than single items ran at 52,159
-  samples/s against 48,754/s on this machine. This changes the order inside a window, and each sample is
-  still seen once per epoch.
+How did Forebay prepare this copy?
+
+1. [`plan_prime`][forebay.priming.plan_prime] chose a maximum short side of
+   320 pixels, leaving room for random crops of 224 pixels.
+2. `prime_for` wrote the images to Arrow files under `data/primed/data/` in
+   the order the pipeline reads them in epoch 0.
+3. With `verify=8`, Forebay decoded eight images from both datasets and
+   [compared them](#checking-a-prime). If verification fails, Forebay
+   doesn’t publish the new version.
+4. Forebay compared reading individual images with reading blocks.
+   In this run, blocks were slightly faster. Mixing the images within a
+   window changes their order but still uses every image once per epoch.
 
 The primed dataset has two parts:
 

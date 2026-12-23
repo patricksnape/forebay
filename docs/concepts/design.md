@@ -1,171 +1,174 @@
-# Design: why forebay works this way
+# Why Forebay plans ahead { #design-why-forebay-works-this-way }
 
-forebay's choices follow from one observation: **a training run's reads are known before it starts.** The
-order of the samples, their crops and their augmentations come from a seed, and none of them depends on
-what the model does. So forebay computes the reads up front. This page explains what that buys you, and why
-forebay reads large byte ranges, keeps data compressed until the GPU, and keeps a manifest beside the data.
+Suppose your training loss jumps at step 1000. Which images did the model see?
+Did a random crop cut off the object you were trying to classify?
 
-## Plan first: the reads are a function
+With Forebay, you can answer the first question from the dataset index and the
+sampling settings. To answer the second, you can load the batch for step 1000
+directly. You don’t have to replay the first thousand steps.
 
-A [`Plan`](model.md#the-plan-is-a-function) is a pure function from the seed, the step and the rank to
-the items of that step. It has no shuffle buffer and no iterator state. That buys five things:
+The distinction between **choosing samples** and **loading them** explains much
+of Forebay’s design. It also explains when Forebay works well. You can shuffle a
+dataset, oversample a rare class or change the sampling weights between epochs.
+If the result of each training step determines the next sample, Forebay can’t
+plan those steps ahead of time.
 
-- **Lookahead.** While step 4,990 trains, the readers already know what step 5,000 reads, so they fetch exactly
-  those bytes early and never fetch anything the run will not use. A loader that finds its next sample by
-  advancing an iterator can only guess.
-- **Fewer, larger reads.** Because the next steps' byte ranges are known, the read scheduler merges nearby
-  ranges into one request. The number of requests an epoch costs is a property of the plan, visible before
-  training ([Shuffling and IO cost](shuffle.md)).
-- **[Exact resume](model.md#exact-resume) on any number of GPUs.** Resuming means asking for step `s`. The
-  global batches are the same on 1 or 64 GPUs, so a checkpoint resumes on a different world size. An audio
-  `Budget`, whose batches depend on the world size, resumes only on its own.
-- **Inspection.** [`plan.view()`](../guides/plan-view.md) shows the rows, bytes and requests of any future
-  step without reading data and without a GPU. [`check()`][forebay.Pipeline.check] finds plans the data
-  cannot satisfy before you pay for them.
-- **Reproducibility.** The same seed gives the same batches on any machine and with any thread count, so a
-  loss spike at step 31,337 is something you can go back and look at.
+## How a step becomes a batch { #plan-first-the-reads-are-a-function }
+
+Consider the 256 JPEGs from [Read your first batch](../getting-started/first-pipeline.md).
+For a batch size of 64 and a seed of 0, the first six rows at step 1000 are
+`42, 149, 13, 172, 156, 21`. How does Forebay get from those numbers to the
+images your model sees?
+
+1. The [plan](model.md#the-plan-is-a-function) chooses the rows. The same dataset,
+   sampling settings and step number give the same answer each time.
+2. The [manifest](manifest.md) tells Forebay where to read each row. For a folder
+   of JPEGs, row 42 points to a file. For a tar archive, it points to a range
+   of bytes inside the archive.
+3. The [pipeline](model.md#sources-stages-and-outputs) decodes the images,
+   applies the transforms and returns the batch. Each crop and flip depends on a
+   [random key](randomness.md) for that occurrence of the image. Changing the order
+   in which the reads finish won’t change the crop.
+
+You can see the difference in the API. `plan.view(start=1000, steps=1)` lists the
+samples without opening the JPEGs. `pipe.batch_at(1000)` reads and transforms
+the images. [Dataset, Plan, Pipeline](model.md) shows both calls in Python.
+
+### How far ahead does Forebay read?
+
+Knowing what to read at any step lets Forebay keep only a few batches in flight.
+While the GPU works on one batch, native threads can start reading the next ones.
+[Lookahead](model.md#threads-lookahead-and-the-hand-over) trades memory for time
+to finish those reads. Changing it leaves the sample order alone.
+
+This separation also matters when you [save a checkpoint](model.md#exact-resume).
+Suppose your loop has received step 999 and the loader has already prepared
+steps 1000 and 1001. The checkpoint records 1000 as the next step. After a restart,
+Forebay can rebuild those batches from the plan.
+
+## Why the number of requests matters { #remote-storage-latency-not-bandwidth }
+
+If your 64 images live in 64 separate objects on S3, reading the batch takes
+64 requests even when the files are tiny. Each request takes time to reach
+the store and return its first byte. You can make several requests at once,
+but the number in flight still limits your throughput.
+
+For example, suppose each request takes 20 milliseconds and you can keep 64 in
+flight. Even if the transfer itself takes no time, that gives you at most
+`64 / 0.020 = 3,200` requests per second. At one image per request, that’s
+3,200 images per second. What if one request could fetch several images?
+
+A WebDataset shard, a TFRecord file or a Lance dataset can hold many images
+in one object. When the plan selects nearby images, Forebay can combine their
+byte ranges into a single read. That may also mean reading the bytes in between.
+[Shuffling and IO cost](shuffle.md) shows how to compare the number of requests,
+the bytes transferred and the mix of classes in each batch.
+
+In an [ImageNet-500 experiment](performance.md#object-store-s3) on an RTX 2060
+SUPER workstation with 12 CPU cores, the store had 20 ms of added latency.
+A global shuffle delivered 1,970 images/s. Reading runs of 64 neighbouring
+images delivered 4,710 images/s. The images were already stored in random order.
+If a shard contains a single class, taking neighbours together can give a very
+different mix of labels.
 
 ### From the plan to priming
 
-If the order of reads is known before training, the data can be rewritten in that order. That is
-[priming](priming.md). [`forebay.priming.prime_for`][forebay.priming.prime_for] writes the rows in the order the pipeline's
-epoch reads them, at the resolution and in the codec it decodes fastest. A shuffled epoch over files
-scattered across a store then becomes long sequential reads of a few large objects. In the
-[priming](priming.md) example, 256 requests become 1, and the zoo's primed datasets make 0.02 to 0.04 requests per sample from object
-storage.
+Sometimes the files you have are a poor match for the way you want to read them.
+Indexing the 256 JPEGs tells Forebay where they are, but each is still a separate
+file. [Priming](priming.md) writes a copy that groups images the pipeline will
+read together. It can also resize or re-encode them.
 
-Later epochs are still shuffled. Block and window plans mix within the order the primed dataset wrote, and each
-sample is still used once per epoch. Priming is optional: every pipeline also runs on data as it was
-collected, and `explain()` says when priming would pay.
+In the [worked example](priming.md#priming-in-one-call), the copy actually takes
+more space, 2.2 MB compared with 1.5 MB. Yet the plan can read the whole epoch
+in one request. Later epochs can still shuffle samples within and across groups.
 
-## Remote storage: latency, not bandwidth
+Start with your original files. If [`pipe.explain()`](explain.md) shows that
+small reads or decoding delay training, consider whether you’ll use the dataset
+often enough to justify making a copy.
 
-At scale, training data lives in object stores (S3, GCS, an HTTP server), not on the training machine. There,
-a loader is limited by the fixed cost of each request, not by bandwidth. Every request waits tens of
-milliseconds before its first byte arrives, and each one also costs work at both ends: an HTTP exchange, often
-a TLS session, and the store's own lookup. That cost is the same for 4 KB as for 16 MB, so small requests
-spend almost all their time on overhead:
+## Where should decoding happen? { #compressed-data-decoded-on-the-gpu }
 
-- **Latency caps the request rate.** With 64 requests in flight at 20 ms each, a loader makes at most 3,200
-  requests per second. At one image per request, that is 3,200 images per second whatever the bandwidth.
-  Measured here against an S3-compatible store with 20 ms of added latency, globally shuffled ImageNet at one
-  request per image delivered 2.3k images/s, and runs of 64 adjacent images per request delivered 8.5k
-  ([Choosing settings](performance.md#object-store-s3)).
-- **Overhead caps it again.** More requests in flight hide latency, but each one still costs client CPU and
-  connection work. The store also limits how many it serves: S3 serves about 5,500 GETs per second per prefix
-  before it throttles.
-- **Many platforms also bill per request.** At S3's price of $0.0004 per 1,000 GETs, reading a 100 TB
-  dataset in 16 MB requests costs about $2.50 per epoch in requests. In 64 KB requests it costs about $600.
+An image usually gets much larger when you decode it. A 110 KB JPEG with
+400 × 350 RGB pixels occupies 420 KB as an array of 8-bit values. For video,
+the difference can be larger still. One second of 1080p H.264 at 8 Mbit/s takes
+about 1 MB. At 30 frames per second the decoded YUV 4:2:0 frames take about 93 MB.
 
-So forebay reads **byte ranges of large objects**, not one object per sample. Datasets are packed as Lance,
-WebDataset shards, TFRecords or a primed dataset. Every request is a ranged read sized by the plan, and the scheduler
-coalesces neighbouring ranges. The shuffle modes (`Runs`, `Blocks` and window plans) trade randomness for
-fewer, larger requests, and [`pipe.tradeoffs()`][forebay.Pipeline.tradeoffs] shows the cost up front. For
-video, a 2-second clip of a 2-hour file costs a 2-second byte range, found through an index of the file's
-keyframes.
+If the CPU decodes the video, those frames have to cross the PCIe link to the
+GPU. With NVIDIA’s NVDEC decoder, the compressed video crosses the link and
+the frames go straight into GPU memory. For a short clip, the video index lets
+Forebay start reading at the preceding keyframe and stop at the end of the clip.
 
-## Compressed data, decoded on the GPU
+You can also [decode JPEGs on the GPU](../guides/images.md) with nvJPEG.
+CPU decoding can be a good choice when the GPU is busy, and the same pipeline
+can [run entirely on the CPU](../getting-started/outputs.md#without-a-gpu).
 
-Once requests are under control, bytes are what remain. Every byte travels the network or disk, host
-memory and PCIe before the GPU sees it, and decoded pixels are much larger than their compressed form:
+### Lossless compression for arrays
 
-- An average ImageNet JPEG is about 110 KB. Its decoded pixels (about 400 x 350 x 3) are about 420 KB, 4x
-  larger.
-- A 1080p video at 8 Mbit/s is 1 MB per second of H.264. Decoded (YUV 4:2:0, 30 fps), it is about 93 MB
-  per second, 90x larger.
+A depth map or an optical flow field needs to keep its numeric values exactly.
+Forebay’s lossless array format, FBZC, applies a reversible filter and compresses
+the result in independent Zstandard frames of about 32 KiB each.
 
-Storing a dataset decoded, as raw pixel arrays or uncompressed frames, multiplies its storage, the
-bandwidth every epoch needs and the page cache needed to hold it. forebay keeps data compressed end to end
-and decodes it where the pixels are used. JPEG is decoded on the GPU (nvJPEG and the hardware JPEG
-engine), video on the GPU's decoder (NVDEC), and lossless images and other arrays are stored as FBZC (below)
-and decompressed on the GPU. CPU decoders take over when there is no GPU. Only compressed bytes cross PCIe,
-and the decoded batch is created in GPU memory.
+- For 8-bit RGB images, the filter subtracts green from red and blue, then
+  predicts each byte from the row above. On Sintel images this reduced the
+  raw size by a factor of 3.0 at compression level 19, compared with 2.9 for PNG.
+- For multi-byte values such as `float32`, the filter groups the first byte of
+  every value together, then the second bytes, and so on. On Sintel optical flow,
+  this improved the compression ratio from 1.2 to 1.7.
+- Other arrays can be compressed directly.
 
-Not all training data is pixels with a codec of its own. Optical flow, depth, masks, 3D volumes and other
-tensors have no JPEG or H.264, so forebay has its own lossless format for any array: FBZC. It runs a
-reversible filter suited to the data, then compresses the result as independent zstd frames of about 32 KiB,
-so the GPU decompresses one blob's frames in parallel (with nvCOMP), or several CPU threads do:
+Independent frames let several CPU threads or GPU kernels decompress one array
+in parallel. On an RTX 2060 SUPER, nvCOMP decompressed six Sintel flow fields
+per call at 0.87 GB/s with one frame per field. With 32 KiB frames, throughput
+rose to 5.6–6.4 GB/s at the same compression ratio.
+[`forebay.writer.encode_blob`][forebay.writer.encode_blob] writes this format.
 
-- **Images** (8-bit RGB): green is subtracted from red and blue, and each byte is predicted from the row
-  above. At zstd level 19 in 32 KiB frames, Sintel frames come out 3.0x smaller than raw, against 2.9x for
-  PNG.
-- **Multi-byte numbers** (float32 flow, depth): the bytes are grouped by their position in each element, so
-  similar bytes sit together. Sintel flow compresses 1.7x this way, against 1.2x without the filter.
-- **Anything else** is compressed as it is.
-
-The frames are what make decompression fast. On an RTX 2060 SUPER with nvCOMP, six Sintel flow fields per call
-decompressed at 0.87 GB/s as one frame each, and at 5.6 to 6.4 GB/s in 32 KiB frames, with the same ratio. Primes store lossless
-sources as FBZC, and [`forebay.writer.encode_blob`][forebay.writer.encode_blob] writes it for any array.
-
-Priming helps here too: re-encoding at the training resolution makes each sample smaller and faster to
-decode. Storing ImageNet at a short side of 320 for 224 crops, rather than at full resolution, and tuning
-the runtime knobs raised the zoo's ImageNet pipeline from 11.2k to 17.8k images/s.
-
-The uncompressed choice still exists where it fits. A deterministic pipeline over data that sits in local
-RAM can prime its exact output tensors (`store=forebay.options.PrimeStore.OUTPUT`). These read at PCIe speed with no
-decode, at about 2.5x the bytes of compressed lossless storage. They are the exception for local,
-RAM-resident data, not the default.
+If your transforms are deterministic and the results fit in local RAM, you can
+also [prime the output tensors](priming.md) with `store=forebay.options.PrimeStore.OUTPUT`.
+You trade the extra space for the ability to skip decoding on each pass.
 
 ## Why Arrow
 
-forebay's engine does not read any storage format directly. It reads a **manifest**: for every row, the byte
-ranges of its media and the small columns that plans use ([The manifest](manifest.md)). Anything that lays a
-sample's bytes out contiguously can have one, so forebay trains from plain files, WebDataset tar shards,
-TFRecords and Lance datasets where they are, without converting them ([Getting data in](../guides/ingest.md)).
+Imagine a dataset with eight cameras. One experiment needs all eight views.
+Another needs only the front camera. How should the images be arranged on disk?
 
-When forebay writes a dataset itself, by [priming](priming.md), it writes the media as **Arrow IPC files**:
+Putting all eight views of a sample together makes it easy to read complete
+samples, but it can force the second experiment to read seven unwanted images.
+Putting each camera in a separate column makes it easy to read one view, but
+the first experiment may need eight requests.
 
-- **Row groups sized to the plan.** Each record batch is one group of rows, and each column of a batch is one
-  contiguous range. Priming sizes the groups to the plan's read unit: the rows of a `forebay.Blocks` block, or
-  one row when the plan reads rows one at a time.
-- **Media as raw bytes.** Media columns are uncompressed `LargeBinary` (the media are compressed already), so
-  every value is a plain byte range of the file.
-- **Shared values stored once.** A frame two optical-flow pairs share, or a mesh that eight camera views share,
-  is written at its first use; later uses point at that copy.
-- **Readable by any Arrow tool.** pyarrow, Polars, DuckDB and arrow-rs open a primed media file as a table.
+When [`prime_for`][forebay.priming.prime_for] writes Arrow IPC files, it groups
+rows according to the plan. Within each group, the values for one camera occupy
+a contiguous range of bytes. Forebay can read that range alone or combine it with
+the neighbouring columns when the pipeline needs several views.
 
-The layout is the trade-off between reading a row's columns together and reading a column alone. Laying rows
-out one after another (row-major) gives one request per block of rows, but reading one of eight columns still
-moves all eight. Laying columns out one after another (columnar) reads only the columns asked for, but costs a
-request per column per block. Row groups sized to the read block get both. Measured on an S3-compatible store
-with 20 ms of latency, 128 KiB rows and blocks of 64 rows:
+Here’s how those layouts compared on an S3-compatible store with 20 ms of
+latency, 128 KiB rows and blocks of 64 rows. All rates are in samples per second.
 
-| reading | row-major | groups of 64 rows | columnar |
-|---|---|---|---|
-| 1 of 8 columns | 8,846 samples/s | 41,521 | 41,134 |
+| Columns read | Row by row | Groups of 64 rows | Column by column |
+|---|---:|---:|---:|
+| 1 of 8 | 8,846 | 41,521 | 41,134 |
 | 4 of 8, spread out | 8,777 | 13,237 | 13,359 |
-| all 8 | 8,497 | 8,465 | 6,955 |
+| All 8 | 8,497 | 8,465 | 6,955 |
 
-The alternatives each miss one of these. Tar shards and TFRecords have no columns and no layout choice.
-Parquet stores every value inside an encoded, compressed page, so one image costs a page fetch and decode.
-Lance chooses its own blob layout (small values inline, larger ones packed, a separate object for each blob
-above about 4 MiB), which forebay cannot size to a plan.
+Each group is an Arrow record batch. Media columns use `LargeBinary` without
+additional compression, so Forebay can read an individual JPEG by offset and
+length. If two samples share a value, such as a frame in consecutive optical
+flow pairs, Forebay stores it once and records both references. You can open
+the files with PyArrow, Polars, DuckDB or arrow-rs.
 
 ### Why the manifest is separate
 
-A primed dataset's media files are self-describing, and forebay still builds a manifest for them. The two do
-different jobs. The media files are storage, read at random from a store. The manifest is the planner's working
-set: every row's byte range and small columns. Every process needs it in memory before step 0, because the plan
-computes the whole order up front: the permutation, which rows share a block because their bytes are adjacent, the
-windows, the weights and the budgets.
+The plan needs the labels and locations of many images at once. The decoder
+needs the bytes of a few images at a time. A separate [manifest](manifest.md)
+lets the planner work with small tables without opening every media file.
+Processes on one machine can share those tables through memory mapping.
 
-A Lance dataset read in place gets a manifest too. Reading that working set from Lance at start-up would cost
-more than reading the manifest:
+This also lets Forebay use the same reader for different formats. For example,
+when you [index a Lance dataset](../guides/ingest.md#lance-datasets), Lance
+resolves the locations of the media values once. Forebay records the byte
+ranges in the manifest. During training, it can schedule those reads in the
+same way as reads from a tar archive or a folder of images.
 
-- **Lance decodes; the manifest maps.** Lance stores its tables in its own encodings, so reading them means
-  decoding them. The manifest is Arrow IPC (Feather v2), Arrow's in-memory layout written to a file. Each
-  machine decompresses it once into a local cache and memory-maps it, so every process on the machine uses
-  the same arrays with nothing parsed.
-- **Finding the bytes is Lance's work, done once.** Where a blob's bytes are depends on how Lance stored it,
-  and only Lance's library resolves that, by opening the dataset and reading its blob descriptors. With a
-  manifest, that cost is paid once per dataset version instead of by every process of every job.
-- **One input for every source.** Files, tar shards and TFRecords need a manifest anyway. Giving Lance
-  datasets the same one keeps Lance out of the training path: the [sources](model.md#sources-stages-and-outputs)
-  issue plain ranged reads through forebay's scheduler, which merges nearby ranges, splits large ones and adapts
-  to the store, whatever format the bytes came from.
-
-A manifest is built for one version of the dataset
-([`forebay.index.lance`][forebay.index.lance] pins the latest unless told otherwise), so
-appends and compactions do not change what a running job reads, and rebuilding the manifest picks them up.
-Lance keeps an old version's files until its cleanup removes them, so cleanup must not remove a version
-that a job is still reading.
+The manifest refers to a particular dataset version. If you append data or
+compact the Lance dataset, rebuild the index to use those changes. Keep the
+old files until all jobs that depend on them have finished.

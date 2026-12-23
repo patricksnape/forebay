@@ -1,15 +1,17 @@
 # Memory and caching
 
-A forebay pipeline holds memory in five places:
+A batch of 64 images takes up more than the space you see in
+`batch["image"]`. While your model uses that array, Forebay may already be
+reading compressed files, decoding the next batch and holding finished batches
+on the GPU.
 
-- host RAM, for the read arenas and staging regions;
-- GPU memory, for the output pools, device staging and decoded pools;
-- the OS page cache, for the files it reads;
-- the resident pool of a window plan;
-- the batches your training loop keeps.
+To estimate how much memory a pipeline needs, start with [`pipe.resources()`](explain.md).
+Account for any batches your loop keeps, too. Keeping a reference to a single
+tensor can prevent Forebay from reusing its buffer.
 
-A few knobs size all of them, and the defaults fit a workstation. This page shows what each place costs, so
-you can size a container and know which knob to turn when memory runs short or a source starves.
+The table below separates the memory used by the pipeline from the operating
+system’s page cache. This matters when you size a container because the system
+can reclaim cached file pages under memory pressure.
 
 ## Where the memory goes
 

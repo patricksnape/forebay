@@ -1,17 +1,18 @@
 # Tuning
 
-Tuning makes a pipeline faster on your machine without changing a single batch. Some settings change how
-fast the loader runs but never what it delivers: threads, look-ahead, request sizes, staging buffers,
-decoder counts and pools. Their best values depend on the machine: its core count, cache size, DRAM and
-PCIe bandwidth, NIC and, for object storage, the request latency. So forebay neither guesses them nor
-compiles them in.
+How many batches should Forebay read ahead? On a remote store, starting
+more reads early may keep the GPU busy. On a machine with the data already
+in memory, the extra buffers may take up space without saving time.
 
-All of these settings, and only these, live in [`forebay.Tuning`][forebay.Tuning], which you set at run
-time. The sources and outputs take only options that change the batches. [`forebay.tune`][forebay.tune]
-measures the settings on your machine with your pipeline. Run it once per machine and pipeline shape, save
-the result, and load it in training.
+[`forebay.Tuning`][forebay.Tuning] groups the settings that affect how fast
+Forebay delivers a batch while keeping its contents the same. These include
+thread counts, lookahead, request sizes and buffer sizes. You can change them
+when you move a pipeline to another machine.
 
-## The smallest tune
+## Tune a pipeline { #the-smallest-tune }
+
+[`forebay.tune`][forebay.tune] tries different settings on your machine
+with your pipeline. Run it once, save the result and load it for training.
 
 ```python
 --8<-- "snippets/tuning_tune.py"

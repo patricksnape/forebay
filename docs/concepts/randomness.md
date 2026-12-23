@@ -1,42 +1,50 @@
 # Randomness
 
-Every random choice forebay makes for a sample is a function of the plan's seed and of that sample. Nothing
-depends on the run so far, the thread that did the work, or the number of GPUs. A sample is augmented the same
-way after a resume, on another machine, under another rank layout, and when
-[`item_at`][forebay.Pipeline.item_at] or [`batch_at`][forebay.Pipeline.batch_at] shows it in advance. This page
-explains where the randomness comes from, and how to keep your own code, and other libraries, under the same rule.
+In the [pipeline example](model.md#load-the-images), the first image at step
+1000 came from row 42. You can ask for that batch twice and get the same random
+crop. Yet when the same image appears in another epoch, you usually want a
+different crop. How can both be true?
 
 ## The draw key
 
-Each sample carries a **draw key**, `batch["draw"]`: one 64-bit value (an int64 array, one per sample) that folds
-the plan's seed together with the sample's use of its row. Every random draw a stage makes for the sample comes
-from that key and nothing else, through a counter-based generator: the `k`-th draw of operation `op` is
-`forebay.random.uniform(draw, op, k)`, a pure function with no state. Two plans with different seeds give
-different keys; the same plan gives the same keys on any machine.
+Forebay gives each occurrence of an image a number called a *draw key*.
+You can find these numbers in `batch["draw"]`, an array of 64-bit integers
+with one entry per sample. By default, the key depends on the seed and the
+sample’s position in the plan.
+
+Think of a crop and a flip as separate questions about the same image.
+Each operation has its own identifier, so it can draw its random numbers
+independently. `forebay.random.uniform(draw, op, k)` returns draw `k` for
+operation `op`. The result depends only on those arguments. It doesn’t matter
+which thread handles the image or how far ahead the loader reads.
 
 ### Which uses look the same
 
-A row can be used several times: weights above 1 repeat it within an epoch, and every epoch uses it again.
-`Plan(draws=)` says which of those uses share a draw key, and so draw the same crop, flip and augmentation
-parameters:
+Suppose you give a rare image a higher [sampling weight](sampling.md) so the
+model sees it twice in one epoch. The `draws` argument of `Plan` determines
+whether those two uses share a key.
 
-| `draws` | a row's repeats within an epoch | the same row in the next epoch |
+| `draws` | Second use in this epoch | First use in the next epoch |
 |---|---|---|
-| `forebay.Draws.PER_USE` (default) | augmented afresh | augmented afresh |
-| `forebay.Draws.PER_EPOCH` | exact | augmented afresh |
-| `forebay.Draws.PER_ROW` | exact | exact |
+| `forebay.Draws.PER_USE` (default) | New key | New key |
+| `forebay.Draws.PER_EPOCH` | Same key | New key |
+| `forebay.Draws.PER_ROW` | Same key | Same key |
 
-`PER_EPOCH` oversamples a rare class without adding augmentation noise to its repeats. `PER_ROW` gives each row
-a fixed augmentation, as an augmented copy of the dataset made once would, without storing one. The rule covers
-the sources' crops and flips, video clip starts and every built-in stage. Ops that combine samples, such as mixup,
-CutMix and mosaic, pair each sample with others in its batch, so their outputs differ between repeats. Exact
-repeats also let the video decoded pool keep the clips needed soonest
-([Reuse](reuse.md#decoded-pools-one-decode-several-uses)).
+Use `PER_EPOCH` to show the same crop each time you repeat an image within
+an epoch. Use `PER_ROW` to keep one crop per image throughout training.
+The same rule applies to video clip starts, which can help Forebay
+[reuse decoded clips](reuse.md#decoded-pools-one-decode-several-uses).
+
+A shared key reproduces the random parameters for one sample. Mixup, CutMix
+and Mosaic also depend on the other samples in the batch. Changing which
+samples share a GPU can change those results.
 
 ## Your own random draws
 
-[`forebay.random.Random`][forebay.random.Random] draws from a sample's key, or from a batch's keys with one row per
-sample. In a `.map`:
+To reproduce a custom transform, create a [`Random`][forebay.random.Random]
+object from `batch["draw"]` inside your `.map` function. Here `jitter` draws
+one scale factor for each vector. The example checks that both a second run
+and a call to `item_at` reproduce the result.
 
 ```python
 --8<-- "snippets/randomness_map.py"
@@ -47,23 +55,27 @@ the same draws on a second run: True
 item_at draws the same: True
 ```
 
-`Random` has `uniform`, `normal`, `integers`, `choice` and `permutation`. Each call takes the next draws, so two
-calls give different values, and the values depend only on the key and on the calls made before on the same
-object. Use one `Random` per batch (or per sample) and make the same calls in the same order, and the draws repeat.
+`Random` provides `uniform`, `normal`, `integers`, `choice` and `permutation`.
+Each call advances that object’s counter. Create a new object for each batch
+or sample and make the calls in the same order to repeat the draws.
 
-Do not draw from `torch.rand`, `numpy.random` or `random` in a `.map`: those generators carry state from batch to
-batch, so a resume, a different thread or `item_at` draws something else. A torchvision random transform applied
-to a whole batch has a second problem: it draws one set of parameters for every sample of the batch.
+A global generator such as `numpy.random` can carry state across batches.
+If you jump straight to step 1000, the generator hasn’t made the draws from
+steps 0 to 999. Its next value can differ from the one you got in training.
+A random torchvision transform applied to a whole batch can also give every
+image the same parameters.
 
-In a `forebay.Python` function, the sample's key is `sample["draw"]`. In a [Triton kernel](../guides/kernels.md), the
-keys arrive through `forebay.kernel.DRAWS`, and `forebay.kernels.rand.uniform(draw, op, k)` gives the same values
-as `forebay.random.uniform`. The built-in stages use op ids below 256 and `Random` uses ids from 65,536 up, so
-ids 256 to 65,535 are free for draws of your own.
+For [`forebay.Python`][forebay.Python], use `sample["draw"]`. In a
+[Triton kernel](../guides/kernels.md), use `forebay.kernel.DRAWS` and
+`forebay.kernels.rand.uniform(draw, op, k)`. The latter gives the same values
+as `forebay.random.uniform`. Choose operation IDs from 256 to 65,535 for
+custom draws. Built-in stages use lower IDs and `Random` uses higher ones.
 
 ## Other libraries
 
-A library that keeps its own generator takes a seed drawn from the key; code that draws from the process's global
-generators runs inside [`Random.seeded`][forebay.random.Random.seeded]:
+If a library accepts a generator or seed, derive it from the sample’s key.
+For functions that use global generators, wrap the call in
+[`r.seeded()`][forebay.random.Random.seeded]. This example does both.
 
 ```python
 --8<-- "snippets/randomness_libraries.py"
@@ -81,18 +93,18 @@ the same draws on a second run: True
 | JAX keys | `r.jax()`: one key, or a key array for a batch | `jax.random.uniform(key)`, `jax.vmap` over a batch's keys |
 | the global generators | `with r.seeded():` | torchvision's random transforms, `torch.rand`, `numpy.random`, `random` |
 
-An object that keeps its own generator, such as an Albumentations `Compose`, is reseeded for every sample, so
-threads must not share one: build one per worker thread with
-[`forebay.Python(worker_init=)`][forebay.Python], and `fn` receives its thread's object.
+Some objects, such as Albumentations’ `Compose`, keep their own generators.
+Reseed them for each sample. With [`forebay.Python(worker_init=...)`][forebay.Python],
+each worker thread can create its own object and pass it to `fn`.
 
-`seeded()` seeds torch's generators (the CPU's, and every CUDA device's once CUDA is initialised), `numpy.random`'s
-and `random`'s from the sample's key, and restores them when the block ends. The global generators are shared by
-every thread, so the block holds a process-wide lock: on `forebay.Python`'s worker threads, seeded blocks run one at a
-time while the rest of each sample's work runs in parallel. Code that keeps its own generator, or draws its
-parameters from `Random` and calls deterministic functions, needs no lock.
+`seeded()` saves the global generators for Python, NumPy and PyTorch, seeds
+them from the sample key and restores them on exit. This includes PyTorch’s
+CUDA generators once CUDA is initialised. The block uses a process-wide lock,
+so only one Forebay worker can run a seeded block at a time. Passing a
+generator directly avoids this lock.
 
-forebay's own draws are the same bit for bit everywhere. A seeded library is reproducible on the same versions
-and hardware: its results can change between library versions, or between its CPU and GPU kernels.
+Forebay’s own draws are reproducible across machines. Other libraries may
+produce different results across versions or between CPU and GPU kernels.
 
 ## Compared with a torch DataLoader
 

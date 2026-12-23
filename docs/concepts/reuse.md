@@ -1,15 +1,21 @@
 # Reuse and caching
 
-A training run uses most rows more than once: across epochs, when the plan oversamples rare classes, when
-several crops come from one video, and when overlapping boxes come from one volume. A repeated use can be
-almost free or cost a full read and decode, depending on where an earlier copy still is. The plan decides
-how often each row is used; five caches then make the repeated uses cheaper, and the last row of the table is a
-cache of the plan itself. `plan.view()` and `pipe.view()` show the effect of most of them before you train. To skip to the answer, see [Choosing what to turn on](#choosing-what-to-turn-on).
+Suppose a plan uses the same image three times in an epoch. How many times
+will you read and decode it? The answer depends on what you keep in memory
+between uses.
 
-Every level works from the plan. forebay knows every step's samples before training starts, so a cache knows
-when each item it holds is needed next. The decoded pools and the local cache use that to keep the items needed
-soonest, which is the most hits a cache of their size can give. A loader that sees each request only when it
-arrives can only guess, for example by keeping the items used most recently.
+Keeping the JPEG bytes saves a read. Keeping the decoded pixels saves both
+a read and a decode, but takes more space. In either case you can still
+[draw a different crop](randomness.md) each time the model sees the image.
+
+The plan also tells Forebay when the image will be needed again. If there’s
+room for only one of two images, the decoded pool can keep the one the
+pipeline will use first. [`plan.view()`](../guides/plan-view.md) shows which
+samples repeat. `pipe.view()` accounts for how the pipeline reads and reuses
+them.
+
+Use the table to see what each cache saves, or go to
+[Choosing what to turn on](#choosing-what-to-turn-on).
 
 | | what a repeated use skips | how to get it | what shows it |
 |---|---|---|---|

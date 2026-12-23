@@ -77,7 +77,8 @@ All notable changes to forebay are recorded here. The format follows
 ### Changed
 
 - The README and Getting started guide walk through the same image pipeline, from indexing a folder of JPEGs
-  to inspecting the first batch and using it in PyTorch.
+  to inspecting the first batch and using it in PyTorch. The Concepts pages use the same images to show how
+  Forebay plans a batch and reproduces it by step number.
 - The functions of `forebay.index` refuse a directory that holds a dataset which `forebay.ingest`, `forebay.writer` or
   `forebay.prime` wrote, whose place the index took without a word. `overwrite=True` replaces the dataset and deletes its files,
   except those that the new manifest names. An indexed dataset gets a new version as before.

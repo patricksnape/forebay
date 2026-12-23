@@ -1,7 +1,11 @@
 # Concepts
 
-Start with [Dataset, Plan, Pipeline](model.md) to see how Forebay turns a dataset
-into batches. For a working example, [read your first batch](../getting-started/first-pipeline.md).
+How can you see the batch at step 1000 before you’ve run step 0?
+Start with [Why Forebay plans ahead](design.md) to see how this works and
+what it means for the way Forebay reads and stores data.
+
+[Dataset, Plan, Pipeline](model.md) follows the same batch in Python.
+You can run the example with the [images from Getting started](../getting-started/first-pipeline.md).
 
 ## How does Forebay choose samples?
 
@@ -11,9 +15,6 @@ into batches. For a working example, [read your first batch](../getting-started/
 - [Randomness](randomness.md) explains when repeated samples get the same augmentation and how to reproduce random choices in your own code.
 
 ## What affects loading speed?
-
-The [design guide](design.md) explains why Forebay plans reads in advance and
-how the cost of reading from an object store influences its design.
 
 - [Explain and check](explain.md) shows how to check a plan and find out where a pipeline spends its time.
 - [Choosing settings](performance.md) helps you interpret those results for your hardware and storage.

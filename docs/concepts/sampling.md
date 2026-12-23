@@ -1,23 +1,28 @@
 # Sampling and balance
 
-A plan decides *what* an epoch holds: which rows take part, how often each is used, and what a single
-batch may contain. Those are three separate questions, and three arguments of
-[`forebay.Plan`][forebay.Plan] answer them. A fourth spells out the whole order instead:
+Suppose your dataset contains 240 images labelled `cat` and only 10 labelled
+`owl`. Shuffling changes their order, but you’ll still see 24 cats for every
+owl over a full pass. How do you give the two classes equal weight? And does
+balancing the epoch guarantee that every batch contains an owl?
 
-| question | argument | example |
+[`forebay.Plan`][forebay.Plan] lets you control these choices separately.
+
+| Question | Argument | Example |
 |---|---|---|
-| which rows take part? | `where=` | `"split == 'train' and quality > 0.3"` |
-| how often is each used? | `weights=`, `epoch_size=` | `forebay.Balance("label")` |
-| what may one batch hold? | `rule=` | `forebay.PerBatch("label", k=4)` |
-| all of it, spelled out per epoch | `order=` | `forebay.Order(curriculum)` ([below](#an-explicit-order-order)) |
+| Which rows are eligible? | `where=` | `"split == 'train' and quality > 0.3"` |
+| How often should each row appear? | `weights=`, `epoch_size=` | `forebay.Balance("label")` |
+| What must each batch contain? | `rule=` | `forebay.PerBatch("label", k=4)` |
+| What if I already know the order? | `order=` | [`forebay.Order(curriculum)`](#an-explicit-order-order) |
 
-All of them are planned ahead. Nothing is read to evaluate them, the result is deterministic, resume is
-exact, and [`plan.view()`][forebay.Plan.view] shows the effect without a GPU or a pipeline. Each example
-on this page builds a plan, plans one epoch with the plan view and counts.
+Balancing the epoch changes how often each class appears overall. To control
+the mix within each batch, use a [batch rule](#what-a-batch-may-hold-rules).
+You can check either choice with [`plan.view()`][forebay.Plan.view] before
+you build a pipeline or decode any images.
 
-The toy data is an imbalanced set of 400 tiny images. It has four classes in `kind` (cat 240, dog 100,
-fox 50, owl 10), an `origin` (`web` or `internal`), a `group`, a numeric `quality` and a tags column
-`objects`.
+The examples use a dataset of 400 images. Run this script to create it.
+The `kind` column contains four classes (240 cats, 100 dogs, 50 foxes and
+10 owls). Each image also has an `origin`, a `group`, a `quality` score
+and a set of `objects` tags.
 
 ```python
 --8<-- "snippets/make_toy_imbalanced.py"

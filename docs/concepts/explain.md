@@ -1,7 +1,12 @@
 # Explain and check
 
-forebay measures itself, so you do not have to guess why training is slow. These calls answer these
-questions ([Before you train](../guides/before-training.md) walks through the ones that run before a run):
+A loader can deliver twice as many images per second without making training
+any faster. If the model already has its next batch when it needs it, speeding
+up the loader won’t shorten a step.
+
+Start by measuring how long your training loop waits for data. If you’re
+still setting up the pipeline, [Before you train](../guides/before-training.md)
+shows what you can check before the first step.
 
 | Question | Call | When | Reads data |
 |---|---|---|---|
@@ -29,9 +34,13 @@ rates. It returns a [`Report`][forebay.explain.Report], which `print` shows.
 --8<-- "snippets/output/explain_report.txt"
 ```
 
-The loop here does nothing but take a mean, so it waits for the loader 68% of the time, and `loader_bound`
-is `True`. In a real run, that wait is the number to read, not the loader's own rate. The share is the time
-waited over the time run, both counted from the first batch to the latest, however long the run.
+In this report the loop waited for data 51% of the time. The 12 decode
+threads were 97% busy, so the first suggestion is to reduce the work of
+decoding images. The loop only computes a mean. Run the same check with
+your model to see how much of that wait remains during training.
+
+The wait percentage covers the time from the first batch to the latest.
+The report lists the time to the first batch separately.
 
 | `Report` field | Content |
 |---|---|
