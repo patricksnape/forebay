@@ -350,7 +350,7 @@ def test_resources_model_the_cache(remote, tmp_path):
     assert rep.cache is not None and rep.cache.suggested and rep.cache.share == 1.0
     # A tensor lane on the CPU: files.
     assert rep.cache.store is forebay.CacheStore.DISK
-    assert "cache_mb=" in rep.text()
+    assert "cache_mb=" in str(rep)
     half = rep.epoch_bytes / 2 / 2**20
     rep = pipe(
         forebay.Tuning(io=forebay.tuning.IO(cache_mb=half, cache_dir=str(tmp_path)))

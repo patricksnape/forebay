@@ -763,9 +763,9 @@ def test_explain_reports_the_cpu_path(vds, ads, tds):
     ]:
         r = _explain(p)
         f = [x for x in r.findings if x.title == "This pipeline runs on the CPU"]
-        assert len(f) == 1 and gpu_path in f[0].why and 'to_torch("cuda")' in f[0].do, r.text()
+        assert len(f) == 1 and gpu_path in f[0].why and 'to_torch("cuda")' in f[0].do, str(r)
         assert any(s.startswith("device: the CPU") for s in r.summary)
-        assert "This pipeline runs on the CPU" in r.text() and r.as_dict()["findings"]
+        assert "This pipeline runs on the CPU" in str(r) and r.as_dict()["findings"]
 
 
 def test_patch_chunk_pool_changes_nothing_but_hits(vols):

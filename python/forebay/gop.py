@@ -92,9 +92,6 @@ class GopReport:
     notes: list[str] = field(default_factory=list)
 
     def __str__(self) -> str:
-        return self.text()
-
-    def text(self) -> str:
         """Return the candidates (bytes, decode work, NVDEC cost, keyframes), chosen one marked."""
         lines = [
             f"GOP selection: {self.sampled_videos} videos re-encoded per candidate, "
@@ -459,9 +456,6 @@ class PerVideoReport:
         return self.gops
 
     def __str__(self) -> str:
-        return self.text()
-
-    def text(self) -> str:
         """Return the allocation, its predicted bytes and decode cost vs the best single GOP."""
         pv, un = self.predicted["per_video"], self.predicted["uniform"]
         hist = ", ".join(f"{g:g} s: {n}" for g, n in sorted(self.counts.items()))

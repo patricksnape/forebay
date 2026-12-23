@@ -81,7 +81,7 @@ def test_an_outage_that_ends_costs_no_sample(
         assert b["failures"] == 0 and _value(b, source) == b["row"].tolist()
         rows += b["row"].tolist()
     assert rows == list(range(N))
-    report = pipe.explain().text()
+    report = str(pipe.explain())
     sent_again = re.search(r"store: (\d+) reads failed and were sent again", report)
     # (a request the server is too slow to answer is sent again as well)
     assert sent_again is not None and int(sent_again[1]) >= 8, report

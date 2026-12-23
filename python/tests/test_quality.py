@@ -30,7 +30,7 @@ def _poor(plan, **kw):
 def test_a_global_shuffle_is_as_good_as_a_true_one(by_class):
     for ranks in (1, 4):
         q = _plan(by_class, world_size=ranks).quality()
-        assert q.ok and not q.poor, q.text()
+        assert q.ok and not q.poor, str(q)
         assert {"coverage", "epochs", "order", "mixing", "neighbours"} <= {m.name for m in q}
         assert ("ranks" in {m.name for m in q}) == (ranks > 1)
 
@@ -61,7 +61,7 @@ def test_the_spread_of_a_true_shuffle_is_one():
 
 def test_weights_and_where_set_what_is_expected(by_class):
     balanced = _plan(by_class, where="label < 3", weights=forebay.Balance("label"))
-    assert not _poor(balanced), balanced.quality().text()
+    assert not _poor(balanced), str(balanced.quality())
 
 
 def test_by_names_a_column_that_exists(by_class):
@@ -177,7 +177,7 @@ def test_other_orders_are_compared_whatever_the_source(by_class, tmp_path):
 
     rows = pipe.tradeoffs([{}, {"shuffle": Shuffle.GLOBAL}])
     assert rows[0]["spread"] > 3 and rows[1]["spread"] < 1.5
-    assert "spread" in rows.text()
+    assert "spread" in str(rows)
 
     html = tmp_path / "r.html"
     r = compare(pipe, epochs=2, html_path=str(html))

@@ -710,9 +710,6 @@ class TuneReport:
     notes: list[str] = field(default_factory=list)
 
     def __str__(self) -> str:
-        return self.text()
-
-    def text(self) -> str:
         """Return the report as text: the change in rate, the tuning, and one line per trial."""
         lines = [
             f"tune: {self.baseline:.1f} -> {self.best:.1f} {self.unit} "

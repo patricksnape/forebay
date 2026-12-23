@@ -240,6 +240,6 @@ def test_no_report_prints_and_print_shows_its_text(tmp_path, capsys):
     reports.append(fb.prime(out.dataset, tmp_path / "primed"))
     assert capsys.readouterr().out == ""
     for r in reports:
-        assert str(r) == r.text() and r.text()
+        assert len(str(r)) > 20 and not hasattr(r, "text")
     for c in (tuning.TuneReport, GopReport, PerVideoReport, PrimeReport, Tradeoffs):
         assert "__str__" in vars(c)

@@ -66,7 +66,7 @@ def test_the_report_is_what_the_lane_allocates(ds):
     assert rep.host_total() == sum(
         u.bytes for u in rep.uses if u.place in (Place.HOST, Place.PINNED)
     )
-    assert "page cache" in rep.text()
+    assert "page cache" in str(rep)
 
 
 def test_knobs_move_the_allocations(ds, tds):

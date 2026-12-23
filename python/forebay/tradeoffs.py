@@ -150,9 +150,6 @@ class Tradeoffs(list[TradeoffRow]):
     """
 
     def __str__(self) -> str:
-        return self.text()
-
-    def text(self) -> str:
         """Return the table of candidates, Pareto rows marked with `*`."""
         head = (
             f"{'plan':<58} {'samples/s':>10} {'bound':>7} {'GET/smp':>8} {'MB/smp':>7} "

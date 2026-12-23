@@ -84,7 +84,7 @@ class TokenBudget:
             return None
         return sum(int(s.supervised or 0) for s in self.sources)
 
-    def text(self) -> str:
+    def __str__(self) -> str:
         """Return the budget as text: the steps and epochs, then one line per source."""
         lines = [
             f"token budget: {_count(self.asked)} tokens = {self.steps} steps ({self.epochs:.2f} "
@@ -107,9 +107,6 @@ class TokenBudget:
                 line += f"  {_count(int(s.supervised or 0)):>8} ({s.supervised_share or 0.0:.0%})"
             lines.append(line)
         return "\n".join(lines)
-
-    def __str__(self) -> str:
-        return self.text()
 
     def as_dict(self) -> dict[str, Any]:
         """Return the budget as plain values (for JSON)."""

@@ -120,7 +120,7 @@ class Resources:
         """Return the host memory the pipeline holds, pageable and pinned."""
         return self.total(Place.HOST) + self.total(Place.PINNED)
 
-    def text(self) -> str:
+    def __str__(self) -> str:
         """Return the report as text.
 
         One line per allocation, the totals against what is free, and the notes."""
@@ -156,9 +156,6 @@ class Resources:
             )
         lines += [f"- {n}" for n in self.notes]
         return "\n".join(lines)
-
-    def __str__(self) -> str:
-        return self.text()
 
     def as_dict(self) -> dict[str, Any]:
         """Return the report as plain values (for JSON)."""

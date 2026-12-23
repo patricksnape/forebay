@@ -118,9 +118,6 @@ class Report:
     hw_jpeg: HwJpeg | None = None
 
     def __str__(self) -> str:
-        return self.text()
-
-    def text(self) -> str:
         """Return the report as text: the summary, then the numbered findings with why and do."""
         out = ["forebay explain", "=" * 15, *self.summary, ""]
         if not self.findings:

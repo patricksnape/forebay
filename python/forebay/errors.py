@@ -145,7 +145,7 @@ class CheckFailed(RuntimeError):
 
     def __init__(self, report: CheckReport) -> None:
         self.report = report
-        super().__init__("forebay check failed:\n" + report.text())
+        super().__init__("forebay check failed:\n" + str(report))
 
     def __reduce__(self) -> tuple[Any, ...]:
         """Pickle by the arguments."""
@@ -168,7 +168,7 @@ class VerifyFailed(RuntimeError):
         self.columns, self.version_dir = list(columns), version_dir
         super().__init__(
             f"prime {report.dataset_dir}: verify failed for {self.columns}; the version in "
-            f"{version_dir} was not published\n{report.text()}"
+            f"{version_dir} was not published\n{str(report)}"
         )
 
     def __reduce__(self) -> tuple[Any, ...]:

@@ -159,7 +159,7 @@ def test_the_wait_share_is_over_the_whole_run_past_the_recent_window(token_pipe,
     report = token_pipe.explain()
     assert report.loader_bound is True
     assert any("waited 50%" in line for line in report.summary), report.summary
-    assert "verdict: loader-bound" in report.text()
+    assert "verdict: loader-bound" in str(report)
     assert report.as_dict()["loader_bound"] is True
     stats = token_pipe.stats()
     assert abs(stats["wait_ms_mean"] - 5.0) < 0.01

@@ -34,7 +34,7 @@ Use it in a training script or a test, where `quality.ok` is False when any prop
 
 ```python
 quality = plan.quality()
-assert quality.ok, quality.text()
+assert quality.ok, str(quality)
 ```
 
 ## What each line means

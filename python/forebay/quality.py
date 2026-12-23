@@ -75,7 +75,7 @@ class PlanQuality(list[Measure]):
             raise KeyError(f"no measure {key!r} (have {[m.name for m in self]})")
         return super().__getitem__(key)
 
-    def text(self) -> str:
+    def __str__(self) -> str:
         """Return the title and one line per property, with a poor one's fix indented below."""
         out = [self.title]
         for m in self:
@@ -84,11 +84,8 @@ class PlanQuality(list[Measure]):
                 out.append(f"{'':<20}fix: {m.fix}")
         return "\n".join(out)
 
-    def __str__(self) -> str:
-        return self.text()
-
     def __repr__(self) -> str:
-        return self.text()
+        return str(self)
 
 
 @dataclass

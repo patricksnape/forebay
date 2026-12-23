@@ -254,9 +254,6 @@ class PrimeReport:
     verify: dict[str, dict[str, int | str | bool | float]] | None = None
 
     def __str__(self) -> str:
-        return self.text()
-
-    def text(self) -> str:
         """Return the report as text.
 
         It covers sharing, bytes before and after, transcodes, notes and verification."""
@@ -301,7 +298,7 @@ class PrimeReport:
                 f"{'ok' if v['ok'] else 'FAILED'}{extra}"
             )
         for c, r in (self.gop or {}).items():
-            s += f"\n{c}: " + r.text()
+            s += f"\n{c}: " + str(r)
         return s
 
 

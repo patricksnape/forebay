@@ -69,9 +69,6 @@ class CheckReport(list[Issue]):
     """The `Issue`s `Pipeline.check()` found, worst first (errors, then warnings, then info)."""
 
     def __str__(self) -> str:
-        return self.text()
-
-    def text(self) -> str:
         """Return one line per issue, with its fix indented below, or "check: no problems found"."""
         if not self:
             return "check: no problems found"

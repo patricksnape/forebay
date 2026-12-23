@@ -874,7 +874,7 @@ def test_token_budget_previews_each_source(tmp_path: Path, last: forebay.Last) -
     # Over whole passes the preview's supervised count is the batches' (to the last partial pass).
     for i, s in enumerate(budget.sources):
         assert supervised[i] == pytest.approx(s.supervised, rel=0.05)
-    assert "chat" in budget.text() and "passes" in budget.text()
+    assert "chat" in str(budget) and "passes" in str(budget)
     with pytest.raises(ValueError, match="positive"):
         pipe.token_budget(0)
 
@@ -1015,7 +1015,7 @@ def test_a_token_budget_is_reached_by_the_fewest_steps_delivered(
         assert one == budget.__class__(24, 3, 1.0, one.sources) and one.shortfall == 0
     else:
         assert one.steps == pipe.plan.steps(0) and one.shortfall == 24 - one.tokens > 0
-        assert "short by" in one.text()
+        assert "short by" in str(one)
     assert pipe.token_budget(8, epochs=1).shortfall == 0
     with pytest.raises(ValueError, match="epochs"):
         pipe.token_budget(8, epochs=0)

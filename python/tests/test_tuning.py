@@ -203,7 +203,7 @@ def test_tune_ram_budget_stops_trials():
     assert all(isinstance(t, Trial) for t in rep.trials)
     assert rep.trials[0].rejected is None and rep.trials[0].ram_gb < 0.2
     assert rep.trials[1].rejected.startswith("stopped") and not rep.trials[1].kept
-    assert "RAM budget 0.2 GB" in rep.text() and "stopped" in rep.text()
+    assert "RAM budget 0.2 GB" in str(rep) and "stopped" in str(rep)
 
 
 def test_stage_knobs_come_from_tuning(tmp_path):

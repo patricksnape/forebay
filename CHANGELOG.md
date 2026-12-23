@@ -71,9 +71,9 @@ All notable changes to forebay are recorded here. The format follows
   `"scene"`. `None`, the default, keeps the dataset's order; `forebay.options.PrimeOrder` is gone, and a pipeline or a
   list of rows are passed as before.
 - No report prints itself. `Pipeline.explain()`, `check()` and `tradeoffs()` return their report without printing it,
-  and have no `print_report=`: write `print(pipe.explain())`. `print` shows the text of every report, those of
-  `forebay.tune`, `forebay.prime` and `choose_gop` too. Table rows that `annotations.from_table` cannot match raise
-  a Python warning, where they printed a line.
+  and have no `print_report=`: write `print(pipe.explain())`. `print` shows every report, those of `forebay.tune`,
+  `forebay.prime` and `choose_gop` too, and `str(report)` is its text: `.text()` is gone. Table rows that
+  `annotations.from_table` cannot match raise a Python warning, where they printed a line.
 - Every exception to catch is in `forebay.errors`: `CheckFailed` (was in `forebay.check`), `VerifyFailed` (was in
   `forebay.priming`), `OverBudget` (was in `forebay.tuning`) and `KernelNotCached` (was in `forebay.kernels`), beside
   `StepFailed`, `TooManyFailures` and `ReadFailed`. `CheckFailed` is a `RuntimeError`, as the others are, and
