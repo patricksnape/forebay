@@ -75,7 +75,7 @@ pub enum AudioCodec {
     Aac,
 }
 
-/// Remux `src` into `dst` with the first video stream copied and the audio re-encoded to `codec`, in the program
+/// Remux `src` into `dst` with the first video stream, if there is one, copied and the audio re-encoded to `codec`, in the program
 /// `ffmpeg` (for audio forebay cannot decode).
 pub fn transcode_audio(
     src: &Path,
@@ -86,7 +86,8 @@ pub fn transcode_audio(
     let mut c = Command::new(ffmpeg);
     c.args(["-hide_banner", "-loglevel", "error", "-nostdin", "-y", "-i"])
         .arg(src);
-    c.args(["-map", "0:v:0", "-map", "0:a?", "-c:v", "copy"]);
+    // (V: a cover picture is no video)
+    c.args(["-map", "0:V:0?", "-map", "0:a?", "-c:v", "copy"]);
     match codec {
         AudioCodec::Flac => c.args(["-c:a", "flac"]),
         AudioCodec::Aac => c.args(["-c:a", "aac", "-b:a", "192k"]),

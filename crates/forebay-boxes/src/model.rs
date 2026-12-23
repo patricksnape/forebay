@@ -224,8 +224,7 @@ impl BoxModel {
             }
             (StoreSpec::Zarr(_), UnitSpec::Boxes { .. }) => {
                 return Err(Error::Other(
-                    "boxes centred by label classes read volumes (forebay.ingest.volumes)"
-                        .into(),
+                    "boxes centred by label classes read volumes (forebay.ingest.volumes)".into(),
                 ));
             }
         };

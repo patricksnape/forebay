@@ -206,6 +206,17 @@ impl Decoder {
         };
         // SAFETY: valid handle; the region obeys the iMCU alignment rule (CropPlan::new).
         self.check(unsafe { tj::tj3SetCroppingRegion(self.h, reg) })?;
+        // SAFETY: a plain getter on a valid handle.
+        let space = unsafe { tj::tj3Get(self.h, tj::TJPARAM_TJPARAM_COLORSPACE as i32) };
+        if space == tj::TJCS_TJCS_CMYK as i32 || space == tj::TJCS_TJCS_YCCK as i32 {
+            self.decode_cmyk(jpeg, plan, out)?;
+            return Ok(Decoded {
+                width: plan.width,
+                height: plan.height,
+                crop: plan.crop,
+                eighths: plan.eighths,
+            });
+        }
         // SAFETY: `out` holds >= width * height * 3 bytes = pitch * destination height (packed RGB).
         let rc = unsafe {
             tj::tj3Decompress8(
@@ -224,6 +235,33 @@ impl Decoder {
             crop: plan.crop,
             eighths: plan.eighths,
         })
+    }
+
+    /// The pixels of a CMYK or YCCK JPEG as RGB in `out`, at the scale and region set on the handle.
+    ///
+    /// Such files hold inverted ink (255 is none), as Adobe's programs write them, so a channel is its ink times
+    /// the black: what Pillow's conversion to RGB gives.
+    fn decode_cmyk(&mut self, jpeg: &[u8], plan: &CropPlan, out: &mut [u8]) -> Result<()> {
+        let mut ink = vec![0u8; plan.width as usize * plan.height as usize * 4];
+        // SAFETY: `ink` holds width * height * 4 bytes = pitch * destination height (packed CMYK).
+        let rc = unsafe {
+            tj::tj3Decompress8(
+                self.h,
+                jpeg.as_ptr(),
+                jpeg.len() as _,
+                ink.as_mut_ptr(),
+                (plan.width * 4) as i32,
+                tj::TJPF_TJPF_CMYK,
+            )
+        };
+        self.check(rc)?;
+        for (rgb, cmyk) in out.chunks_exact_mut(3).zip(ink.chunks_exact(4)) {
+            let k = u32::from(cmyk[3]);
+            for (to, &c) in rgb.iter_mut().zip(cmyk) {
+                *to = ((u32::from(c) * k + 127) / 255) as u8;
+            }
+        }
+        Ok(())
     }
 }
 

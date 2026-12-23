@@ -106,3 +106,32 @@ fn a_header_with_no_scan_does_not_lend_an_older_size_to_the_next_image() {
         .unwrap();
     assert!(c.width > 0 && c.height > 0, "{c:?}");
 }
+
+#[test]
+fn cmyk_decodes_to_rgb() {
+    let j = include_bytes!("data/cmyk_32x16.jpg");
+    let mut dec = Decoder::new().unwrap();
+    let mut buf = vec![];
+    let d = dec.decode_full(j, &mut buf).unwrap();
+    assert_eq!((d.width, d.height), (32, 16));
+    // The middles of its four squares: cyan, magenta, yellow and half black.
+    for (x, y, want) in [
+        (4, 4, [0, 255, 255]),
+        (28, 4, [255, 0, 255]),
+        (4, 12, [255, 255, 0]),
+        (28, 12, [127, 127, 127]),
+    ] {
+        let at = (y * 32 + x) * 3;
+        let got = &buf[at..at + 3];
+        assert!(
+            got.iter()
+                .zip(want)
+                .all(|(&g, w)| (i32::from(g) - w).abs() <= 3),
+            "({x}, {y}): {got:?}, not {want:?}"
+        );
+    }
+    // A failed image before it, and an RGB one after it, change nothing.
+    assert!(dec.decode_full(&j[..200], &mut buf).is_err());
+    let rgb = sample().unwrap();
+    assert_eq!(dec.decode_full(&rgb, &mut buf).unwrap().width, 640);
+}

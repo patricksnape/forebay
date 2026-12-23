@@ -118,3 +118,26 @@ def test_a_batch_larger_than_the_read_arena_does_not_stall(tmp_path):
     for _ in range(3):
         _, b = next(it)
         assert b["image"].shape == (8, 3, 32, 32)
+
+
+@pytest.mark.parametrize(
+    "device",
+    [
+        "cpu",
+        pytest.param(
+            "cuda:0",
+            marks=pytest.mark.skipif(not os.environ.get("FOREBAY_GPU_TESTS"), reason="GPU test"),
+        ),
+    ],
+)
+def test_cmyk_jpegs_decode_as_pillow_converts_them(tmp_path, device):
+    d = tmp_path / "c" / "a"
+    d.mkdir(parents=True)
+    y, x = np.mgrid[0:48, 0:64]
+    ink = np.stack([x * 4, y * 5, 255 - x * 3, y * 3], -1).astype(np.uint8)
+    PIL.fromarray(ink, "CMYK").save(d / "0.jpg", quality=95, subsampling=0)
+    PIL.fromarray(ink[..., :3]).save(d / "1.jpg", quality=95, subsampling=0)
+    want = [np.asarray(PIL.open(d / f"{i}.jpg").convert("RGB")) for i in range(2)]
+    ix = forebay.index.files(tmp_path / "ds", d / "*.jpg")
+    got = _decode(str(tmp_path / "ds"), device, 2)
+    assert ix.rows == 2 and np.abs(got.astype(int) - np.stack(want).astype(int)).max() <= 3

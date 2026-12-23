@@ -101,11 +101,11 @@ worst = {}
 for k, r in enumerate(c[0]["row"]):
     d = (c[0]["image"][k].int() - g[0]["image"][k].int()).abs()
     worst[kinds[r]] = max(worst.get(kinds[r], 0), d.max().item())
-# CMYK: nvJPEG reports 4 components, so the GPU lane hands them to the CPU decoder, which fails on
-# them (TurboJPEG has no CMYK -> RGB) in both lanes alike: failed slots, filled from a neighbour.
+# CMYK: nvJPEG reports 4 components, so the GPU lane hands them to the CPU decoder, in both
+# lanes alike.
 print(f"synthetic: {len(rows)} JPEGs, max |diff| per layout {worst}; failures CPU {c[0]['failures']} / GPU "
       f"{g[0]['failures']} (the {kinds.count('cmyk')} CMYK); nvJPEG decoded {cnt.get('gpu_jpeg')}")
-assert c[0]["failures"] == g[0]["failures"] == kinds.count("cmyk")
+assert c[0]["failures"] == g[0]["failures"] == 0
 assert max(worst.values()) <= 4, worst
 assert cnt.get("gpu_jpeg") >= len(rows) - kinds.count("cmyk")
 shutil.rmtree(syn)
