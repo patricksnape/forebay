@@ -176,3 +176,53 @@ def test_clip_audio_ignores_rounded_container_timestamps(tmp_path):
         a = np.asarray(b["audio"])[0, 0]
         s0 = f0 * 1764
         assert np.allclose(a, ref[s0 : s0 + len(a)], atol=1e-5), f0
+
+
+@pytest.mark.parametrize("recorded", [True, False], ids=["duration column", "decoded length"])
+def test_spans_start_where_the_plan_draws_them(tmp_path, recorded):
+    """`batch["start"]` is where each span starts, in samples: the span holds the row's samples from
+    there. The start is the plan's draw, from the sample's draw key and the row's duration (the
+    `duration` column, else the decoded length), so it repeats with the draw key: on resume, and
+    every epoch under `Draws.PER_ROW`."""
+    import wave
+
+    rate = 8000
+    for i in range(6):
+        with wave.open(str(tmp_path / f"{i}.wav"), "wb") as w:
+            w.setnchannels(1)
+            w.setsampwidth(2)
+            w.setframerate(rate)
+            # (each sample holds its own index, so a span shows where it starts)
+            w.writeframes((np.arange((2 + i) * rate) % 30000).astype("<i2").tobytes())
+    paths = [str(tmp_path / f"{i}.wav") for i in range(6)]
+    durations = np.arange(6, dtype=np.float64) + 2
+    table = {"audio": paths, **({"duration": durations.tolist()} if recorded else {})}
+    files = {"audio": fb.index.File()}
+    ds = fb.index.table(str(tmp_path / "ds"), table, file_columns=files).dataset
+
+    def run(draws=fb.Draws.PER_USE, epoch=0):
+        plan = fb.Plan(ds, global_batch_size=3, seed=4, units=fb.Spans(seconds=1.0), draws=draws)
+        pipe = fb.Pipeline(plan, fb.Audio(rate=rate)).to_numpy()
+        return pipe, [b for _, b in pipe.epoch(epoch)]
+
+    pipe, got = run()
+    starts = []
+    for b in got:
+        a = np.round(np.asarray(b["audio"]) * 32768).astype(np.int64)
+        for clip, start, row in zip(a, b["start"], b["row"]):
+            assert 0 <= start <= (2 + row) * rate - rate
+            np.testing.assert_array_equal(clip, (start + np.arange(rate)) % 30000)
+            starts.append(int(start))
+    assert len(set(starts)) > 1
+    # Every source of a sample can find its span from its draw key and its row's duration.
+    for b in got:
+        room = durations[b["row"]] - 1.0
+        want = fb.random.uniform(b["draw"], int(fb._forebay.DrawOp.Span), 0) * room
+        np.testing.assert_array_equal(b["start"], np.round(want * rate).astype(np.int64))
+    # The same draw keys, the same spans.
+    again = pipe.batch_at(1)
+    np.testing.assert_array_equal(again["start"], got[1]["start"])
+    _, first = run(fb.Draws.PER_ROW)
+    _, later = run(fb.Draws.PER_ROW, epoch=1)
+    by_row = lambda bs: {int(r): int(s) for b in bs for r, s in zip(b["row"], b["start"])}  # noqa: E731
+    assert by_row(first) == by_row(later)

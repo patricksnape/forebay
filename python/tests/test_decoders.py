@@ -425,6 +425,15 @@ def test_a_decoder_takes_no_options_it_would_ignore() -> None:
     assert forebay.Tensor("cloud", name="c", decoder=dec).key == "c"
 
 
+def test_a_decoder_beside_spans_needs_the_rows_durations(clouds: str) -> None:
+    """Under `Spans(seconds=)` a decoder is told the span drawn from each row's duration."""
+    plan = forebay.Plan(
+        forebay.Dataset(clouds), global_batch_size=4, units=forebay.Spans(seconds=1.0)
+    )
+    with pytest.raises(ValueError, match=r"beside Spans\(seconds=\).* `duration` column"):
+        forebay.Pipeline(plan, forebay.Tensor("cloud", decoder=forebay.Decoder("pointcloud")))
+
+
 def test_two_ranks_split_each_step_and_resume_on_another_layout(clouds: str) -> None:
     whole = [
         b for _, (s, b) in zip(range(3), _pipe(clouds, batch=4, last=forebay.Last.WRAP).steps())

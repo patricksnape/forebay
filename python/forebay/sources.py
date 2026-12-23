@@ -293,7 +293,7 @@ class Audio:
     """Read a column of audio: `batch["audio"]`, float32.
 
     The audio is `(B, samples)`, or `(B, 2, samples)` in stereo; `batch["length"]` holds each
-    sample's length in samples.
+    sample's length in samples, and `batch["start"]` where it starts in its row, in samples.
 
     ```python
     plan = forebay.Plan(ds, global_batch_size=32, seed=0, units=forebay.Spans(seconds=4.0))

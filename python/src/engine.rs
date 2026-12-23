@@ -4086,13 +4086,13 @@ pub(crate) fn tensor_next(
     )
 }
 
-/// (step, audio tensor [B, C, T], lengths, rows, positions, bucket, failures, epochs, real items, [(field, tensor)],
-/// (replaced (slot, source slot) pairs, slots delivered zeroed)):
-/// lengths, rows, positions and epochs as int64 buffers.
+/// (step, audio tensor [B, C, T], (lengths, starts), rows, positions, bucket, failures, epochs, real items,
+/// [(field, tensor)], (replaced (slot, source slot) pairs, slots delivered zeroed)):
+/// lengths, starts, rows, positions and epochs as int64 buffers.
 pub(crate) type NextAudio<'py> = (
     u64,
     LaneTensor,
-    Bound<'py, PyByteArray>,
+    (Bound<'py, PyByteArray>, Bound<'py, PyByteArray>),
     Bound<'py, PyByteArray>,
     Bound<'py, PyByteArray>,
     u32,
@@ -4542,7 +4542,10 @@ pub(crate) fn audio_next(py: Python<'_>, b: forebay_audio::audio::AudioBatch) ->
     (
         b.step,
         LaneTensor::from(b.audio),
-        i64_buffer(py, b.lengths.iter().map(|&l| l as i64)),
+        (
+            i64_buffer(py, b.lengths.iter().map(|&l| l as i64)),
+            i64_buffer(py, b.starts.iter().map(|&s| s as i64)),
+        ),
         i64_buffer(py, b.rows.iter().map(|&r| r as i64)),
         i64_buffer(py, b.positions.iter().map(|&p| p as i64)),
         b.bucket,

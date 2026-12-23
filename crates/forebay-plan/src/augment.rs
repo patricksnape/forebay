@@ -44,6 +44,8 @@ pub enum DrawOp {
     /// Beta's Y gamma.
     MixupBeta = 49,
     Mosaic = 56,
+    /// Where a span of a row's audio starts ([`span_start`]).
+    Span = 60,
 }
 
 /// U[0, 1) keyed by (draw key, op, k): forebay.random.uniform.
@@ -51,6 +53,18 @@ pub fn uniform(draw: u64, op: u32, k: u32) -> f64 {
     let key = (((op as u64) << 8) | k as u64).wrapping_mul(0x632B_E59B_D9B4_E019);
     let x = mix(draw ^ mix(key));
     (x >> 11) as f64 / (1u64 << 53) as f64
+}
+
+/// Where a span `seconds` long starts in a row `duration` seconds long, in seconds from the row's start: a draw of the
+/// sample's draw key, so every source of a sample cuts the same span. A row no longer than the span, or of unknown
+/// duration (NaN), starts at 0.
+pub fn span_start(draw: u64, duration: f64, seconds: f64) -> f64 {
+    let room = duration - seconds;
+    if room > 0.0 {
+        uniform(draw, DrawOp::Span as u32, 0) * room
+    } else {
+        0.0
+    }
 }
 
 /// Box-Muller of keyed uniforms (k, k + 1) of `op`.

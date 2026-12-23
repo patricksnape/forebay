@@ -75,8 +75,9 @@ allocates nothing per item. On a GPU pipeline the outputs are pinned host memory
 no further copy ([`forebay.tuning.Python(pinned_mb=)`][forebay.tuning.Python] sizes it). The engine calls both
 methods from several threads at once, so a decoder keeps no state between items.
 
-An item is its bytes, its dataset row and its draw key. The draw key is the only source of randomness a decoder may
-use: a sample is then the same on any thread count, rank layout or resume.
+An item is its bytes, its dataset row, its draw key and, under `Spans(seconds=)`, the span of its row the sample
+covers (`item.span`). The draw key is the only source of randomness a decoder may use: a sample is then the same on
+any thread count, rank layout or resume.
 
 ## The point-cloud decoder
 
@@ -139,6 +140,8 @@ After a rebuild (`pip install -e ./python`), `forebay.Decoder.available()` lists
 
 - One blob column per decoder, decoded on the CPU. GPU decoders wait for the [GPU contract](../development/gpu-contract.md).
 - The whole value of a row: a decoder cannot ask for ranges of it. A value is under 4 GiB.
-- The plan's time window: a decoder sees a row, not the clip or span the plan chose.
+- The clips of `Clips`: a decoder sees its row, not the clip. Under `Spans(seconds=)` it is told the span:
+  `item.span` holds its start and length in seconds, the span the audio beside it covers, and a decoder of a
+  time-indexed format cuts it.
 - Planning by a decoder's costs (budgets over points or rows).
 - Augmentation: decoders deliver data, and `.map` stages transform it.

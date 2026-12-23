@@ -212,6 +212,9 @@ pub struct AudioBatch {
     pub audio: BatchTensor,
     /// Valid samples per clip (the rest of its row is zero).
     pub lengths: Vec<u32>,
+    /// Where each clip starts in its row, in samples at the lane's rate: the plan's span start
+    /// ([`forebay_plan::augment::span_start`]), else 0.
+    pub starts: Vec<u64>,
     pub rows: Vec<u64>,
     pub positions: Vec<u64>,
     pub bucket: u32,
@@ -258,6 +261,10 @@ struct Batch {
     offs: Vec<usize>,
     caps: Vec<usize>,
     lengths: Mutex<Vec<u32>>,
+    /// Per slot: its use's draw key and its row's manifest duration (NaN unknown), for the span start.
+    draws: Vec<u64>,
+    durations: Vec<f64>,
+    starts: Mutex<Vec<u64>>,
     left: AtomicUsize,
     fails: AtomicUsize,
     /// Slots whose clip failed to read or decode.
@@ -271,7 +278,6 @@ struct Job {
     batch: Arc<Batch>,
     slot: usize,
     file: std::result::Result<Buf, Why>,
-    position: u64,
     pool: forebay_runtime::decoded_pool::HostUse<Planes>,
 }
 
@@ -294,15 +300,6 @@ fn clip_samples(a: &forebay_codec::audio::Audio, shape: Shape) -> usize {
     (frames.round() as usize).min(shape.max_samples)
 }
 
-/// splitmix64 keyed by (seed, position): the clip's window draw.
-fn draw(seed: u64, position: u64) -> f64 {
-    let mut z =
-        (seed ^ position.wrapping_mul(0xD1B5_4A32_D192_ED03)).wrapping_add(0x9E37_79B9_7F4A_7C15);
-    z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
-    z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
-    ((z ^ (z >> 31)) >> 11) as f64 / (1u64 << 53) as f64
-}
-
 #[derive(Clone, Copy)]
 struct Shape {
     rate: u32,
@@ -310,7 +307,6 @@ struct Shape {
     window: Option<usize>,
     /// Clips are cut to this many samples (max_seconds).
     max_samples: usize,
-    seed: u64,
 }
 
 fn decode_worker(
@@ -402,7 +398,7 @@ fn decode_worker(
                             cap,
                             dst,
                         );
-                        return Ok(len);
+                        return Ok((len, 0));
                     }
                     planes.resize(shape.channels as usize * total, 0.0f32);
                     forebay_codec::audio::resample_into(
@@ -418,7 +414,27 @@ fn decode_worker(
             // The clip's samples: a random window, or its start (cut to the slot).
             let (start, len) = match shape.window {
                 Some(w) if total > w => {
-                    let s = (draw(shape.seed, job.position) * (total - w + 1) as f64) as usize;
+                    let rate = shape.rate as f64;
+                    let known = b.durations[job.slot];
+                    let duration = if known.is_finite() { known } else { total as f64 / rate };
+                    let planned = forebay_plan::augment::span_start(
+                        b.draws[job.slot],
+                        duration,
+                        w as f64 / rate,
+                    );
+                    let s = (planned * rate).round() as usize;
+                    if s > total - w {
+                        b.log.warn(|| {
+                            format!(
+                                "the audio of row {} is {:.2} s long, and its `duration` column says {:.2} s: its span \
+                                 starts {:.2} s earlier than planned. Correct the column",
+                                b.rows[job.slot],
+                                total as f64 / rate,
+                                known,
+                                (s - (total - w)) as f64 / rate
+                            )
+                        });
+                    }
                     (s.min(total - w), w)
                 }
                 _ => {
@@ -439,12 +455,13 @@ fn decode_worker(
                 };
                 dst.copy_from_slice(&src[c * total + start..c * total + start + len]);
             }
-            Ok(len)
+            Ok((len, start))
         })
         .unwrap_or_else(|m| Err(Why::decode(m)));
         match n {
-            Ok(n) => {
+            Ok((n, start)) => {
                 b.lengths.lock().unwrap()[job.slot] = n as u32;
+                b.starts.lock().unwrap()[job.slot] = start as u64;
                 stats.clips.fetch_add(1, Relaxed);
             }
             Err(why) => {
@@ -1362,7 +1379,7 @@ impl AudioLane {
         let (ds, model) = open_audio(
             &cfg,
             &rt,
-            !cfg.bucket_edges.is_empty() || cfg.decoded_pool_bytes > 0,
+            !cfg.bucket_edges.is_empty() || cfg.decoded_pool_bytes > 0 || cfg.window.is_some(),
         )?;
         let AudioModel {
             objects,
@@ -1470,7 +1487,6 @@ impl AudioLane {
             channels: cfg.channels,
             window: cfg.window.map(|_| slot_samples),
             max_samples,
-            seed: cfg.seed,
         };
         for _ in 0..cfg.threads.max(1) {
             let (j, d, st) = (job_rx.clone(), done_tx.clone(), stats.clone());
@@ -1482,6 +1498,15 @@ impl AudioLane {
 
         let fatal: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
         let (fatal_io, sched2, rank) = (fatal.clone(), sched.clone(), cfg.rank);
+        // (each clip's draw key, from which its span's start is drawn, and its row's duration)
+        let epochs_io = forebay_runtime::BatchEpochs {
+            plan: epochs.plan.clone(),
+            window: epochs.window.clone(),
+            global_batch: epochs.global_batch,
+            rank: epochs.rank,
+        };
+        let (draws_mode, seed) = (cfg.draws, cfg.seed);
+        let durations_io: Arc<Vec<f64>> = Arc::new(durations.clone());
         let caps2 = caps.clone();
         let (start, lookahead) = (cfg.start_step, cfg.lookahead.max(1));
         // The steps' rows: the plan's, or in a join the groups every engine of the join shares.
@@ -1669,16 +1694,28 @@ impl AudioLane {
                     ));
                     return;
                 }
+                let positions: Vec<u64> = items.iter().map(|i| i.1).collect();
+                let draws = rows
+                    .iter()
+                    .zip(epochs_io.epochs(&positions))
+                    .zip(&positions)
+                    .map(|((&r, e), &p)| forebay_plan::draw_key(draws_mode, seed, r, e, p))
+                    .collect();
+                let slot_durations =
+                    rows.iter().map(|&r| durations_io.get(r as usize).copied().unwrap_or(f64::NAN)).collect();
                 let b = Arc::new(Batch {
                     step: s,
                     real,
                     bucket: items.first().map_or(0, |i| i.2),
                     rows,
-                    positions: items.iter().map(|i| i.1).collect(),
+                    positions,
                     staging,
                     offs,
                     caps: slot_caps,
                     lengths: Mutex::new(vec![0; k]),
+                    draws,
+                    durations: slot_durations,
+                    starts: Mutex::new(vec![0; k]),
                     left: AtomicUsize::new(k),
                     fails: AtomicUsize::new(0),
                     failed: Mutex::new(vec![false; k]),
@@ -1691,7 +1728,6 @@ impl AudioLane {
                         batch: b.clone(),
                         slot,
                         file: buf,
-                        position: b.positions[slot],
                         pool: placement.place(row, pool_sizes[row as usize]),
                     };
                     if tokio::task::block_in_place(|| job_tx.send(job)).is_err() {
@@ -1831,9 +1867,11 @@ impl AudioLane {
                 Ok(Resolution::Zeroed) => {
                     // (a failed clip delivered zeroed: no samples, length 0)
                     let mut lengths = b.lengths.lock().unwrap();
+                    let mut starts = b.starts.lock().unwrap();
                     for (i, &f) in failed.iter().enumerate() {
                         if f {
                             lengths[i] = 0;
+                            starts[i] = 0;
                             zeroed.push(i);
                         }
                     }
@@ -1850,6 +1888,7 @@ impl AudioLane {
         let src = src.as_deref();
         let from = |slot: usize| src.map_or(slot, |s| s[slot]);
         let lengths = forebay_source::example::gather(&b.lengths.lock().unwrap(), src);
+        let starts = forebay_source::example::gather(&b.starts.lock().unwrap(), src);
         let rows_b = forebay_source::example::gather(&b.rows, src);
         let positions = forebay_source::example::gather(&b.positions, src);
         let replaced: Vec<(usize, usize)> = src.map_or_else(Vec::new, |s| {
@@ -1974,6 +2013,7 @@ impl AudioLane {
             audio,
             fields,
             lengths,
+            starts,
             epochs: self.epochs.epochs(&positions),
             rows: rows_b,
             valid,
@@ -2078,6 +2118,7 @@ impl forebay_source::JoinPart for ReportedAudio {
                     t.copy_slots(&moves)?;
                 }
                 b.lengths = gather(&b.lengths, Some(src));
+                b.starts = gather(&b.starts, Some(src));
                 b.rows = gather(&b.rows, Some(src));
                 b.positions = gather(&b.positions, Some(src));
                 b.epochs = gather(&b.epochs, Some(src));
@@ -2087,6 +2128,7 @@ impl forebay_source::JoinPart for ReportedAudio {
                 b.audio.zero_slots(slots)?;
                 for &s in slots {
                     b.lengths[s] = 0;
+                    b.starts[s] = 0;
                 }
                 b.zeroed = slots.to_vec();
             }

@@ -375,11 +375,39 @@ pub struct Item<'a> {
     /// The use's draw key: the only source of randomness a decoder may use, so a sample is the same on any thread,
     /// rank layout or resume.
     pub draw: u64,
+    /// The span of its row the sample covers, under `Plan(units=forebay.Spans(seconds=))`: every source of the
+    /// sample covers this span, so a decoder of a time-indexed format cuts it. `None` under other units.
+    pub span: Option<Span>,
 }
 
 impl<'a> Item<'a> {
     pub fn new(bytes: &'a [u8], row: u64, draw: u64) -> Self {
-        Item { bytes, row, draw }
+        Item {
+            bytes,
+            row,
+            draw,
+            span: None,
+        }
+    }
+
+    /// This item, covering `span` of its row.
+    pub fn with_span(mut self, span: Option<Span>) -> Self {
+        self.span = span;
+        self
+    }
+}
+
+/// The part of its row a sample covers, in seconds from the row's start.
+#[derive(Debug, Clone, Copy, PartialEq)]
+#[non_exhaustive]
+pub struct Span {
+    pub start: f64,
+    pub seconds: f64,
+}
+
+impl Span {
+    pub fn new(start: f64, seconds: f64) -> Self {
+        Span { start, seconds }
     }
 }
 
@@ -1256,13 +1284,7 @@ mod tests {
     fn items(bufs: &[Vec<u8>]) -> Vec<Option<Item<'_>>> {
         bufs.iter()
             .enumerate()
-            .map(|(i, b)| {
-                Some(Item {
-                    bytes: b,
-                    row: i as u64,
-                    draw: 0,
-                })
-            })
+            .map(|(i, b)| Some(Item::new(b, i as u64, 0)))
             .collect()
     }
 

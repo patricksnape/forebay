@@ -281,6 +281,7 @@ mod step_tests {
             &uses(4),
             &bufs,
             &Default::default(),
+            None,
         )
         .unwrap();
         (s, dec.outputs().to_vec())

@@ -120,6 +120,9 @@ class AudioKey(StrEnum):
     """The clips' samples."""
     LENGTH = "length"
     """Each clip's samples before padding."""
+    START = "start"
+    """Where each clip starts in its row, in samples at the source's rate: under `Spans(seconds=)`,
+    the span the plan drew; otherwise 0."""
     BUCKET = "bucket"
     """The batch's duration bucket."""
     REPLACED = "replaced"

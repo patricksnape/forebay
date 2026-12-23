@@ -6703,7 +6703,7 @@ class Pipeline:
             (
                 step,
                 audio,
-                len_b,
+                (len_b, start_b),
                 row_b,
                 pos_b,
                 bucket,
@@ -6721,6 +6721,7 @@ class Pipeline:
             batch = {
                 AudioKey.AUDIO.value: a,
                 AudioKey.LENGTH.value: lib.host(np.frombuffer(len_b, np.int64)),
+                AudioKey.START.value: lib.host(np.frombuffer(start_b, np.int64)),
                 Meta.ROW.value: np.frombuffer(row_b, np.int64),
                 Meta.POSITION.value: np.frombuffer(pos_b, np.int64),
                 Meta.EPOCH.value: np.frombuffer(epoch_b, np.int64),

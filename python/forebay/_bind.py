@@ -156,6 +156,13 @@ def check(plan: Plan, sources: Sequence[Any]) -> None:
             cols = (s.column,)
         # (several decoders may read one column, such as two streams of one file)
         decoded = isinstance(s, Tensor) and s.decoder is not None
+        if decoded and isinstance(u, Spans) and u.seconds is not None and not _has_durations(plan):
+            raise ValueError(
+                f"Pipeline: {_name(s)} beside Spans(seconds=) covers the span the plan draws from "
+                "each row's `duration` column, which this dataset does not have: add it, in "
+                "seconds (forebay.writer.Audio records it; forebay.index.table takes it as a "
+                "column)"
+            )
         for c in cols:
             if c in seen and not (decoded and c in by_decoders):
                 raise ValueError(f"Pipeline: {seen[c]} and {_name(s)} both read column {c!r}")
@@ -187,6 +194,16 @@ def check(plan: Plan, sources: Sequence[Any]) -> None:
             "carry into the next epoch (Last.WRAP) or are delivered as smaller batches "
             "(Last.PARTIAL)"
         )
+
+
+def _has_durations(plan: Plan) -> bool:
+    """Whether the plan's dataset has a `duration` column (spans are drawn from it)."""
+    from forebay import attributes
+
+    try:
+        return "duration" in attributes(plan.dataset).keys()
+    except Exception:  # noqa: BLE001
+        return False
 
 
 def _kinds(plan: Plan) -> dict[str, Kind]:

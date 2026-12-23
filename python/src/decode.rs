@@ -334,6 +334,13 @@ impl DecodeLane {
             .map_err(err)?,
             failure_log: crate::failures::log_kw(kw)?,
             gpu,
+            // (the plan's spans: (seconds, each row's duration))
+            spans: kwarg::<Option<(f64, Vec<f64>)>>(kw, "spans", None)?.map(|(seconds, d)| {
+                forebay_runtime::decode::Spans {
+                    seconds,
+                    durations: Arc::new(d),
+                }
+            }),
         };
         let join = shared.map(|j| j as &dyn forebay_runtime::decode::Joining);
         let run = py.detach(|| reg.start(&spec, cfg, join)).map_err(err)?;

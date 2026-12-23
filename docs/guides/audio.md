@@ -49,7 +49,16 @@ capped  (3, 32000) length [32000, 32000, 32000]
 
 `batch["audio"]` is `float32 [B, T]` for mono or `[B, 2, T]` for two channels, zero-padded to the
 batch's longest clip. `batch["length"]` is an `int64 [B]` array of sample counts, so a mask is
-`arange(T) < length[:, None]`.
+`arange(T) < length[:, None]`. `batch["start"]` is where each clip starts in its row, also in samples:
+`start / rate` seconds, the place to cut a transcript or labels with timestamps. Whole rows start at 0.
+
+### Where a span starts
+
+Under `Spans(seconds=)` the plan draws each span's start from the sample's draw key (`batch["draw"]`) and its row's
+`duration` column. Every source of the sample covers that span, so a decoder beside the audio sees the same span
+([Custom formats](custom-formats.md)). `Plan(draws=)` applies as for crops: `forebay.Draws.PER_ROW` cuts a row the
+same way every epoch. Without a `duration` column the audio engine draws from the decoded length, and a decoder
+cannot be read beside it. A row whose audio is shorter than its `duration` says starts earlier, with a warning.
 
 The source says how to decode; the plan says which part of each row is a sample, and how samples are batched:
 
@@ -58,7 +67,7 @@ The source says how to decode; the plan says which part of each row is a sample,
 | `forebay.Audio` | `column` | the blob column of the audio files (`"audio"`) |
 | `forebay.Audio` | `rate` | resamples to this rate (16 kHz default) |
 | `forebay.Audio` | `mono` | downmixes to one channel; `False` gives two |
-| `forebay.Spans` | `seconds` | takes a random window of exactly this many seconds per clip, padding shorter clips; `None` takes whole clips |
+| `forebay.Spans` | `seconds` | takes a window of exactly this many seconds per clip, from a start the plan draws, padding shorter clips; `None` takes whole clips |
 | `forebay.Spans` | `max_seconds` | cuts longer clips to this length (30 s default, also the limit under the default `Rows()` units) |
 | `forebay.Buckets` | `seconds` | duration edges in seconds, such as `[4, 8, 12, 16]`, as `Plan(batching=forebay.Buckets(seconds=...))`. Every batch holds clips of one duration range, which cuts padding. Needs a numeric `duration` column in seconds, integer or float. Resume stays exact |
 | `forebay.Budget` | | `Plan(batching=forebay.Budget(...))`, for batches of varying size |

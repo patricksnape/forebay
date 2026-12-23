@@ -127,6 +127,7 @@ mod tests {
                 failures,
                 failure_log: Default::default(),
                 gpu: None,
+                spans: None,
             }
         }
 

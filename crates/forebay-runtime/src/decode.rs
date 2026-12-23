@@ -27,8 +27,8 @@ use std::time::Duration;
 
 use cudarc::driver::{CudaContext, CudaSlice, CudaStream};
 use forebay_source::decoder::{
-    Buffers, CpuDecoder, DType, Decoded, Item, Lent, Output, Parallel, Registration, Shape, Spec,
-    Values,
+    Buffers, CpuDecoder, DType, Decoded, Item, Lent, Output, Parallel, Registration, Shape, Span,
+    Spec, Values,
 };
 use forebay_source::example::Policy;
 use forebay_source::{
@@ -169,6 +169,32 @@ pub struct ItemConfig {
     /// the consumer ([`DecodedStep::device`]); the staging is sized from the steps held when its cap is not given.
     /// None: host outputs.
     pub gpu: Option<LaneGpu>,
+    /// The plan's spans (`Spans(seconds=)`): each item is told the span of its row it covers.
+    pub spans: Option<Spans>,
+}
+
+/// The spans a plan cuts of its rows: `seconds` long, from a start each sample draws
+/// ([`forebay_plan::augment::span_start`]), so every source of a sample covers the same span.
+#[derive(Clone, Debug)]
+pub struct Spans {
+    pub seconds: f64,
+    /// Each row's duration in seconds, as its manifest's `duration` column records it.
+    pub durations: Arc<Vec<f64>>,
+}
+
+impl Spans {
+    /// The span of `row` that the use with draw key `draw` covers.
+    pub fn of(&self, row: u64, draw: u64) -> Span {
+        let duration = self
+            .durations
+            .get(row as usize)
+            .copied()
+            .unwrap_or(f64::NAN);
+        Span::new(
+            forebay_plan::augment::span_start(draw, duration, self.seconds),
+            self.seconds,
+        )
+    }
 }
 
 /// One delivered step: the slots' examples (after any replacement) and the decoded outputs.
@@ -363,11 +389,16 @@ pub fn decode_step<D: CpuDecoder + ?Sized, P: Parallel, B: Buffers + ?Sized>(
     uses: &[RowUse],
     bufs: &[Option<impl AsRef<[u8]>>],
     log: &FailureLog,
+    spans: Option<&Spans>,
 ) -> Result<DecodedStep> {
     let items: Vec<Option<Item<'_>>> = uses
         .iter()
         .zip(bufs)
-        .map(|(u, b)| b.as_ref().map(|b| Item::new(b.as_ref(), u.row, u.draw)))
+        .map(|(u, b)| {
+            b.as_ref().map(|b| {
+                Item::new(b.as_ref(), u.row, u.draw).with_span(spans.map(|s| s.of(u.row, u.draw)))
+            })
+        })
         .collect();
     // (failed items keep what they measured until the step settles: a replacement then copies each output once)
     let mut decoded = forebay_source::decoder::decode_items_in(dec, &items, par, buffers)
@@ -707,6 +738,7 @@ pub struct PreparedItems<D> {
     failures: Policy,
     failure_log: FailureLog,
     gpu: Option<LaneGpu>,
+    spans: Option<Spans>,
     rank: u64,
 }
 
@@ -730,6 +762,7 @@ impl<D: CpuDecoder + 'static> PreparedItems<D> {
             failures: cfg.failures,
             failure_log: cfg.failure_log,
             gpu: cfg.gpu,
+            spans: cfg.spans,
             rank,
         })
     }
@@ -767,6 +800,7 @@ where
             failures,
             failure_log,
             gpu,
+            spans,
             rank,
             ..
         } = self;
@@ -848,6 +882,7 @@ where
                                 &r.uses,
                                 &r.bufs,
                                 &failure_log,
+                                spans.as_ref(),
                             )?;
                             s.valid = r.valid;
                             match &gpu {
@@ -1222,6 +1257,60 @@ mod tests {
         Some(b.to_vec())
     }
 
+    /// Each item's span start, in milliseconds (NaN without a span).
+    struct SpanStart(Vec<Output>);
+
+    impl CpuDecoder for SpanStart {
+        fn outputs(&self) -> &[Output] {
+            &self.0
+        }
+        fn decode(&self, item: &Item<'_>, out: &mut Slots<'_>) -> Outcome {
+            out.get::<f64>(0)?[0] = item.span.map_or(f64::NAN, |s| s.start * 1000.0);
+            Ok(())
+        }
+    }
+
+    /// Under the plan's spans, each item covers the span its draw key and its row's duration give, as the audio
+    /// engine cuts it ([`forebay_plan::augment::span_start`]); without them, no span.
+    #[test]
+    fn items_cover_the_span_their_draw_gives() {
+        let dec = SpanStart(vec![Output::fixed("start", DType::F64, &[])]);
+        let bufs = [buf(&[1]), buf(&[1]), buf(&[1]), buf(&[1])];
+        let mut durations = vec![0.0; 14];
+        durations[10..].copy_from_slice(&[10.0, 3.0, 0.5, f64::NAN]);
+        let spans = Spans {
+            seconds: 2.0,
+            durations: Arc::new(durations),
+        };
+        let starts = |spans: Option<&Spans>| {
+            let s = decode_step(
+                &dec,
+                &Sequential,
+                &Fresh,
+                Policy::default(),
+                0,
+                &uses(4),
+                &bufs,
+                &FailureLog::default(),
+                spans,
+            )
+            .unwrap();
+            match &s.decoded.columns[0].values {
+                Values::F64(v) => v.clone(),
+                other => panic!("{other:?}"),
+            }
+        };
+        let got = starts(Some(&spans));
+        for (i, (&ms, d)) in got.iter().zip([10.0, 3.0, 0.5, f64::NAN]).enumerate() {
+            let want = forebay_plan::augment::span_start(1000 + i as u64, d, 2.0) * 1000.0;
+            assert_eq!(ms, want);
+        }
+        // (a row of 10 s starts within its first 8 s; rows no longer than the span, or of unknown length, at 0)
+        assert!(got[0] > 0.0 && got[0] < 8000.0 && got[1] < 1000.0);
+        assert_eq!(got[2..], [0.0, 0.0]);
+        assert!(starts(None).iter().all(|x| x.is_nan()));
+    }
+
     /// A pool lending staging decodes into it while it has room, and into host buffers past it: the values are the
     /// same either way, replacements included.
     #[test]
@@ -1237,6 +1326,7 @@ mod tests {
             &uses(4),
             &bufs,
             &FailureLog::default(),
+            None,
         )
         .unwrap();
         for cap in [0, 1 << 20] {
@@ -1250,6 +1340,7 @@ mod tests {
                 &uses(4),
                 &bufs,
                 &FailureLog::default(),
+                None,
             )
             .unwrap();
             assert_eq!(
@@ -1280,6 +1371,7 @@ mod tests {
             &uses(4),
             &bufs,
             &FailureLog::default(),
+            None,
         )
         .unwrap();
         assert_eq!(s.decoded.columns[0].values, Values::I64(vec![5, 7, 7, 7]));
@@ -1301,6 +1393,7 @@ mod tests {
             &uses(2),
             &bufs,
             &FailureLog::default(),
+            None,
         )
         .err()
         .unwrap();
@@ -1324,6 +1417,7 @@ mod tests {
             &uses(2),
             &[buf(&[0]), None],
             &FailureLog::default(),
+            None,
         )
         .unwrap();
         assert_eq!(s.decoded.columns[0].values, Values::I64(vec![0, 0]));

@@ -56,6 +56,11 @@ All notable changes to forebay are recorded here. The format follows
 
 ### Changed
 
+- Under `Spans(seconds=)` the plan draws each span's start from the sample's draw key and its row's `duration`, and
+  `batch["start"]` delivers it, in samples. A decoder beside the audio is told the same span (`item.span` in Rust),
+  and needs the `duration` column. The audio engine drew the start itself, from the decoded length, and delivered
+  it nowhere, so another source could not cover the same span. The same seed gives other spans than before, and
+  `Plan(draws=)` applies to them.
 - `forebay.Tensor(column, decoder=)` refuses the options it ignored (`pad=`, `dtype=`, `shape=` and the others but
   `name=`). Several columns can be read by one decoder, and one column by several decoders under other names: each
   source's outputs take its own name. Two columns of one decoder stopped the loop.

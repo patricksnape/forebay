@@ -345,6 +345,7 @@ class DrawOp:
     Mixup: ClassVar[DrawOp]
     MixupBeta: ClassVar[DrawOp]
     Mosaic: ClassVar[DrawOp]
+    Span: ClassVar[DrawOp]
     __hash__: ClassVar[None]  # type: ignore[assignment]
     def __eq__(self, other: object, /) -> bool: ...
     def __ne__(self, other: object, /) -> bool: ...
@@ -1439,13 +1440,13 @@ _NextTensors: TypeAlias = tuple[
     _Settled,
     bytearray | None,
 ]
-#: AudioLane.next: (step, audio [B, C, T], lengths, rows, positions, bucket, failures, epochs, real
-#: items, [(field, tensor)], failed examples (`_Settled`)); lengths, rows, positions and epochs as
-#: int64 buffers.
+#: AudioLane.next: (step, audio [B, C, T], (lengths, starts), rows, positions, bucket, failures,
+#: epochs, real items, [(field, tensor)], failed examples (`_Settled`)); lengths, starts, rows,
+#: positions and epochs as int64 buffers.
 _NextAudio: TypeAlias = tuple[
     int,
     GpuTensor | HostTensor,
-    bytearray,
+    tuple[bytearray, bytearray],
     bytearray,
     bytearray,
     int,

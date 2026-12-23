@@ -215,7 +215,7 @@ def decode_lane(
     Returns:
         The engine, and the function of its `next()` that returns `(step, batch)`.
     """
-    from forebay import _forebay, _resolve_fields
+    from forebay import Spans, _forebay, _resolve_fields, attributes
     from forebay.python_stage import knobs, pinned_bytes
 
     assert len(pipe._decoders) + len(pipe._bytes) == 1, (
@@ -254,6 +254,10 @@ def decode_lane(
         feed=feed,
     )
     kw.update(pipe._spec_kw())
+    if not raw and isinstance(p.units, Spans) and p.units.seconds is not None:
+        # (each item is told the span its sample covers, as the audio engine cuts it)
+        durations = np.asarray(attributes(p.dataset)["duration"], np.float64)
+        kw["spans"] = (float(p.units.seconds), durations.tolist())
     lane = _forebay.DecodeLane(name, column, p.dataset._root, p.local_batch_size, options, **kw)
     engines.append(lane)
     fields = _resolve_fields(pipe) if pipe._fields else None
