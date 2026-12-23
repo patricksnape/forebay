@@ -130,6 +130,8 @@ All notable changes to forebay are recorded here. The format follows
 
 ### Fixed
 
+- In a container with a memory limit, forebay counted the page cache as used memory. After a loop had read its files,
+  `forebay.tune` stopped for lack of memory, and the cache and priming advice assumed a machine with almost none free.
 - A batch kept after its loop ended could, rarely, crash the process when it was freed, if a kernel or another GPU
   stage had read one of its columns and the batch was not PyTorch's (`.to_dlpack`). 0.1.0rc4 is affected.
 - A `forebay.Python(on_error=forebay.OnError.REPLACE)` function that failed while the loop stopped could keep its sample in

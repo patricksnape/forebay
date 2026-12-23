@@ -970,12 +970,12 @@ def tune(
     cur = start or (pipe._tuning if pipe._tuning is not None else Tuning())
     budget = int((ram_budget_gb * 1e9) if ram_budget_gb is not None else available_ram_bytes() / 4)
 
-    def med(t: Tuning) -> tuple[float, list[float], float, float]:
+    def med(t: Tuning, limit: int | None) -> tuple[float, list[float], float, float]:
         runs: list[tuple[float, float]] = []
         ram = 0.0
         for _ in range(repeats):
             u: dict[str, float] = {}
-            runs.append(measure(pipe, t, batches, warmup, min_seconds, ram_limit=budget, usage=u))
+            runs.append(measure(pipe, t, batches, warmup, min_seconds, ram_limit=limit, usage=u))
             ram = max(ram, u["ram_gb"])
         return (
             statistics.median(r[0] for r in runs),
@@ -984,7 +984,8 @@ def tune(
             ram,
         )
 
-    base, _, gb, _ = med(cur)
+    # The budget is for the trials: the loop already runs with `cur`.
+    base, _, gb, _ = med(cur, None)
     rep = TuneReport(cur, base, base, "samples/s", gbps={str(cur): gb}, ram_budget_gb=budget / 1e9)
     best = base
     for knob, values in grid.items():
@@ -993,7 +994,7 @@ def tune(
                 continue
             t = cur.with_knob(knob, v)
             try:
-                m, runs, gb, ram = med(t)
+                m, runs, gb, ram = med(t, budget)
             except OverBudget as e:
                 gc.collect()
                 rep.trials.append(Trial(knob, v, 0.0, (), False, budget / 1e9, f"stopped: {e}"))

@@ -45,6 +45,33 @@ def test_cgroup_v2_limits(monkeypatch):
 
 
 @linux_only
+@pytest.mark.parametrize(
+    "limit, usage, prefix",
+    [
+        ("memory.max", "memory.current", ""),
+        ("memory.limit_in_bytes", "memory.usage_in_bytes", "total_"),
+    ],
+)
+def test_a_cgroups_page_cache_counts_as_available(monkeypatch, limit, usage, prefix):
+    stat = [
+        f"anon {2 << 30}",
+        f"shmem {1 << 30}",
+        f"{prefix}inactive_file {3 << 30}",
+        f"{prefix}active_file {1 << 30}",
+    ]
+    fake_fs(
+        monkeypatch,
+        {
+            f"/cg/{limit}": str(8 << 30),
+            f"/cg/{usage}": str(7 << 30),
+            "/cg/memory.stat": "\n".join(stat),
+        },
+        200 << 30,
+    )
+    assert host.available_ram_bytes() == 5 << 30
+
+
+@linux_only
 def test_cgroup_v1_limits(monkeypatch):
     fake_fs(
         monkeypatch,

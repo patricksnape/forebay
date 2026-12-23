@@ -136,19 +136,26 @@ def available_ram_bytes() -> int:
     """Return the host RAM in bytes this process can still use.
 
     This is the smallest of: `MemAvailable`; under a cgroup v2 or v1 memory limit, the limit minus
-    what the group uses; and under `limits(ram_gb=)`, that limit minus this process's resident set.
+    what the group uses, its page cache left out (the kernel gives that back); and under
+    `limits(ram_gb=)`, that limit minus this process's resident set.
     """
     avail = _meminfo("MemAvailable") or _native_memory()[0] or 0
     for d in _cgroup_dirs():
-        for lim_f, use_f in (
-            ("memory.max", "memory.current"),
-            ("memory.limit_in_bytes", "memory.usage_in_bytes"),
+        for lim_f, use_f, cached in (
+            ("memory.max", "memory.current", ("inactive_file", "active_file")),
+            (
+                "memory.limit_in_bytes",
+                "memory.usage_in_bytes",
+                ("total_inactive_file", "total_active_file"),
+            ),
         ):
             lim = _read(os.path.join(d, lim_f))
             # cgroup v1 "unlimited" is ~2^63.
             if lim and lim != "max" and lim.isdigit() and int(lim) < (1 << 60):
-                used = _read(os.path.join(d, use_f))
-                avail = min(avail, int(lim) - int(used or 0))
+                used = int(_read(os.path.join(d, use_f)) or 0)
+                stat = (_read(os.path.join(d, "memory.stat")) or "").splitlines()
+                pages = sum(int(v) for k, _, v in (x.partition(" ") for x in stat) if k in cached)
+                avail = min(avail, int(lim) - max(used - pages, 0))
     if _LIMITS["ram_bytes"] is not None:
         avail = min(avail, _LIMITS["ram_bytes"] - rss_bytes())
     return max(avail, 0)
