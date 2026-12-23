@@ -1,40 +1,39 @@
 # Images
 
-The [`forebay.Image`][forebay.Image] source reads a blob column of encoded images and delivers
-`batch["image"]` as `uint8 [B, 3, H, W]` on the GPU. It reads only the byte ranges of the encoded files, you
-choose how decoding is split between CPU threads and the GPU, and no Python runs per image.
+Images in a batch need the same height and width. If your photos come in different sizes,
+decide which parts of each photo the model needs to see. A random crop gives a classifier a
+different view each epoch. For a task where the whole scene matters, you can fit the image
+inside a fixed frame and pad the edges.
 
-Reading changes nothing about the images. Sizing, cropping, flipping and the rest are transforms, in the
-order you write them in [`.transform`](augment.md). The sizing transforms at the start of a chain run inside
-the decoder, which reads only the part of each image the crop keeps.
+[`forebay.Image`][forebay.Image] decodes the files. By default, `batch["image"]` contains
+`uint8` pixels with shape `(batch, 3, height, width)`. Put resizing and cropping first in
+[`.transform()`](augment.md) so the decoder can work on the region you keep. Add `Normalize`
+to produce floating-point inputs for the model.
 
-The smallest pipeline is in [Your first pipeline](../getting-started/first-pipeline.md). The examples here use
-the toy ImageFolder from that page, indexed as `data/sized` with each image's `width` and `height` as
-attributes. Crop boxes, aspect buckets and detection canvases need those sizes.
-[`forebay.index.files`](ingest.md#files-and-folders) records them for local JPEG, PNG, AVIF, WebP, TIFF and
-JPEG 2000 files; for other data, supply them through
-[`forebay.index.table`](ingest.md#a-table-of-files-and-byte-ranges), a Lance ingest or [annotations](annotations.md).
+## Sizing and cropping
+
+| What you need | Transforms to try |
+|---|---|
+| A different view for each training sample | `RandomResizedCrop(size)` followed by `HFlip()` |
+| A repeatable view for validation | `Resize(n)` to set the short side, then `CenterCrop(size)` |
+| A frame filled without stretching | `Resize((h, w), fit=forebay.Fit.COVER)` crops the excess at the centre. |
+| The entire image at its original aspect ratio | `Resize((h, w), fit=forebay.Fit.CONTAIN)` pads the edges with black. |
+| The entire image stretched to a fixed size | `Resize((h, w))` |
+| A batch of images for [object detection](#detection-canvases) | `ResizeShortestEdge(sizes, max_size)` caps the long side and pads the batch. |
+
+### Compare five ways to resize a photo
+
+Use the JPEGs from [Your first pipeline](../getting-started/first-pipeline.md). The examples
+need Pillow, PyTorch and a CUDA GPU. Run this setup once to create `data/sized`. It records the
+image dimensions and adds two columns for the [image pairs](#several-image-columns) example.
 
 ```python
 --8<-- "snippets/make_toy_sized.py"
 ```
 
-## Sizing and cropping
-
-Every image in a batch ends up the same size, so a chain over images opens with a sizing transform, unless
-the images are all stored at one size. Forebay runs these transforms, and an `HFlip` right after them, inside
-the decoder. The batch also holds `batch["crop"]`, a `float32 [B, 4]` array with the box `(x, y, w, h)` of
-the source that each item was cut from, and `batch["flip"]` whether it was mirrored. The transform's targets,
-such as masks and points, follow them ([Transforms](augment.md#targets-through-the-sizing-transforms)), and a
-`.map` stage can use them too. The box is NaN for an item that failed to decode.
-
-| Transforms | What they do | Typical use | Zoo entry |
-|---|---|---|---|
-| `RandomResizedCrop(size, scale, ratio)`, `HFlip()` | a random area and aspect ratio, resized to `size`, mirrored half the time | classification training | `image_cls_timm`, `clip_wds` train |
-| `Resize(n)`, `CenterCrop(size)` | the short side resized to `n`, then the centre `size` | evaluation | `clip_wds` eval |
-| `Resize((h, w), fit=Fit.COVER)`, `HFlip()` | scaled to cover the output, the overflow cropped at the centre | aspect-bucketed training | `sd_kohya` |
-| `Resize((h, w))` | the whole image stretched to `(h, w)`; `fit=Fit.CONTAIN` fits it inside with black bars | pairs, flow, multi-view, anything that crops later | `flow_raft`, `av2_cbgs`, `ava256` |
-| `ResizeShortestEdge(sizes, max_size)` | the short side resized to one of `sizes`, the long side capped, padded onto a batch canvas | detection | `detection_lvis`, `detection_yolo` |
+The first image is 312 pixels wide and 364 pixels tall. Each pipeline below produces a batch
+of eight images, each 128 pixels wide and 96 pixels tall. Compare `batch["crop"]` to see which
+part of the original survives. Each box gives `(x, y, width, height)` in source pixels.
 
 ```python
 --8<-- "snippets/images_crops.py"
@@ -49,8 +48,14 @@ Resize             (8, 3, 96, 128)    torch.uint8  source box of item 0: [0, 0, 
 Resize CONTAIN     (8, 3, 96, 128)    torch.uint8  source box of item 0: [-87, 0, 485, 364]
 ```
 
-Every chain gives the same output shape from a different part of the source. The `CONTAIN` box reaches past
-the image on both sides, with a negative `x`, and that extra width is the black bars.
+`COVER` keeps a strip 235 pixels high, starting 64 pixels from the top. `CONTAIN` keeps the
+entire photo. Its box starts at `x = -87` because it extends beyond the left edge. The extra
+space on both sides becomes black padding.
+
+`batch["flip"]` tells you whether Forebay mirrored each crop. [Masks and points](augment.md#targets-through-the-sizing-transforms)
+follow the same crop and flip. If an image fails to decode, its crop box contains NaNs.
+
+### Choose the crop parameters
 
 - `RandomResizedCrop` draws the crop's area from the range `(0.08, 1.0)` and its aspect ratio from
   `(3/4, 4/3)` by default, as torchvision does. `image_cls_timm` uses the defaults. `clip_wds` narrows the
@@ -68,13 +73,15 @@ the image on both sides, with a negative `x`, and that extra width is the black 
 - `ResizeShortestEdge` is described under [detection](#detection-canvases).
 - A `CenterCrop` alone keeps the centre of images stored at one size, without resizing them.
 
-A sizing transform comes first in its chain. The decoder runs the chains in the table, so a `Resize` after a
-`RandomAffine`, for example, is refused when the pipeline is built. Without any sizing transform the images
-keep their stored size, and the pipeline checks the dataset's recorded `width` and `height` when it is built:
-if the images are not all one size, it says so before reading anything.
+If you omit the sizing transform, Forebay checks the recorded dimensions when you build the
+pipeline. All images must have the same stored size. [`forebay.index.files`](ingest.md#files-and-folders)
+records dimensions for local JPEG, PNG, AVIF, WebP, TIFF and JPEG 2000 files. For other inputs,
+supply `width` and `height` through [a table](ingest.md#a-table-of-files-and-byte-ranges),
+a Lance ingest or [annotations](annotations.md).
 
-Every random draw (crop box, flip, short side) depends only on the plan's seed and the item's position in
-the stream, not on thread timing. A run therefore repeats and resumes exactly.
+Keep sizing before other transforms. For example, putting `Resize` after `RandomAffine` raises
+an error when you build the pipeline. The plan's seed and each sample's position determine
+the random crop and flip, so [restarting a run](../concepts/model.md#exact-resume) reproduces them.
 
 ## Decoding and resizing
 

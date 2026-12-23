@@ -6,60 +6,73 @@ The data-in calls are `forebay.index.files` / `.table` / `.shards` / `.tfrecord`
 
 ## Where to start, and when to stop
 
-Each row is a starting point, the smallest change that tests forebay on it, and the evidence that decides the next
-step. Stop when the model stays fed: a faster loader does not make a GPU-bound step faster.
+Time a training run with your current loader first. If the model rarely waits for a batch, a faster
+loader is unlikely to shorten the run. If it does wait, try one change at a time.
 
-| Starting point | Smallest useful change | Evidence for the next decision |
-|---|---|---|
-| Files, shards or a table you already have | Index them in place with `forebay.index.files`, `forebay.index.table` or `forebay.index.shards`, keeping stable source IDs. Keep custom per-sample logic in a `forebay.Python` source and batch post-processing in `.map`. | Compare IDs, labels, shapes, the last batch of an epoch and a resume with the current loader. Run [`explain()`](https://forebay.readthedocs.io/en/latest/concepts/explain/) during real training. Stop if the model already stays fed. |
-| A trusted `Dataset` that builds deterministic samples | Convert it once with `forebay.ingest.from_loader` ([Bring your own loader](https://forebay.readthedocs.io/en/latest/guides/custom-loaders/#convert-an-existing-loader)). Move random augmentation out of `__getitem__` first. Budget disk for the written copy. | Compare samples by source ID. The randomness check reads only the first samples twice, so test later records as well. Do not write shuffled batches, and do not freeze a random crop into the data. |
-| Expensive Python work per sample | Replace one measured bottleneck at a time with a native stage. Keep the other stages and the trainer fixed. | Compare CPU time, samples per second through the model, and the wait `explain()` reports. Deterministic outputs must be equal; random ones must match in distribution within stated tolerances. |
-| Many small reads, or the same media decoded every epoch | Inspect the plan with [`plan.view`](https://forebay.readthedocs.io/en/latest/guides/plan-view/), estimate the storage, then try [priming](https://forebay.readthedocs.io/en/latest/concepts/priming/) on a representative subset. | Check the mapping back to source rows and the fidelity of the primed copy. Report changes to order or augmentation separately. Retune only after measuring the layout change by itself. |
-| Samples chosen by the model within an epoch (online hard example mining, curriculum by loss) | Keep the current loader for that workload. | Revisit when the choice can be made between epochs ([Sampling steered by training](https://forebay.readthedocs.io/en/latest/concepts/sampling/#sampling-steered-by-training)). |
+1. **Keep the data where it is.** [Index the files, shards or table](https://forebay.readthedocs.io/en/latest/guides/ingest/) and retain a stable ID
+   for each sample. Keep custom decoding in a `forebay.Python` source and batch
+   processing in `.map`.
+2. **Check what reaches the model.** Compare IDs, labels, shapes, the last batch of an epoch and the
+   first batch after a restart. Check deterministic outputs directly. For random transforms, compare
+   the distribution of crops or colours over many samples.
+3. **Measure again with the model running.** Call [`explain()`](https://forebay.readthedocs.io/en/latest/concepts/explain/) to see how
+   long the model waits. If Python processing dominates, try a native transform. If many small reads
+   dominate, inspect [the plan](https://forebay.readthedocs.io/en/latest/guides/plan-view/) and try [priming](https://forebay.readthedocs.io/en/latest/concepts/priming/) a subset.
+
+If your `Dataset` builds samples that an index cannot describe, you can
+[convert the samples once](https://forebay.readthedocs.io/en/latest/guides/custom-loaders/#convert-an-existing-loader). Allow space for a copy.
+Move random transforms out of `__getitem__` before conversion, or every epoch will see the same
+random crop. The converter checks only the first few samples for randomness. Check later records too.
+
+Keep your current sampler if the model chooses the next sample during an epoch. Forebay can use
+[feedback from training](https://forebay.readthedocs.io/en/latest/concepts/sampling/#sampling-steered-by-training) between epochs.
 
 ## DataLoader arguments
 
-| `DataLoader(...)` | forebay | notes |
-|---|---|---|
-| `dataset` | `Plan(dataset)` | a `Dataset` (manifest, Lance, S3) or `Pack` |
-| `batch_size` | `Plan(global_batch_size=)` | **global**: with `DistributedSampler` torch's `batch_size` is per rank, forebay's `batch` is the sum over ranks (`batch = per_gpu * world_size`; it must divide) |
-| `shuffle=True` | `Plan(shuffle=forebay.Shuffle.GLOBAL)` (default) | `shuffle=False` is `forebay.Shuffle.NONE`; the others trade randomness for fewer reads ([Shuffling and IO cost](https://forebay.readthedocs.io/en/latest/concepts/shuffle/)) |
-| `sampler`, `batch_sampler` | `Plan(where=, weights=, rule=, window=, units=, epoch_size=)` | declarative, not a Python object: see [Sampling and balance](https://forebay.readthedocs.io/en/latest/concepts/sampling/) |
-| `num_workers` | `forebay.tuning.Loader(threads=)` | threads in your process, default one per core of this process's CPU affinity / cgroup limit |
-| `prefetch_factor` | `forebay.tuning.Loader(lookahead=, max_batches_out=)` | `lookahead`: batches planned and read ahead; `max_batches_out`: finished batches held |
-| `pin_memory` | (always, internally) | |
-| `persistent_workers` | (nothing to persist) | sources start when iteration starts; see [epochs](https://forebay.readthedocs.io/en/latest/guides/migrate-pytorch/#samplers-shuffling-epochs) |
-| `collate_fn` | the sources' batch layout; `.map`; `forebay.Python(collate=)` | [Batches and collate](https://forebay.readthedocs.io/en/latest/guides/migrate-pytorch/#batches-and-collate) |
-| `drop_last` | `Plan(last=)` | `forebay.Last.DROP` is `drop_last=True`, `forebay.Last.PARTIAL` is `drop_last=False`; the default `forebay.Last.WRAP` fills the last batch from the next epoch ([Samplers, shuffling, epochs](https://forebay.readthedocs.io/en/latest/guides/migrate-pytorch/#samplers-shuffling-epochs)) |
-| `generator`, `worker_init_fn`, `multiprocessing_context` | `Plan(seed=)` | no processes; no worker state to seed |
-| `timeout` | none | |
+On one GPU, use the same batch size in both loaders. With `DistributedSampler`, PyTorch takes a
+batch size per rank. Forebay takes the total across ranks. For example, four ranks reading 32
+images each need `global_batch_size=128`.
+
+| `DataLoader` argument | Forebay setting |
+|---|---|
+| `dataset` | Pass a `Dataset` or `Pack` to `Plan`. |
+| `batch_size` | Set `global_batch_size` to a multiple of `world_size`. |
+| `shuffle` | Use `forebay.Shuffle.GLOBAL` (the default) or `forebay.Shuffle.NONE` for storage order. See [Shuffling and IO cost](https://forebay.readthedocs.io/en/latest/concepts/shuffle/). |
+| `sampler`, `batch_sampler` | Set [sampling options](https://forebay.readthedocs.io/en/latest/concepts/sampling/) such as `where`, `weights`, `rule`, `window`, `units` and `epoch_size`. |
+| `drop_last` | Use `forebay.Last.DROP` for `True` or `forebay.Last.PARTIAL` for `False`. The default, `forebay.Last.WRAP`, fills the [last batch](https://forebay.readthedocs.io/en/latest/guides/migrate-pytorch/#samplers-shuffling-epochs) from the next epoch. |
+| `collate_fn` | Choose the [batch layout](https://forebay.readthedocs.io/en/latest/guides/migrate-pytorch/#batches-and-collate) with the sources, pass `collate=` to `forebay.Python` or use `.map` on the batch. |
+| `generator` | Set `seed` on the plan. |
+| `num_workers` | Set `threads` on `forebay.tuning.Loader`. The default uses the CPU cores available to the process. |
+| `prefetch_factor` | `lookahead` controls how many batches to plan and read ahead. `max_batches_out` limits how many finished batches to hold. |
+| `pin_memory` | Forebay manages pinned buffers internally. |
+| `persistent_workers`, `worker_init_fn`, `multiprocessing_context` | Forebay uses threads in the training process. |
+| `timeout` | No equivalent. |
 
 ## Dataset and `__getitem__`
 
-A map-style `Dataset` is a Python object that knows how to build sample `i`. forebay has no such object.
-A dataset is a *manifest* that records where each sample's bytes are (file, offset and length) and holds its
-scalar columns, such as labels, sizes, captions and attributes. The pipeline's sources read and decode those bytes. What
-replaces `__getitem__` depends on what it did:
+In a map-style PyTorch dataset, `__getitem__(i)` can both find a sample and decode it.
+Forebay separates those jobs. The [manifest](https://forebay.readthedocs.io/en/latest/concepts/manifest/) records where to find
+the bytes for row `i` and stores fields such as labels and captions. The pipeline's sources
+read and decode the bytes.
 
-| `__getitem__` does | in forebay |
+| What `__getitem__` does | How to do it in Forebay |
 |---|---|
-| opens a file, decodes an image, crops, resizes | `forebay.index.files` once, then a `forebay.Image()` source (it decodes, on native threads) |
-| reads a label or metadata from a CSV / a list | `forebay.index.table(ds, rows, file_columns=...)`: columns of the manifest, usable in `where=`, weights, `forebay.Fields(...)` ([Getting data in](https://forebay.readthedocs.io/en/latest/guides/ingest/)) |
-| reads several files per sample (a pair, a camera rig) | one `forebay.index.table` row with several `forebay.index.File()` columns; one source per column |
-| builds samples in ways no index describes (generated, joined from several sources, decoded by a library) | `forebay.ingest.from_loader` writes every sample once into a forebay dataset, after checking that the samples are deterministic ([Bring your own loader](https://forebay.readthedocs.io/en/latest/guides/custom-loaders/#convert-an-existing-loader)) |
-| reads video clips, audio, tensors, 3D patches | the plan's units and the matching source ([Video](https://forebay.readthedocs.io/en/latest/guides/video/), [Audio](https://forebay.readthedocs.io/en/latest/guides/audio/), `forebay.Tensor`, `forebay.Boxes`) |
-| calls a library on bytes or anything else | `forebay.Python(fn)`: `fn(sample)` per sample on forebay's threads |
+| Opens and decodes an image | Index the folder with `forebay.index.files`. Read the images with `forebay.Image()`. |
+| Looks up labels in a table | [Index the table](https://forebay.readthedocs.io/en/latest/guides/ingest/#a-table-of-files-and-byte-ranges) and read the columns with `forebay.Fields`. |
+| Reads a pair of images or several camera views | Put the files in one row with a `forebay.index.File()` column for each view. Give each column a source. |
+| Reads clips, audio or tensors | Choose the plan's units and a matching source for [video](https://forebay.readthedocs.io/en/latest/guides/video/), [audio](https://forebay.readthedocs.io/en/latest/guides/audio/), tensors or 3D patches. |
+| Calls a Python library to decode bytes | Pass your function to `forebay.Python`. |
+| Generates or joins samples that an index cannot describe | [Convert deterministic samples once](https://forebay.readthedocs.io/en/latest/guides/custom-loaders/#convert-an-existing-loader) with `forebay.ingest.from_loader`. |
 
-`forebay.Python` keeps your function and moves everything around it into forebay. forebay plans the step,
-including the shuffle, ranks, weights and resume. It reads each row's bytes ahead with ranged, coalesced IO,
-hands `fn` a dict with the bytes as zero-copy views, and collates the results. Here is a torch `Dataset`
-over the toy files, and the same function as a `forebay.Python` source:
+If you already have a Python decoder, try it as a `forebay.Python` source.
+Forebay reads the bytes ahead of time, passes them to your function as views in a dictionary
+and collates the results. The following example uses the same decoding function in both loaders.
 
 ## Samplers, shuffling, epochs
 
-A torch sampler is an iterator of indices, advanced by `set_epoch` and sliced by `DistributedSampler`. A
-forebay plan is a pure function: the items of step `s` depend only on the plan's arguments and on `s`. The
-correspondence is:
+A PyTorch sampler yields indices in sequence. A Forebay plan can tell you which samples belong
+to any step without visiting earlier steps. To change the order, set the sampling options on the
+plan. To iterate over a particular epoch, pass its number to `pipe.epoch(e)`.
 
 | torch | forebay |
 |---|---|

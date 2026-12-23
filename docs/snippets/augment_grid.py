@@ -105,7 +105,7 @@ ROWS = {
     ),
 }
 
-CELL, LABEL = 96, 92
+CELL, LABEL = 96, 116
 font = ImageFont.load_default(size=11)
 sheet = Image.new("RGB", (LABEL + 8 * CELL, len(ROWS) * CELL), "white")
 for r, (name, pipe) in enumerate(ROWS.items()):

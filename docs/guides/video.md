@@ -1,24 +1,29 @@
 # Video
 
-A plan of clips, `forebay.Plan(units=forebay.Clips(...))`, says which frames of which video each sample is, and
-the [`forebay.Video`][forebay.Video] source turns them into batches. It decodes the clip's frames on NVDEC or the CPU, converts colour, crops and resizes on the GPU, and
-delivers `uint8 [B, T, 3, H, W]`. The size comes from a `forebay.Resize((h, w))` that opens a
-[`.transform`](augment.md) chain, and the decoder runs it; without one, the frames keep their stored size. It reads the files in place with ranged reads. The use case is a folder
-of mp4s on disk or S3 that you want clips from straight away.
+To train on short clips from a folder of videos, choose how many frames the model needs and
+how far apart to sample them. [`forebay.Clips`][forebay.Clips] selects the frames.
+[`forebay.Video`][forebay.Video] reads them from the original files and decodes them into a batch.
 
-The examples on this page use toy videos made with `ffmpeg`: 8 H.264 videos of 4 or 6 s at 128 x 128 and
-16 fps, with a keyframe every 2 s, plus a few other sets. They are too small for throughput numbers to mean
-anything. The claims about speed come from the [zoo](../examples/index.md), and each says where it was
-measured.
+## The smallest pipeline
+
+Start with eight MP4 files in `data/videos/<class>/`. The example reads four clips at a time.
+Each clip contains eight frames, taking every other frame from the source video. The decoder
+resizes each frame to 64 × 64 pixels.
+
+To reproduce the output, run the setup below in an empty directory. You need `ffmpeg` on
+your path, PyTorch and a CUDA GPU. The setup also creates the datasets for later examples.
+
+<details markdown="1">
+<summary>Generate the example videos and indexes</summary>
 
 ```python
 --8<-- "snippets/make_toy_video.py"
 ```
 
-## The smallest pipeline
+</details>
 
 ```python
---8<-- "snippets/video_folder.py"
+--8<-- "snippets/video_folder.py:folder"
 ```
 
 ```text
@@ -26,30 +31,51 @@ measured.
   first clip: starts at 1.06 s, source frames [17, 19, 21, 23, 25, 27, 29, 31]
 1 torch.Size([4, 8, 3, 64, 64]) torch.uint8 [1, 0, 1, 0] [6, 0, 4, 2]
   first clip: starts at 0.0 s, source frames [0, 2, 4, 6, 8, 10, 12, 14]
-['_forebay', '_forebay_media']
-{'duration': [6.0, 4.0, 6.0], 'fps': [16.0, 16.0, 16.0], 'frames': [96.0, 64.0, 96.0], 'width': [128.0, 128.0, 128.0]}
 ```
 
-By default (`Clips()` with no `within=`, `tile=` or `cover=`) every video is one sample, and each epoch draws a
-random clip from each video. The clip can
-start anywhere in the video. The start is a draw keyed by the plan seed, so resume and multi-GPU runs see
-the same clips. The batch holds:
+Read the shape `(4, 8, 3, 64, 64)` as clips, frames per clip, colour channels, height and width.
+The lists after the dtype give the class labels and dataset rows. The first clip comes from
+row 1. It starts at frame 17, about 1.06 seconds into a 16 fps video, and ends at frame 31.
+
+By default, each epoch draws one random clip from each video. The seed determines where each
+clip starts, so a restart reproduces the selection. Use these fields to match the decoded
+frames to your annotations.
 
 | key | what |
 |---|---|
 | `video` | `uint8 [B, T, 3, H, W]` |
-| `row`, `position`, `unit` | the video's dataset row, the sample's position in the epoch, and the span or window it came from (see [Spans and windows](#spans-and-windows-what-an-epoch-is-made-of)) |
+| `row`, `position`, `unit` | the video's dataset row, the sample's position in the stream, and the span or window it came from (see [Spans and windows](#spans-and-windows-what-an-epoch-is-made-of)) |
 | `start` | the clip's start in seconds: the presentation time of its first frame (with `offsets`, the anchor) |
 | `frame` | `int64 [B, T]`: the source frame number of each output frame, `-1` for a padded one |
 | `crop` | `[B, 4]` `(x, y, w, h)`: the region, in source pixels, that became the frame; NaN for a whole-frame clip |
 | `bucket`, `short` | the size bucket of the batch, and the number of padded short videos in it |
 
-`frame` and `crop` let you map a per-frame label, such as landmarks, boxes or actions, into the output.
-`zoo/faces_star`, discussed below, does this.
+Use `frame` to look up a per-frame label and `crop` to map its coordinates into the resized
+frame. The `faces_star` example uses both for facial landmarks.
+
+### Save an index for later runs
+
+If you return to the same videos often, [index the folder once](#folders-of-videos-with-no-ingest).
+Continue in the same Python session. Forebay writes a manifest and media indexes to
+`data/vds_demo` and leaves the videos in place.
+
+```python
+--8<-- "snippets/video_folder.py:index"
+```
+
+```text
+['_forebay', '_forebay_media']
+{'duration': [6.0, 4.0, 6.0], 'fps': [16.0, 16.0, 16.0], 'frames': [96.0, 64.0, 96.0], 'width': [128.0, 128.0, 128.0]}
+```
+
+You can inspect each video's duration, frame rate, frame count and dimensions before decoding
+a clip. To use this index, pass `indexed` in place of `folder` when you build the plan.
 
 ## Which frames: `frames`, `stride`, `fps`
 
-These are arguments of [`forebay.Clips`][forebay.Clips], the plan's units.
+Use `stride` when you care about frame numbers and `fps` when you care about elapsed time.
+On a 16 fps video, `stride=2` gives eight frames per second. On a 30 fps video, the same stride
+gives 15. Set `fps=8` to sample both videos at the same rate.
 
 ```python
 --8<-- "snippets/video_sampling.py"

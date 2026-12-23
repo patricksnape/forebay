@@ -1,10 +1,8 @@
-# Toy videos, frames and audio under data/, and the datasets that index them.
-# The files are: - data/videos: 8 H.264 videos of 64 or 96 frames at 128 x 128
-# and 16 fps, each with an AAC track. - data/episodes: 4 episodes, each seen by
-# two cameras. - data/mixed: square and wide videos. - data/frames and
-# data/flow: each episode's frames as JPEGs, and a flow blob per frame. -
-# data/audio: 24 FLAC clips of 1 to 6 seconds. The datasets are data/vds,
-# data/mixed_ds, data/cams, data/clipds and data/ads.
+# Create the example data and indexes under data/.
+# videos contains eight H.264 videos with audio, each 64 or 96 frames long.
+# episodes has two views of each scene. mixed has square and wide videos.
+# frames and flow contain JPEGs and optical flow. audio holds 24 FLAC clips.
+
 import glob
 import os
 import subprocess
@@ -109,8 +107,7 @@ for i in range(24):
         f"data/audio/{i:02d}.flac",
     )
 
-# The indexes. index.table resolves relative file paths against the dataset
-# directory, so the paths given here are absolute.
+# Use absolute paths for the files in each index.
 A = os.path.abspath
 forebay.index.files(
     "data/vds",

@@ -1,53 +1,38 @@
 # Transforms
 
-[`Pipeline.transform`][forebay.Pipeline.transform] takes one chain of transforms, in the order they apply,
-as torchvision's `transforms.Compose` does. A chain over images opens with the sizing transforms, which run
-inside the decoder ([Images](images.md#sizing-and-cropping)). The rest run on the GPU, on the whole batch:
-a crop and a flip, a colour jitter, a normalisation and an erased box are one fused kernel launch per batch.
-Everything that carries coordinates, such as masks, boxes, landmarks and flow, follows the geometry. Without a
-GPU, the same stages run natively on the CPU with the same draws ([On the CPU](#on-the-cpu)).
+When you crop a photo for classification, the class label stays the same. When you crop it
+for object detection, the bounding boxes have to move with the objects. Forebay uses each
+column's [role](#geometric-transforms-and-targets) to decide how to transform it.
+
+Follow a rectangle down one column of the grid. Each row starts from the original images at
+the top. In the second row, the yellow box and the three coloured rings mark where the box
+and corner points ended up after a random crop and flip.
+
+![Eight rectangles before and after cropping, flipping, colour changes and mixing](../assets/augment_grid.png)
+
+The grid lines make the effect of `RandomAffine` easy to see. Compare that row with
+`ColorJitter` and `RandomGrayscale`, which change the colours while leaving the grid in place.
+The last two rows combine images from the batch using [Mixup and CutMix](#mixup-and-cutmix)
+and [Mosaic](#mosaic).
+
+<details markdown="1">
+<summary>Generate the rectangles for the examples</summary>
+
+Run this once to create `data/shapes`. Each of the 64 images has a bounding box, three
+corner points, a class label and a mask. You need NumPy and Pillow for the setup, and
+PyTorch and a CUDA GPU for the examples below.
 
 ```python
-train = (
-    forebay.Pipeline(plan, forebay.Image(), forebay.Fields("label"))
-    .transform(
-        forebay.RandomResizedCrop(224),
-        forebay.HFlip(),
-        forebay.ColorJitter(0.4, 0.4, 0.4),
-        forebay.Normalize(MEAN, STD),
-        forebay.RandomErasing(0.25),
-    )
-)
-val = (
-    forebay.Pipeline(val_plan, forebay.Image())
-    .transform(
-        forebay.Resize(256),
-        forebay.CenterCrop(224),
-        forebay.Normalize(MEAN, STD),
-    )
-)
+--8<-- "snippets/make_toy_shapes.py"
 ```
 
-This page covers the batch transforms, the op catalogue, and the batch-level stages: Mixup and CutMix,
-Mosaic, and heatmaps. It then explains the ordering and fusion rules, and why a batch is reproducible. The
-transforms' parameters are in the [API reference](../reference/augment.md).
+</details>
 
-![Eight toy images through each stage](../assets/augment_grid.png)
+<details markdown="1">
+<summary>Reproduce the grid</summary>
 
-The rows show, from top to bottom:
-
-1. the decoded images;
-2. `RandomScaleCrop` and `HFlip`, where the box, the mask and three corner points follow the image (the
-   yellow box and the rings are the transformed annotations);
-3. `RandomAffine`;
-4. `ColorJitter` and `RandomGrayscale`;
-5. `RandAugment`;
-6. blur and noise;
-7. `RandomErasing` and `Occlude`;
-8. `Mixup` and `CutMix`;
-9. `Mosaic`.
-
-This snippet makes the image. It needs the toy data described below.
+After creating `data/shapes`, run this script to save `data/augment_grid.png`. A
+[`.map` stage](kernels.md) uses the dataset row to look up each image's annotations.
 
 ```python
 --8<-- "snippets/augment_grid.py"
@@ -65,18 +50,45 @@ Mixup / CutMix           torch.float32 (8, 3, 128, 128) target [0.0, 0.973300337
 Mosaic                   torch.uint8 (8, 3, 128, 128)
 ```
 
-`docs/snippets/make_toy_shapes.py` makes the toy data in `data/shapes`: 64 coloured rectangles on a grid,
-each with its box, three corner points, a class and a mask. A small [`.map`][forebay.Pipeline.map] stage
-keyed by the dataset row attaches the annotation arrays to the batch, as the zoo's pipelines do
-([Custom kernels and .map](kernels.md)).
+</details>
+
+## Choose transforms for training and validation
+
+Pass transforms to [`Pipeline.transform`][forebay.Pipeline.transform] in the order you want
+to apply them. Start with [sizing and cropping](images.md#sizing-and-cropping) so the decoder
+can crop the image as it reads it.
+
+For example, these two pipelines use the `plan` and `val_plan` for your training and validation
+sets. Both produce 224 × 224 images with the same normalisation. The training pipeline varies
+the crop, orientation and colours. Validation always takes the centre crop.
+
+```python
+train = forebay.Pipeline(plan, forebay.Image(), forebay.Fields("label")).transform(
+    forebay.RandomResizedCrop(224),
+    forebay.HFlip(),
+    forebay.ColorJitter(0.4, 0.4, 0.4),
+    forebay.Normalize(),
+    forebay.RandomErasing(0.25),
+)
+val = forebay.Pipeline(val_plan, forebay.Image(), forebay.Fields("label")).transform(
+    forebay.Resize(256),
+    forebay.CenterCrop(224),
+    forebay.Normalize(),
+)
+```
+
+See the [API reference](../reference/augment.md) for parameters, [Ordering and fusion](#ordering-and-fusion)
+for how Forebay combines operations and [On the CPU](#on-the-cpu) for runs without a GPU.
 
 ## Geometric transforms and targets
 
-The geometric ops transform every target column according to its **role** ([`forebay.Role`][forebay.Role]).
-A chain of geometric ops only leaves dtypes alone, so a `uint8` image stays `uint8`, as torchvision's
-geometric transforms do. With photometric ops in the chain, both run in one fused pass over the `uint8` image
-column, which writes `float32` in `[0, 1]`, or in the `Normalize` range, or another output type such as
-`torch.bfloat16`. Either way the geometric draws are the same, so the other targets follow the image.
+A segmentation mask and a colour image can both be PNG files. When you resize the image,
+you can blend neighbouring pixels. Blending two class IDs in a mask could invent a third class.
+Set `role=forebay.Role.MASK` to use the nearest label and `belongs_to="image"` to share the
+image's crop and flip.
+
+The file format tells Forebay how to decode a column. Its [`Role`][forebay.Role] tells Forebay
+how to move the values when an image changes shape or orientation.
 
 | role | follows the geometry by |
 |---|---|
@@ -89,11 +101,11 @@ column, which writes `float32` in `[0, 1]`, or in the `Normalize` range, or anot
 | `INTRINSICS` | updating the `[B, 3, 3]` camera matrices to follow the image |
 | `NONE` | nothing: labels, embeddings and text are untouched |
 
-A target's role is declared on its source, as in
-`forebay.Tensor("mask", role=forebay.Role.MASK, belongs_to="image")`, and a plain `image` column is an image. A
-key that a `.map` stage adds is declared by that stage, with
-`.map(fn, targets={"key": forebay.Target(forebay.Role..., belongs_to="image")})`. Each transform moves every
-target declared before it. A column's kind says only how its bytes decode, never its role.
+Declare each target on its source or, if a [`.map` stage](kernels.md) adds it, in the
+stage's `targets` argument. A transform acts on the targets declared before it.
+
+Run the rectangle setup above, then compare two pipelines. The first changes only the geometry.
+The second also changes colours. Do the masks and boxes still line up?
 
 ```python
 --8<-- "snippets/augment_targets.py"
@@ -108,7 +120,10 @@ same draws: True True
 2 box [14.0, 13.0, 70.0, 79.0] mask extent [14, 13, 70, 79]
 ```
 
-Things to know:
+Look at sample 0. The box starts at `(4.2, 50.7)` and the first mask pixels start at `(4, 51)`.
+The coordinates agree to the nearest pixel. The image dtype changed from `uint8` to `float32`
+in the second pipeline, but the two `True` values show that both pipelines used the same
+geometry.
 
 - Points and boxes are **mapped, not clipped or dropped**. A box that leaves the crop keeps its mapped
   coordinates, which can fall outside the output. If the loss needs it, filter them in your own stage.
@@ -120,18 +135,16 @@ Things to know:
 - Photometric ops touch only the augmented columns. The default is `image`, or `video` with a
   [`forebay.Video`][forebay.Video] source, with one draw per clip. You can augment several image columns, such
   as `("img1", "img2")`, and give `ColorJitter` an independent jitter per column, as RAFT does.
-- The sizing transforms and an `HFlip` right after them run in the decoder. The targets follow them too, as
-  described next.
 
 ### Targets through the sizing transforms
 
-The sizing transforms and an `HFlip` right after them crop, resize and mirror the images inside the decoder,
-before the batch exists. Forebay then applies each sample's crop box and flip to the other targets, as soon as
-the batch is decoded and before any other stage: masks, depth and flow are resampled to the images' size, and
-points, boxes and camera matrices are mapped. A mask read as an image column, with
-[`forebay.Image("mask", role=forebay.Role.MASK, belongs_to="image")`][forebay.Image], is sized by the decoder itself with
-nearest neighbour ([`Interpolation.NEAREST`][forebay.Interpolation]), so its labels are never blended, and it is
-delivered as `(B, 1, H, W)` with the values its files store.
+For a crop that runs in the decoder, declare the targets on their sources.
+The decoder applies the same crop and flip to the image and the mask, using
+[nearest-neighbour interpolation][forebay.Interpolation] for the mask. Forebay maps the
+corner points as soon as the batch is decoded.
+
+The mask arrives with shape `(B, 1, H, W)`. Select channel 0 to compare the visible part of
+each rectangle with the coordinates of its top-left corner.
 
 ```python
 --8<-- "snippets/augment_follow.py"
@@ -145,8 +158,10 @@ image (8, 3, 96, 96) mask (8, 96, 96) labels [0, 1]
 3 flip corner ( 96.5,  17.2) mask extent [60, 17, 96, 90]
 ```
 
-- Declare the targets on their sources (`role=`, `belongs_to=`), so that they are known when the batch is
-  decoded.
+In sample 2 the corner has `y = -3.0`. It lies above the crop, while the visible mask
+starts at `y = 0`. The mask still contains only the original labels, 0 and 1.
+In sample 3 the flip moves the original top-left corner to the right.
+
 - A mask image column is sized with the image's crop only when both are stored at the same size; otherwise the
   pipeline raises at the first batch. Depth, flow and other non-mask targets are read with
   [`forebay.Tensor`][forebay.Tensor], since the image decoder delivers 8-bit RGB.

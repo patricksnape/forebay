@@ -1,7 +1,6 @@
-# The dataset data/sized: the toy images indexed with their width and height as
-# attributes. Aspect buckets and detection canvases need the sizes, and
-# index.files does not read them. Two more image columns make pairs: `other` is
-# the next image and `same` is the image itself.
+# Index the toy images with their dimensions and two columns for pairs.
+# "other" points to the next image and "same" points to the image itself.
+
 import glob
 import os
 

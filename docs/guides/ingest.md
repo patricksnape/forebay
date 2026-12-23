@@ -13,30 +13,38 @@ a folder of images.
 
 ## Which to use
 
-| Your data | Use | Copies data? |
-|---|---|---|
-| Files in folders (images, video, audio), labelled by parent folder | [`forebay.index.files`](#files-and-folders) | no |
-| Files described by a table (a DataFrame, CSV, Parquet, JSONL or a list of dicts), with several files per row, byte ranges, shared files or attributes | [`forebay.index.table`](#a-table-of-files-and-byte-ranges) | no |
-| WebDataset `.tar` shards or stored `.zip` shards | [`forebay.index.shards`](#webdataset-shards) | no |
-| TFRecord, JSONL or text lines | [`forebay.index.tfrecord`, `lines`](#tfrecord-and-lines) | no |
-| Hugging Face or LAION style Parquet with embedded media | [`forebay.ingest.parquet`](#parquet) | yes (media bytes, verbatim) |
-| An ImageFolder you want as one packed dataset | [`forebay.ingest.images`](#writing-a-dataset) | yes |
-| Video files you want packed, optionally re-encoded to a short GOP | [`forebay.ingest.video`](#writing-a-dataset) | yes |
-| `.safetensors` latents or embeddings | [`forebay.ingest.tensors`](#writing-a-dataset) | yes |
-| Columns you have in memory (decoded frames, encoded tensors) | [`forebay.writer`](#writing-a-dataset) | yes |
-| A Lance dataset, from another tool or published | [`forebay.index.lance`](#lance-datasets) | no |
-| 3D volumes for patch training | [`forebay.ingest.volumes`](#volumes) | yes (chunked FBZC) |
-| Text to tokenize, plain, as chats or as preference pairs | [`forebay.ingest.tokenize`](language-models.md) | yes (token ids) |
-| A Python dataset or loader | [`forebay.ingest.from_loader`](custom-loaders.md#convert-an-existing-loader) | yes |
-| Several indexed datasets mixed together | [`forebay.index.union`](#union-of-datasets) | no |
-| A folder of videos, with no indexing step at all | [`SourceKind.FOLDER`](#video-folders-without-ingest) | no |
-| Images for a quick local benchmark of IO shapes | [`build_pack`](#image-packs) | yes |
+### Read the files you already have
 
-You can also use [S3 locations](#object-stores). Token files are written locally.
+| Starting point | How to index it |
+|---|---|
+| Images, video or audio in folders | [`forebay.index.files`](#files-and-folders) |
+| A table of paths or byte ranges, possibly with several files per row | [`forebay.index.table`](#a-table-of-files-and-byte-ranges) |
+| WebDataset `.tar` shards or stored `.zip` shards | [`forebay.index.shards`](#webdataset-shards) |
+| TFRecord files | [`forebay.index.tfrecord`](#tfrecord-and-lines) |
+| One record per line in JSONL or text files | [`forebay.index.lines`](#tfrecord-and-lines) |
+| Token IDs in existing files | [`forebay.index.tokens`](language-models.md#indexing-a-corpus) |
+| A Lance dataset | [`forebay.index.lance`](#lance-datasets) |
+| Several indexed datasets | [`forebay.index.union`](#union-of-datasets) |
 
-The [`forebay.index.Indexed`][forebay.index.Indexed] result gives you the dataset
-as `indexed.dataset` and the path to this version of its manifest as
-`indexed.manifest_path`. You can pass `indexed.dataset` directly to `forebay.Plan`.
+Pass `indexed.dataset` from the [`Indexed`][forebay.index.Indexed] result to `forebay.Plan`.
+`indexed.manifest_path` gives the path to this version of the manifest. For a quick look at
+a [folder of videos](#video-folders-without-ingest), `SourceKind.FOLDER` lets you skip indexing.
+
+### Write a new dataset
+
+| Starting point | What to use |
+|---|---|
+| Parquet with media embedded in each record | [`forebay.ingest.parquet`](#parquet) copies the media bytes unchanged. |
+| A folder of images to pack together | [`forebay.ingest.images`](#writing-a-dataset) |
+| Videos to pack or re-encode with more frequent keyframes | [`forebay.ingest.video`](#writing-a-dataset) |
+| Latents or embeddings in `.safetensors` files | [`forebay.ingest.tensors`](#writing-a-dataset) |
+| Columns already in memory | [`forebay.writer`](#writing-a-dataset) |
+| 3D volumes for training on patches | [`forebay.ingest.volumes`](#volumes) stores chunks in FBZC format. |
+| Text, chats or preference pairs | [`forebay.ingest.tokenize`](language-models.md#tokenizing-a-corpus) writes token IDs. |
+| A Python dataset or loader | [`forebay.ingest.from_loader`](custom-loaders.md#convert-an-existing-loader) |
+| Images for a local I/O benchmark | [`build_pack`](#image-packs) |
+
+You can also use [S3 locations](#object-stores). Forebay writes token files locally.
 
 ## Files and folders
 
@@ -48,9 +56,12 @@ Use `fields_from_path=forebay.index.IMAGE_FOLDER` for the same layout as torchvi
 the fixed part of the pattern. The `label` column contains its index in the sorted
 list of class names. For other layouts, see [Fields from paths](#fields-from-paths).
 
-For local JPEG, PNG and AVIF files, Forebay reads `width` and `height` from each
-header. It uses these values to group images by aspect ratio, size the batch
+For local JPEG, PNG, AVIF, WebP, TIFF and JPEG 2000 files, Forebay reads `width`
+and `height` from each header. It uses these values to group images by aspect ratio, size the batch
 canvas or check that all images have the same dimensions.
+
+Try both a glob and a list of paths with the images from
+[Your first pipeline](../getting-started/first-pipeline.md).
 
 ```python
 --8<-- "snippets/ingest_index_files.py"
@@ -66,50 +77,56 @@ cat <- name of the first row's class
 Here, `column="photo"` names the image column. `forebay.Image("photo")` reads it
 and stores the images in `batch["photo"]`.
 
-!!! note "Relative paths start from the working directory"
-    A relative path or pattern passed to `index.files`, `tokens`, `lines`, `tfrecord` or `tokenize`, or a
-    relative path in a file column of `index.table`, starts from the working directory. With `root_dir=`, it
-    starts from that directory or prefix instead: `forebay.index.files("data/ds", "*.jpg",
-    root_dir="data/images")` finds `data/images/*.jpg`. Absolute paths and URLs ignore `root_dir=`. The manifest
-    records absolute paths, so the dataset reads the same files from any working directory. Pass `root_dir=`
-    when the paths of a table come from a file made elsewhere, such as a CSV that names files relative to its
-    own folder.
+!!! note "Where relative paths start"
+    Forebay resolves relative paths from your working directory. This applies to `index.files`,
+    `tokens`, `lines`, `tfrecord`, `tokenize` and file columns in `index.table`. If a CSV lists
+    paths relative to its own folder, pass that folder as `root_dir`. For example,
+    `forebay.index.files("data/ds", "*.jpg", root_dir="data/images")` finds `data/images/*.jpg`.
+    Absolute paths and URLs ignore `root_dir`. The manifest stores absolute paths so you can
+    read the dataset from another working directory.
 
-Indexing reads no pixels. For video files, it reads each file's packet table once, with the FFmpeg
-libraries the wheel bundles (no external program), and stores forebay's media index beside the manifest, in `<dataset>/_forebay_media/`. It also adds the planner columns `duration`,
-`fps`, `frames`, `width`, `height` and `video_codec`. A column is a column of videos when one of its files has a
-video's extension. A file that cannot be read or decoded is named in a warning. Its row is kept, and its samples fail when a
-loader reads them. Indexing raises when no video of the column can be decoded.
+### Video and audio metadata
 
-For local audio files (`.wav`, `.flac`, `.mp3`, `.ogg`, `.oga`, `.opus`, `.m4a`, `.m4b`, `.aac`), indexing adds a `duration` column
-in seconds, the length forebay's decoder delivers, unless the table has one: spans, duration buckets and budgets plan
-by it ([Audio](audio.md)). A FLAC file states its length (1,500 files in 0.03 s on a Ryzen 5 3600). Other formats are
-decoded without keeping the samples (MP3: about 1,000 files a second). A file that cannot be read gets 0, and its
-samples fail when a loader reads them.
+For video, Forebay reads each file's packet table once with the bundled FFmpeg libraries.
+It saves the media indexes in `<dataset>/_forebay_media/` and adds `duration`, `fps`, `frames`,
+`width`, `height` and `video_codec` to the manifest. Forebay treats a column as video if any
+file in it has a video extension.
+
+For local audio, Forebay adds `duration` in seconds unless the table already supplies it.
+[Audio](audio.md) shows how to plan spans, buckets and batches by duration. FLAC files store
+their length in the header. For other supported formats (`.wav`, `.mp3`, `.ogg`, `.oga`, `.opus`,
+`.m4a`, `.m4b` and `.aac`), Forebay decodes the audio and discards the samples.
 
 ### Missing and damaged files
 
-One bad file does not stop the indexing. A warning gives the number of files that do not exist or have no readable
-header, says what they are (`not images: 3 .txt`, or a format that forebay does not read, such as BMP and GIF), and
-names the first three. Their rows are kept, so row numbers still match your list or table, and an
-image's `width` and `height` are 0. In training, such a sample is replaced by another one of its batch. To leave
-these rows out:
+If a file is missing or its header is unreadable, Forebay keeps the row so the row numbers
+still match your list or table. For images, a warning reports the count and names up to three
+files. Check the paths first. If none of the files exist, indexing fails. It also fails when
+no video in a video column can be decoded.
+
+When at least one image has a readable header, unreadable images get zero width and height.
+Unreadable audio files have zero duration. These samples fail when the loader tries to read
+them. To exclude images with unreadable headers before training, filter on `width`.
 
 ```python
 plan = forebay.Plan(indexed.dataset, global_batch_size=256, where="width > 0")
 ```
 
-[`pipe.check()`][forebay.Pipeline.check] reports how many such rows a plan still holds. Indexing raises when none of the
-files exists, which usually means that the paths start from another directory.
+Use [`pipe.check()`][forebay.Pipeline.check] to check for remaining problems. See
+[Unreadable samples](../concepts/model.md#samples-that-cannot-be-read) for how Forebay handles
+failures during training.
 
 ### Indexing again
 
-An index of a directory that holds an indexed dataset publishes a new version of it. `Indexed.replaced` is the version
-that it took the place of, and `forebay index` prints it. The old versions stay until
-[`Dataset.prune`][forebay.Dataset.prune]. A directory with a dataset that `forebay.ingest`, `forebay.writer` or
-`forebay.prime` wrote is refused, because the new manifest would take the place of the only record of those files. Write
-the manifest to another directory, or pass `overwrite=True`: the dataset is replaced, and its files that the new manifest
-does not name are deleted.
+When you index files again in the same directory, Forebay publishes a new manifest version.
+`Indexed.replaced` identifies the previous version. The `forebay index` command prints it.
+Earlier versions remain available until you call [`Dataset.prune`][forebay.Dataset.prune].
+
+!!! warning "Replacing a dataset can delete files"
+    If `forebay.ingest`, `forebay.writer` or `forebay.prime` wrote the dataset, choose a
+    different directory for the index. Forebay refuses to replace the dataset by default.
+    Passing `overwrite=True` replaces it and deletes its files unless the new manifest
+    references them.
 
 ### The command line
 
@@ -119,11 +136,13 @@ commands too: [Command line](../reference/cli.md) lists them.
 
 ### Fields from paths
 
-A file's path often says more than its class: the session, the camera, the frame number. A
-[`forebay.index.Template`][forebay.index.Template] reads them. Each `{name}` in its pattern captures one path
-segment, or part of one, as a column of the row, so the plan can filter, weight and group by it. `{name:d}` and
-`{name:f}` capture numbers, `{name:**}` several segments, `{_}` a segment not kept, and `**/` any number of
-directories. `label=` names the field that becomes `label` and `class`:
+A path such as `ant/s1/0.jpg` tells you the class, recording session and frame number.
+Use [`forebay.index.Template`][forebay.index.Template] to turn those into columns you can
+filter, group or sample by. In `{class}/{session}/{frame:d}.jpg`, `:d` reads the frame number
+as an integer. Set `label="class"` to assign each class a numeric label.
+
+Use `{name:f}` for a floating-point value, `{name:**}` to capture several path segments,
+`{_}` to skip one segment and `**/` to skip any number of directories.
 
 ```python
 --8<-- "snippets/ingest_template.py"
@@ -135,14 +154,16 @@ directories. `label=` names the field that becomes `label` and `class`:
 classes: ['ant', 'zebra'] | val codes follow train's: [1]
 ```
 
-The pattern is matched against each path below the glob's fixed part, or below the common directory of a list
-of paths (`relative_to_dir=` sets another). Every path must match: one that does not raises an error naming it, rather than
-a row quietly losing its fields. A string field is a category attribute however many files share each value.
-A class folder that the glob covers and that has no matching file keeps its number, with a warning.
-`classes=` fixes the codes, such as a validation split's to the training split's. For a table,
-`forebay.index.table(classes={"species": names})` does the same, with the training split's
-`forebay.attributes(train).names["species"]` as `names`.
-Two layouts are ready-made:
+The validation set contains only `zebra`. Passing `classes=train.classes` preserves its training
+label, `1`. For a table, pass `classes={"species": names}` to `forebay.index.table`, where
+`names = forebay.attributes(train).names["species"]`.
+
+Forebay matches paths relative to the fixed part of the glob or the common directory of a
+list of paths. Set `relative_to_dir` to choose another starting point. Every path must match.
+Forebay names the first mismatch in an error. String fields become categories. If a class
+folder matches the glob but has no matching files, Forebay warns and keeps its class number.
+
+For common layouts, use one of the built-in templates.
 
 | template | the class is |
 |---|---|

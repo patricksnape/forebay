@@ -2,12 +2,114 @@
 
 Extracted from "A complete training loop" (https://forebay.readthedocs.io/en/latest/examples/train/) by `build_references.py`, with the example script written out in full (in forebay's repository: `docs/snippets/train_loop.py`, run by the test suite; the DDP section is not run). The online page is the current version.
 
-This script trains a small CNN on the toy images, end to end. It has a training pipeline with augmentation
-and normalisation, an evaluation pipeline, mixed precision and a few epochs. It takes a checkpoint in the
-middle of an epoch, resumes from it, and prints the loader's own report at the end. It runs on a GPU, or on
-the CPU when there is none, choosing the device from `torch.cuda.is_available()`, and it takes seconds. The
-data is the toy images from [Your first pipeline](https://forebay.readthedocs.io/en/latest/getting-started/first-pipeline/): 256 JPEGs of four
-classes. Every eighth image is held out for evaluation, and both sets are indexed in place.
+Train a small convolutional network on the 256 JPEGs from
+[Your first pipeline](https://forebay.readthedocs.io/en/latest/getting-started/first-pipeline/). After three epochs, restart from
+a checkpoint partway through the second epoch and check that the model sees the same images
+in the same order.
+
+You need PyTorch and the `data/images` folder. The [complete script](https://forebay.readthedocs.io/en/latest/examples/train/#complete-script) runs
+on a CUDA GPU if one is available and on the CPU otherwise. Run it from the directory that
+contains `data/`. It creates two indexes and writes a checkpoint to `data/ckpt.pt`, replacing
+any file there.
+
+<a id="what-it-shows"></a>
+
+## Split the images into training and validation sets
+
+The script sorts the file paths and sets aside every eighth image for validation. That leaves
+224 training images and 32 validation images. Both pipelines read from the same folder. Each
+has its own plan so you can shuffle and crop the training images while keeping validation
+repeatable.
+
+### Train for seven steps per epoch
+
+`train_pipe()` takes a random crop of each image, sometimes flips it and varies the brightness
+and contrast. Each batch contains 32 images, so `train.plan.steps(0)` returns 7.
+
+```python
+STATS = ((0.485, 0.456, 0.406), (0.229, 0.224, 0.225))
+# (RESIZE: the evaluation short side before the centre crop)
+BATCH, SIZE, RESIZE = 32, 64, 73
+
+
+def train_pipe() -> forebay.Pipeline:
+    # shuffled, endless
+    plan = forebay.Plan(
+        forebay.Dataset("data/train_ds"), global_batch_size=BATCH, seed=0
+    )
+    return (
+        forebay.Pipeline(plan, forebay.Image(), forebay.Fields("label"))
+        .transform(
+            forebay.RandomResizedCrop(SIZE),
+            forebay.HFlip(),
+            forebay.ColorJitter(brightness=0.2, contrast=0.2),
+            forebay.Normalize(*STATS),
+        )
+        .to_torch(device)
+    )
+```
+
+The loop `for step, batch in train` continues across [epoch boundaries](https://forebay.readthedocs.io/en/latest/concepts/model/#epochs).
+After every seven steps, it calls `evaluate`. After 21 steps, it stops.
+
+`batch["image"]` is a normalised `float32` tensor of shape `(32, 3, 64, 64)` and
+`batch["label"]` holds 32 `int64` labels. Both are on the model's device. PyTorch autocast
+uses `float16` on the GPU with a gradient scaler, or `bfloat16` on the CPU without one.
+
+### Count every validation image once
+
+For validation, resize each image and take the centre crop. Use the same normalisation as
+in training. Set `shuffle=forebay.Shuffle.NONE` to visit the images in storage order.
+
+```python
+def eval_pipe() -> forebay.Pipeline:
+    # Every image once per pass: 32 images in batches of 24 and 8, as
+    # Last.PARTIAL allows a smaller last batch.
+    plan = forebay.Plan(
+        forebay.Dataset("data/val_ds"),
+        global_batch_size=24,
+        seed=0,
+        shuffle=forebay.Shuffle.NONE,
+        last=forebay.Last.PARTIAL,
+    )
+    return (
+        forebay.Pipeline(plan, forebay.Image(), forebay.Fields("label"))
+        .transform(
+            forebay.Resize(RESIZE),
+            forebay.CenterCrop(SIZE),
+            forebay.Normalize(*STATS),
+        )
+        .to_torch(device, max_failures=0)
+    )
+```
+
+`val.epoch(0)` makes one pass over the validation set. With a batch size of 24, eight images
+remain after the first batch. `Last.PARTIAL` returns those eight on their own. To compute
+accuracy, divide the total number of correct predictions by 32. Averaging the two batch
+accuracies would give the last eight images too much weight.
+
+`max_failures=0` stops evaluation if [an image cannot be read](https://forebay.readthedocs.io/en/latest/concepts/model/#samples-that-cannot-be-read).
+
+### Check the first step after a restart
+
+After step 9, `fit` saves `train.state_dict()` alongside the model, optimiser and gradient
+scaler. The pipeline state records the **next** step, 10. On restart, `train.load_state_dict`
+restores that position before the loop asks for a batch.
+
+```python
+rows, train = fit(until=21, save_at=10)  # 3 epochs of 7 steps
+print("again, from the checkpoint:")
+resumed, _ = fit(until=21, resume="data/ckpt.pt")
+same_rows = all(rows[s] == resumed[s] for s in range(10, 21))
+assert same_rows
+print("steps 10..20 saw the same rows:", same_rows)
+```
+
+The assertion compares the row numbers for every batch from step 10 through step 20 with
+the uninterrupted run. This [checks the data order](https://forebay.readthedocs.io/en/latest/concepts/model/#exact-resume)
+even when floating-point results vary between devices.
+
+## Complete script
 
 ```python
 import glob
@@ -58,6 +160,8 @@ def train_pipe() -> forebay.Pipeline:
     )
 
 
+
+
 def eval_pipe() -> forebay.Pipeline:
     # Every image once per pass: 32 images in batches of 24 and 8, as
     # Last.PARTIAL allows a smaller last batch.
@@ -77,6 +181,8 @@ def eval_pipe() -> forebay.Pipeline:
         )
         .to_torch(device, max_failures=0)
     )
+
+
 
 
 def make_model() -> nn.Module:
@@ -158,7 +264,7 @@ def fit(
                 },
                 "data/ckpt.pt",
             )
-            print("checkpoint:", train.state_dict())
+            print("checkpoint: next step", train.state_dict()["step"])
         if step + 1 == until:
             break
     return rows, train
@@ -175,73 +281,31 @@ print("--- explain")
 print(train.explain())
 ```
 
-```text
-device cuda:0, autocast torch.float16
-epoch 0: step 6 loss 0.674 val acc 0.59
-checkpoint: {'step': 10, 'ranks': 1, 'rank': 0, 'format': 2, 'plan': 'cc4e6510f98c0c47', 'plan_fields': {'format': '2', 'dataset': '224 rows, keys 9b581321165aa4c962fd329468d29130', 'global_batch_size': '32', 'seed': '0', 'shuffle': '"Shuffle.GLOBAL"', 'units': '{"class":"Rows","crop":null,"jitter":[0.0,0.0],"within":null}', 'batching': 'null', 'weights': 'null', 'window': 'null', 'rule': 'null', 'where': 'null', 'rows': 'null', 'epoch_size': 'null', 'last': '"Last.WRAP"', 'order': 'null', 'draws': '"Draws.PER_USE"'}, 'data': 'c681c5311eb9c3bc'}
-epoch 1: step 13 loss 0.628 val acc 0.75
-epoch 2: step 20 loss 0.778 val acc 0.84
-again, from the checkpoint:
-resumed at step 10 (epoch 1)
-epoch 1: step 13 loss 0.628 val acc 0.75
-epoch 2: step 20 loss 0.778 val acc 0.84
-steps 10..20 saw the same rows: True
---- explain
-forebay explain
-===============
-delivered: 640 images in 2.3 s = 282.3/s; the training loop waited 0% of the time for batches
-decode: 1056 images (0 PNG, 0 FBZC, 1056 JPEG), 0.01 MB each; 12 decode threads 1% busy
-verdict: training-bound: the loader keeps up
-stages on the engine's thread, ahead of the loop: Augment 0.65 ms per batch
-ceiling: not measured; pipe.ceiling(train_step) measures the IO-free limit (one cached batch repeated), so speedups can be capped where they stop paying
-tuning: Tuning(defaults) (engine defaults)
-first batch after 0.1 s (planning, engine start-up; excluded above)
+Look for these lines in the output.
 
-Nothing to change: the loader is not the bottleneck and reads what it needs.
+```text
+checkpoint: next step 10
+...
+resumed at step 10 (epoch 1)
+...
+steps 10..20 saw the same rows: True
 ```
 
-The rates and times differ on every run. The losses, accuracies and rows did not change across repeated
-runs here. On the CPU path, with `CUDA_VISIBLE_DEVICES=` and bfloat16 autocast, the losses agree to 0.001 and
-the accuracies to within a few of the 32 held-out images.
-
-## What it shows
-
-**Two pipelines, two plans.** The training plan is shuffled and endless. It has no epoch boundary, so
-the loop is `for step, batch in train`, and an epoch is `train.plan.steps(0)` steps: 7 here, for 224 images in
-batches of 32. Its `forebay.Image` source does the random resized crop to an output size of 64 and the flip while decoding, and
-`ColorJitter` and `Normalize` run as GPU (or CPU) stages. The evaluation plan does not shuffle, and its
-pipeline resizes and then takes a centre crop. It reads the same images in the same order each time, and
-`val.epoch(0)` iterates exactly one pass and stops ([Dataset, Plan, Pipeline](https://forebay.readthedocs.io/en/latest/concepts/model/#epochs)).
-Its last step is partial, so that pass holds every held-out image exactly once whatever the batch size: the
-32 images come in batches of 24 and 8. Evaluation uses `max_failures=0` so a skipped or replaced
-sample raises an error before it can affect accuracy. See [unreadable samples](https://forebay.readthedocs.io/en/latest/concepts/model/#samples-that-cannot-be-read).
-The training plan fills its last step with samples from the next epoch.
-
-**The batch is ready on the device.** `batch["image"]` is a normalised `float32 [B, 3, H, W]` tensor and
-`batch["label"]` an `int64 [B]` tensor, both on the device the pipeline was given. There is no `.to(device)`
-and no `DataLoader`. Autocast covers the model's forward pass, and the pipeline's own output stays float32.
-
-**Mixed precision.** On a GPU the loop uses fp16 autocast with a `GradScaler`. On the CPU it uses bf16
-autocast with no scaler. The choice belongs to the loop, not to forebay. On GPUs that support bf16 (Ampere
-and later), use it and drop the scaler.
-
-**Resume in the middle of an epoch.** `train.state_dict()` returns the small dict printed at the
-checkpoint. It holds the next step, this rank's position in its item stream, and the data-parallel layout.
-It goes into the same file as the model and optimiser, and `load_state_dict` continues at that step. The
-second run starts at step 10, in the middle of epoch 1, trains the same rows and arrives at the same losses.
-The comparison on the last line is exact: the rows of steps 10 to 20 are identical to those of the
-uninterrupted run ([Exact resume](https://forebay.readthedocs.io/en/latest/concepts/model/#exact-resume)).
-
-**Explain.** After the run, `train.explain()` says whether the loop waited on the loader. Here it did not,
-so the verdict is `training-bound` and there is nothing to change. On real data with a real model, the same
-call reports what to do ([Explain and check](https://forebay.readthedocs.io/en/latest/concepts/explain/)).
+The script also prints loss and validation accuracy after each epoch. At the end,
+[`train.explain()`](https://forebay.readthedocs.io/en/latest/concepts/explain/) reports how much time the loop spent waiting
+for batches. A `training-bound` verdict means the loader kept up with the model.
 
 ## The same loop under `torchrun` (DDP)
 
-Each process builds the same forebay plan, passes its world size and rank, and reads its slice of
-each global batch. PyTorch synchronizes the model during training. During evaluation, sum the number
-of correct predictions and the number of real samples across ranks to get global accuracy.
-The [multi-GPU guide](https://forebay.readthedocs.io/en/latest/guides/multi-gpu/) shows how to inspect the split on the CPU.
+With `torchrun`, each process builds a plan with the same seed and global batch size.
+The rank determines which slice of each batch it reads. With four GPUs and `BATCH = 32`,
+each process trains on eight images per step.
+
+This excerpt shows the parts of the script that change for distributed training. It uses
+the constants, indexes and `make_model` from the complete script. The ellipsis stands for
+the optimiser setup and training loop. During evaluation, sum the correct predictions and
+the image counts across ranks before dividing. The [multi-GPU guide](https://forebay.readthedocs.io/en/latest/guides/multi-gpu/)
+shows how to inspect the split on the CPU.
 
 ```python
 # torchrun --nproc-per-node 4 train_ddp.py

@@ -56,7 +56,15 @@ def _section(src: str, title: str, cut: str | None = None) -> str:
 def _inline(text: str) -> str:
     """Write out each `--8<--` snippet include (a path under docs/) as the snippet's code."""
     def code(m: re.Match[str]) -> str:
-        return m.group(1) + (REPO / "docs" / m.group(2)).read_text().rstrip() + "\n```"
+        path, _, section = m.group(2).partition(":")
+        source = (REPO / "docs" / path).read_text()
+        if section:
+            start = f"# --8<-- [start:{section}]\n"
+            end = f"# --8<-- [end:{section}]"
+            i = source.index(start) + len(start)
+            source = source[i:source.index(end, i)]
+        source = re.sub(r"^ *# --8<-- \[(?:start|end):\w+\]\n", "", source, flags=re.M)
+        return m.group(1) + source.rstrip() + "\n```"
 
     return re.sub(r"(```python\n)--8<-- \"([^\"]+)\"\n```", code, text)
 

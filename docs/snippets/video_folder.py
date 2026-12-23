@@ -1,3 +1,4 @@
+# --8<-- [start:folder]
 import itertools
 import os
 
@@ -32,7 +33,9 @@ for step, batch in itertools.islice(pipe, 2):
         "s, source frames",
         batch["frame"][0].tolist(),
     )
+# --8<-- [end:folder]
 
+# --8<-- [start:index]
 # The same videos indexed once. Indexing writes a manifest and a media index per
 # file, and the files stay where they are.
 forebay.index.files(
@@ -50,3 +53,4 @@ print(
         if k in ("duration", "fps", "frames", "width")
     }
 )
+# --8<-- [end:index]

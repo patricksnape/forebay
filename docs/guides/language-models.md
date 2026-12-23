@@ -1,11 +1,27 @@
 # Language models
 
-Language-model pretraining reads tokenized corpora: long arrays of token ids, cut into fixed-length windows.
-A plan of token windows, `forebay.Plan(units=forebay.TokenWindows(seq_len))`, says which tokens each sample
-is, and the [`forebay.Tokens`][forebay.Tokens] source delivers those windows as int64 batches on the GPU. The corpus
-stays in the files a tokenizer wrote (Megatron `.bin`/`.idx`, NumPy `.npy`, datatrove `.ds` or raw arrays), read
-in place from a local disk or an object store. The plan sets the order, blends corpora by weight and resumes
-exactly, as it does for images.
+To predict the next token at four positions, you need five token IDs. Suppose the first
+five IDs in a file are `10, 20, 30, 40, 50`. Shift the sequence by one place to pair each
+input with its target.
+
+| Position | 0 | 1 | 2 | 3 |
+|---|---|---|---|---|
+| Input | 10 | 20 | 30 | 40 |
+| Target | 20 | 30 | 40 | 50 |
+
+[`forebay.TokenWindows`][forebay.TokenWindows] tells the plan how many predictions to make
+per sample. [`forebay.Tokens`][forebay.Tokens] reads one extra token for the final target.
+The slices `tokens[:, :-1]` and `tokens[:, 1:]` give you inputs and targets without copying
+the batch.
+
+## Read a batch for pretraining
+
+The example creates two small corpora of random token IDs in NumPy files. It uses PyTorch
+and a CUDA GPU. Run it in an empty directory. If you already have [token files](#indexing-a-corpus),
+you can start at `forebay.index.tokens` and adapt the paths to your data.
+
+Each batch has 32 windows of 1,024 predictions. The plan draws 30% of the windows from
+`code` and the rest from `web`. The loop measures the mix over 100 steps.
 
 ```python
 --8<-- "snippets/tokens_pretrain.py"
@@ -17,12 +33,15 @@ code share: 0.300
 steps per epoch: 55
 ```
 
+The batch contains `(32, 1025)` token IDs. Both slices have shape `(32, 1024)`. The first epoch
+ends after 55 steps, so the loop continues into a second epoch to finish counting.
+
 ## Indexing a corpus
 
-[`forebay.index.tokens`][forebay.index.tokens] lists the files, reads only their headers
-and sizes, and writes the dataset's manifest. The files, in path order, are one stream of tokens: the end of
-one file runs on into the next. A file larger than `piece_mb` (1 GiB by default) becomes several rows, so a row
-of the manifest is a piece of a file.
+[`forebay.index.tokens`][forebay.index.tokens] reads the file headers and sizes and writes
+a manifest. The token files stay on disk or in the object store. Within a source, Forebay
+treats the files in path order as one stream. A file larger than `piece_mb` (1 GiB by default)
+occupies several manifest rows.
 
 | Files | Format | Token dtype |
 |---|---|---|
@@ -31,17 +50,19 @@ of the manifest is a piece of a file.
 | `.ds` with `.ds.index` (datatrove, nanotron) | `TokenFormat.DATATROVE` | from the `.ds.metadata`, else `dtype=` |
 | headerless arrays (OLMo and Dolma, nanoGPT's `.bin`) | `TokenFormat.RAW` | `dtype=` |
 
-The format follows the extension unless `format=` names it. Token ids are `uint16`, `uint32` or `int32`, and
-every batch holds them as int64, which PyTorch's embeddings and `cross_entropy` targets take.
-`forebay.Tokens(dtype=forebay.DType.INT32)` delivers int32 instead: half the bytes, and JAX's default integer.
+Forebay infers the format from the extension unless you supply `format=`. The files can
+store `uint16`, `uint32` or `int32` token IDs. By default, batches use `int64`, which PyTorch
+accepts for embeddings and cross-entropy targets. To halve the size of the token tensor,
+use `forebay.Tokens(dtype=forebay.DType.INT32)`.
 
-`fields_from_path=forebay.index.Template(...)` reads fields from each file's path, such as the corpus in the example. They
-become row attributes, which `forebay.Mixture` and `forebay.attributes` read.
+In the example above, `fields_from_path=forebay.index.Template("{corpus}/**")` records
+the folder name for each file. `forebay.Mixture` uses this column to choose between
+`web` and `code`. You can inspect it with `forebay.attributes`.
 
 ## Tokenizing a corpus
 
-[`forebay.ingest.tokenize`][forebay.ingest.tokenize] turns text into token files and indexes them, using all CPU cores. This
-tokenizes a web crawl with GPT-2's tokenizer:
+[`forebay.ingest.tokenize`][forebay.ingest.tokenize] turns text into token files and indexes them, using all CPU cores.
+For example, you can tokenize a web crawl with the GPT-2 tokenizer.
 
 ```python
 indexed = forebay.ingest.tokenize(
@@ -52,12 +73,26 @@ indexed = forebay.ingest.tokenize(
 It reads JSONL (also gzipped), Parquet and text files, and takes any Hugging Face tokenizer. `eos=` adds an end-of-document
 token to every document.
 
-The output is in Megatron's format, so Megatron-LM and NeMo can read it too. Ids are stored as `uint16` if they all fit,
-and as `int32` otherwise. Tokenizing into the same directory again replaces the files.
+The output is in Megatron's format, so Megatron-LM and NeMo can read it too. Forebay stores IDs as `uint16` if they all fit,
+and as `int32` otherwise. Choose an empty output directory. To replace an existing dataset and delete its old files,
+pass `overwrite=True`.
 
 ## Supervised fine-tuning
 
-For fine-tuning, only the response counts in the loss, and each sample usually holds several whole examples:
+For supervised fine-tuning, the model reads a prompt and learns to predict a response.
+Consider the question “what is two plus three” and the answer “five”. The example tokenizer
+assigns one ID to each word and adds an end-of-document token, `[EOS]`.
+
+| Input | what | is | two | plus | three | five |
+|---|---|---|---|---|---|---|
+| Target | is | two | plus | three | five | `[EOS]` |
+| Loss mask | 0 | 0 | 0 | 0 | 1 | 1 |
+
+The first `1` lines up with the **target** “five”. The model sees “three” at that position
+and uses the prompt to predict the answer. The second `1` teaches it when to stop.
+
+This example uses the `tokenizers` package to build a small vocabulary locally. Run it in
+an empty directory. It writes `data/sft.jsonl` and replaces any dataset at `data/sft-tok`.
 
 ```python
 --8<-- "snippets/tokens_sft.py"
@@ -69,21 +104,21 @@ targets that count: 0.28, padding: 0.02
 counted ids: ['[EOS]', 'four', 'five']
 ```
 
-Four arguments make the difference from pretraining:
+Only “four”, “five” and `[EOS]` contribute to the loss. The rest of the batch contains
+prompt tokens and padding. Several prompt–response pairs share each row.
 
-| argument | effect |
-|---|---|
-| `tokenize(prompt=)` | names the field with the prompt, and stores which tokens belong to the response |
-| `forebay.Tokens(loss_mask=True)` | delivers `batch["loss_mask"]`: 1 for each target that counts |
-| `forebay.TokenWindows(seq_len, packing=forebay.DocumentPacking(pad_id))` | fills each sample with whole documents, then padding |
-| `forebay.Tokens(documents=...)` | delivers the document boundaries, so that attention stays within each document |
+1. Pass `prompt="prompt"` and `column="response"` to `forebay.ingest.tokenize` to record
+   which tokens belong to the answer.
+2. Use `DocumentPacking(pad_id=0)` to [fit several documents into a window](#how-documents-are-packed).
+3. Set `loss_mask=True` on `forebay.Tokens`. Multiply the per-token losses by `batch["loss_mask"]`,
+   sum them and divide by the mask sum. The mask excludes padding and the first token of
+   the next document.
+4. To keep attention within each document, request [document boundaries](#document-boundaries)
+   and pass them to an attention implementation that uses them. The loss mask only determines
+   which predictions contribute to the loss.
 
-The mask has shape `(B, seq_len)` and matches the targets, `tokens[:, 1:]`. It counts the response and the end-of-document
-token after it. Padding never counts, and neither does the first token of the next document. The loss is the cross-entropy
-multiplied by the mask and divided by the mask's sum.
-
-[Training frameworks](trainers.md#causal-language-models) has tested examples for Hugging Face models, in a plain loop, the
-Transformers `Trainer` and TRL's `SFTTrainer`.
+See [Training frameworks](trainers.md#causal-language-models) for examples with Hugging Face
+models, the Transformers `Trainer` and TRL's `SFTTrainer`.
 
 ### How documents are packed
 
@@ -256,23 +291,25 @@ Lanczos filters round differently (at most 6 levels, 0.12 on average, for the ex
 
 ## Windows
 
-Each source is one stream of tokens. Window `j` of a source holds its tokens `[j * seq_len, j * seq_len +
-seq_len + 1)`, so consecutive windows share one token: the last target of a window is the first input of the
-next. A batch's `tokens` is `(B, seq_len + 1)`. The inputs are `tokens[:, :-1]` and the next-token targets
-`tokens[:, 1:]`, both views of one tensor.
+For consecutive windows in the same source, the last target of one window becomes the
+first input of the next. In the [four-position example](#language-models), the next window
+begins with token `50`. For a sequence length of `seq_len`, window `j` starts at token
+`j * seq_len` and contains `seq_len + 1` IDs.
 
-Windows are cut from the stream as it is, so a window can span the end of one document and the start of the
-next, as in GPT-2, Megatron and OLMo pretraining. [Document boundaries](#document-boundaries) keep attention
-within documents.
+A window can cross a document boundary. To find where it came from, inspect the batch.
 
-With every batch come, per sample, `position`, `epoch`, `row` (the row that holds the window's first token),
-`source` (the source's code), `window` (the window's number in its source: its first token is `window *
-seq_len`) and `source_epoch` (the window's pass over its source).
+| Field | What it identifies |
+|---|---|
+| `position`, `epoch` | The sample's place in the training stream and its epoch |
+| `row` | The manifest row containing the first token |
+| `source`, `window` | The numeric ID of the source and the window number within that source |
+| `source_epoch` | Which pass through the source produced the window |
 
 ## Document boundaries
 
-`forebay.Tokens(documents=forebay.Documents(...))` adds each window's document boundaries to the batch, for attention
-that stays within documents:
+Suppose a window holds the end of one article and the beginning of another. To prevent
+the second article from attending to the first, pass `documents=forebay.Documents(...)` to
+`forebay.Tokens`. Choose the fields your model needs and use them in its attention layer.
 
 | Key | Contents |
 |---|---|
@@ -294,6 +331,9 @@ boundaries cover the inputs, `tokens[:, :-1]`.
 segments: 26 longest: 315
 cu_seqlens starts at 0 and ends at 4096
 ```
+
+The eight windows contain 4,096 input positions in total. The offsets in `cu_seqlens` divide
+those positions into 26 segments. The longest contains 315 tokens.
 
 ## Fill-in-the-middle
 

@@ -24,6 +24,7 @@ forebay.index.files(
     fields_from_path=forebay.index.PARENT,
 )
 
+# --8<-- [start:train]
 STATS = ((0.485, 0.456, 0.406), (0.229, 0.224, 0.225))
 # (RESIZE: the evaluation short side before the centre crop)
 BATCH, SIZE, RESIZE = 32, 64, 73
@@ -46,6 +47,10 @@ def train_pipe() -> forebay.Pipeline:
     )
 
 
+# --8<-- [end:train]
+
+
+# --8<-- [start:validate]
 def eval_pipe() -> forebay.Pipeline:
     # Every image once per pass: 32 images in batches of 24 and 8, as
     # Last.PARTIAL allows a smaller last batch.
@@ -65,6 +70,9 @@ def eval_pipe() -> forebay.Pipeline:
         )
         .to_torch(device, max_failures=0)
     )
+
+
+# --8<-- [end:validate]
 
 
 def make_model() -> nn.Module:
@@ -146,18 +154,20 @@ def fit(
                 },
                 "data/ckpt.pt",
             )
-            print("checkpoint:", train.state_dict())
+            print("checkpoint: next step", train.state_dict()["step"])
         if step + 1 == until:
             break
     return rows, train
 
 
 print(f"device {device}, autocast {amp_dtype}")
+# --8<-- [start:restart]
 rows, train = fit(until=21, save_at=10)  # 3 epochs of 7 steps
 print("again, from the checkpoint:")
 resumed, _ = fit(until=21, resume="data/ckpt.pt")
 same_rows = all(rows[s] == resumed[s] for s in range(10, 21))
 assert same_rows
 print("steps 10..20 saw the same rows:", same_rows)
+# --8<-- [end:restart]
 print("--- explain")
 print(train.explain())

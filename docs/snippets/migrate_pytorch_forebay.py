@@ -7,7 +7,12 @@ import forebay
 MEAN, STD = (0.485, 0.456, 0.406), (0.229, 0.224, 0.225)
 # data/ds is the toy ImageFolder, indexed with index.files(...,
 # fields_from_path=forebay.index.IMAGE_FOLDER).
-plan = forebay.Plan(forebay.Dataset("data/ds"), global_batch_size=64, seed=0)
+plan = forebay.Plan(
+    forebay.Dataset("data/ds"),
+    global_batch_size=64,
+    seed=0,
+    last=forebay.Last.DROP,
+)
 pipe = (
     forebay.Pipeline(plan, forebay.Image(), forebay.Fields("label"))
     .transform(

@@ -10,6 +10,9 @@ available.
 3. **Primed or tuned** measures the effect of changing the stored layout, runtime settings or both.
    The table identifies workloads that only use tuning.
 
+For a comparison with the model running, see [Comparing Forebay with a PyTorch DataLoader](pytorch.md).
+It follows two workloads from the first batch through training and a mid-epoch restart.
+
 ## Method
 
 - Each recipe reports which outputs it checked against the reference loader and the tolerance used
