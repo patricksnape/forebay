@@ -36,7 +36,7 @@ def vols(tmp_path_factory: pytest.TempPathFactory) -> str:
     from forebay.tools.ingest_volumes import ingest
 
     d = str(tmp_path_factory.mktemp("chunked") / "vols")
-    return ingest(d, [_volume(r) for r in range(VOLUMES)], chunk=4, verbose=False)
+    return ingest(d, [_volume(r) for r in range(VOLUMES)], chunk=4)
 
 
 def _box_of(vol: np.ndarray, image: np.ndarray) -> tuple[int, int, int]:

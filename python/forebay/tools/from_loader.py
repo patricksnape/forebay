@@ -352,7 +352,7 @@ def _write_volumes(
             rows[0] = i + 1
             yield rec["image"], rec["label"], str(rec[key]) if key is not None else f"case{i}"
 
-    ingest_volumes.ingest(out, cases(), chunk=image.chunk, level=image.level, verbose=False)
+    ingest_volumes.ingest(out, cases(), chunk=image.chunk, level=image.level)
     if rows[0] == 0:
         raise ValueError("from_loader: the loader has no samples")
     return indexed(

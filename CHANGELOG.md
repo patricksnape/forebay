@@ -67,6 +67,8 @@ All notable changes to forebay are recorded here. The format follows
   (`forebay.tuning.Loader(threads=0)` raises; settings where 0 means off or none still take it), and the types, shapes and
   encoder settings of a `forebay.writer` schema. An even `GaussianBlur(kernel_size=)` and a `ColorJitter(hue=)` above
   0.5 raise there too, and no longer at `.transform`.
+- `forebay.tools.ingest_volumes.ingest` reports its progress through `forebay.log` in place of `print`, and has no
+  `verbose=`. Level debug has a line per case, and level info a count every minute and at the end.
 - `forebay.prime(order=)` takes `forebay.priming.ByColumn("scene")` to group rows by a column, in place of the string
   `"scene"`. `None`, the default, keeps the dataset's order; `forebay.options.PrimeOrder` is gone, and a pipeline or a
   list of rows are passed as before. Numbers are ordered as numbers, where 10 came before 2, and the rows without a value

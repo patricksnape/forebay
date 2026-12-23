@@ -320,3 +320,28 @@ def test_a_running_loop_logs_its_speed_and_an_epoch_its_summary(tmp_path, monkey
     assert 19 < s["step_ms_p50"] < 1.1 * ms / 8 and s["step_ms_p50"] <= s["step_ms_p95"]
     with pytest.raises(ValueError, match="above 0"):
         forebay.log.set_progress(interval_ms=0)
+
+
+def test_ingest_volumes_reports_through_the_log(tmp_path, capfd):
+    from forebay.tools.ingest_volumes import ingest
+
+    vol = np.zeros((8, 8, 8), np.int16)
+    cases = [(vol, vol.astype(np.uint8), f"case{i}") for i in range(2)]
+
+    def lines(out):
+        got = kept()
+        ingest(str(tmp_path / out), cases, chunk=4)
+        forebay.log.flush()
+        return [(r.level, r.message) for r in got if r.target == "forebay.ingest"]
+
+    written = (Level.INFO, f"2 volumes written to {tmp_path / 'a'}")
+    assert lines("a") == [written]
+    forebay.log.set_level(Level.DEBUG)
+    forebay.log.set_progress(1e-6)
+    try:
+        got = lines("b")
+    finally:
+        forebay.log.set_progress()
+    assert [m.split(" ")[0] for v, m in got if v is Level.DEBUG] == ["case0:", "case1:"]
+    assert [m.split(" ")[0] for v, m in got if v is Level.INFO] == ["1", "2", "2"]
+    assert capfd.readouterr().out == ""

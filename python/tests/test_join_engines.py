@@ -253,7 +253,7 @@ def test_fields_come_with_patches_by_row(tmp_path: Any) -> None:
         )
         for r in range(4)
     ]
-    ds = ingest_volumes.ingest(str(tmp_path / "vols"), cases, chunk=4, verbose=False)
+    ds = ingest_volumes.ingest(str(tmp_path / "vols"), cases, chunk=4)
     units = forebay.Boxes(
         size=(4, 4, 4), per_row=2, center=forebay.Foreground("label", fraction=0.5)
     )

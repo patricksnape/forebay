@@ -27,6 +27,7 @@ import json
 import os
 import pathlib
 import struct
+import time
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from typing import Any, TypeAlias
 
@@ -192,11 +193,12 @@ def ingest(
     rows_per_batch: int = 4,
     frame_kb: int = 16,
     image_threshold: float | None = None,
-    verbose: bool = True,
 ) -> str:
     """Write `cases` ((image, label[, name]) of paths or arrays, streamed) as `dataset_dir`.
 
-    The dataset is written with `forebay.writer`; `verbose` prints each case."""
+    The dataset is written with `forebay.writer`. `forebay.log` has each case at level
+    debug, and at level info a count every minute (`forebay.log.set_progress`) and at the end."""
+    from forebay import log
     from forebay import writer as fl
     from forebay.kinds import Kind
     from forebay.options import Codec
@@ -215,6 +217,7 @@ def ingest(
     def batches() -> Iterator[dict[str, Any]]:
         # (the cases stream: one batch of rows_per_batch volumes in memory at a time)
         rows: list[tuple[int, str, list[int], int, bytes, bytes, bytes]] = []
+        logged, done = time.monotonic(), 0
         for i, c in enumerate(cases):
             img, lab = _load(c[0]), _load(c[1])
             if preprocess is not None:
@@ -223,12 +226,15 @@ def ingest(
             a, b, x = encode_case(img, lab, chunk, level, frame_kb, image_threshold)
             shp = (1, *np.shape(img)) if np.ndim(img) == 3 else tuple(np.shape(img))
             rows.append((i, str(name), list(map(int, shp)), int(np.max(lab)), a, b, x))
-            if verbose:
-                print(
-                    f"  {name}: {shp} -> {len(a) / 2**20:.1f} MB image, "
-                    f"{len(x) / 2**10:.0f} KB index",
-                    flush=True,
-                )
+            log._emit(
+                log.Level.DEBUG,
+                "ingest",
+                f"{name}: {shp} -> {len(a) / 2**20:.1f} MB image, {len(x) / 2**10:.0f} KB index",
+            )
+            done += 1
+            if (now := time.monotonic()) - logged >= log._progress_s:
+                logged = now
+                log._emit(log.Level.INFO, "ingest", f"{done:,} volumes encoded for {out}")
             if len(rows) == rows_per_batch:
                 yield dict(zip(sch, (list(col) for col in zip(*rows))))
                 rows = []
@@ -237,7 +243,7 @@ def ingest(
 
     # One volume per record batch; this kind routes it to the box engine.
     chunked = Kind(Codec.VOLUME)
-    fl.write(
+    written = fl.write(
         out,
         sch,
         batches(),
@@ -248,6 +254,7 @@ def ingest(
         kinds={"image": chunked, "label": chunked},
     )
     _write_codec(out, {"chunk": chunk, "frame_kb": frame_kb, "level": level}, endpoint)
+    log._emit(log.Level.INFO, "ingest", f"{written.rows:,} volumes written to {out}")
     return out
 
 
