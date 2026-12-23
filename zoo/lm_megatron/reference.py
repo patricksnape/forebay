@@ -6,6 +6,9 @@ Each epoch shuffles the documents, concatenates them, cuts the stream into sampl
 is `tokens` and `labels` (its ids shifted by one), `loss_mask` and `position_ids`
 (`_get_ltor_masks_and_position_ids`: with `reset_position_ids`, positions restart after each end-of-document id;
 with `eod_mask_loss`, the loss is 0 where the input is that id).
+
+Upstream (README.md links each line, and says where this differs):
+https://github.com/NVIDIA/Megatron-LM/tree/f7aa73b2d9cdda75421be7067d221a5cb90e0f43
 """
 
 import os

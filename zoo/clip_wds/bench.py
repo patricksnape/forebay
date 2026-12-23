@@ -14,23 +14,24 @@ import _bench
 import forebay  # noqa: E402
 import forebay_loader as L  # noqa: E402
 import open_clip  # noqa: E402
+import reference_optimized as O  # noqa: E402
 import webdataset as wds  # noqa: E402
 
 root, bake_dir = sys.argv[1:3]
 B = 256
 tok = open_clip.get_tokenizer("ViT-B-32")
+urls = sorted(glob.glob(os.path.join(root, "*.tar")))
 
 
-def canonical(workers):
+def canonical(workers, prefetch):
     # open_clip_train/data.py get_wds_dataset (dataset_resampled): ResampledShards -> decode ->
     # rename -> transform / tokenize -> batched; WebLoader(batch_size=None).
-    urls = sorted(glob.glob(os.path.join(root, "*.tar")))
     pre = open_clip.image_transform(224, is_train=True)
     ds = (wds.WebDataset(urls, resampled=True, shardshuffle=False, empty_check=False).shuffle(1000)
           .decode("pilrgb").rename(image="jpg", text="txt")
           .map_dict(image=pre, text=lambda t: tok([t])[0]).to_tuple("image", "text").batched(B, partial=False))
-    dl = wds.WebLoader(ds, batch_size=None, num_workers=workers, pin_memory=True, persistent_workers=False,
-                       prefetch_factor=4)
+    dl = wds.WebLoader(ds, batch_size=None, num_workers=workers, pin_memory=True, persistent_workers=True,
+                       prefetch_factor=prefetch)
 
     def gen():
         for img, txt in dl:
@@ -52,13 +53,12 @@ def forebay_run(pipe):
 
 # forebay's Rust tokenizer: the same tokens as open_clip's (check.py), no tokenizer processes.
 asis = L.pipeline(root, B, train=True, tokenizer=forebay.text.Tokenizer.clip(), tokenize_workers=0)
-w, _ = _bench.best_workers(canonical)
-primed_only = _bench.primed(asis, bake_dir, tune=False)  # (what priming alone buys)
-primed = _bench.primed(asis, bake_dir)
 _bench.warm(root, bake_dir)
-_bench.compare("clip_wds", {f"open_clip wds (workers {w})": lambda: canonical(w),
-                            "forebay as-is (tars)": forebay_run(asis),
-                            "forebay primed": forebay_run(primed_only),
-                            "forebay primed + tuned": forebay_run(primed)})
-_bench.profile("clip_wds", "forebay as-is", asis)
+up, up_set = _bench.best_loader(_bench.UPSTREAM, canonical, batch_gb=0.16, own=(4, 2))
+opt, opt_set = _bench.best_loader(_bench.OPTIMIZED, lambda w, p: O.loader(urls, tok, B, w, p))
+primed = _bench.primed(asis, bake_dir)
+_bench.compare("clip_wds", {_bench.UPSTREAM: up, _bench.OPTIMIZED: opt, _bench.DEFAULT: forebay_run(asis),
+                            _bench.TUNED: forebay_run(_bench.tuned(asis)), _bench.PRIMED: forebay_run(primed)},
+               settings={_bench.UPSTREAM: up_set, _bench.OPTIMIZED: opt_set})
+_bench.profile("clip_wds", "forebay default", asis)
 _bench.profile("clip_wds", "forebay primed", primed)

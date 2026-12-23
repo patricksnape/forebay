@@ -15,19 +15,20 @@ sys.path.insert(0, HERE)
 import _bench  # noqa: E402
 import forebay_loader as L  # noqa: E402
 import reference as R  # noqa: E402
+import reference_optimized as O  # noqa: E402
 
 cap, index_dir, bake_dir = (sys.argv[1:4] + [None] * 3)[:3]
 B = 16
 cams = sorted(f[3:-4] for f in os.listdir(os.path.join(cap, "image")) if f.endswith(".zip")) if cap else []
 
 
-def canonical(workers):
+def canonical(workers, prefetch):
     sys.path.insert(0, R.REPO)
     from data.ava_dataset import none_collate_fn
 
     ds = R.dataset(cap, cams)
     dl = torch.utils.data.DataLoader(ds, batch_size=B, shuffle=True, num_workers=workers, pin_memory=True,
-                                     drop_last=True, collate_fn=none_collate_fn, prefetch_factor=2,
+                                     drop_last=True, collate_fn=none_collate_fn, prefetch_factor=prefetch,
                                      timeout=120)  # (dead spawn workers would otherwise hang the parent)
 
     def gen():
@@ -38,6 +39,11 @@ def canonical(workers):
                 yield (b["image"].cuda(non_blocking=True), b["avgtex"].cuda(non_blocking=True),
                        b["verts"].cuda(non_blocking=True))
     return gen()
+
+
+def optimized(workers, prefetch):
+    for b in O.loader(R.dataset(cap, cams), cap, B, workers, prefetch):
+        yield b["image"], b["avgtex"], b["verts"]
 
 
 def forebay_run(pipe):
@@ -54,14 +60,14 @@ def forebay_run(pipe):
 
 if __name__ == "__main__":  # (the official module sets multiprocessing to spawn: workers import this file)
     asis = L.pipeline(index_dir, cap, cams, batch=B)
-    # (each sample is ~30 MB of float32 arrays: 16 x prefetch 2 x workers in shared memory; 12 workers
-    # needed > 11 GB, and 6 plus forebay pushed the session into systemd-oomd: the sweep stops at 4)
-    w, _ = _bench.best_workers(canonical, options=(2, 4), warm=4)
-    # (the map stage takes torch tensors: prime the pipeline as it trains, on the GPU)
-    primed = _bench.primed(asis.to_torch("cuda:0"), bake_dir)
     _bench.warm(cap, bake_dir)
-    _bench.compare("ava256", {f"official loader (workers {w})": lambda: canonical(w),
-                              "forebay as-is (AVIF in zips)": forebay_run(asis),
-                              "forebay primed + tuned": forebay_run(primed)}, warm=8)
-    _bench.profile("ava256", "forebay as-is", asis)
+    # (a batch is ~660 MB as the official loader's float32 arrays, 80 MB as uint8 images)
+    up, up_set = _bench.best_loader(_bench.UPSTREAM, canonical, prefetch=(1, 2), batch_gb=0.7, warm=4, own=(4, 2))
+    opt, opt_set = _bench.best_loader(_bench.OPTIMIZED, optimized, batch_gb=0.1)
+    # (the map stage takes torch tensors: prime and tune the pipeline as it trains, on the GPU)
+    primed = _bench.primed(asis.to_torch("cuda:0"), bake_dir)
+    _bench.compare("ava256", {_bench.UPSTREAM: up, _bench.OPTIMIZED: opt, _bench.DEFAULT: forebay_run(asis),
+                              _bench.TUNED: forebay_run(_bench.tuned(asis)), _bench.PRIMED: forebay_run(primed)},
+                   warm=8, settings={_bench.UPSTREAM: up_set, _bench.OPTIMIZED: opt_set})
+    _bench.profile("ava256", "forebay default", asis)
     _bench.profile("ava256", "forebay primed", primed)

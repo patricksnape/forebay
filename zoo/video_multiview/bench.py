@@ -19,10 +19,12 @@ import forebay_loader as L  # noqa: E402
 
 import forebay  # noqa: E402
 import reference as R  # noqa: E402
+import reference_optimized as O  # noqa: E402
 
 
 mp4s, index_dir, lance_uri = (sys.argv[1:4] + [None] * 3)[:3]
 V = 2
+files = sorted(glob.glob(os.path.join(mp4s, "*.mp4")))
 
 
 class MultiView(torch.utils.data.Dataset):
@@ -54,10 +56,9 @@ class MultiView(torch.utils.data.Dataset):
         return torch.from_numpy(np.stack(views)).permute(0, 1, 4, 2, 3)  # [15, 16, 3, 224, 224]
 
 
-def canonical(workers):
-    files = sorted(glob.glob(os.path.join(mp4s, "*.mp4")))
+def canonical(workers, prefetch):
     dl = torch.utils.data.DataLoader(MultiView(files), batch_size=V, shuffle=True, num_workers=workers,
-                                     pin_memory=True, drop_last=True, prefetch_factor=2)
+                                     pin_memory=True, drop_last=True, prefetch_factor=prefetch, persistent_workers=True)
 
     def gen():
         while True:
@@ -82,13 +83,18 @@ if __name__ == "__main__":
     if not os.path.exists(os.path.join(index_dir, "_forebay")):
 
         forebay.index.files(index_dir, os.path.join(mp4s, "*.mp4"), column="media")
-    w, _ = _bench.best_workers(canonical, options=(4, 8, 12), warm=3)
+    _bench.warm(mp4s)
+    up, up_set = _bench.best_loader(_bench.UPSTREAM, canonical, warm=3, own=(8, 2))
+    opt, opt_set = _bench.best_loader(_bench.OPTIMIZED, lambda w, p: O.loader(files, V, w, p), warm=3)
     nvdec = forebay.VideoDecode.NVDEC
     asis, asis_nvdec, ing = L.pipeline(index_dir, V), L.pipeline(index_dir, V, decode=nvdec), L.pipeline(lance_uri, V)
-    _bench.compare("video_multiview", {f"mmaction-style decord (workers {w})": lambda: canonical(w),
-                                       "forebay as-is (mp4 files)": forebay_run(asis),
-                                       "forebay as-is, NVDEC only": forebay_run(asis_nvdec),
-                                       "forebay ingested": forebay_run(ing)}, warm=4)
-    _bench.profile("video_multiview", "forebay as-is", asis)
-    _bench.profile("video_multiview", "forebay as-is, NVDEC only", asis_nvdec)
+    tuned = _bench.tuned(asis)
+    _bench.compare("video_multiview", {_bench.UPSTREAM: up, _bench.OPTIMIZED: opt, _bench.DEFAULT: forebay_run(asis),
+                                       _bench.TUNED: forebay_run(tuned),
+                                       "forebay default, NVDEC only": forebay_run(asis_nvdec),
+                                       "forebay default, ingested": forebay_run(ing)},
+                   warm=4, settings={_bench.UPSTREAM: up_set, _bench.OPTIMIZED: opt_set},
+                   missing={_bench.PRIMED: "a dataset primed for these views has not been made"})
+    _bench.profile("video_multiview", "forebay default", asis)
+    _bench.profile("video_multiview", "forebay default, NVDEC only", asis_nvdec)
     _bench.profile("video_multiview", "forebay ingested", ing)

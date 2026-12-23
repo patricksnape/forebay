@@ -55,7 +55,8 @@ r.check("records with the same ids: the same completion mask", same_mask == same
         same=same_mask)
 
 # 2. Packing: TRL's bins against forebay's, both best fit decreasing over pools of 1,000 records.
-trl_bins = reference.trainer(parquet, gpt2, tempfile.mkdtemp()).train_dataset
+trainer = reference.trainer(parquet, gpt2, tempfile.mkdtemp())
+trl_bins = trainer.train_dataset
 trl_n = len(trl_bins)
 trl_ids = sum(sum(s) for s in trl_bins["seq_lengths"])
 r.check("TRL: every record once, cut to max_length", trl_ids == int(np.minimum(lens, MAX).sum()), ids=trl_ids)
@@ -102,6 +103,17 @@ for name, blocks in (("pools of 1,000 records", True), ("whole epoch", False)):
             missing=int((count < copies_a).sum()), repeated=int((count > copies_a).sum()), unknown=unknown)
     r.check(f"forebay ({name}): samples per epoch at most TRL's + 1%", samples <= 1.01 * trl_n,
             forebay=samples, trl=trl_n)
+# The optimized torch loader against TRL's collator on the same packed rows.
+import reference_optimized as O  # noqa: E402
+import torch  # noqa: E402
+
+packed, same = O.Packed(trl_bins), True
+for k in range(20):
+    rows = np.random.default_rng(k).integers(0, trl_n, 8)
+    want, got = trainer.data_collator([trl_bins[int(i)] for i in rows]), packed.batch(rows)
+    same &= want.keys() == got.keys() and all(
+        torch.equal(v, got[c].cpu()) if isinstance(v, torch.Tensor) else v == got[c] for c, v in want.items())
+r.check("optimized torch: every array == TRL's collator's", same, batches=20, keys=",".join(got))
 r.gap("TRL's collator concatenates a batch's packed samples into one row (padding-free); forebay pads each sample "
       "to max_length")
 r.done()

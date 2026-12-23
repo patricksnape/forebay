@@ -37,3 +37,22 @@ Gaps found:
   readable as byte ranges, so ingest once: `python -m forebay.tools.ingest_parquet DATASET_DIR
   'train-*.parquet' --blob image` (bytes verbatim into a blob column, other columns kept;
   test: tests/test_ingest_parquet.py). All three checked on COCO captions: captions match per row.
+
+## Upstream
+[mlfoundations/open_clip](https://github.com/mlfoundations/open_clip/tree/4cc208d3a44a2fb6d6435006a46f520d2ccc29b1) at commit `4cc208d3a44a2fb6d6435006a46f520d2ccc29b1` (v4.2.2, installed).
+
+- The "upstream default" row runs open_clip's transform and tokenizer, imported, in a port of `get_wds_dataset`.
+- Upstream's own machine settings: 4 workers, persistent. The bench tunes workers and prefetch for the machine it runs on and prints what it chose.
+
+| what | upstream code |
+|---|---|
+| webdataset pipeline | [`src/open_clip_train/data.py`, line 852](https://github.com/mlfoundations/open_clip/blob/4cc208d3a44a2fb6d6435006a46f520d2ccc29b1/src/open_clip_train/data.py#L852-L1026) |
+| resampled shards | [`src/open_clip_train/data.py`, line 595](https://github.com/mlfoundations/open_clip/blob/4cc208d3a44a2fb6d6435006a46f520d2ccc29b1/src/open_clip_train/data.py#L595-L660) |
+| `WebLoader` | [`src/open_clip_train/data.py`, line 841](https://github.com/mlfoundations/open_clip/blob/4cc208d3a44a2fb6d6435006a46f520d2ccc29b1/src/open_clip_train/data.py#L841-L845) |
+| image transform | [`src/open_clip/transform.py`, line 375](https://github.com/mlfoundations/open_clip/blob/4cc208d3a44a2fb6d6435006a46f520d2ccc29b1/src/open_clip/transform.py#L375-L500) |
+| workers | [`src/open_clip_train/params.py`, line 269](https://github.com/mlfoundations/open_clip/blob/4cc208d3a44a2fb6d6435006a46f520d2ccc29b1/src/open_clip_train/params.py#L269-L270) |
+
+Where our loader differs from upstream's:
+
+- the shuffle buffer holds 1,000 samples, not 5,000, because the dataset has 5,000 in all
+- webdataset's decode and map steps in the same order; webdataset 1.0.2, installed (its release has no tag: commit 0773837ecd298587fc89c4f944ef346ef1a6b619 sets that version)

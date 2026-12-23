@@ -2,7 +2,11 @@
 cuts with the dataset's durations (the sampler only needs durations): duration bins by
 estimate_duration_buckets (equal total duration per bucket), TimeConstraint(max_duration,
 quadratic_duration): a batch's padded size num_cuts x longest_seen <= max_duration, random ready
-bucket from a buffer, drop_last False. One epoch of batches as lists of row indices."""
+bucket from a buffer, drop_last False. One epoch of batches as lists of row indices.
+
+Upstream (README.md links each line, and says where this differs):
+https://github.com/lhotse-speech/lhotse/tree/d72ceb0ed13ef61e9bccef8daba6992688387e4c
+"""
 import numpy as np
 from lhotse import CutSet
 from lhotse.dataset.sampling.dynamic_bucketing import DynamicBucketingSampler, estimate_duration_buckets

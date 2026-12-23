@@ -3,7 +3,11 @@ src/lerobot/datasets: feature_utils.get_delta_indices, utils.delta_window, datas
 _get_query_indices / _get_query_timestamps; Apache-2.0): delta indices round(seconds x fps); query
 rows anchor + delta clamped to the episode's rows [dataset_from_index, dataset_to_index) with
 {key}_is_pad; video frames at the queried rows' timestamps + the episode's from_timestamp in the
-(concatenated) video. Diffusion-policy pusht deltas."""
+(concatenated) video. Diffusion-policy pusht deltas.
+
+Upstream (README.md links each line, and says where this differs):
+https://github.com/huggingface/lerobot/tree/b07adcc5e3ce42c26a248236dbb3571f84c28c43
+"""
 import glob
 import os
 

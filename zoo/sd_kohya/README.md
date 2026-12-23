@@ -36,3 +36,27 @@ Gaps found:
   carries the leftovers into the next epoch.
 - OPEN (small): forebay's native bucket choice uses log aspect distance (kohya linear): pass
   `Buckets(of=)` for exact. Enlarging uses bilinear (kohya Lanczos). No random trim (random_crop).
+
+## Upstream
+[kohya-ss/sd-scripts](https://github.com/kohya-ss/sd-scripts/tree/88ff6b5391e89822d0463df8769591273d0d28b1) at commit `88ff6b5391e89822d0463df8769591273d0d28b1` (v0.13.1).
+
+- The "upstream default" row runs a port of its pure functions: the library imports diffusers and the model code.
+- Upstream's own machine settings: 8 workers, capped at the CPUs; they do not persist, batches are not pinned. The bench tunes workers and prefetch for the machine it runs on and prints what it chose.
+
+| what | upstream code |
+|---|---|
+| bucket choice | [`library/dataset.py`, line 326](https://github.com/kohya-ss/sd-scripts/blob/88ff6b5391e89822d0463df8769591273d0d28b1/library/dataset.py#L326-L386) |
+| buckets and their batches | [`library/dataset.py`, line 737](https://github.com/kohya-ss/sd-scripts/blob/88ff6b5391e89822d0463df8769591273d0d28b1/library/dataset.py#L737-L834) |
+| captions | [`library/dataset.py`, line 626](https://github.com/kohya-ss/sd-scripts/blob/88ff6b5391e89822d0463df8769591273d0d28b1/library/dataset.py#L626-L731) |
+| batches, `__getitem__` | [`library/dataset.py`, line 1153](https://github.com/kohya-ss/sd-scripts/blob/88ff6b5391e89822d0463df8769591273d0d28b1/library/dataset.py#L1153-L1425) |
+| image reading (Pillow) | [`library/utils.py`, line 188](https://github.com/kohya-ss/sd-scripts/blob/88ff6b5391e89822d0463df8769591273d0d28b1/library/utils.py#L188-L201) |
+| resize and crop | [`library/utils.py`, line 224](https://github.com/kohya-ss/sd-scripts/blob/88ff6b5391e89822d0463df8769591273d0d28b1/library/utils.py#L224-L252) |
+| resize filters | [`library/utils.py`, line 274](https://github.com/kohya-ss/sd-scripts/blob/88ff6b5391e89822d0463df8769591273d0d28b1/library/utils.py#L274-L322) |
+| `DataLoader` | [`train_network.py`, line 1309](https://github.com/kohya-ss/sd-scripts/blob/88ff6b5391e89822d0463df8769591273d0d28b1/train_network.py#L1309-L1316) |
+| workers | [`library/args.py`, line 347](https://github.com/kohya-ss/sd-scripts/blob/88ff6b5391e89822d0463df8769591273d0d28b1/library/args.py#L347-L349) |
+
+Where our loader differs from upstream's:
+
+- the captions are delivered as strings: tokenizing is left to the step, in every row
+- latents are not cached: this entry measures the image path
+- pinned batches; the bucket batches run on without a restart of the workers between epochs

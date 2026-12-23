@@ -3,7 +3,7 @@
 ## What the canonical loader does
 
 The canonical loader is the CLIP training example of
-[lance-deeplearning-recipes](https://github.com/lancedb/lance-deeplearning-recipes/tree/main/examples/clip-training),
+[lance-deeplearning-recipes](https://github.com/lancedb/lance-deeplearning-recipes/tree/27ddd608177205cc6f6fc9302f38b2d9df6dd56c/examples/clip-training),
 which reads Flickr8k from a Lance dataset. Each item is two Lance `take`s. The image is decoded with OpenCV,
 converted to a tensor, resized to 128 x 128 and normalised to [-1, 1]. The caption is the longest of the
 image's five, tokenised with bert-base-cased to 18 tokens. A torch DataLoader batches 32 items without
@@ -60,3 +60,20 @@ thread is the largest cost.
   torchvision's. The loader resizes on the CPU to match the recipe; a pipeline that does not need
   torchvision's exact pixels can resize on the GPU instead.
 - The recipe's loader needs `pylance`; forebay reads the dataset with its own built-in Lance support.
+
+## Upstream
+[lancedb/lance-deeplearning-recipes](https://github.com/lancedb/lance-deeplearning-recipes/tree/27ddd608177205cc6f6fc9302f38b2d9df6dd56c) at commit `27ddd608177205cc6f6fc9302f38b2d9df6dd56c` (commit of 2025-06-09, the current head; no releases).
+
+- The "upstream default" row runs the notebook's functions and dataset class, copied.
+- Upstream's own machine settings: no workers, batches of 32, not shuffled. The bench tunes workers and prefetch for the machine it runs on and prints what it chose.
+
+| what | upstream code |
+|---|---|
+| image and caption reads | [`examples/clip-training/clip-training.ipynb`, line 138](https://github.com/lancedb/lance-deeplearning-recipes/blob/27ddd608177205cc6f6fc9302f38b2d9df6dd56c/examples/clip-training/clip-training.ipynb?plain=1#L138-L149) |
+| dataset, `__getitem__` | [`examples/clip-training/clip-training.ipynb`, line 188](https://github.com/lancedb/lance-deeplearning-recipes/blob/27ddd608177205cc6f6fc9302f38b2d9df6dd56c/examples/clip-training/clip-training.ipynb?plain=1#L188-L220) |
+| transforms | [`examples/clip-training/clip-training.ipynb`, line 160](https://github.com/lancedb/lance-deeplearning-recipes/blob/27ddd608177205cc6f6fc9302f38b2d9df6dd56c/examples/clip-training/clip-training.ipynb?plain=1#L160-L164) |
+| `DataLoader` | [`examples/clip-training/clip-training.ipynb`, line 393](https://github.com/lancedb/lance-deeplearning-recipes/blob/27ddd608177205cc6f6fc9302f38b2d9df6dd56c/examples/clip-training/clip-training.ipynb?plain=1#L393-L398) |
+
+Where our loader differs from upstream's:
+
+- `pin_memory=True`, and persistent workers where the sweep picks any

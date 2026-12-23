@@ -1,6 +1,6 @@
 # Image classification: CINIC-10 from its Lance release (lance-deeplearning-recipes)
 
-Canonical: the [lance-deeplearning-recipes image classification example](https://github.com/lancedb/lance-deeplearning-recipes/tree/main/examples/image-classification)
+Canonical: the [lance-deeplearning-recipes image classification example](https://github.com/lancedb/lance-deeplearning-recipes/tree/27ddd608177205cc6f6fc9302f38b2d9df6dd56c/examples/image-classification)
 (`reference.py`, its `CustomImageDataset` and transforms as written). Each item is one Lance `take`,
 decoded with PIL; torchvision resizes to 32 x 32, flips and normalises; a torch DataLoader shuffles and
 batches 64.
@@ -35,3 +35,19 @@ threads are 6% busy primed.
 
 Gap found and fixed: forebay coded a string column in order of first appearance, so a dataset and its primed dataset
 gave the same class different codes. Codes now follow the sorted values.
+
+## Upstream
+[lancedb/lance-deeplearning-recipes](https://github.com/lancedb/lance-deeplearning-recipes/tree/27ddd608177205cc6f6fc9302f38b2d9df6dd56c) at commit `27ddd608177205cc6f6fc9302f38b2d9df6dd56c` (commit of 2025-06-09, the current head; no releases).
+
+- The "upstream default" row runs the notebook's dataset class, copied.
+- Upstream's own machine settings: no workers, batches of 64. The bench tunes workers and prefetch for the machine it runs on and prints what it chose.
+
+| what | upstream code |
+|---|---|
+| dataset, `__getitem__` | [`examples/image-classification/image-classification.ipynb`, line 337](https://github.com/lancedb/lance-deeplearning-recipes/blob/27ddd608177205cc6f6fc9302f38b2d9df6dd56c/examples/image-classification/image-classification.ipynb?plain=1#L337-L358) |
+| transforms | [`examples/image-classification/image-classification.ipynb`, line 268](https://github.com/lancedb/lance-deeplearning-recipes/blob/27ddd608177205cc6f6fc9302f38b2d9df6dd56c/examples/image-classification/image-classification.ipynb?plain=1#L268-L273) |
+| `DataLoader` | [`examples/image-classification/image-classification.ipynb`, line 507](https://github.com/lancedb/lance-deeplearning-recipes/blob/27ddd608177205cc6f6fc9302f38b2d9df6dd56c/examples/image-classification/image-classification.ipynb?plain=1#L507) |
+
+Where our loader differs from upstream's:
+
+- `pin_memory=True`, and persistent workers where the sweep picks any

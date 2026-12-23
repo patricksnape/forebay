@@ -293,6 +293,8 @@ def rate(make, warm: int = 10, mem: Memory | None = None, stats: dict | None = N
 
     gc.collect()  # free the loader's device buffers before the next one starts (8 GB GPUs)
     torch.cuda.empty_cache()
+    if hasattr(torch._C, "_host_emptyCache"):  # (torch keeps pinned batches: they would take the next loader's memory)
+        torch._C._host_emptyCache()
     return n / dt
 
 
@@ -324,27 +326,108 @@ def best_workers(make_for, options=(4, 8, 12), warm: int = 8):
     return w, rs[w]
 
 
-def compare(entry: str, loaders: dict, repeats: int = 3, warm: int = 10):
-    """loaders: name -> make(); prints and returns {name: median samples/s} (+ JSON line ZOOBENCH)."""
+#: The rows of every entry, in order. Upstream default: the project's own loader and choices. Optimized torch: the same
+#: batch from the fastest loader we could write with torch and ordinary libraries. Both get their machine settings
+#: (workers, prefetch) from `best_loader`'s sweep. An entry may add rows of its own after these.
+UPSTREAM, OPTIMIZED = "upstream default", "optimized torch"
+DEFAULT, TUNED, PRIMED = "forebay default", "forebay tuned", "forebay primed"
+TIERS = (UPSTREAM, OPTIMIZED, DEFAULT, TUNED, PRIMED)
+
+
+def cores() -> int:
+    """CPUs this process may use: its affinity, within its cgroup's quota."""
+    n = len(os.sched_getaffinity(0))
+    try:
+        quota, period = open("/sys/fs/cgroup/cpu.max").read().split()
+        n = min(n, max(1, int(int(quota) / int(period))))
+    except (OSError, ValueError):  # (no quota, or not a container)
+        pass
+    return n
+
+
+def _loader_room() -> tuple[float, float]:
+    """(GB of memory, GB of /dev/shm) that a torch loader may fill: part of what is available, within the cgroup's
+    limit."""
+    avail = int(next(l for l in open("/proc/meminfo") if l.startswith("MemAvailable")).split()[1]) * 1024
+    try:
+        path = open("/proc/self/cgroup").read().strip().rsplit("::", 1)[1]
+        avail = min(avail, int(open(f"/sys/fs/cgroup{path}/memory.max").read()))
+    except (OSError, ValueError, IndexError):  # (no limit)
+        pass
+    shm = os.statvfs("/dev/shm")
+    return 0.85 * avail / 2**30, 0.8 * shm.f_bavail * shm.f_frsize / 2**30
+
+
+def best_loader(name: str, make_for, prefetch=(2, 4), batch_gb: float = 0.0, warm: int = 8,
+                own: tuple | None = None):
+    """Tune a torch loader's machine settings: (make, settings) of the fastest `make_for(workers, prefetch)`.
+
+    Workers: a third, two thirds and all of the cores, then on past whichever end is best (at most twice the
+    cores); then the other `prefetch` factors at that count. `batch_gb`: the size of one batch, for loaders whose
+    batches are large: settings that would not fit in memory are not tried. `own`: the project's own (workers,
+    prefetch), always tried, so that the row is not slower than the project's defaults."""
+    n, (ram, shm) = cores(), _loader_room()
+    rates: dict[tuple[int, int], float] = {}
+
+    def fits(w, p):
+        # (a worker has `p` finished batches in shared memory, the one it is making, and its own interpreter)
+        need = w * ((p + 1) * batch_gb + 0.5) if batch_gb else 0
+        return w <= 2 * n and need <= ram and w * (p + 1) * batch_gb <= shm
+
+    def run(w, p):
+        if (w, p) not in rates and ((w, p) == own or fits(w, p)):
+            rates[w, p] = rate(lambda: make_for(w, p), warm, seconds=MEASURE_S / 2)
+
+    p0 = prefetch[0]
+    start = sorted({max(1, round(n * k / 3)) for k in (1, 2, 3)})
+    start = [w for w in start if fits(w, p0)] or [max([w for w in range(1, n) if fits(w, p0)], default=1)]
+    if PROFILE_ONLY:
+        return lambda: make_for(start[-1], p0), {}
+    for w in start:
+        run(w, p0)
+    if own:
+        run(*own)
+    while True:
+        best, tried = max(rates, key=rates.get)[0], [w for w, _ in rates]
+        step = max(best + 1, round(best * 4 / 3)) if best == max(tried) else best // 2 if best == min(tried) else 0
+        before = len(rates)
+        if step:
+            run(step, p0)
+        if len(rates) == before:
+            break
+    for p in prefetch[1:]:
+        run(best, p)
+    # (short runs are noisy, most of all with more workers than cores: the best three are timed again, for longer)
+    finals = {k: rate(lambda: make_for(*k), warm) for k in sorted(rates, key=rates.get, reverse=True)[:3]}
+    w, p = max(finals, key=finals.get)
+    print(f"  {name}: sweep (workers, prefetch): " + ", ".join(f"{k}: {v:.1f}/s" for k, v in rates.items()))
+    print("    the best again: " + ", ".join(f"{k}: {v:.1f}/s" for k, v in finals.items()))
+    return lambda: make_for(w, p), dict(num_workers=w, prefetch_factor=p)
+
+
+def compare(entry: str, loaders: dict, repeats: int = 3, warm: int = 10, settings: dict | None = None,
+            missing: dict | None = None):
+    """loaders: name -> make(); prints and returns {name: median samples/s} (+ JSON line ZOOBENCH). `settings`: the
+    chosen settings per row; `missing`: why a row of TIERS does not apply to the entry."""
     if PROFILE_ONLY:
         return {}
-    cold = {}
-    for k, make in loaders.items():  # warm caches / compile once (its first batch: the cold start)
-        st = {}
-        rate(make, warm, stats=st, seconds=MEASURE_S / 4)
-        cold[k] = st.get("ttfb_s", float("nan"))
+    cold, mems = {}, {}
+    # Warm caches / compile once (its first batch: the cold start). Memory is sampled in this pass alone: reading the
+    # maps of a loader's worker processes slows them (by a third where each maps a large file).
+    for k, make in loaders.items():
+        m, st = Memory(), {}
+        rate(make, warm, mem=m, stats=st, seconds=MEASURE_S / 4)
+        cold[k], mems[k] = st.get("ttfb_s", float("nan")), [m]
     runs = {k: [] for k in loaders}
-    mems = {k: [] for k in loaders}
     ttfb = {k: [] for k in loaders}
     for _ in range(repeats):
         for k, make in loaders.items():
-            m, st = Memory(), {}
-            runs[k].append(rate(make, warm, mem=m, stats=st))
-            mems[k].append(m)
+            st = {}
+            runs[k].append(rate(make, warm, stats=st))
             ttfb[k].append(st.get("ttfb_s", float("nan")))
     med = {k: float(np.median(v)) for k, v in runs.items()}
     gb = lambda x: x / 2**30  # noqa: E731
-    # Per loader: the peak over its runs, and the peak increase over the moment each run started.
+    # Per loader: the peak, and the peak increase over the moment its run started.
     mem = {k: dict(ram_gb=gb(max(m.ram for m in ms)), ram_added_gb=gb(max(m.ram - m.ram0 for m in ms)),
                    vram_gb=gb(max(m.vram for m in ms)), vram_added_gb=gb(max(m.vram - m.vram0 for m in ms)))
            for k, ms in mems.items()}
@@ -358,7 +441,10 @@ def compare(entry: str, loaders: dict, repeats: int = 3, warm: int = 10):
     for k, f in first.items():
         print(f"  {k:28s} first batch {f['cold_s']:6.2f} s cold (first run in the process), "
               f"{f['warm_s']:6.2f} s warm (median)")
-    print("ZOOBENCH " + json.dumps({"entry": entry, "samples_per_s": med, "runs": runs, "memory": mem,
+    for k, why in (missing or {}).items():
+        print(f"  {k:28s} not applicable: {why}")
+    print("ZOOBENCH " + json.dumps({"entry": entry, "samples_per_s": med, "settings": settings or {},
+                                    "missing": missing or {}, "runs": runs, "memory": mem,
                                     "first_batch": first, "cpus": os.cpu_count(),
                                     "memory_method": dict(MEMORY_METHOD), "gpu": _gpu_name()}))
     return med

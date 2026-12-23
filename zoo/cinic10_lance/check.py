@@ -57,4 +57,15 @@ r.check("pixels equal the recipe's test transform", max_diff < 1e-5, max_abs_dif
 r.check("training input is the test input or its mirror", matched == n, matched=matched, rows=n)
 rate, noise = flipped / n, 3 * np.sqrt(0.25 / n)
 r.check("flip rate about 0.5", abs(rate - 0.5) < noise, rate=rate, tolerance=noise)
+# The optimized torch loader without its flip, against the recipe's test transform.
+import reference_optimized as O  # noqa: E402
+
+pick = np.random.default_rng(0).integers(0, len(ref), 256).tolist()
+x, y = O.Batches(uri).__getitems__(pick)
+norm = reference.transform_test.transforms[-1]
+got = norm(x.permute(0, 3, 1, 2).flip(1).float() / 255)
+want = [ref[i] for i in pick]
+worst = max(float((g - w).abs().max()) for g, (w, _) in zip(got, want))
+r.check("optimized torch: pixels and labels == the recipe's", worst < 1e-5 and y.tolist() == [c for _, c in want],
+        max_abs_diff=worst, rows=len(pick))
 r.done()

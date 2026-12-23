@@ -2,7 +2,11 @@
 300W; MIT), ported: Flip (p 0.5, 300W flip_mapping, x' = w - 1 - x), GetCropMatrix (face centre ->
 output centre, align_corners), GetRandomGeometryMatrix (normal draws: shift N(0, 0.05) x (S - 1),
 rotation N(0, 18 degrees), scale N(1, 0.1), about the output centre), one cv2 warp of image and
-landmarks by geo @ crop. Applied per clip (one draw for all its frames) to 300VW face tracks."""
+landmarks by geo @ crop. Applied per clip (one draw for all its frames) to 300VW face tracks.
+
+Upstream (README.md links each line, and says where this differs):
+https://github.com/ZhenglinZhou/STAR/tree/9b125749b0d35766ed83d047036d1aa5e384984c
+"""
 import math
 import random
 

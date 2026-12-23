@@ -18,6 +18,7 @@ from _harness import Report, tv  # noqa: E402
 
 import forebay_loader as L  # noqa: E402
 import reference as R  # noqa: E402
+import reference_optimized as O  # noqa: E402
 from prepare import CAMS  # noqa: E402
 
 uri = sys.argv[1]
@@ -107,6 +108,24 @@ def check_batches(p, name):
 check_batches(pipe, "as-is")
 with tempfile.TemporaryDirectory() as tmp:
     check_batches(prime_for(pipe, tmp, codec=forebay.Codec.JPEG).pipeline, "primed")
+# The optimized torch loader: the same images as the files' (at the tolerance above), the same sweeps.
+from _bench import source_paths  # noqa: E402
+
+_paths = {c: source_paths(uri, column=c) for c in CAMS}
+_shapes = {c: Image.open(p[0]).size[::-1] for c, p in _paths.items()}
+_rows, _d, _sw = np.linspace(0, N - 1, 24).astype(int), [], True
+_ds = O.MultiView(_paths, _shapes, logs, _rows, (256, 512))
+for i, row in enumerate(_rows):
+    ims, sw = _ds[i]
+    for c, im in zip(CAMS, ims.numpy()):
+        want = np.asarray(Image.open(_paths[c][row]).convert("RGB").resize((512, 256), Image.BILINEAR)).astype(np.float32)
+        _d.append(np.abs(im[..., ::-1] - want).mean())
+    q = row + np.arange(-5, 1)
+    ok = (q >= 0) & (logs[np.clip(q, 0, N - 1)] == logs[row])
+    _sw &= bool((sw.numpy() == np.where(ok, q, row)).all())
+r.check("optimized torch: 7 ring cameras == the files at the row (PIL bilinear), mean abs uint8", np.mean(_d) < 3,
+        mean=float(np.mean(_d)), worst=float(max(_d)), decoded_at=str(_ds.scale))
+r.check("optimized torch: previous sweeps == mmdet3d path's", _sw)
 r.gap("mmdet3d draws the CBGS list once and reuses it every epoch; forebay rounds expected uses per epoch "
       "(same expectation, fresh draws)")
 r.gap("sweep point clouds: forebay gathers the sweeps' lidar times; reading / ego-motion-compensating the lidar feather "

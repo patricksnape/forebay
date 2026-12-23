@@ -8,6 +8,9 @@ prompt and the prompt + completion and marks the completion where the two diverg
 `map` batch of 1,000 records, a record longer than `max_length` cut to it). Its collator concatenates a batch's
 packed rows into one row with `position_ids` that restart in each record, and labels of -100 outside the
 completions.
+
+Upstream (README.md links each line, and says where this differs):
+https://github.com/huggingface/trl/tree/dd872e1bc0a1adae06d3629913d112ba23f679e2
 """
 
 import os
@@ -34,8 +37,8 @@ def tokenize(tok, prompt: str, completion: str) -> tuple[list[int], list[int]]: 
     return ids, [0] * n + [1] * (len(ids) - n)
 
 
-def trainer(parquet: str, gpt2: str, out: str, max_length: int = 1024, batch: int = 8, workers: int = 0
-            ) -> SFTTrainer:
+def trainer(parquet: str, gpt2: str, out: str, max_length: int = 1024, batch: int = 8, workers: int = 0,
+            prefetch: int | None = None) -> SFTTrainer:
     """An SFTTrainer over the records (a one-layer GPT-2 stands in for the model: the data does not depend on
     it). `trainer.train_dataset` is the packed dataset, `trainer.get_train_dataloader()` its training batches."""
     from datasets import load_dataset
@@ -45,5 +48,6 @@ def trainer(parquet: str, gpt2: str, out: str, max_length: int = 1024, batch: in
     args = SFTConfig(output_dir=out, max_length=max_length, packing=True, packing_strategy="bfd",
                      padding_free=True, completion_only_loss=True, per_device_train_batch_size=batch,
                      dataloader_num_workers=workers, dataloader_pin_memory=True, report_to=[],
+                     dataloader_prefetch_factor=prefetch, dataloader_persistent_workers=workers > 0,
                      dataset_num_proc=os.cpu_count() // 2)
     return SFTTrainer(model=model, args=args, train_dataset=ds, processing_class=tokenizer(gpt2))

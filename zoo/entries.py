@@ -25,7 +25,7 @@ ENTRIES: dict[str, list[str]] = {
     "detection_lvis": ["{root}/datasets/zoo/lvis-val2017"],
     "detection_yolo": ["{root}/datasets/zoo/yolo-lvis"],
     "sd_kohya": ["{root}/datasets/zoo/kohya-lvis"],
-    "landmarks_rwsa": ["{root}/datasets/wflw/lance", "{root}/datasets/wflw", "{root}/rwsa-local/repo",
+    "landmarks_rwsa": ["{root}/datasets/wflw/lance", "{root}/datasets/wflw", "{root}/rwsa-upstream",
                        "{root}/wflw-meta/train.tsv", "{root}/datasets/wflw/root"],
     "cinic10_lance": ["{root}/datasets/lance-recipes/cinic/test.lance", "{root}/datasets/lance-recipes/cinic/bake"],
     "flickr8k_clip": ["{root}/datasets/lance-recipes/flickr8k/flickr8k.lance",

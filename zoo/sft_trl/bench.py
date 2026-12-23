@@ -15,14 +15,15 @@ import _bench  # noqa: E402
 
 import forebay_loader  # noqa: E402
 import reference  # noqa: E402
+import reference_optimized as O  # noqa: E402
 
 tldr, gpt2, data = sys.argv[1:4]
 parquet = os.path.join(tldr, "data", "train-00000-of-00001.parquet")
 B = 8
 
 
-def canonical(workers):
-    trainer = reference.trainer(parquet, gpt2, tempfile.mkdtemp(), batch=B, workers=workers)
+def canonical(workers, prefetch):
+    trainer = reference.trainer(parquet, gpt2, tempfile.mkdtemp(), batch=B, workers=workers, prefetch=prefetch)
     dl = trainer.get_train_dataloader()
 
     def gen():
@@ -34,9 +35,18 @@ def canonical(workers):
     return gen()
 
 
-def forebay_run(blocks: bool):
+def optimized():
+    packed = reference.trainer(parquet, gpt2, tempfile.mkdtemp(), batch=B).train_dataset
+    for b in O.loader(packed, B):
+        yield {"samples": torch.empty(B), **b}
+
+
+def forebay_run(blocks: bool, tune: bool = False):
+    pipe = forebay_loader.pipeline(data, batch=B, blocks=blocks)
+    pipe = _bench.tuned(pipe) if tune else pipe
+
     def gen():
-        it = iter(forebay_loader.pipeline(data, batch=B, blocks=blocks).to_torch("cuda:0"))
+        it = iter(pipe.to_torch("cuda:0"))
         try:
             for _, b in it:
                 _bench._check(b)
@@ -46,7 +56,9 @@ def forebay_run(blocks: bool):
     return gen
 
 
-w, _ = _bench.best_workers(canonical, options=(0, 4, 8))
-_bench.compare("sft_trl", {f"TRL SFTTrainer dataloader (workers {w})": lambda: canonical(w),
-                           "forebay (pools of 1,000)": forebay_run(True),
-                           "forebay (whole epoch)": forebay_run(False)})
+up, up_set = _bench.best_loader(_bench.UPSTREAM, canonical, own=(0, None))
+_bench.compare("sft_trl", {_bench.UPSTREAM: up, _bench.OPTIMIZED: optimized, _bench.DEFAULT: forebay_run(True),
+                           _bench.TUNED: forebay_run(True, tune=True),
+                           "forebay default, whole-epoch packing": forebay_run(False)},
+               settings={_bench.UPSTREAM: up_set, _bench.OPTIMIZED: dict(num_workers=0)},
+               missing={_bench.PRIMED: "the records are already tokenised (prepare.py)"})

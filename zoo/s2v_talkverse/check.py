@@ -137,4 +137,22 @@ r.check("audio: TalkVerse's window, sample for sample below 6 kHz",
         **{f"below_{hz // 1000}k_median_max": (round(float(np.median(e)), 5), round(max(e), 5))
            for hz, e in band_err.items()}, full_band_median=round(float(np.median(full_err)), 4))
 r.check("text embedding == TalkVerse's .pt, bit for bit", ctx_ok == N, clips=N, equal=ctx_ok)
+# The optimized torch loader against TalkVerse's dataset, with the same draws.
+import random  # noqa: E402
+
+import reference_optimized as O  # noqa: E402
+
+ds, pix, same, aud = O.Clips(ref), [], True, 0.0
+for i in sorted(eligible)[:8]:
+    random.seed(i)
+    want = ref[i]
+    random.seed(i)
+    got = O.finish(ref, *ds[i])
+    same &= got["video"][0].shape == want["video"].shape and torch.equal(got["context"][0].cpu(), want["context"])
+    pix.append(float((got["video"][0].cpu() - want["video"]).abs().mean() * 255))
+    pix.append(float((got["input_image"][0].cpu() - want["input_image"]).abs().mean() * 255))
+    aud = max(aud, float((got["audio"][0].cpu() - want["audio"]).abs().max()))
+r.check("optimized torch: clips and reference frames == TalkVerse's (mean levels), embeddings equal",
+        bool(same) and max(pix) < 4.0, worst=max(pix), clips=len(pix) // 2)
+r.check("optimized torch: audio == TalkVerse's", aud < 1e-5, max_abs=aud)
 r.done()

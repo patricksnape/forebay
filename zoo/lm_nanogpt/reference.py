@@ -5,6 +5,9 @@ nanoGPT trains on `train.bin`: GPT-2 ids (`tiktoken.get_encoding("gpt2").encode_
 after every document, data/openwebtext/prepare.py), uint16, one stream. Each batch draws `batch_size` offsets
 uniformly with replacement and takes `block_size + 1` consecutive ids from each: inputs `x` and targets `y`
 shifted by one.
+
+Upstream (README.md links each line, and says where this differs):
+https://github.com/karpathy/nanoGPT/tree/3adf61e154c3fe3fca428ad6bc3818b27a3b8291
 """
 
 import os

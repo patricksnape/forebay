@@ -48,4 +48,16 @@ r.check("token ids equal (longest caption, bert-base-cased, 18 tokens)", ids_ok 
 r.check("attention masks equal", mask_ok == n, equal=mask_ok, rows=n)
 r.check("pixels within one level", float(d.max()) <= 1.0, mean_levels=float(d.mean()),
         p99_levels=float(np.percentile(d, 99)), max_levels=float(d.max()))
+# The optimized torch loader against the recipe's dataset.
+import reference_optimized as O  # noqa: E402
+
+pick = list(range(0, len(ref), len(ref) // 256))
+x, ids, mask = O.Batches(uri, tok, reference.Config.max_len, reference.Config.img_size).__getitems__(pick)
+worst, same = 0.0, True
+for k, row in enumerate(pick):
+    img, cap = ref[row]
+    worst = max(worst, float((x[k].float() / 127.5 - 1 - img).abs().max() * 127.5))
+    same &= torch.equal(ids[k], cap["input_ids"]) and torch.equal(mask[k], cap["attention_mask"])
+r.check("optimized torch: pixels within one level of the recipe's", worst <= 1.0, max_levels=worst, rows=len(pick))
+r.check("optimized torch: token ids and masks equal", same)
 r.done()

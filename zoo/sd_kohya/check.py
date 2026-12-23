@@ -17,6 +17,7 @@ from _harness import Report, frequencies, tv  # noqa: E402
 import forebay  # noqa: E402
 import forebay_loader as L  # noqa: E402
 import reference as K  # noqa: E402
+import reference_optimized as O  # noqa: E402
 from forebay import text as T  # noqa: E402
 
 uri = sys.argv[1]
@@ -116,6 +117,27 @@ r.check("keep_tokens: trigger token always first", kf == 1.0 and ff == 1.0)
 r.check("tags kept per caption (tag dropout 0.1)", abs(kn.mean() - fn.mean()) < 0.03, forebay=float(fn.mean()),
         kohya=float(kn.mean()))
 r.check("shuffle: which tag leads (TV, uniform)", tv(kl, fl) < 0.02, tv=tv(kl, fl))
+# The optimized torch loader against kohya's steps, with the same draws.
+import random as _random  # noqa: E402
+
+from PIL import Image as _Image  # noqa: E402
+
+from _bench import source_paths  # noqa: E402
+
+_paths, _caps = source_paths(uri), forebay.text.column_strings(forebay.Dataset(uri), "caption")
+_ds, _d, _c = O.Images(_paths, _caps, L.RESOS), [], True
+for i in range(0, len(_paths), max(1, len(_paths) // 64)):
+    img = np.array(_Image.open(_paths[i]).convert("RGB"), np.uint8)
+    img = K.trim_and_resize(img, *K.select_bucket(L.RESOS, img.shape[1], img.shape[0]))
+    _random.seed(i)
+    img = img[:, ::-1] if _random.random() < 0.5 else img
+    cap = K.process_caption(_caps[i])
+    _random.seed(i)
+    got, got_cap = _ds[i]
+    _d.append(np.abs(got.numpy()[..., ::-1].astype(np.float32) - img).mean())
+    _c &= got_cap == cap
+r.check("optimized torch: images == kohya's (mean abs levels), same flips and captions", max(_d) < 1 and _c,
+        mean=float(np.mean(_d)), worst=float(max(_d)), images=len(_d))
 r.gap("kohya emits each bucket's last partial batch (variable batch size); forebay keeps batches full and "
       "carries leftovers to the next epoch (gap A: budget / variable batches)")
 r.gap("forebay's native bucket choice uses log aspect distance (kohya: linear); pass bucket_of for exact")

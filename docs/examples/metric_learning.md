@@ -2,7 +2,7 @@
 
 ## What the canonical loader does
 The canonical loader is `pytorch_metric_learning.samplers.MPerClassSampler(labels, m, batch_size)` (v3,
-[source](https://github.com/KevinMusgrave/pytorch-metric-learning/blob/master/src/pytorch_metric_learning/samplers/m_per_class_sampler.py)).
+[source](https://github.com/KevinMusgrave/pytorch-metric-learning/blob/0e0a963a047c4c3e92c262d49f6ae41553338f8b/src/pytorch_metric_learning/samplers/m_per_class_sampler.py)).
 Each batch holds `batch / m` classes, taken from a class rotation that is shuffled and reshuffled when exhausted, so every class appears equally often.
 Each class contributes `m` members, taken from a per-class rotation. Each sample is used about equally often, and a batch has no repeats while a class has at least `m` rows.
 An epoch is long enough to cover the largest class.
@@ -40,3 +40,17 @@ JPEG decode on the CPU is the limit: as-is and primed, the loader uses all 16 co
 
 ## Caveats
 - forebay composes batches inside resident windows, while the reference rotates endlessly with random access. A few remainders at window boundaries are therefore relaxed. They account for the 0.4% of batches that are not exactly P x m, and for the repeated rows above.
+
+## Upstream
+[KevinMusgrave/pytorch-metric-learning](https://github.com/KevinMusgrave/pytorch-metric-learning/tree/0e0a963a047c4c3e92c262d49f6ae41553338f8b) at commit `0e0a963a047c4c3e92c262d49f6ae41553338f8b` (3.0.4, installed; 3.0.6 is current).
+
+- The "upstream default" row runs its sampler, imported.
+- Upstream's own machine settings: none (the project leaves the dataset and `DataLoader` to the user). The bench tunes workers and prefetch for the machine it runs on and prints what it chose.
+
+| what | upstream code |
+|---|---|
+| sampler | [`src/pytorch_metric_learning/samplers/m_per_class_sampler.py`, line 10](https://github.com/KevinMusgrave/pytorch-metric-learning/blob/0e0a963a047c4c3e92c262d49f6ae41553338f8b/src/pytorch_metric_learning/samplers/m_per_class_sampler.py#L10-L67) |
+
+Where our loader differs from upstream's:
+
+- the images are torchvision's `ImageFolder` with RandomResizedCrop(224), a flip, ToTensor and Normalize, our choice of the usual ImageNet input

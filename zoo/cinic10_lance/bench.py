@@ -16,20 +16,22 @@ import _bench  # noqa: E402
 import forebay  # noqa: E402
 import forebay_loader  # noqa: E402
 import reference  # noqa: E402
+import reference_optimized as O  # noqa: E402
 
 uri, bake_dir = sys.argv[1:3]
 B = 64
 
 
-def canonical(workers):
+def canonical(workers, prefetch):
     ds = reference.CustomImageDataset(reference.CLASSES, uri, transform=reference.transform_train)
     dl = torch.utils.data.DataLoader(ds, batch_size=B, shuffle=True, num_workers=workers,
-                                     pin_memory=True, prefetch_factor=4 if workers else None,
+                                     pin_memory=True, prefetch_factor=prefetch if workers else None,
                                      persistent_workers=workers > 0)
 
     def gen():
-        for x, y in dl:
-            yield x.cuda(non_blocking=True), y.cuda(non_blocking=True)
+        while True:
+            for x, y in dl:
+                yield x.cuda(non_blocking=True), y.cuda(non_blocking=True)
     return gen()
 
 
@@ -45,13 +47,15 @@ def forebay_run(pipe):
     return gen
 
 
-if not os.path.exists(os.path.join(uri, "_forebay")):
-    forebay.lance.index(uri, blobs=["image"], columns=["label", "filename"])
-asis = forebay_loader.pipeline(uri, batch=B)
-w, _ = _bench.best_workers(canonical)
-primed = _bench.primed(asis, bake_dir)
-_bench.compare("cinic10_lance", {f"recipe (Lance take + PIL, workers {w})": lambda: canonical(w),
-                                 "forebay as-is (Lance, in place)": forebay_run(asis),
-                                 "forebay primed + tuned": forebay_run(primed)})
-_bench.profile("cinic10_lance", "forebay as-is", asis)
-_bench.profile("cinic10_lance", "forebay primed", primed)
+if __name__ == "__main__":  # (the optimized loader's workers are spawned: Lance is not fork-safe)
+    if not os.path.exists(os.path.join(uri, "_forebay")):
+        forebay.lance.index(uri, blobs=["image"], columns=["label", "filename"])
+    asis = forebay_loader.pipeline(uri, batch=B)
+    up, up_set = _bench.best_loader(_bench.UPSTREAM, canonical, own=(0, 2))
+    opt, opt_set = _bench.best_loader(_bench.OPTIMIZED, lambda w, p: O.loader(uri, B, w, p))
+    primed = _bench.primed(asis, bake_dir)
+    _bench.compare("cinic10_lance", {_bench.UPSTREAM: up, _bench.OPTIMIZED: opt, _bench.DEFAULT: forebay_run(asis),
+                                     _bench.TUNED: forebay_run(_bench.tuned(asis)), _bench.PRIMED: forebay_run(primed)},
+                   settings={_bench.UPSTREAM: up_set, _bench.OPTIMIZED: opt_set})
+    _bench.profile("cinic10_lance", "forebay default", asis)
+    _bench.profile("cinic10_lance", "forebay primed", primed)

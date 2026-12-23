@@ -17,7 +17,7 @@ The canonical loader is `core/utils/augmentor.py` from princeton-vl/RAFT, with i
 - `ColorJitter` gives the columns after the first their own draws with probability 0.2. `Occlude` is restricted to the second image's column, so its boxes land only on `img2`.
 
 ## Checked against the canonical loader
-`python zoo/flow_raft/check.py SINTEL_VIEW` runs the check.
+`python zoo/flow_raft/check.py SINTEL_VIEW SINTEL_ROOT` runs the check.
 
 | | RAFT | forebay |
 |---|---|---|
@@ -43,3 +43,21 @@ As-is, PNG decode on the CPU (14 of 16 cores) and the GPU (75%) both run near th
 - In symmetric samples RAFT jitters the stacked pair, so its contrast uses the pair's mean. forebay applies the same factors to each frame, so its contrast uses each frame's own mean.
 - RAFT erases before the spatial transform, placing boxes in source pixels that are then scaled. forebay erases after the crop.
 - KITTI, with sparse 16-bit flow, a valid mask and `SparseFlowAugmentor`, is not covered.
+
+## Upstream
+[princeton-vl/RAFT](https://github.com/princeton-vl/RAFT/tree/2888e15a51fa41140771d3f498ed8023cff098d1) at commit `2888e15a51fa41140771d3f498ed8023cff098d1` (commit of 2025-08-24, the current head; no releases).
+
+- The "upstream default" row runs its `FlowAugmentor`, from a copy of `augmentor.py`; the dataset and `DataLoader` are ports.
+- Upstream's own machine settings: 4 workers, `pin_memory=False`, batches of 6 for Sintel. The bench tunes workers and prefetch for the machine it runs on and prints what it chose.
+
+| what | upstream code |
+|---|---|
+| dataset, `__getitem__` | [`core/datasets.py`, line 34](https://github.com/princeton-vl/RAFT/blob/2888e15a51fa41140771d3f498ed8023cff098d1/core/datasets.py#L34-L43) |
+| augmentation | [`core/utils/augmentor.py`, line 15](https://github.com/princeton-vl/RAFT/blob/2888e15a51fa41140771d3f498ed8023cff098d1/core/utils/augmentor.py#L15-L120) |
+| .flo reading | [`core/utils/frame_utils.py`, line 12](https://github.com/princeton-vl/RAFT/blob/2888e15a51fa41140771d3f498ed8023cff098d1/core/utils/frame_utils.py#L12-L31) |
+| `DataLoader` and stage settings | [`core/datasets.py`, line 199](https://github.com/princeton-vl/RAFT/blob/2888e15a51fa41140771d3f498ed8023cff098d1/core/datasets.py#L199-L234) |
+
+Where our loader differs from upstream's:
+
+- Sintel's clean and final passes alone, without the FlyingThings, KITTI and HD1K mixture of its Sintel stage
+- `pin_memory=True` and persistent workers: both only make it faster

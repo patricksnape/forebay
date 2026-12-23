@@ -1,9 +1,10 @@
 """Throughput, speech-to-video training input (TalkVerse): 145-frame 720p-bucket clips with their 16 kHz audio, text
 embedding and reference frame, batch 1 (TalkVerse's training batch), on the GPU.
 
-- TalkVerse: its own dataset class (`VideoDatasetWithContextDynamicReso`) in a torch DataLoader at its best
-  num_workers (TalkVerse's training uses 2; each worker holds a whole decoded video as PIL images and a float clip,
-  ~2.5 GB, so more do not fit a 32 GB machine), pinned, moved to the GPU.
+- TalkVerse: its own dataset class (`VideoDatasetWithContextDynamicReso`) in a torch DataLoader
+  (TalkVerse's training uses 2 workers; each holds a whole decoded video as PIL images and a float clip, ~2.5 GB, so
+  the sweep stops where they would not fit in memory), pinned, moved to the GPU.
+- optimized torch: `reference_optimized.py`.
 - forebay: the same clips, the audio window and the embedding read with them; the clip converted to float in
   [0, 1] on the GPU as TalkVerse delivers it, the reference frame picked from it. Decoded by one NVDEC session or
   by 10 CPU decoders. Hybrid decode (both) is as fast as CPU decode here but does not fit an 8 GB GPU reliably
@@ -28,20 +29,19 @@ import forebay_loader as L  # noqa: E402
 
 import forebay  # noqa: E402
 import reference as R  # noqa: E402
+import reference_optimized as O  # noqa: E402
 
 root, repo = sys.argv[1:3]
 primed_dir = sys.argv[3] if len(sys.argv) > 3 else None
 KEYS = ("video", "audio", "context", "input_image")
 
 
-def talkverse(workers):
-    def make():
-        ds = R.dataset(root, repo)
-        dl = torch.utils.data.DataLoader(ds, batch_size=1, shuffle=True, num_workers=workers, pin_memory=True,
-                                         prefetch_factor=1, drop_last=True)
-        for d in dl:
+def talkverse(workers, prefetch):
+    ds = R.dataset(root, repo)
+    while True:
+        for d in torch.utils.data.DataLoader(ds, batch_size=1, shuffle=True, num_workers=workers, pin_memory=True,
+                                             prefetch_factor=prefetch, drop_last=True):
             yield {k: d[k].cuda(non_blocking=True) for k in KEYS}
-    return make
 
 
 DECODES = {"NVDEC": (forebay.VideoDecode.NVDEC, dict(sessions=1)),
@@ -68,12 +68,17 @@ def fb(pipe_of=base):
     return make
 
 
-w, _ = _bench.best_workers(lambda n: talkverse(n)(), options=(2, 3), warm=2)
-loaders = {f"TalkVerse dataset ({w} workers)": talkverse(w)}
-loaders.update({f"forebay ({d})": fb(lambda d=d: base(d)) for d in DECODES})
+up, up_set = _bench.best_loader(_bench.UPSTREAM, talkverse, prefetch=(1, 2), batch_gb=1.6, warm=2, own=(2, 2))
+opt, opt_set = _bench.best_loader(_bench.OPTIMIZED, lambda w, p: O.loader(R.dataset(root, repo), w, p),
+                                  prefetch=(1, 2), batch_gb=0.4, warm=4)
+loaders = {_bench.UPSTREAM: up, _bench.OPTIMIZED: opt, _bench.DEFAULT: fb(lambda: base("NVDEC"))}
+missing = {_bench.TUNED: "forebay.tune tries more decoder sessions, which do not fit an 8 GB GPU with these clips"}
 if primed_dir is not None:
     from forebay.priming import primed_pipeline
 
     _bench.primed(base(), primed_dir, tune=False)  # (made once; the decode modes read the same primed dataset)
-    loaders.update({f"forebay primed ({d})": fb(lambda d=d: primed_pipeline(base(d), primed_dir)) for d in DECODES})
-_bench.compare("s2v_talkverse", loaders, repeats=2, warm=3)
+    loaders[_bench.PRIMED] = fb(lambda: primed_pipeline(base("NVDEC"), primed_dir))
+    loaders["forebay primed (CPU decode)"] = fb(lambda: primed_pipeline(base("CPU"), primed_dir))
+loaders["forebay default (CPU decode)"] = fb(lambda: base("CPU"))
+_bench.compare("s2v_talkverse", loaders, repeats=2, warm=3, missing=missing,
+               settings={_bench.UPSTREAM: up_set, _bench.OPTIMIZED: opt_set})

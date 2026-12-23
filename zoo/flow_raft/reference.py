@@ -4,7 +4,11 @@
 - eraser_transform: with probability 0.5, randint(1, 3) boxes on img2, corners uniform in the
   image, sides randint(50, 100), filled with img2's mean colour.
 (The spatial part is forebay.geometric's RandomScaleCrop / HFlip / VFlip, checked in
-bench/spec/check_sintel.py.) `draws` records the random decisions of n samples."""
+bench/spec/check_sintel.py.) `draws` records the random decisions of n samples.
+
+Upstream (README.md links each line, and says where this differs):
+https://github.com/princeton-vl/RAFT/tree/2888e15a51fa41140771d3f498ed8023cff098d1
+"""
 import numpy as np
 
 

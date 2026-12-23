@@ -1,9 +1,12 @@
 """The canonical loader: CINIC-10 image classification from lance-deeplearning-recipes.
 
 Its `CustomImageDataset` and transforms, as written in
-https://github.com/lancedb/lance-deeplearning-recipes/blob/main/examples/image-classification/image-classification.ipynb.
+https://github.com/lancedb/lance-deeplearning-recipes/blob/27ddd608177205cc6f6fc9302f38b2d9df6dd56c/examples/image-classification/image-classification.ipynb.
 Each item is one `take` from the Lance dataset, decoded with PIL and transformed by torchvision; a torch
 DataLoader shuffles and batches them.
+
+Upstream (README.md links each line, and says where this differs):
+https://github.com/lancedb/lance-deeplearning-recipes/tree/27ddd608177205cc6f6fc9302f38b2d9df6dd56c
 """
 
 import io

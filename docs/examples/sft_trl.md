@@ -44,3 +44,19 @@ records takes 12 s with `forebay.index.tokenize`; TRL's own preparation takes 36
   each sample to `max_length`: 4.6% of the ids on tldr, which the loss mask leaves out.
 - TRL tokenizes the prompt and completion as one string, so tokens can merge across the boundary. forebay
   tokenizes them apart, as a model meets them at inference. On tldr the ids are the same.
+
+## Upstream
+[huggingface/trl](https://github.com/huggingface/trl/tree/dd872e1bc0a1adae06d3629913d112ba23f679e2) at commit `dd872e1bc0a1adae06d3629913d112ba23f679e2` (v1.20.0, installed).
+
+- The "upstream default" row runs `SFTTrainer`'s own dataset, collator and `DataLoader`, imported.
+- Upstream's own machine settings: no workers (`dataloader_num_workers=0`), `pin_memory=True`. The bench tunes workers and prefetch for the machine it runs on and prints what it chose.
+
+| what | upstream code |
+|---|---|
+| collator | [`trl/trainer/sft_trainer.py`, line 93](https://github.com/huggingface/trl/blob/dd872e1bc0a1adae06d3629913d112ba23f679e2/trl/trainer/sft_trainer.py#L93-L270) |
+| tokenizing and packing | [`trl/trainer/sft_trainer.py`, line 1349](https://github.com/huggingface/trl/blob/dd872e1bc0a1adae06d3629913d112ba23f679e2/trl/trainer/sft_trainer.py#L1349-L1607) |
+| best-fit packing | [`trl/data_utils.py`, line 730](https://github.com/huggingface/trl/blob/dd872e1bc0a1adae06d3629913d112ba23f679e2/trl/data_utils.py#L730-L817) |
+
+Where our loader differs from upstream's:
+
+- persistent workers where the sweep picks any

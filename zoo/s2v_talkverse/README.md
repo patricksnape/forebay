@@ -83,3 +83,20 @@ Gaps:
   with contiguous audio timestamps (TalkVerse concatenates decoded samples and ignores gaps). TalkVerse asserts a
   clip's audio is not all zeros and catches `av.AVError`, which PyAV 14+ no longer has, so silent sources are
   left out.
+
+## Upstream
+[snap-research/TalkVerse](https://github.com/snap-research/TalkVerse/tree/3607ff253f01fdbe73b56fcf6dba56612384ed89) at commit `3607ff253f01fdbe73b56fcf6dba56612384ed89` (commit of 2026-01-30, the current head; no releases).
+
+- The "upstream default" row runs its dataset class, loaded from a clone.
+- Upstream's own machine settings: 2 workers. The bench tunes workers and prefetch for the machine it runs on and prints what it chose.
+
+| what | upstream code |
+|---|---|
+| dataset, `__getitem__` | [`wan/src/dataset_resolution_bins.py`, line 186](https://github.com/snap-research/TalkVerse/blob/3607ff253f01fdbe73b56fcf6dba56612384ed89/wan/src/dataset_resolution_bins.py#L186-L417) |
+| resize and crop | [`wan/src/dataset_resolution_bins.py`, line 175](https://github.com/snap-research/TalkVerse/blob/3607ff253f01fdbe73b56fcf6dba56612384ed89/wan/src/dataset_resolution_bins.py#L175-L183) |
+| `DataLoader` | [`train_s2v_5b.py`, line 919](https://github.com/snap-research/TalkVerse/blob/3607ff253f01fdbe73b56fcf6dba56612384ed89/train_s2v_5b.py#L919-L926) |
+| workers | [`scripts/train_s2v_5b_ddp.sh`, line 187](https://github.com/snap-research/TalkVerse/blob/3607ff253f01fdbe73b56fcf6dba56612384ed89/scripts/train_s2v_5b_ddp.sh#L187) |
+
+Where our loader differs from upstream's:
+
+- no distributed sampler: one GPU

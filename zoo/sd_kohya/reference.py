@@ -8,7 +8,11 @@ modules import diffusers / transformers; these functions are pure):
   chunk order and each bucket shuffled;
 - process_caption: caption_dropout_rate first (the whole caption ""), then keep_tokens fixed,
   shuffle_caption shuffles the rest, caption_tag_dropout_rate drops from the rest; joined ", ".
-https://github.com/kohya-ss/sd-scripts (88ff6b5)"""
+https://github.com/kohya-ss/sd-scripts (88ff6b5)
+
+Upstream (README.md links each line, and says where this differs):
+https://github.com/kohya-ss/sd-scripts/tree/88ff6b5391e89822d0463df8769591273d0d28b1
+"""
 import math
 import random
 

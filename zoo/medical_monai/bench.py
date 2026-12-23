@@ -14,6 +14,8 @@ sys.path.insert(0, os.path.join(HERE, ".."))
 sys.path.insert(0, HERE)
 import _bench  # noqa: E402
 import forebay_loader as L  # noqa: E402
+import reference  # noqa: E402
+import reference_optimized as O  # noqa: E402
 
 import forebay  # noqa: E402
 
@@ -21,25 +23,19 @@ task, vols = sys.argv[1:3]
 B = 8
 
 
-def canonical(workers):
-    from monai.data import CacheDataset, DataLoader
-    from monai.transforms import (Compose, EnsureChannelFirstd, LoadImaged, RandCropByPosNegLabeld,
-                                  ScaleIntensityRanged, SpatialPadd)
-
+def files():
     from forebay.tools.ingest_volumes import msd_cases
 
-    files = [{"image": a, "label": b} for a, b, _ in list(msd_cases(task))[:8]]
-    tf = Compose([LoadImaged(keys=["image", "label"]), EnsureChannelFirstd(keys=["image", "label"]),
-                  ScaleIntensityRanged(keys=["image"], a_min=-57, a_max=164, b_min=0.0, b_max=1.0, clip=True),
-                  RandCropByPosNegLabeld(keys=["image", "label"], label_key="label", spatial_size=(96, 96, 96),
-                                         pos=1, neg=1, num_samples=4, image_key="image", image_threshold=0,
-                                         allow_smaller=True),
-                  # (a case 95 slices deep: cropped smaller, then zero-padded to 96^3 as forebay's
-                  # pad_value 0 does, so batches collate)
-                  SpatialPadd(keys=["image", "label"], spatial_size=(96, 96, 96))])
-    ds = CacheDataset(files, tf, cache_rate=1.0, num_workers=4, progress=False)
+    return [{"image": a, "label": b} for a, b, _ in list(msd_cases(task))[:8]]
+
+
+def canonical(workers, prefetch):
+    from monai.data import CacheDataset, DataLoader
+
+    ds = CacheDataset(files(), reference.transforms(), cache_rate=1.0, num_workers=4, progress=False)
+    # (an epoch is 4 batches: restarting the workers would dominate)
     dl = DataLoader(ds, batch_size=B // 4, shuffle=True, num_workers=workers, pin_memory=True,
-                    persistent_workers=workers > 0)  # (an epoch is 4 batches: restarting workers would dominate)
+                    persistent_workers=True, prefetch_factor=prefetch)
 
     def gen():
         while True:
@@ -69,10 +65,12 @@ def forebay_run(pipe):
 
 
 if __name__ == "__main__":
-    w, _ = _bench.best_workers(canonical, options=(2, 4, 8), warm=4)
+    up, up_set = _bench.best_loader(_bench.UPSTREAM, canonical, warm=4, own=(4, 2))
     plain, win = pipeline(False), pipeline(True)
-    _bench.compare("medical_monai", {f"MONAI CacheDataset (workers {w})": lambda: canonical(w),
-                                     "forebay (ingested volumes)": forebay_run(plain),
-                                     "forebay + window plan": forebay_run(win)}, warm=6)
-    _bench.profile("medical_monai", "forebay plain", plain)
+    _bench.compare("medical_monai", {_bench.UPSTREAM: up, _bench.OPTIMIZED: lambda: O.loader(files(), B // 4),
+                                     _bench.DEFAULT: forebay_run(plain), _bench.TUNED: forebay_run(_bench.tuned(plain)),
+                                     "forebay default + window plan": forebay_run(win)}, warm=6,
+                   settings={_bench.UPSTREAM: up_set, _bench.OPTIMIZED: dict(num_workers=0)},
+                   missing={_bench.PRIMED: "forebay reads ingested volumes: every forebay row's data is prepared"})
+    _bench.profile("medical_monai", "forebay default", plain)
     _bench.profile("medical_monai", "forebay window", win)

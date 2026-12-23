@@ -169,5 +169,23 @@ if lvis_json:
     it.close()
     r.check("instances (polygon masks, boxes) == detectron2's resize / flip of the annotations", err < 1e-3,
             max_px=err, polygons=n_poly, flipped_images=int(n_flip))
+# The optimized torch loader's GPU resize, flip and padding against detectron2's PIL resize, sizes given.
+import reference_optimized as O  # noqa: E402
+import torch  # noqa: E402
+
+from _bench import source_paths  # noqa: E402
+
+_paths, _rng, _pix, _pad = source_paths(uri), np.random.default_rng(0), [], True
+_ds = O.Decoded(_paths, lambda h, w: d2_shape(h, w, int(_rng.choice(SHORT))))
+for k in range(3):
+    samples = [_ds[int(i)] for i in _rng.integers(0, len(_paths), B)]
+    out = O.image_list(samples)
+    for (x, (h, w), flip), y in zip(samples, out):
+        want = np.asarray(Image.fromarray(x.permute(1, 2, 0).numpy()).resize((w, h), Image.BILINEAR)).astype(np.float32)
+        got = y[:, :h, :w].permute(1, 2, 0).cpu().numpy()
+        _pix.append(np.abs(got - (want[:, ::-1] if flip else want)).mean())
+        _pad &= not (y[:, h:].any() or y[:, :, w:].any())
+r.check("optimized torch: pixels vs PIL bilinear resize of the (flipped) image (mean abs, uint8), zero padding",
+        np.mean(_pix) < 4 and bool(_pad), mean=float(np.mean(_pix)), worst=float(max(_pix)))
 r.gap("instance masks are polygons in output pixels (detectron2 PolygonMasks); rasterising to bitmasks is the model's")
 r.done()

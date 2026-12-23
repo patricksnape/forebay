@@ -19,6 +19,7 @@ from _harness import Report, expected_tv, frequencies, tv  # noqa: E402
 
 import forebay_loader  # noqa: E402
 import reference  # noqa: E402
+import reference_optimized as O  # noqa: E402
 
 data_dir = sys.argv[1]
 r = Report("lm_nanogpt")
@@ -82,6 +83,14 @@ r.check("forebay: every window once per epoch", bool(seen.all()) and count == wi
 draws = torch.randint(len(data) - T, (windows,), generator=g).numpy() // T
 r.check("nanoGPT: the same number of draws covers part of the corpus", True,
         covered=float(len(np.unique(draws)) / windows))
+# The optimized torch loader draws and delivers nanoGPT's batches: equal for the same generator.
+it, same = O.loader(data_dir, B, T, generator=torch.Generator().manual_seed(7)), True
+g7 = torch.Generator().manual_seed(7)
+for _ in range(50):
+    (x, y), (xr, yr) = next(it), reference.get_batch(data_dir, "train", B, T, device="cpu", generator=g7)
+    same &= torch.equal(x.cpu(), xr) and torch.equal(y.cpu(), yr)
+it.close()
+r.check("optimized torch: batches == get_batch's for the same generator", same, batches=50)
 r.gap("nanoGPT starts windows at any offset; forebay's start at multiples of block_size (every window once per "
       "epoch instead of draws with replacement)")
 r.done()

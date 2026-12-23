@@ -3,7 +3,11 @@
 (open_clip.image_transform: train RandomResizedCrop(224, scale=(0.9, 1), bicubic) + Normalize; eval
 Resize(224, bicubic) + CenterCrop) -> batched. Mirrors open_clip_train/data.py get_wds_dataset
 (no shard resampling, single worker), with open_clip's own transforms and tokenizer.
-https://github.com/mlfoundations/open_clip/blob/main/src/open_clip_train/data.py"""
+https://github.com/mlfoundations/open_clip/blob/4cc208d3a44a2fb6d6435006a46f520d2ccc29b1/src/open_clip_train/data.py
+
+Upstream (README.md links each line, and says where this differs):
+https://github.com/mlfoundations/open_clip/tree/4cc208d3a44a2fb6d6435006a46f520d2ccc29b1
+"""
 import glob
 import os
 

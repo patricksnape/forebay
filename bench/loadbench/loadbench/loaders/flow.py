@@ -158,11 +158,12 @@ class _Sintel:
         return img1, img2, flow, valid.float()
 
 
-def raft(root: str, batch: int = 6, workers: int = 10, crop=(368, 768), scale=(-0.2, 0.6)):
+def raft(root: str, batch: int = 6, workers: int = 10, crop=(368, 768), scale=(-0.2, 0.6), prefetch: int = 2):
     import torch
 
     dl = torch.utils.data.DataLoader(_Sintel(root, tuple(crop), tuple(scale)), batch_size=batch, shuffle=True,
-                                     num_workers=workers, pin_memory=True, drop_last=True, persistent_workers=True)
+                                     num_workers=workers, pin_memory=True, drop_last=True, persistent_workers=True,
+                                     prefetch_factor=prefetch)
     while True:
         for b in dl:
             yield b

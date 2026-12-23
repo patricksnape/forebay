@@ -22,3 +22,22 @@ vertices, head pose, camera rotation / position and focal / principal point equa
 Gaps:
 - OPEN: AVIF decodes on the CPU (libdav1d); an NVDEC with AV1 could decode it on the GPU.
 - YUV -> RGB in float vs libyuv's fixed point: within 1 level on all but ~0.01% of pixels (<= 4).
+
+## Upstream
+[facebookresearch/ava-256](https://github.com/facebookresearch/ava-256/tree/a9d2fbe85c2139d1c072212287b484309f3460e7) at commit `a9d2fbe85c2139d1c072212287b484309f3460e7` (commit of 2025-06-17, the current head; no releases).
+
+- The "upstream default" row runs its dataset class, imported from a clone.
+- Upstream's own machine settings: 4 workers, batches of 4, `prefetch_factor` 2 (torch's default). The bench tunes workers and prefetch for the machine it runs on and prints what it chose.
+
+| what | upstream code |
+|---|---|
+| dataset, `__getitem__` | [`data/ava_dataset.py`, line 337](https://github.com/facebookresearch/ava-256/blob/a9d2fbe85c2139d1c072212287b484309f3460e7/data/ava_dataset.py#L337-L338) |
+| per-sample load, AVIF decode | [`data/ava_dataset.py`, line 259](https://github.com/facebookresearch/ava-256/blob/a9d2fbe85c2139d1c072212287b484309f3460e7/data/ava_dataset.py#L259-L335) |
+| collate | [`data/ava_dataset.py`, line 48](https://github.com/facebookresearch/ava-256/blob/a9d2fbe85c2139d1c072212287b484309f3460e7/data/ava_dataset.py#L48-L52) |
+| `DataLoader` | [`ddp-train.py`, line 136](https://github.com/facebookresearch/ava-256/blob/a9d2fbe85c2139d1c072212287b484309f3460e7/ddp-train.py#L136-L144) |
+| batch size and workers | [`configs/config.yaml`, line 13](https://github.com/facebookresearch/ava-256/blob/a9d2fbe85c2139d1c072212287b484309f3460e7/configs/config.yaml#L13-L16) |
+
+Where our loader differs from upstream's:
+
+- batches of 16, pinned, shuffled by the `DataLoader` where upstream uses a `DistributedSampler`
+- the samples are the capture's frames and cameras that exist; upstream drops the missing ones in its collate

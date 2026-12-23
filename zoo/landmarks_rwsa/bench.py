@@ -1,6 +1,6 @@
 """Throughput, face alignment on WFLW (STAR / RwSa training data, 256^2, B 32): RwSa's own
-AlignmentDataset in a torch DataLoader (best num_workers; its bit-exact fast labels and one OpenCV
-thread per worker, as its training scripts set) with and without its edge-map labels, vs forebay
+AlignmentDataset in a torch DataLoader, without the edge-map labels that the other rows do not make either (a row
+of its own has them), vs reference_optimized.py, vs forebay
 (face box decode from the JPEG, the whole augmentation in the fused kernels, heatmaps on the GPU).
 All deliver float images [32, 3, 256, 256] (BGR, [-1, 1]) and heatmaps [32, 98, 64, 64] on the GPU.
 python zoo/landmarks_rwsa/bench.py DATASET META_DIR RWSA_REPO TRAIN_TSV IMAGE_DIR"""
@@ -16,6 +16,7 @@ import _bench  # noqa: E402
 import forebay_loader as L  # noqa: E402
 import prepare  # noqa: E402
 import reference as R  # noqa: E402
+import reference_optimized as O  # noqa: E402
 
 uri, meta, repo, tsv, image_dir = sys.argv[1:6]
 prepare.faces(uri, meta)  # (the region set `faces`, written once)
@@ -23,16 +24,16 @@ B = 32
 R.env()
 
 
-def canonical(workers, edge_maps=True):
+def canonical(workers, prefetch, edge_maps=False):
     ds = R.dataset(repo, tsv, image_dir, train=True, edge_maps=edge_maps)
     dl = torch.utils.data.DataLoader(ds, batch_size=B, shuffle=True, num_workers=workers, pin_memory=True,
-                                     drop_last=True)
+                                     drop_last=True, persistent_workers=True, prefetch_factor=prefetch)
 
     def gen():
         while True:
             for s in dl:
-                yield (s["data"].cuda(non_blocking=True), s["label"][1].cuda(non_blocking=True),
-                       s["label"][2].cuda(non_blocking=True))
+                labels = s["label"][1:] if edge_maps else s["label"][1:2]
+                yield (s["data"].cuda(non_blocking=True), *[x.cuda(non_blocking=True) for x in labels])
     return gen()
 
 
@@ -50,17 +51,17 @@ def forebay_run(pipe, extra=()):
 
 if __name__ == "__main__":
     _bench.warm(image_dir, uri)
-    w, _ = _bench.best_workers(canonical, options=(4, 8, 12), warm=6)
+    up, up_set = _bench.best_loader(_bench.UPSTREAM, canonical, warm=6, own=(16, 2))
+    opt, opt_set = _bench.best_loader(_bench.OPTIMIZED, lambda w, p: O.loader(
+        R.dataset(repo, tsv, image_dir, train=True), B, w, p), warm=6)
     fbp = L.pipeline(uri, meta, batch=B)
     fbc = L.pipeline(uri, meta, batch=B, contours=True)
-    # Tuned (no prime: the face boxes are in source pixels, which a downscaling prime would move).
     fbt = _bench.tuned(fbp)
     _bench.compare("landmarks_rwsa", {
-        f"RwSa AlignmentDataset, heatmaps + edge maps (workers {w})": lambda: canonical(w),
-        f"RwSa AlignmentDataset, heatmaps only (workers {w})": lambda: canonical(w, edge_maps=False),
-        "forebay (face box decode, fused augment, GPU heatmaps)": forebay_run(fbp),
-        "forebay + contour heatmaps": forebay_run(fbc, ("contour",)),
-        "forebay tuned": forebay_run(fbt),
-    }, warm=6)
-    _bench.profile("landmarks_rwsa", "forebay", fbp)
+        _bench.UPSTREAM: up, _bench.OPTIMIZED: opt, _bench.DEFAULT: forebay_run(fbp), _bench.TUNED: forebay_run(fbt),
+        "upstream default + edge maps": lambda: canonical(up_set["num_workers"], up_set["prefetch_factor"], True),
+        "forebay default + contour heatmaps": forebay_run(fbc, ("contour",)),
+    }, warm=6, settings={_bench.UPSTREAM: up_set, _bench.OPTIMIZED: opt_set},
+        missing={_bench.PRIMED: "the face boxes are in source pixels, which a downscaling prime would move"})
+    _bench.profile("landmarks_rwsa", "forebay default", fbp)
     _bench.profile("landmarks_rwsa", "forebay tuned", fbt)

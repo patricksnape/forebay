@@ -128,6 +128,27 @@ _, mb = next(it)
 it.close()
 r.check("delivered soft targets [B, 1000] sum to 1", tuple(mb["target"].shape) == (64, 1000)
         and bool(torch.allclose(mb["target"].sum(1), torch.ones(64, device="cuda"), atol=1e-5)))
+# The optimized torch loader's image path against timm's, with the same draws: the crop, flip and RandAugment.
+import random as _random  # noqa: E402
+
+import reference_optimized as O  # noqa: E402
+from PIL import Image as _Image  # noqa: E402
+
+from _bench import source_paths  # noqa: E402
+
+_paths, _d = source_paths(uri), []
+timm_tf = reference.transform().transforms[:3]  # (crop, flip, RandAugment)
+opt_tf = [O.TensorCrop(timm_tf[0]), *timm_tf[1:]]
+for i in range(0, len(_paths), len(_paths) // 128):
+    out = []
+    for x, tf in ((_Image.open(_paths[i]).convert("RGB"), timm_tf), (O.read_rgb(_paths[i]), opt_tf)):
+        _random.seed(i), np.random.seed(i), torch.manual_seed(i)
+        for t in tf:
+            x = t(x)
+        out.append(np.asarray(x).astype(np.float32))
+    _d.append(np.abs(out[0] - out[1]).mean())
+r.check("optimized torch: crop, flip and RandAugment == timm's on PIL (mean abs, uint8 levels)", np.mean(_d) < 1,
+        mean=float(np.mean(_d)), worst=float(max(_d)), images=len(_d))
 r.gap("timm picks bilinear or bicubic per geometric RandAugment op at random; forebay bilinear")
 r.gap("RandomResizedCrop: timm resizes with PIL bicubic (antialiased) on the decoded image; forebay's engine "
       "decodes at a reduced DCT scale and resizes on the GPU (equal distribution of crops, not equal pixels)")

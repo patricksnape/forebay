@@ -44,3 +44,24 @@ Gaps found:
   (straight segments; RwSa fits splines): cosine 0.80 to RwSa's edge maps.
 - OPEN: texture op order (RwSa: occlusion, blur, gamma, noise, grayscale in uint8; forebay:
   grayscale, gamma, blur, noise in float, occlusion last).
+
+## Upstream
+[ca-joe-yang/regression-without-softarg](https://github.com/ca-joe-yang/regression-without-softarg/tree/b391d21aae976fdeecbc22285aae8702faecd00e) at commit `b391d21aae976fdeecbc22285aae8702faecd00e` (commit of 2025-07-31, the current head; no releases).
+
+- The "upstream default" row runs its dataset and augmentation classes, imported from a clone.
+- Upstream's own machine settings: 16 workers, `pin_memory=True`; they do not persist. The bench tunes workers and prefetch for the machine it runs on and prints what it chose.
+
+| what | upstream code |
+|---|---|
+| dataset, `__getitem__` | [`data/dataset.py`, line 259](https://github.com/ca-joe-yang/regression-without-softarg/blob/b391d21aae976fdeecbc22285aae8702faecd00e/data/dataset.py#L259-L313) |
+| edge maps | [`data/dataset.py`, line 118](https://github.com/ca-joe-yang/regression-without-softarg/blob/b391d21aae976fdeecbc22285aae8702faecd00e/data/dataset.py#L118-L136) |
+| augmentation | [`data/augmentation.py`, line 56](https://github.com/ca-joe-yang/regression-without-softarg/blob/b391d21aae976fdeecbc22285aae8702faecd00e/data/augmentation.py#L56-L74) |
+| heatmaps | [`data/encoder_default.py`, line 21](https://github.com/ca-joe-yang/regression-without-softarg/blob/b391d21aae976fdeecbc22285aae8702faecd00e/data/encoder_default.py#L21-L38) |
+| `DataLoader` | [`data/base_datamodule.py`, line 53](https://github.com/ca-joe-yang/regression-without-softarg/blob/b391d21aae976fdeecbc22285aae8702faecd00e/data/base_datamodule.py#L53-L56) |
+| workers | [`configs/__init__.py`, line 12](https://github.com/ca-joe-yang/regression-without-softarg/blob/b391d21aae976fdeecbc22285aae8702faecd00e/configs/__init__.py#L12) |
+| WFLW flips and contours | [`data/data_WFLW/datamodule.py`, line 3](https://github.com/ca-joe-yang/regression-without-softarg/blob/b391d21aae976fdeecbc22285aae8702faecd00e/data/data_WFLW/datamodule.py#L3-L45) |
+
+Where our loader differs from upstream's:
+
+- without the edge-map labels, which forebay's batch does not hold; the bench has an extra row with them
+- one OpenCV thread for each worker, and persistent workers

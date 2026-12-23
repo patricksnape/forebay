@@ -163,6 +163,25 @@ for i in range(len(units)):
     em = ds_e._generate_edgemap(pts).numpy().max(0)  # RwSa's 9 edge maps, their union
     cm = cbb["contour"][i].cpu().numpy().max(0)  # forebay's contour heatmaps, their union
     cos.append(float((em * cm).sum() / (np.linalg.norm(em) * np.linalg.norm(cm) + 1e-12)))
+# The optimized torch loader against RwSa's dataset, with the same draws (and the same bytes for its noise).
+import reference_optimized as O  # noqa: E402
+
+ds = R.dataset(repo, tsv, image_dir, train=True, edge_maps=False)
+opt, urandom, px, pts_err, hm_err = O.Faces(ds), os.urandom, [], 0.0, 0.0
+for k, i in enumerate(np.linspace(0, len(ds) - 1, 64).astype(int)):
+    os.urandom = lambda n, k=k: np.random.default_rng(k).bytes(n)
+    random.seed(k), np.random.seed(k)
+    s = ds[int(i)]
+    random.seed(k), np.random.seed(k)
+    img, pts = opt[int(i)]
+    px.append(float((img.permute(2, 0, 1) - (s["data"] * 127.5 + 127.5)).abs().mean()))
+    pts_err = max(pts_err, float(((2 * pts + 1) / S - 1).clamp(-1, 1).sub(s["label"][0]).abs().max() * S / 2))
+    hm_err = max(hm_err, float((O.heatmaps(pts[None].cuda(), S)[0].cpu() - s["label"][1]).abs().max()))
+os.urandom = urandom
+r.check("optimized torch: faces == RwSa's with every augmentation (mean abs, uint8 levels)", np.mean(px) < 0.5,
+        mean=float(np.mean(px)), worst=max(px))
+r.check("optimized torch: landmarks (px) and heatmaps == RwSa's", pts_err < 0.02 and hm_err < 0.02, max_px=pts_err,
+        heatmap_max_abs=hm_err)
 r.gap(f"edge maps are not produced: Heatmaps(contours=, along=) stretch each point along its face part instead "
       f"(straight segments; RwSa fits splines through the points); their union vs RwSa's edge maps' union: cosine "
       f"similarity {np.mean(cos):.3f} (min {min(cos):.3f})")

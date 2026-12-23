@@ -68,3 +68,22 @@ Gaps:
 - Data: PD12M lists a few GIFs as `.jpeg` files (1 in the first 600); forebay decodes no GIF, so `prepare.py`
   keeps JPEG files only. Priming such a row failed with "png: not a JPEG, PNG, ... image", naming neither the
   row nor the format it found.
+
+## Upstream
+[kohya-ss/musubi-tuner](https://github.com/kohya-ss/musubi-tuner/tree/f8a1b03794a49239a3539015075f5123d6c07d66) at commit `f8a1b03794a49239a3539015075f5123d6c07d66` (v0.3.6).
+
+- The "upstream default" row runs its decode, resize and bucket functions, imported from a clone.
+- Upstream's own machine settings: as many threads as CPUs less one, in one process. The bench tunes workers and prefetch for the machine it runs on and prints what it chose.
+
+| what | upstream code |
+|---|---|
+| video decode | [`src/musubi_tuner/dataset/media_utils.py`, line 282](https://github.com/kohya-ss/musubi-tuner/blob/f8a1b03794a49239a3539015075f5123d6c07d66/src/musubi_tuner/dataset/media_utils.py#L282-L415) |
+| resize to the bucket | [`src/musubi_tuner/dataset/media_utils.py`, line 104](https://github.com/kohya-ss/musubi-tuner/blob/f8a1b03794a49239a3539015075f5123d6c07d66/src/musubi_tuner/dataset/media_utils.py#L104-L140) |
+| buckets | [`src/musubi_tuner/dataset/bucket.py`, line 41](https://github.com/kohya-ss/musubi-tuner/blob/f8a1b03794a49239a3539015075f5123d6c07d66/src/musubi_tuner/dataset/bucket.py#L41-L112) |
+| the cache step's loader threads | [`src/musubi_tuner/dataset/image_video_dataset.py`, line 445](https://github.com/kohya-ss/musubi-tuner/blob/f8a1b03794a49239a3539015075f5123d6c07d66/src/musubi_tuner/dataset/image_video_dataset.py#L445-L598) |
+| workers | [`src/musubi_tuner/cache_latents.py`, line 300](https://github.com/kohya-ss/musubi-tuner/blob/f8a1b03794a49239a3539015075f5123d6c07d66/src/musubi_tuner/cache_latents.py#L300) |
+
+Where our loader differs from upstream's:
+
+- torch `DataLoader` workers call the functions, where musubi's cache step calls them from threads
+- batches of one: musubi forms its batches from the cache that this step writes

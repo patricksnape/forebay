@@ -38,3 +38,22 @@ Bench (`python zoo/detection_yolo/prepare.py LVIS_INDEX LVIS_JSON YOLO_DIR`, the
   prime's `source_row` column). Short-edge resizes prime at the largest short side / long-side cap
   (was 1.43 x the output's short side: 928 for 640).
 
+## Upstream
+[ultralytics/ultralytics](https://github.com/ultralytics/ultralytics/tree/3a31e32f2e254a13f86ea274d6331e19d0cb4d47) at commit `3a31e32f2e254a13f86ea274d6331e19d0cb4d47` (v8.4.219, installed).
+
+- The "upstream default" row runs its dataset and dataloader builders, imported.
+- Upstream's own machine settings: 8 workers (capped at the CPUs), `prefetch_factor` 4, `cache` off, workers persist. The bench tunes workers and prefetch for the machine it runs on and prints what it chose.
+
+| what | upstream code |
+|---|---|
+| image loading and its cache | [`ultralytics/data/base.py`, line 317](https://github.com/ultralytics/ultralytics/blob/3a31e32f2e254a13f86ea274d6331e19d0cb4d47/ultralytics/data/base.py#L317-L376) |
+| transforms | [`ultralytics/data/augment.py`, line 2835](https://github.com/ultralytics/ultralytics/blob/3a31e32f2e254a13f86ea274d6331e19d0cb4d47/ultralytics/data/augment.py#L2835-L2916) |
+| Albumentations only if installed | [`ultralytics/data/augment.py`, line 2104](https://github.com/ultralytics/ultralytics/blob/3a31e32f2e254a13f86ea274d6331e19d0cb4d47/ultralytics/data/augment.py#L2104-L2198) |
+| collate | [`ultralytics/data/dataset.py`, line 457](https://github.com/ultralytics/ultralytics/blob/3a31e32f2e254a13f86ea274d6331e19d0cb4d47/ultralytics/data/dataset.py#L457-L484) |
+| `DataLoader` | [`ultralytics/data/build.py`, line 354](https://github.com/ultralytics/ultralytics/blob/3a31e32f2e254a13f86ea274d6331e19d0cb4d47/ultralytics/data/build.py#L354-L394) |
+| cache and workers | [`ultralytics/cfg/default.yaml`, line 19](https://github.com/ultralytics/ultralytics/blob/3a31e32f2e254a13f86ea274d6331e19d0cb4d47/ultralytics/cfg/default.yaml#L19-L21) |
+| augmentation settings | [`ultralytics/cfg/default.yaml`, line 117](https://github.com/ultralytics/ultralytics/blob/3a31e32f2e254a13f86ea274d6331e19d0cb4d47/ultralytics/cfg/default.yaml#L117-L128) |
+
+Where our loader differs from upstream's:
+
+- without Albumentations: a plain `pip install ultralytics` does not bring it, and it would add blur, gray and CLAHE at p = 0.01

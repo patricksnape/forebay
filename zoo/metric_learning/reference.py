@@ -1,7 +1,11 @@
 """pytorch-metric-learning's MPerClassSampler (v3), used as is: each batch is `batch / m` classes
 taken in a rotating random order (every class equally often) with `m` members each, members also
 taken in rotation (each sample used about equally); an epoch covers the largest class.
-Source: https://github.com/KevinMusgrave/pytorch-metric-learning/blob/master/src/pytorch_metric_learning/samplers/m_per_class_sampler.py"""
+Source: https://github.com/KevinMusgrave/pytorch-metric-learning/blob/0e0a963a047c4c3e92c262d49f6ae41553338f8b/src/pytorch_metric_learning/samplers/m_per_class_sampler.py
+
+Upstream (README.md links each line, and says where this differs):
+https://github.com/KevinMusgrave/pytorch-metric-learning/tree/0e0a963a047c4c3e92c262d49f6ae41553338f8b
+"""
 import torch
 from pytorch_metric_learning.samplers import MPerClassSampler
 

@@ -66,6 +66,14 @@ with tempfile.TemporaryDirectory() as cache:
 for name, c in (("forebay", fb_counts), ("Megatron", mg_counts)):
     d = tv(c, corpus_counts)
     r.check(f"{name}: an epoch's ids are the corpus's", d < 1e-3, tv=d, ids=int(c.sum()))
+# The optimized torch loader against GPTDataset's own samples.
+import reference_optimized as O  # noqa: E402
+
+with tempfile.TemporaryDirectory() as cache:
+    ds = reference.dataset(prefix, SEQ, windows, cache)
+    got = O.finish(O.Batches(ds).__getitems__(list(range(400))), reference.EOD, ds._pad_token_id)
+    same = all(torch.equal(got[k][i], v) and got[k].dtype == v.dtype for i in range(400) for k, v in ds[i].items())
+r.check("optimized torch: every array == GPTDataset's", same, samples=400, keys=",".join(got))
 r.gap("Megatron shuffles the documents before cutting samples, so a sample's documents differ each epoch; forebay "
       "cuts windows from the stream as stored and shuffles the windows (documents keep their neighbours)")
 r.done()

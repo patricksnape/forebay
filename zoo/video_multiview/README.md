@@ -27,3 +27,22 @@ Gaps:
   repeats the last frame (frame -1).
 - OPEN (small): forebay crops then resizes on the GPU; mmaction resizes the whole frame (cv2
   bilinear) then crops. The pixels are equal up to interpolation.
+
+## Upstream
+[open-mmlab/mmaction2](https://github.com/open-mmlab/mmaction2/tree/a5a167dff2399e2d182a60332325f9c0d4663517) at commit `a5a167dff2399e2d182a60332325f9c0d4663517` (commit of 2026-03-18, the current head; the last release, v1.2.0, is from 2023).
+
+- The "upstream default" row runs a port of the test pipeline: mmaction2 needs mmcv's compiled build.
+- Upstream's own machine settings: 8 workers, persistent, batches of 1 video. The bench tunes workers and prefetch for the machine it runs on and prints what it chose.
+
+| what | upstream code |
+|---|---|
+| frame sampling | [`mmaction/datasets/transforms/loading.py`, line 275](https://github.com/open-mmlab/mmaction2/blob/a5a167dff2399e2d182a60332325f9c0d4663517/mmaction/datasets/transforms/loading.py#L275-L314) |
+| decode | [`mmaction/datasets/transforms/loading.py`, line 1170](https://github.com/open-mmlab/mmaction2/blob/a5a167dff2399e2d182a60332325f9c0d4663517/mmaction/datasets/transforms/loading.py#L1170-L1250) |
+| resize | [`mmaction/datasets/transforms/processing.py`, line 598](https://github.com/open-mmlab/mmaction2/blob/a5a167dff2399e2d182a60332325f9c0d4663517/mmaction/datasets/transforms/processing.py#L598-L727) |
+| three crops | [`mmaction/datasets/transforms/processing.py`, line 1136](https://github.com/open-mmlab/mmaction2/blob/a5a167dff2399e2d182a60332325f9c0d4663517/mmaction/datasets/transforms/processing.py#L1136-L1205) |
+| test pipeline and `DataLoader` settings | [`configs/recognition/videomae/vit-base-p16_videomae-k400-pre_16x4x1_kinetics-400.py`, line 33](https://github.com/open-mmlab/mmaction2/blob/a5a167dff2399e2d182a60332325f9c0d4663517/configs/recognition/videomae/vit-base-p16_videomae-k400-pre_16x4x1_kinetics-400.py#L33-L58) |
+
+Where our loader differs from upstream's:
+
+- one OpenCV thread and one decord thread for each worker, decord's default in mmaction2
+- uint8 views: the normalisation is on the GPU upstream (`ActionDataPreprocessor`) and is left out of every row

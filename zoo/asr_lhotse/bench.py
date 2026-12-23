@@ -16,6 +16,7 @@ sys.path.insert(0, HERE)
 import _bench  # noqa: E402
 import forebay_loader as L  # noqa: E402
 import reference as R  # noqa: E402
+import reference_optimized as O  # noqa: E402
 
 uri, corpus = sys.argv[1:3]
 MAXD = 200.0
@@ -41,16 +42,21 @@ def lhotse_cuts():
     return CutSet.from_manifests(recordings=m["recordings"], supervisions=m["supervisions"])
 
 
-def canonical(workers, cuts):
+def sampler(cuts):
+    """epoch -> Lhotse's sampler of that epoch (the duration bins estimated once)."""
     from lhotse.dataset.sampling.dynamic_bucketing import DynamicBucketingSampler, estimate_duration_buckets
 
+    bins = estimate_duration_buckets(cuts, num_buckets=10)
+    return lambda epoch: DynamicBucketingSampler(cuts, max_duration=MAXD, num_buckets=10, shuffle=True, seed=epoch,
+                                                 buffer_size=20000, duration_bins=bins)
+
+
+def canonical(workers, prefetch, sampler_for):
     def gen():
         epoch = 0
         while True:
-            s = DynamicBucketingSampler(cuts, max_duration=MAXD, num_buckets=10, shuffle=True, seed=epoch,
-                                        buffer_size=20000, duration_bins=estimate_duration_buckets(cuts, num_buckets=10))
-            dl = torch.utils.data.DataLoader(Waves(), sampler=s, batch_size=None, num_workers=workers,
-                                             pin_memory=True, persistent_workers=False)
+            dl = torch.utils.data.DataLoader(Waves(), sampler=sampler_for(epoch), batch_size=None,
+                                             num_workers=workers, pin_memory=True, prefetch_factor=prefetch)
             for audio, lens in dl:
                 yield audio.cuda(non_blocking=True), lens
             epoch += 1
@@ -73,11 +79,14 @@ if __name__ == "__main__":
     cuts = lhotse_cuts()
     edges = R.edges([c.duration for c in cuts], 10)
     _bench.warm(os.path.join(corpus, "LibriSpeech", "train-clean-100"), uri)
-    w, _ = _bench.best_workers(lambda w: canonical(w, cuts), options=(4, 8, 12), warm=6)
+    epochs = sampler(cuts)
+    up, up_set = _bench.best_loader(_bench.UPSTREAM, lambda w, p: canonical(w, p, epochs), warm=6)
+    opt, opt_set = _bench.best_loader(_bench.OPTIMIZED, lambda w, p: O.loader(epochs, w, p), warm=6)
     fbp = L.pipeline(uri, edges, MAXD)
     tuned = _bench.tuned(fbp)
-    _bench.compare("asr_lhotse", {f"Lhotse DynamicBucketingSampler + collate_audio (workers {w})": lambda: canonical(w, cuts),
-                                  "forebay (audio engine, budget batches)": forebay_run(fbp),
-                                  "forebay tuned": forebay_run(tuned)}, warm=10)
-    _bench.profile("asr_lhotse", "forebay", fbp)
+    _bench.compare("asr_lhotse", {_bench.UPSTREAM: up, _bench.OPTIMIZED: opt, _bench.DEFAULT: forebay_run(fbp),
+                                  _bench.TUNED: forebay_run(tuned)}, warm=10,
+                   settings={_bench.UPSTREAM: up_set, _bench.OPTIMIZED: opt_set},
+                   missing={_bench.PRIMED: "priming does not change audio"})
+    _bench.profile("asr_lhotse", "forebay default", fbp)
     _bench.profile("asr_lhotse", "forebay tuned", tuned)

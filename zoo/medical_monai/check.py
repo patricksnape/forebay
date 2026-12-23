@@ -85,6 +85,17 @@ for j in range(len(b["row"])):
     ref = reference.scale(img[s[0]:s[0] + SIZE, s[1]:s[1] + SIZE, s[2]:s[2] + SIZE])
     worst = max(worst, float((b["image"][j, 0].cpu().double().numpy() - ref).__abs__().max()))
 r.check("patch voxels == scaled raw crop at the planned start", worst < 1e-6, max_abs=worst)
+# The optimized torch loader (MONAI's fast recipe) against the tutorial's transforms, with the same random state.
+import reference_optimized as O  # noqa: E402
+
+worst, equal = 0.0, True
+slow, fast = reference.transforms(), O.transforms()
+for k, (a, lab, *_) in enumerate(cases[:4]):
+    slow.set_random_state(k), fast.set_random_state(k)
+    for x, y in zip(slow({"image": a, "label": lab}), fast({"image": a, "label": lab})):
+        worst = max(worst, float((x["image"].as_tensor() - y["image"].cpu()).abs().max()))
+        equal &= bool((x["label"].as_tensor() == y["label"].cpu()).all())
+r.check("optimized torch: patches == the tutorial transforms' for the same draws", worst < 1e-6 and equal, max_abs=worst)
 r.gap("MONAI pipelines usually resample first (Spacingd, Orientationd); forebay patches are cut from "
       "volumes as ingested (resample at ingest with preprocess=)")
 r.done()

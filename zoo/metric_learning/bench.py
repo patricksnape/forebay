@@ -10,7 +10,9 @@ import sys
 import torch
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import _bench  # noqa: E402
+import reference_optimized as O  # noqa: E402
 
 import forebay  # noqa: E402
 
@@ -19,17 +21,21 @@ B, M = 256, 4
 MEAN, STD = (0.485, 0.456, 0.406), (0.229, 0.224, 0.225)
 
 
-def canonical(workers):
-    import torchvision.transforms as T
+def sampler(labels):
     from pytorch_metric_learning.samplers import MPerClassSampler
+
+    # (pytorch-metric-learning >= 3: MPerClassSampler yields whole batches of indices)
+    return MPerClassSampler(labels, m=M, batch_size=B, num_batches=10**5)
+
+
+def canonical(workers, prefetch):
+    import torchvision.transforms as T
     from torchvision.datasets import ImageFolder
 
     ds = ImageFolder(folder, T.Compose([T.RandomResizedCrop(224), T.RandomHorizontalFlip(), T.ToTensor(),
                                         T.Normalize(MEAN, STD)]))
-    sampler = MPerClassSampler(ds.targets, m=M, batch_size=B, num_batches=10**5)
-    # (pytorch-metric-learning >= 3: MPerClassSampler yields whole batches of indices)
-    dl = torch.utils.data.DataLoader(ds, batch_sampler=sampler, num_workers=workers, pin_memory=True,
-                                     prefetch_factor=4)
+    dl = torch.utils.data.DataLoader(ds, batch_sampler=sampler(ds.targets), num_workers=workers, pin_memory=True,
+                                     prefetch_factor=prefetch)
 
     def gen():
         for x, y in dl:
@@ -59,10 +65,11 @@ if not os.path.exists(os.path.join(index_dir, "_forebay")):
 
     forebay.index.files(index_dir, os.path.join(folder, "*/*.jpg"), fields_from_path=forebay.index.PARENT)
 asis = pipeline(index_dir)
-w, _ = _bench.best_workers(canonical)
+up, up_set = _bench.best_loader(_bench.UPSTREAM, canonical, batch_gb=0.16)
+opt, opt_set = _bench.best_loader(_bench.OPTIMIZED, lambda w, p: O.loader(folder, sampler, MEAN, STD, w, p))
 primed = _bench.primed(asis, bake_dir)
-_bench.compare("metric_learning", {f"PML + ImageFolder (workers {w})": lambda: canonical(w),
-                                   "forebay as-is (JPEG folder)": forebay_run(asis),
-                                   "forebay primed + tuned": forebay_run(primed)})
-_bench.profile("metric_learning", "forebay as-is", asis)
+_bench.compare("metric_learning", {_bench.UPSTREAM: up, _bench.OPTIMIZED: opt, _bench.DEFAULT: forebay_run(asis),
+                                   _bench.TUNED: forebay_run(_bench.tuned(asis)), _bench.PRIMED: forebay_run(primed)},
+               settings={_bench.UPSTREAM: up_set, _bench.OPTIMIZED: opt_set})
+_bench.profile("metric_learning", "forebay default", asis)
 _bench.profile("metric_learning", "forebay primed", primed)

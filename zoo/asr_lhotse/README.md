@@ -38,3 +38,20 @@ Bench (`python zoo/asr_lhotse/bench.py LIBRISPEECH_LANCE LIBRISPEECH_DIR`): Lhot
   +0.4 GB / +0.0 GB / 0.17 s, and 1,713 -> 2,393 /s.
 - forebay.tune sweeps the audio engine's decode threads.
 
+## Upstream
+[lhotse-speech/lhotse](https://github.com/lhotse-speech/lhotse/tree/d72ceb0ed13ef61e9bccef8daba6992688387e4c) at commit `d72ceb0ed13ef61e9bccef8daba6992688387e4c` (v1.33.0, installed).
+
+- The "upstream default" row runs Lhotse's sampler and audio collate, imported.
+- Upstream's own machine settings: none (the `DataLoader` is the user's). The bench tunes workers and prefetch for the machine it runs on and prints what it chose.
+
+| what | upstream code |
+|---|---|
+| sampler | [`lhotse/dataset/sampling/dynamic_bucketing.py`, line 40](https://github.com/lhotse-speech/lhotse/blob/d72ceb0ed13ef61e9bccef8daba6992688387e4c/lhotse/dataset/sampling/dynamic_bucketing.py#L40-L429) |
+| duration bins | [`lhotse/dataset/sampling/dynamic_bucketing.py`, line 432](https://github.com/lhotse-speech/lhotse/blob/d72ceb0ed13ef61e9bccef8daba6992688387e4c/lhotse/dataset/sampling/dynamic_bucketing.py#L432-L473) |
+| audio collate | [`lhotse/dataset/collation.py`, line 148](https://github.com/lhotse-speech/lhotse/blob/d72ceb0ed13ef61e9bccef8daba6992688387e4c/lhotse/dataset/collation.py#L148-L250) |
+| audio backend choice | [`lhotse/audio/backend.py`, line 119](https://github.com/lhotse-speech/lhotse/blob/d72ceb0ed13ef61e9bccef8daba6992688387e4c/lhotse/audio/backend.py#L119-L193) |
+
+Where our loader differs from upstream's:
+
+- the duration bins are estimated once, not at every epoch
+- audio is read by the backend Lhotse picks for the installed libraries

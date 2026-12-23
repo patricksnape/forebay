@@ -2,7 +2,11 @@
 mmaction/datasets/transforms/loading.py SampleFrames._get_test_clips, processing.py ThreeCrop;
 Apache-2.0). VideoMAE / mmaction K400 test: SampleFrames(clip_len 16, frame_interval 4,
 num_clips 5, test_mode), Resize(-1, 224), ThreeCrop(224): 5 x 3 = 15 views per video, scores
-averaged."""
+averaged.
+
+Upstream (README.md links each line, and says where this differs):
+https://github.com/open-mmlab/mmaction2/tree/a5a167dff2399e2d182a60332325f9c0d4663517
+"""
 import numpy as np
 
 

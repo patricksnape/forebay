@@ -3,8 +3,8 @@
 RESULTS_DIR is a run's directory (bench/modal/results/<run>, or a zoo/run.py --out directory): its results.jsonl
 holds each entry's ZOOBENCH line (runbook `full` records, or zoo/run.py rows). Prints, as markdown:
 
-- the Performance page's throughput table (canonical, forebay as-is, the last forebay row: primed + tuned where
-  the entry primes) and its memory / first-batch table;
+- the Performance page's throughput table (a column for each of the five rows of zoo/_bench.py) and its memory /
+  first-batch table;
 - each entry's full row set (every loader the bench compares), as in its example page.
 
 With --write it also replaces, in docs/examples/<entry>.md, the table under "## Throughput" and the machine named
@@ -47,46 +47,52 @@ def _x(v: float, base: float) -> str:
     return f" (x{v / base:.1f})" if base > 0 else ""
 
 
-def _pick(b: dict) -> tuple[str, str, str | None]:
-    """(canonical, forebay as-is, the last forebay row or None): the first loader, the first whose name starts with
-    "forebay", and the last when it is another."""
-    keys = list(b["samples_per_s"])
-    asis = next((k for k in keys if k.startswith("forebay")), keys[1])
-    return keys[0], asis, (keys[-1] if keys[-1] != asis else None)
+#: The rows every bench has, in order (zoo/_bench.py: TIERS); a row an entry lacks is an empty cell.
+UPSTREAM, OPTIMIZED = "upstream default", "optimized torch"
+TIERS = (UPSTREAM, OPTIMIZED, "forebay default", "forebay tuned", "forebay primed")
+
+
+def _settings(b: dict, row: str) -> str:
+    """The workers a torch row was tuned to, in brackets."""
+    w = b.get("settings", {}).get(row, {}).get("num_workers")
+    return "" if w is None else f" ({w} workers)"
 
 
 def throughput(results: dict[str, dict], descriptions: dict[str, str]) -> list[str]:
-    rows = ["| entry | canonical | forebay as-is | primed + tuned |", "|---|---|---|---|"]
+    """A column per row of TIERS; the forebay columns with their ratio to upstream default and to optimized torch."""
+    rows = ["| entry | " + " | ".join(TIERS) + " |", "|---" * (len(TIERS) + 1) + "|"]
     for name, b in results.items():
         r = b["samples_per_s"]
-        ck, ak, lk = _pick(b)
-        cname, can, asis = ck, r[ck], r[ak]
-        last = (lk, r[lk]) if lk else None
-        cell = f"{_rate(can)} ({cname})"
-        rows.append(f"| {descriptions.get(name, name)} | {cell} | {_rate(asis)}{_x(asis, can)} | "
-                    + (f"{_rate(last[1])}{_x(last[1], can)} ({last[0]})" if last else "") + " |")
+        cells = []
+        for k in TIERS:
+            if k not in r:
+                cells.append("")
+            elif k in (UPSTREAM, OPTIMIZED):
+                cells.append(_rate(r[k]) + _settings(b, k))
+            else:
+                over = [f"x{r[k] / r[c]:.1f}" for c in (UPSTREAM, OPTIMIZED) if r.get(c)]
+                cells.append(_rate(r[k]) + (f" ({', '.join(over)})" if over else ""))
+        rows.append(f"| {descriptions.get(name, name)} | " + " | ".join(cells) + " |")
     return rows
 
 
 def memory(results: dict[str, dict]) -> list[str]:
-    rows = ["| entry | canonical: RAM / VRAM / first batch | forebay as-is | forebay, last row |", "|---|---|---|---|"]
+    rows = ["| entry: RAM / VRAM / first batch | " + " | ".join(TIERS) + " |", "|---" * (len(TIERS) + 1) + "|"]
     for name, b in results.items():
-        ck, ak, lk = _pick(b)
-        pick = [ck, ak] + ([lk] if lk else [])
         cells = []
-        for k in pick:
-            m, fb = b["memory"].get(k, {}), b["first_batch"].get(k, {})
-            cells.append(f"+{m.get('ram_added_gb', 0):.1f} / +{m.get('vram_added_gb', 0):.1f} / "
+        for k in TIERS:
+            m, fb = b["memory"].get(k), b["first_batch"].get(k, {})
+            cells.append("" if m is None else f"+{m['ram_added_gb']:.1f} / +{m['vram_added_gb']:.1f} / "
                          f"{fb.get('warm_s', float('nan')):.2f} s")
-        rows.append(f"| {name} | " + " | ".join(cells) + (" |" if len(cells) == 3 else " | |"))
+        rows.append(f"| {name} | " + " | ".join(cells) + " |")
     return rows
 
 
 def entry_table(b: dict) -> list[str]:
-    """One row per loader: rate, against the canonical (first) loader, memory added and the warm first batch."""
+    """One row per loader: rate, against the first loader (upstream default), memory added and the warm first batch."""
     items = list(b["samples_per_s"].items())
     base = items[0][1]
-    rows = ["| loader | rate | vs canonical | RAM added | VRAM added | first batch |", "|---|---|---|---|---|---|"]
+    rows = ["| loader | rate | vs upstream | RAM added | VRAM added | first batch |", "|---|---|---|---|---|---|"]
     for i, (k, v) in enumerate(items):
         m, fb = b["memory"].get(k, {}), b["first_batch"].get(k, {})
         rows.append(f"| {k} | {_rate(v)} | {'' if i == 0 else f'x{v / base:.1f}' if base > 0 else ''} | "

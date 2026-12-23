@@ -4,7 +4,11 @@ clone of the repository whose path is given (its licence is non-commercial: noth
 The class is loaded by file path: the `wan.src` package's `__init__` imports a `dataset` module the repository does
 not contain. TalkVerse's training script (scripts/train_s2v_5b_ddp.sh) uses 72 frames, size bucket fasttalk-720 and,
 for long clips, 73 frames of FramePack motion context; this entry uses `always_use_motion_frames=True`, so every clip
-is 145 frames (73 + 72)."""
+is 145 frames (73 + 72).
+
+Upstream (README.md links each line, and says where this differs):
+https://github.com/snap-research/TalkVerse/tree/3607ff253f01fdbe73b56fcf6dba56612384ed89
+"""
 import importlib.util
 import os
 

@@ -9,6 +9,9 @@ path (the repository has no root licence file; nothing of it is copied here):
 - `image_video_dataset.VideoDataset` with `frame_extraction="head"`: a clip of each of `target_frames` the video's
   frames hold, every one from frame 0. forebay's media plan takes one clip per video and epoch, of the longest of
   them (the rule this entry follows); the check compares that one.
+
+Upstream (README.md links each line, and says where this differs):
+https://github.com/kohya-ss/musubi-tuner/tree/f8a1b03794a49239a3539015075f5123d6c07d66
 """
 import os
 import sys

@@ -194,4 +194,13 @@ it = two.to_torch("cuda:0").steps(start_step=3)
 ok2, _ = check_latents(two._media, [next(it) for _ in range(8)], 1)
 it.close()
 r.check("latents: rank 1 of 2 from step 3 delivers its part of the plan", ok2)
+# The optimized torch loader stops musubi's decode at the clip's last frame: the same clip.
+same = 0
+clips = [row for row in videos.tolist() if keys[row][0]]
+for row in clips:
+    f, h, w = keys[row]
+    kw = dict(bucket_reso=(w, h), source_fps=float(attrs["fps"][row]), target_fps=L.FPS)
+    a, b = mu.load_video(video_file(row), end_frame=f, **kw), mu.load_video(video_file(row), **kw)[:f]
+    same += len(a) == len(b) and all(np.array_equal(x, y) for x, y in zip(a, b))
+r.check("optimized torch: clips == musubi's whole decode, cut", same == len(clips), clips=len(clips), equal=same)
 r.done()

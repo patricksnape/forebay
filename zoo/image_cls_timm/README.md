@@ -34,3 +34,25 @@ Open:
   decodes at a reduced DCT scale and resizes on the GPU (same crop distribution, not same pixels).
 - Pillow >= 10 rejects PosterizeIncreasing at magnitude 10 (0 bits): timm raises; forebay black.
 - Throughput: bench.py written; run on a quiet GPU.
+
+## Upstream
+[huggingface/pytorch-image-models](https://github.com/huggingface/pytorch-image-models/tree/43b549bfe9d680bc94284cfd0b611152d18e97d7) at commit `43b549bfe9d680bc94284cfd0b611152d18e97d7` (v1.0.31, installed).
+
+- The "upstream default" row runs timm's `create_loader`, imported.
+- Upstream's own machine settings: 4 workers (`train.py`), prefetcher on, uint8 batches normalised on the GPU, workers persist. The bench tunes workers and prefetch for the machine it runs on and prints what it chose.
+
+| what | upstream code |
+|---|---|
+| training transforms | [`timm/data/transforms_factory.py`, line 65](https://github.com/huggingface/pytorch-image-models/blob/43b549bfe9d680bc94284cfd0b611152d18e97d7/timm/data/transforms_factory.py#L65-L270) |
+| uint8 collate | [`timm/data/loader.py`, line 31](https://github.com/huggingface/pytorch-image-models/blob/43b549bfe9d680bc94284cfd0b611152d18e97d7/timm/data/loader.py#L31-L67) |
+| mixup collate | [`timm/data/mixup.py`, line 229](https://github.com/huggingface/pytorch-image-models/blob/43b549bfe9d680bc94284cfd0b611152d18e97d7/timm/data/mixup.py#L229-L356) |
+| prefetcher: normalise and erase on the GPU | [`timm/data/loader.py`, line 82](https://github.com/huggingface/pytorch-image-models/blob/43b549bfe9d680bc94284cfd0b611152d18e97d7/timm/data/loader.py#L82-L180) |
+| `DataLoader` and its defaults | [`timm/data/loader.py`, line 223](https://github.com/huggingface/pytorch-image-models/blob/43b549bfe9d680bc94284cfd0b611152d18e97d7/timm/data/loader.py#L223-L487) |
+| `train.py`'s workers | [`train.py`, line 461](https://github.com/huggingface/pytorch-image-models/blob/43b549bfe9d680bc94284cfd0b611152d18e97d7/train.py#L461-L462) |
+| `train.py`'s call | [`train.py`, line 1088](https://github.com/huggingface/pytorch-image-models/blob/43b549bfe9d680bc94284cfd0b611152d18e97d7/train.py#L1088-L1104) |
+
+Where our loader differs from upstream's:
+
+- the augmentation settings are timm's published ones for ViT training, passed as arguments; `train.py`'s own defaults are lighter
+- `pin_memory=True` and a tuned `prefetch_factor`, which `create_loader` has no argument for
+- Posterize to 0 bits returns black: Pillow 10 and later raise where older versions did that, which stops a worker

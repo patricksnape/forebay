@@ -15,6 +15,7 @@ import _bench  # noqa: E402
 
 import forebay_loader  # noqa: E402
 import reference  # noqa: E402
+import reference_optimized as O  # noqa: E402
 
 data_dir = sys.argv[1]
 B, SEQ = 8, 1024
@@ -24,9 +25,9 @@ samples = (os.path.getsize(prefix + ".bin") // 2 - 1) // SEQ
 ds = reference.dataset(prefix, SEQ, samples, cache)
 
 
-def canonical(workers):
+def canonical(workers, prefetch):
     dl = torch.utils.data.DataLoader(ds, batch_size=B, num_workers=workers, pin_memory=True,
-                                     prefetch_factor=4 if workers else None, persistent_workers=workers > 0)
+                                     prefetch_factor=prefetch, persistent_workers=True)
 
     def gen():
         while True:
@@ -35,16 +36,22 @@ def canonical(workers):
     return gen()
 
 
-def forebay_run():
-    it = iter(forebay_loader.pipeline(os.path.join(data_dir, "train"), batch=B, seq=SEQ).to_torch("cuda:0"))
-    try:
-        for _, b in it:
-            _bench._check(b)
-            yield forebay_loader.megatron_batch(b)
-    finally:
-        it.close()
+def forebay_run(pipe):
+    def gen():
+        it = iter(pipe.to_torch("cuda:0"))
+        try:
+            for _, b in it:
+                _bench._check(b)
+                yield forebay_loader.megatron_batch(b)
+        finally:
+            it.close()
+    return gen
 
 
-w, _ = _bench.best_workers(canonical)
-_bench.compare("lm_megatron", {f"Megatron GPTDataset (workers {w})": lambda: canonical(w),
-                               "forebay as-is (in place)": forebay_run})
+up, up_set = _bench.best_loader(_bench.UPSTREAM, canonical, own=(2, 2))
+opt, opt_set = _bench.best_loader(_bench.OPTIMIZED, lambda w, p: O.loader(ds, B, reference.EOD, w, p))
+pipe = forebay_loader.pipeline(os.path.join(data_dir, "train"), batch=B, seq=SEQ)
+_bench.compare("lm_megatron", {_bench.UPSTREAM: up, _bench.OPTIMIZED: opt, _bench.DEFAULT: forebay_run(pipe),
+                               _bench.TUNED: forebay_run(_bench.tuned(pipe))},
+               settings={_bench.UPSTREAM: up_set, _bench.OPTIMIZED: opt_set},
+               missing={_bench.PRIMED: "the token file is already what training reads"})

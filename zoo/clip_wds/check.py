@@ -93,6 +93,27 @@ for i, (_, b) in enumerate(it):
         break
 it.close()
 r.check("Choice is deterministic (second run identical)", again == picks)
+# The optimized torch loader's crops against open_clip's own transform, with the same draws.
+import glob  # noqa: E402
+
+import reference_optimized as O  # noqa: E402
+import webdataset as wds  # noqa: E402
+
+tf = open_clip.image_transform(224, is_train=True).transforms
+crop, d = tf[0], []
+for k, s in enumerate(wds.WebDataset(sorted(glob.glob(os.path.join(root, "*.tar"))), shardshuffle=False)):
+    if k == 128:
+        break
+    import io
+
+    from PIL import Image
+
+    torch.manual_seed(k)
+    want = np.asarray(crop(Image.open(io.BytesIO(s["jpg"])).convert("RGB"))).astype(np.float32)
+    torch.manual_seed(k)
+    d.append(np.abs(O.decode_crop(s["jpg"], crop).permute(1, 2, 0).numpy() - want).mean())
+r.check("optimized torch: training crops == open_clip's on PIL (mean abs, uint8 levels)", max(d) < 1,
+        mean=float(np.mean(d)), worst=float(max(d)), images=len(d))
 r.gap("JPEG decode is DCT-scaled toward the output (dct_scaling=True: 1/2 .. 1/8 IDCT), then bicubic; OpenCLIP "
       "decodes full size: most of the remaining difference (median 35.8 dB)")
 r.done()

@@ -2,7 +2,11 @@
 auto_augment='rand-m9-mstd0.5-inc1', re_prob=0.25, re_mode='pixel') + timm.data.Mixup(0.8, 1.0,
 label_smoothing=0.1)), with timm's own classes, instrumented to record its random decisions:
 which RandAugment ops ran with which magnitudes, which images were erased and how much, and the
-Mixup lambdas. https://github.com/huggingface/pytorch-image-models/tree/main/timm/data"""
+Mixup lambdas. https://github.com/huggingface/pytorch-image-models/tree/43b549bfe9d680bc94284cfd0b611152d18e97d7/timm/data
+
+Upstream (README.md links each line, and says where this differs):
+https://github.com/huggingface/pytorch-image-models/tree/43b549bfe9d680bc94284cfd0b611152d18e97d7
+"""
 import random
 
 import numpy as np
@@ -35,6 +39,22 @@ def transform():
     _pillow_safe_posterize()
     return create_transform(224, is_training=True, auto_augment="rand-m9-mstd0.5-inc1", re_prob=0.25,
                             re_mode="pixel", interpolation="bicubic")
+
+
+def loader(folder, batch, workers, prefetch, num_classes):
+    """The training loader of timm's train.py at its defaults (create_loader): workers deliver uint8 batches, mixed
+    by FastCollateMixup, and the PrefetchLoader normalises and erases them on the GPU; workers persist."""
+    from timm.data import FastCollateMixup, create_loader
+    from torchvision.datasets import ImageFolder
+
+    _pillow_safe_posterize()
+    mix = FastCollateMixup(mixup_alpha=0.8, cutmix_alpha=1.0, label_smoothing=0.1, num_classes=num_classes)
+    dl = create_loader(ImageFolder(folder), (3, 224, 224), batch, is_training=True, re_prob=0.25, re_mode="pixel",
+                       auto_augment="rand-m9-mstd0.5-inc1", interpolation="bicubic", num_workers=workers,
+                       collate_fn=mix, pin_memory=True)
+    # (create_loader has no prefetch_factor: its DataLoader reads this when it starts its workers)
+    dl.loader.prefetch_factor = prefetch
+    return dl
 
 
 def record_randaugment(images, seed=0):

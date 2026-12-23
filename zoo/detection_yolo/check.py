@@ -109,6 +109,15 @@ r.check("scale ~ U(0.5, 1.5)", abs(P["scale"].mean() - 1) < 0.01 and P["scale"].
 tx = P["M"][:, 0, 2] + P["scale"] * L.S  # (M = T R C: tx = T - s x size / 2, size 2s)
 r.check("translation ~ s x U(0.4, 0.6)", abs(tx.mean() / L.S - 0.5) < 0.005 and tx.min() / L.S >= 0.4 - 1e-9
         and tx.max() / L.S <= 0.6 + 1e-9)
+# The optimized torch loader is ultralytics' own with cache="ram": the images it keeps are those it would load.
+import reference as R  # noqa: E402
+
+plain, ram = R.dataset(sys.argv[1], 16), R.dataset(sys.argv[1], 16, cache="ram")
+pick = range(0, len(plain), len(plain) // 200)
+same = all(np.array_equal(plain.load_image(i)[0], ram.load_image(i)[0]) for i in pick)
+names = [[type(t).__name__ for t in d.transforms.transforms] for d in (plain, ram)]
+r.check("optimized torch: cached images == ultralytics' loaded ones, same transforms", same and names[0] == names[1],
+        images=len(pick))
 r.gap("partners come from the batch; ultralytics draws them from a buffer of recently loaded images")
 r.gap("CopyPaste and MixUp after the mosaic (ultralytics defaults 0): not forebay ops yet")
 r.gap("RandomHSV's HSV -> RGB is OpenCV's float path in float32 on the GPU: 1 level on ~0.02% of pixels")

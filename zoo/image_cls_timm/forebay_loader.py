@@ -31,6 +31,7 @@ def pipeline(
     p = forebay.Pipeline(
         forebay.Plan(forebay.Dataset(uri), global_batch_size=batch, seed=seed),
         forebay.Image(),
+        forebay.Fields("label"),
     ).transform(
         forebay.RandomResizedCrop(224, scale=(0.08, 1.0)), forebay.HFlip()
     )

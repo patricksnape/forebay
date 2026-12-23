@@ -2,7 +2,7 @@
 eraser. Draw statistics vs RAFT's own decisions (asymmetric share, eraser rate, box count and
 sizes); on Sintel batches: symmetric samples have identical jitter in both frames, asymmetric ones
 not; boxes only in img2, filled with img2's mean colour; img1 untouched by them.
-python zoo/flow_raft/check.py SINTEL_VIEW (bench/roofline/engines.py sintel_view)"""
+python zoo/flow_raft/check.py SINTEL_VIEW SINTEL_ROOT (bench/roofline/engines.py sintel_view; the files it indexes)"""
 import os
 import sys
 
@@ -64,6 +64,29 @@ r.check("symmetric samples: same jitter in both frames; asymmetric: different", 
 r.check("boxes in img2 filled with one colour (its mean)", fill_ok)
 r.check("img1 untouched by img2's boxes", img1_ok)
 r.check("flow follows the same geometry", b["flow"].shape[1:3] == (368, 768))
+# The optimized torch loader against RAFT's own FlowAugmentor, with the same draws from the same generators.
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "bench", "loadbench"))
+import reference_optimized as O  # noqa: E402
+from loadbench.loaders.flow import _raft_augmentor, read_flo, sintel_pairs  # noqa: E402
+from PIL import Image  # noqa: E402
+
+CROP, SCALE = (368, 768), (-0.2, 0.6)
+pairs = sintel_pairs(sys.argv[2])
+ds, raft, img_d, flow_d = O.Pairs(pairs, CROP, SCALE), _raft_augmentor()(list(CROP), *SCALE), [], []
+for k, i in enumerate(np.linspace(0, len(pairs) - 1, 40).astype(int)):
+    a, b2, f = pairs[i]
+    np.random.seed(k), torch.manual_seed(k)
+    want = raft(*(np.array(Image.open(p)).astype(np.uint8)[..., :3] for p in (a, b2)), read_flo(f))
+    np.random.seed(k), torch.manual_seed(k)
+    imgs, flow, draw = ds[i]
+    x, fl = O.augment(imgs.cuda(), flow.cuda(), draw, CROP)
+    for got, w in zip(x, want[:2]):
+        img_d.append(float(np.abs(got.permute(1, 2, 0).cpu().numpy() - w).mean()))
+    flow_d.append(float(np.abs(fl.permute(1, 2, 0).cpu().numpy() - want[2]).mean()))
+r.check("optimized torch: images == FlowAugmentor's (mean abs, uint8 levels)", max(img_d) < 2, mean=float(np.mean(img_d)),
+        worst=max(img_d))
+r.check("optimized torch: flow == FlowAugmentor's (mean abs, pixels)", max(flow_d) < 0.05, mean=float(np.mean(flow_d)),
+        worst=max(flow_d))
 r.gap("RAFT jitters the stacked pair (contrast mean over both frames) in symmetric samples; forebay "
       "jitters each frame with the same factors (per-frame mean)")
 r.gap("RAFT erases before the spatial transform (boxes in source pixels, then scaled); forebay after "

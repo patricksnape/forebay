@@ -108,6 +108,19 @@ no_pairs = L.pipeline(uri, meta, batch=8, augment=False).transform(
 r.check("subject's right eye (36) left of left eye (45): with pairs as unaugmented, without pairs not",
         eye_order(aug) > 0.95 and eye_order(no_pairs) < 0.7, raw=eye_order(raw), with_pairs=eye_order(aug),
         without_pairs=eye_order(no_pairs))
+# The optimized torch loader against the STAR clip dataset, with the same draws.
+import reference_optimized as O  # noqa: E402
+from reference_clips import StarClips  # noqa: E402
+
+star_ds, opt_ds, rng, pix, same = StarClips(meta), O.Clips(meta), np.random.default_rng, [], True
+for i in range(0, len(star_ds), len(star_ds) // 24):
+    np.random.default_rng = lambda i=i: rng(i)
+    (a, pa), (b, pb) = star_ds[i], opt_ds[i]
+    pix.append(float((b.numpy()[..., ::-1].transpose(0, 3, 1, 2) - 255 * a.numpy()).__abs__().mean()))
+    same &= bool(torch.equal(pa, pb))
+np.random.default_rng = rng
+r.check("optimized torch: clips == the STAR loader's (mean abs, uint8 levels), landmarks equal", max(pix) < 0.5 and same,
+        mean=float(np.mean(pix)), worst=max(pix))
 r.gap("STAR texture augmentation: occlusion (black box of its own size distribution), box blur, two-sided "
       "gamma, uniform-noise fusion: forebay has RandomErasing / GaussianBlur / RandomGamma, not these exact ops")
 r.gap("STAR flips the source before the crop and crops with align_corners scale (S - 1) / size; forebay flips within "

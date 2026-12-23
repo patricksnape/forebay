@@ -43,3 +43,16 @@ the loaders cold.
 ## Caveats
 nanoGPT starts windows at any offset. forebay's windows start at multiples of `block_size`, and an epoch reads
 each one once.
+
+## Upstream
+[karpathy/nanoGPT](https://github.com/karpathy/nanoGPT/tree/3adf61e154c3fe3fca428ad6bc3818b27a3b8291) at commit `3adf61e154c3fe3fca428ad6bc3818b27a3b8291` (commit of 2025-11-12, the current head; no releases).
+
+- The "upstream default" row runs `get_batch`, copied, with its globals as arguments.
+- Upstream's own machine settings: no workers (the training process makes each batch). The bench tunes workers and prefetch for the machine it runs on and prints what it chose.
+
+| what | upstream code |
+|---|---|
+| `get_batch` | [`train.py`, line 116](https://github.com/karpathy/nanoGPT/blob/3adf61e154c3fe3fca428ad6bc3818b27a3b8291/train.py#L116-L131) |
+| batch and block size | [`train.py`, line 49](https://github.com/karpathy/nanoGPT/blob/3adf61e154c3fe3fca428ad6bc3818b27a3b8291/train.py#L49-L50) |
+
+Our loader does not differ from upstream's in anything but the tuned settings.

@@ -1,7 +1,11 @@
 """The official AVA-256 loader, run as-is: facebookresearch/ava-256 data/ava_dataset.py
 SingleCaptureDataset (pillow-avif + zipp + plyfile; CC-BY-NC data, MIT code), cloned to
 SOTA_DIR/ava-256. fetch_data_from_disk(frame, camera) is the per-sample loader
-(__getitem__ = it over (frame, camera) frame-major)."""
+(__getitem__ = it over (frame, camera) frame-major).
+
+Upstream (README.md links each line, and says where this differs):
+https://github.com/facebookresearch/ava-256/tree/a9d2fbe85c2139d1c072212287b484309f3460e7
+"""
 import os
 import sys
 

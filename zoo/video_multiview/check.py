@@ -69,6 +69,27 @@ for rows, vids, frs in batches:
         diffs.append(np.abs(got.astype(np.float32) - ref).mean())
 r.check("pixels vs decord + cv2 resize + crop (mean abs, uint8 levels)", max(diffs) < 4.0,
         mean=float(np.mean(diffs)), worst=float(max(diffs)))
+# The optimized torch loader's views against mmaction's steps (decode, resize, clip, ThreeCrop).
+import torch  # noqa: E402
+
+import reference_optimized as O  # noqa: E402
+
+ds, equal = O.Frames(paths), True
+for i in range(0, len(paths), max(1, len(paths) // 12)):
+    f, at = ds[i]
+    got = O.views(f.cuda(), at.cuda()).permute(0, 1, 3, 4, 2).cpu().numpy()
+    vr = decord.VideoReader(paths[i], num_threads=1)
+    clips = R.test_clips(len(vr), L.FRAMES, L.STRIDE, L.CLIPS)
+    for v in range(V):
+        im = vr.get_batch(list(clips[v // L.CROPS])).asnumpy()
+        h, w = im.shape[1:3]
+        s = 224 / min(w, h)
+        rw, rh = int(w * s + 0.5), int(h * s + 0.5)
+        off = [0, 2 * ((max(rw, rh) - 224) // 2), (max(rw, rh) - 224) // 2][v % L.CROPS]
+        y0, x0 = (0, off) if rh == 224 else (off, 0)
+        want = np.stack([cv2.resize(a, (rw, rh), interpolation=cv2.INTER_LINEAR)[y0:y0 + 224, x0:x0 + 224] for a in im])
+        equal &= bool((got[v] == want).all())
+r.check("optimized torch: every view == mmaction's (decord, cv2 resize, ThreeCrop)", equal)
 r.gap("clips running past a short video's end: mmaction loops to the start, forebay repeats the last "
       "frame (frame -1)")
 r.gap("forebay crops then resizes (antialiased, GPU); mmaction resizes the whole frame (cv2 bilinear) "

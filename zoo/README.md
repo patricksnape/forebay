@@ -9,6 +9,7 @@ Each entry `<domain>/`:
   what the check compares, and the gaps found;
 - `reference.py`: the canonical loader itself when installable, else a faithful port of the parts
   that decide what is loaded (sampler, batching, transforms), citing the source lines;
+- `reference_optimized.py`: the same batch from a faster torch loader, without forebay;
 - `forebay_loader.py`: the forebay pipeline;
 - `check.py`: equivalence. Exact batches where both are deterministic; otherwise distribution
   tests (per-class rates, bucket histograms, crop statistics) at stated tolerances.
@@ -44,10 +45,22 @@ entries need the packages in `requirements-llm.txt`, in an environment of their 
 | sft_trl | TRL `SFTTrainer` (BFD packing, completion-only loss) | padding-free batches (one concatenated row) open |
 
 ## Throughput (bench.py per entry)
-Every entry also measures three loaders delivering the same batch to the GPU (zoo/_bench.py):
-1. the canonical loader (its framework's own pipeline, torch DataLoader at its best num_workers);
-2. forebay on the data as-is ("don't change your data, just load it": indexed in place, defaults);
-3. forebay primed for the pipeline (prime_for) and tuned for the machine (forebay.tune).
+Every bench has the same five rows, each delivering the same batch to the GPU (zoo/_bench.py):
+1. **upstream default**: the project's own loader (or the port `reference.py` holds) with its own choices of
+   decoder, transforms, caching and collation;
+2. **optimized torch**: the fastest loader for that batch we could write with torch and ordinary libraries, without
+   forebay (`reference_optimized.py`);
+3. **forebay default**: forebay on the data as-is, with its automatic settings;
+4. **forebay tuned**: the same with the settings `forebay.tune` measures for the machine;
+5. **forebay primed**: data prepared for the pipeline (`prime_for`), and tuned.
+
+Rows 1 and 2 get the settings that depend on the machine from a sweep on it (`_bench.best_loader`: `num_workers`,
+`prefetch_factor`; the project's own values are always among those tried). A row that does not apply to an entry is listed with the reason. `check.py` compares rows 2 and
+3 with row 1. The project's commit, the lines that set its choices and every difference of our copy are in
+`upstream.py`, which writes the "Upstream" section of each README; `python zoo/upstream.py --verify` compares the
+links with GitHub.
+
+In the table below, canonical is upstream default, as-is is forebay default, and the last column forebay primed.
 
 Measured on an A100-SXM4-80GB with 16 CPU cores and 64 GiB of RAM (a Modal container), one run of every entry
 (`bench/modal/runbook.py --steps zoo`, run 20261202-155812); `python bench/modal/zoo_tables.py RUN_DIR [--write]`

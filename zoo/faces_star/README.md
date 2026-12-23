@@ -35,3 +35,24 @@ Gaps found:
   Occlude boxes and fill; see landmarks_rwsa); this entry still benches the geometry only.
 - Landmarks are gathered by a Python .map from batch["frame"] / ["crop"]; a per-frame annotation
   target for video clips would make this declarative.
+
+## Upstream
+[ZhenglinZhou/STAR](https://github.com/ZhenglinZhou/STAR/tree/9b125749b0d35766ed83d047036d1aa5e384984c) at commit `9b125749b0d35766ed83d047036d1aa5e384984c` (commit of 2024-06-06, the current head; no releases).
+
+- The "upstream default" row runs a port, because STAR reads single images and this entry reads clips.
+- Upstream's own machine settings: 16 workers; they do not persist. The bench tunes workers and prefetch for the machine it runs on and prints what it chose.
+
+| what | upstream code |
+|---|---|
+| dataset, `__getitem__` | [`lib/dataset/alignmentDataset.py`, line 260](https://github.com/ZhenglinZhou/STAR/blob/9b125749b0d35766ed83d047036d1aa5e384984c/lib/dataset/alignmentDataset.py#L260-L316) |
+| image reading | [`lib/dataset/alignmentDataset.py`, line 169](https://github.com/ZhenglinZhou/STAR/blob/9b125749b0d35766ed83d047036d1aa5e384984c/lib/dataset/alignmentDataset.py#L169-L190) |
+| augmentation | [`lib/dataset/augmentation.py`, line 9](https://github.com/ZhenglinZhou/STAR/blob/9b125749b0d35766ed83d047036d1aa5e384984c/lib/dataset/augmentation.py#L9-L73) |
+| random similarity | [`lib/dataset/augmentation.py`, line 138](https://github.com/ZhenglinZhou/STAR/blob/9b125749b0d35766ed83d047036d1aa5e384984c/lib/dataset/augmentation.py#L138-L203) |
+| `DataLoader` | [`lib/utility.py`, line 61](https://github.com/ZhenglinZhou/STAR/blob/9b125749b0d35766ed83d047036d1aa5e384984c/lib/utility.py#L61-L97) |
+| batch size, workers and augmentation settings | [`conf/alignment.py`, line 43](https://github.com/ZhenglinZhou/STAR/blob/9b125749b0d35766ed83d047036d1aa5e384984c/conf/alignment.py#L43-L52) |
+
+Where our loader differs from upstream's:
+
+- 8 consecutive 300VW frames under one draw, from frames stored as JPEG files
+- STAR's flip, crop and random similarity, without its texture augmentation, heatmaps and edge maps: forebay's batch has none
+- pinned batches and persistent workers

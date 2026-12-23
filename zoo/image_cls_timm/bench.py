@@ -1,12 +1,11 @@
-"""Throughput, timm ImageNet recipe (ImageNet-500 train JPEG folder, B 256): timm
-create_transform + ImageFolder in a torch DataLoader (best num_workers) + timm Mixup on the GPU, vs
+"""Throughput, timm ImageNet recipe (ImageNet-500 train JPEG folder, B 256): timm's
+own loader as its train.py builds it (create_loader over an ImageFolder, best num_workers: uint8 batches mixed by
+FastCollateMixup in the workers, normalised and erased on the GPU by its PrefetchLoader), vs
 forebay on the folder as-is vs primed + tuned. All deliver normalised float32 [256, 3, 224, 224] and
 soft targets [256, C] on the GPU.
 python zoo/image_cls_timm/bench.py IMAGE_FOLDER INDEX_DIR BAKE_DIR"""
 import os
 import sys
-
-import torch
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, ".."))
@@ -14,26 +13,19 @@ sys.path.insert(0, HERE)
 import _bench  # noqa: E402
 import forebay_loader as L  # noqa: E402
 import reference  # noqa: E402
+import reference_optimized as O  # noqa: E402
 
 folder, index_dir, bake_dir = sys.argv[1:4]
 B = 256
 C = len([d for d in os.listdir(folder) if os.path.isdir(os.path.join(folder, d))])
 
 
-def canonical(workers):
-    from timm.data import Mixup
-    from torchvision.datasets import ImageFolder
-
-    ds = ImageFolder(folder, reference.transform())
-    dl = torch.utils.data.DataLoader(ds, batch_size=B, shuffle=True, num_workers=workers, pin_memory=True,
-                                     drop_last=True, prefetch_factor=4)
-    mix = Mixup(mixup_alpha=0.8, cutmix_alpha=1.0, label_smoothing=0.1, num_classes=C)
+def canonical(workers, prefetch):
+    dl = reference.loader(folder, B, workers, prefetch, C)
 
     def gen():
         while True:
-            for x, y in dl:
-                x, y = mix(x.cuda(non_blocking=True), y.cuda(non_blocking=True))
-                yield x, y
+            yield from dl
     return gen()
 
 
@@ -54,12 +46,11 @@ if not os.path.exists(os.path.join(index_dir, "_forebay")):
 
     forebay.index.files(index_dir, os.path.join(folder, "*/*.jpg"), fields_from_path=forebay.index.PARENT)
 asis = L.pipeline(index_dir, batch=B, num_classes=C)
-w, _ = _bench.best_workers(canonical)
-primed_only = _bench.primed(asis, bake_dir, tune=False)  # (what priming alone buys)
+up, up_set = _bench.best_loader(_bench.UPSTREAM, canonical, own=(4, 2))
+opt, opt_set = _bench.best_loader(_bench.OPTIMIZED, lambda w, p: O.loader(folder, B, w, p, C))
 primed = _bench.primed(asis, bake_dir)
-_bench.compare("image_cls_timm", {f"timm DataLoader (workers {w})": lambda: canonical(w),
-                                  "forebay as-is (JPEG folder)": forebay_run(asis),
-                                  "forebay primed": forebay_run(primed_only),
-                                  "forebay primed + tuned": forebay_run(primed)})
-_bench.profile("image_cls_timm", "forebay as-is", asis)
+_bench.compare("image_cls_timm", {_bench.UPSTREAM: up, _bench.OPTIMIZED: opt, _bench.DEFAULT: forebay_run(asis),
+                                  _bench.TUNED: forebay_run(_bench.tuned(asis)), _bench.PRIMED: forebay_run(primed)},
+               settings={_bench.UPSTREAM: up_set, _bench.OPTIMIZED: opt_set})
+_bench.profile("image_cls_timm", "forebay default", asis)
 _bench.profile("image_cls_timm", "forebay primed", primed)

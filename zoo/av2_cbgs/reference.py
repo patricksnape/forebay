@@ -1,7 +1,11 @@
 """mmdet3d CBGSDataset._get_sample_indices (open-mmlab/mmdetection3d mmdet3d/datasets/
 dataset_wrappers.py, dev-1.x; Apache-2.0), ported: per class the samples containing it; D = their
 total; each class draws int(n_c x (1/C) / (n_c / D)) = int(D / C) samples with replacement from its
-own (np.random.choice); the list is drawn once and reused every epoch (shuffled by the sampler)."""
+own (np.random.choice); the list is drawn once and reused every epoch (shuffled by the sampler).
+
+Upstream (README.md links each line, and says where this differs):
+https://github.com/open-mmlab/mmdetection3d/tree/fe25f7a51d36e3702f961e198894580d83c4387b
+"""
 import numpy as np
 
 

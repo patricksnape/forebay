@@ -1,9 +1,12 @@
 """The canonical loader: CLIP training on Flickr8k from lance-deeplearning-recipes.
 
 Its `load_image`, `load_caption`, transforms and `CLIPLanceDataset`, as written in
-https://github.com/lancedb/lance-deeplearning-recipes/blob/main/examples/clip-training/clip-training.ipynb.
+https://github.com/lancedb/lance-deeplearning-recipes/blob/27ddd608177205cc6f6fc9302f38b2d9df6dd56c/examples/clip-training/clip-training.ipynb.
 Each item is two `take`s from the Lance dataset: the image, decoded with OpenCV, and the longest of its five
 captions, tokenised with bert-base-cased. A torch DataLoader batches 32, unshuffled.
+
+Upstream (README.md links each line, and says where this differs):
+https://github.com/lancedb/lance-deeplearning-recipes/tree/27ddd608177205cc6f6fc9302f38b2d9df6dd56c
 """
 
 import cv2

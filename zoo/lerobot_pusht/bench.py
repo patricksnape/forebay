@@ -2,7 +2,8 @@
 __getitem__ path, ported (lerobot isn't installed here: its dependency tree pins its own torch) -
 per sample the delta_timestamps query rows from the in-memory table (reference.item) and the video
 frames by LeRobot's decode_video_frames_torchcodec, its default backend: a decoder per file kept
-open in each worker, the frames by index (tolerance 1e-4 s) - in a torch DataLoader (best num_workers), vs forebay on the dataset as-is (the
+open in each worker, the frames by index (tolerance 1e-4 s) - in a torch DataLoader with its training script's
+settings (persistent workers, prefetch 4, uint8 frames made float on the GPU; best num_workers), vs forebay on the dataset as-is (the
 AV1 mp4 in place, one row per frame, CPU libdav1d decode, neighbour rows for the state / action chunks). Both deliver the two
 96^2 frames, 2 states and a 16-step action chunk per sample on the GPU.
 python zoo/lerobot_pusht/bench.py PUSHT_ROOT INDEX_DIR"""
@@ -18,6 +19,7 @@ sys.path.insert(0, HERE)
 import _bench  # noqa: E402
 import forebay_loader as L  # noqa: E402
 import reference as R  # noqa: E402
+import reference_optimized as O  # noqa: E402
 
 root, index = sys.argv[1:3]
 B = 64
@@ -50,20 +52,21 @@ class LeRobotItems(torch.utils.data.Dataset):
 
     def __getitem__(self, idx):
         it = R.item(self.d, idx)
-        img = decode_frames(VIDEO, it["video_timestamps"].tolist()).float() / 255.0  # (LeRobot: float [0, 1])
+        img = decode_frames(VIDEO, it["video_timestamps"].tolist())  # (uint8, as LeRobot's training asks for)
         return {"observation.image": img, "observation.state": torch.from_numpy(self.d["state"][it["observation.state"]]),
                 "action": torch.from_numpy(self.d["action"][it["action"]]),
                 "action_is_pad": torch.from_numpy(it["action_is_pad"])}
 
 
-def canonical(workers, d):
+def canonical(workers, prefetch, d):
     dl = torch.utils.data.DataLoader(LeRobotItems(d), batch_size=B, shuffle=True, num_workers=workers,
-                                     pin_memory=True, drop_last=True)
+                                     pin_memory=True, drop_last=True, persistent_workers=True, prefetch_factor=prefetch)
 
     def gen():
         while True:
             for b in dl:
-                yield b["observation.image"].cuda(non_blocking=True), b["action"].cuda(non_blocking=True)
+                img = b["observation.image"].cuda(non_blocking=True)
+                yield img.to(torch.float32) / 255.0, b["action"].cuda(non_blocking=True)  # (lerobot_train.py's step)
     return gen()
 
 
@@ -83,11 +86,13 @@ if __name__ == "__main__":
     d = R.load(root)
     L.index(root, index)
     _bench.warm(root, index)
-    w, _ = _bench.best_workers(lambda w: canonical(w, d), options=(4, 8, 12), warm=3)
+    up, up_set = _bench.best_loader(_bench.UPSTREAM, lambda w, p: canonical(w, p, d), warm=3, own=(4, 4))
+    opt, opt_set = _bench.best_loader(_bench.OPTIMIZED, lambda w, p: O.loader(d, VIDEO, B, w, p), warm=3)
     fbp = L.pipeline(index, batch=B)
     tuned = _bench.tuned(fbp)
-    _bench.compare("lerobot_pusht", {f"LeRobot __getitem__ path, ported (workers {w})": lambda: canonical(w, d),
-                                     "forebay (AV1 in place, CPU decode, offsets)": forebay_run(fbp),
-                                     "forebay tuned": forebay_run(tuned)}, warm=4)
-    _bench.profile("lerobot_pusht", "forebay", fbp)
+    _bench.compare("lerobot_pusht", {_bench.UPSTREAM: up, _bench.OPTIMIZED: opt, _bench.DEFAULT: forebay_run(fbp),
+                                     _bench.TUNED: forebay_run(tuned)},
+                   warm=4, settings={_bench.UPSTREAM: up_set, _bench.OPTIMIZED: opt_set},
+                   missing={_bench.PRIMED: "the videos already have the training size (96 x 96)"})
+    _bench.profile("lerobot_pusht", "forebay default", fbp)
     _bench.profile("lerobot_pusht", "forebay tuned", tuned)

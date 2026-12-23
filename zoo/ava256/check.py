@@ -15,6 +15,7 @@ from _harness import Report  # noqa: E402
 
 import forebay_loader as L  # noqa: E402
 import reference as R  # noqa: E402
+import reference_optimized as O  # noqa: E402
 
 cap, uri = sys.argv[1:3]
 r = Report("ava256")
@@ -48,6 +49,15 @@ r.check("average texture (AVIF) vs official, max abs levels", max(tex_d) <= 5, w
 r.check("mesh vertices (normalised) == official", bool(vert_ok))
 r.check("head pose, camera rotation / position in head coordinates == official", bool(geo_ok))
 r.check("focal / principal point at the downsample == official", bool(k_ok))
+# The optimized torch loader against the official per-sample loader.
+b = next(O.loader(ref, cap, 16, 2, 1))
+worst = dict.fromkeys(("image", "avgtex", "verts", "headpose", "camrot", "campos", "focal", "princpt"), 0.0)
+for j in range(len(b["frame"])):
+    o = ref.official.fetch_data_from_disk(str(int(b["frame"][j])), cams[int(b["camera"][j])])
+    for k in worst:
+        worst[k] = max(worst[k], float(np.abs(b[k][j].cpu().numpy() - o[k]).max()))
+r.check("optimized torch: every array == the official loader's", worst.pop("campos") < 1e-3 and max(worst.values()) < 1e-4,
+        **worst)
 r.gap("AVIF decodes on the CPU (libdav1d); an NVDEC with AV1 could decode it on the GPU")
 r.gap("YUV -> RGB in float vs libyuv's fixed point: within 1 level on all but ~0.01% of pixels (<= 4)")
 r.done()

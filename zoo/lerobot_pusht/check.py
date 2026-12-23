@@ -18,6 +18,7 @@ from _harness import Report  # noqa: E402
 
 import forebay_loader as L  # noqa: E402
 import reference as R  # noqa: E402
+import reference_optimized as O  # noqa: E402
 
 root, index_uri = sys.argv[1:3]
 r = Report("lerobot_pusht")
@@ -87,5 +88,20 @@ it.close()
 r.check("two cameras (video columns) in one pipeline: synchronised clips",
         bool(torch.equal(b2["cam_a_frame"], b2["cam_b_frame"])) and bool(torch.equal(b2["cam_a"], b2["cam_b"])),
         keys=",".join(k for k in sorted(b2) if k.startswith("cam_")))
+# The optimized torch loader's batches against LeRobot's items: the same rows, flags and decoded frames.
+from torchcodec.decoders import VideoDecoder  # noqa: E402
+
+VIDEO = os.path.join(root, "videos/observation.image/chunk-000/file-000.mp4")
+dec, idx = VideoDecoder(VIDEO, seek_mode="approximate"), np.random.default_rng(0).integers(0, n, 128).tolist()
+idx[:2] = [0, n - 1]  # (both ends: padded windows)
+img, state, action, pad = O.Batches(d, VIDEO).__getitems__(idx)
+same = True
+for k, i in enumerate(idx):
+    ref = R.item(d, i)
+    at = [round(t * dec.metadata.average_fps) for t in ref["video_timestamps"]]
+    same &= bool(torch.equal(img[k], dec.get_frames_at(indices=at).data))
+    same &= np.array_equal(state[k], d["state"][ref["observation.state"]])
+    same &= np.array_equal(action[k], d["action"][ref["action"]]) and np.array_equal(pad[k], ref["action_is_pad"])
+r.check("optimized torch: frames, states, actions and is_pad == LeRobot's items", bool(same), items=len(idx))
 r.gap("AV1 on the GPU needs an NVDEC with AV1 (not Turing, A100 or H100); others decode it on the CPU (libdav1d)")
 r.done()

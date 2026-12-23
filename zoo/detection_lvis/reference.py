@@ -1,11 +1,15 @@
 """detectron2's LVIS training sampling, ported line for line (detectron2 needs a compiled install):
 - RepeatFactorTrainingSampler.repeat_factors_from_category_frequency: f(c) = images containing c
   / images; r(c) = max(1, sqrt(t / f(c))); an image's repeat factor = max over its categories.
-  https://github.com/facebookresearch/detectron2/blob/main/detectron2/data/samplers/distributed_sampler.py
+  https://github.com/facebookresearch/detectron2/blob/8b61e102e7708427e039ecd9691bf159f4d34e5d/detectron2/data/samplers/distributed_sampler.py
 - RepeatFactorTrainingSampler._get_epoch_indices: stochastic rounding per epoch,
   rep = floor(r) + (U < frac(r)), each index repeated rep times, then shuffled.
 - AspectRatioGroupedDataset: two buckets (w > h, else); a batch is yielded when a bucket fills.
-  https://github.com/facebookresearch/detectron2/blob/main/detectron2/data/common.py"""
+  https://github.com/facebookresearch/detectron2/blob/8b61e102e7708427e039ecd9691bf159f4d34e5d/detectron2/data/common.py
+
+Upstream (README.md links each line, and says where this differs):
+https://github.com/facebookresearch/detectron2/tree/8b61e102e7708427e039ecd9691bf159f4d34e5d
+"""
 import math
 
 import numpy as np

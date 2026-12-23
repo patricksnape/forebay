@@ -10,7 +10,7 @@ forebay: the flow read as `forebay.Tensor("flow", role=forebay.Role.VECTOR_FIELD
 `.transform(RandomScaleCrop, HFlip, VFlip, ColorJitter(..., asymmetric=0.2), Occlude(p=0.5, count=(1, 2),
 size=(50, 100), columns=("img2",)), columns=("img1", "img2"))`.
 
-Check (`python zoo/flow_raft/check.py SINTEL_VIEW`):
+Check (`python zoo/flow_raft/check.py SINTEL_VIEW SINTEL_ROOT`):
 | | RAFT | forebay |
 |---|---|---|
 | asymmetric share | 0.201 | 0.199 |
@@ -27,3 +27,21 @@ Gaps found:
 - OPEN (small): RAFT erases before the spatial transform (boxes in source pixels, then scaled);
   forebay after the crop.
 - OPEN: KITTI sparse 16-bit flow + valid mask (SparseFlowAugmentor); no KITTI data here.
+
+## Upstream
+[princeton-vl/RAFT](https://github.com/princeton-vl/RAFT/tree/2888e15a51fa41140771d3f498ed8023cff098d1) at commit `2888e15a51fa41140771d3f498ed8023cff098d1` (commit of 2025-08-24, the current head; no releases).
+
+- The "upstream default" row runs its `FlowAugmentor`, from a copy of `augmentor.py`; the dataset and `DataLoader` are ports.
+- Upstream's own machine settings: 4 workers, `pin_memory=False`, batches of 6 for Sintel. The bench tunes workers and prefetch for the machine it runs on and prints what it chose.
+
+| what | upstream code |
+|---|---|
+| dataset, `__getitem__` | [`core/datasets.py`, line 34](https://github.com/princeton-vl/RAFT/blob/2888e15a51fa41140771d3f498ed8023cff098d1/core/datasets.py#L34-L43) |
+| augmentation | [`core/utils/augmentor.py`, line 15](https://github.com/princeton-vl/RAFT/blob/2888e15a51fa41140771d3f498ed8023cff098d1/core/utils/augmentor.py#L15-L120) |
+| .flo reading | [`core/utils/frame_utils.py`, line 12](https://github.com/princeton-vl/RAFT/blob/2888e15a51fa41140771d3f498ed8023cff098d1/core/utils/frame_utils.py#L12-L31) |
+| `DataLoader` and stage settings | [`core/datasets.py`, line 199](https://github.com/princeton-vl/RAFT/blob/2888e15a51fa41140771d3f498ed8023cff098d1/core/datasets.py#L199-L234) |
+
+Where our loader differs from upstream's:
+
+- Sintel's clean and final passes alone, without the FlyingThings, KITTI and HD1K mixture of its Sintel stage
+- `pin_memory=True` and persistent workers: both only make it faster

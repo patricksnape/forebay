@@ -18,6 +18,7 @@ from _harness import Report  # noqa: E402
 
 import forebay_loader  # noqa: E402
 import reference  # noqa: E402
+import reference_optimized as O  # noqa: E402
 
 root, out = sys.argv[1:3]
 r = Report("mnist_from_loader")
@@ -43,4 +44,21 @@ r.check("labels equal", labels_ok == n, equal=labels_ok, samples=n)
 r.check("an epoch reads every sample once", len(seen) == 60000 and n == 60000, samples=n, distinct=len(seen))
 r.check("batches are the example's shape and dtype", tuple(x.shape[1:]) == (1, 28, 28) and x.dtype == torch.float32,
         shape=str(tuple(x.shape)), dtype=str(x.dtype))
+# The optimized torch loader: an epoch of its batches, found again among torchvision's samples.
+want = torch.stack([ref[i][0] for i in range(2000)])
+images = reference.dataset(root, transform=None).data
+key = {images[i].numpy().tobytes(): i for i in range(2000)}
+found, worst, seen = 0, 0.0, 0
+for k, (x, y) in enumerate(O.loader(root, 64)):
+    seen += len(x)
+    raw = (x * 0.3081 + 0.1307).mul(255).round().to(torch.uint8)[:, 0].cpu().numpy()
+    for j in range(len(x)):
+        i = key.get(raw[j].tobytes())
+        if i is not None:
+            found += 1
+            worst = max(worst, float((x[j].cpu() - want[i]).abs().max()), abs(int(y[j]) - ref[i][1]))
+    if k + 1 == 60000 // 64:
+        break
+r.check("optimized torch: pixels and labels == torchvision's", worst < 1e-5 and found >= 1990, max_abs_diff=worst,
+        compared=found, delivered=seen)
 r.done()

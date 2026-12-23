@@ -1,13 +1,13 @@
 # Data no engine reads: MNIST converted with `from_loader`
 
-Canonical: [PyTorch's MNIST example](https://github.com/pytorch/examples/tree/main/mnist) (`reference.py`):
+Canonical: [PyTorch's MNIST example](https://github.com/pytorch/examples/tree/acc295dc7b90714f1bf47f06004fc19a7fe235c4/mnist) (`reference.py`):
 torchvision's `datasets.MNIST`, which parses MNIST's own binary IDX files in Python, with `ToTensor()` and
 `Normalize((0.1307,), (0.3081,))`, in a shuffled DataLoader of 64.
 
 forebay: no engine reads IDX files, so `forebay.index.from_loader` runs torchvision's dataset once (no transform:
-`(PIL image, label)` pairs) and writes its samples under a schema, the images as lossless PNG
-(`forebay.writer.Image()`) and the labels as int64. Training reads that dataset with the image engine
-(`forebay.Pixels(channels=1)`) and normalises it as the example does. The same path takes any loader: a custom
+`(PIL image, label)` pairs) and writes its samples under a schema, the images as raw uint8 arrays
+(`forebay.writer.Tensor`) and the labels as int64. Training reads that dataset with the tensor engine and
+normalises it as the example does. The same path takes any loader: a custom
 `Dataset` over a format of your own is written once and read natively.
 
 Data: MNIST's training split as torchvision downloads it (`torchvision.datasets.MNIST(root, download=True)`;
@@ -29,6 +29,15 @@ RTX 2060 SUPER):
 |---|---|
 | 41,888/s | 169,969/s (x4.1) |
 
-Gaps found and fixed: datasets that `forebay.writer` wrote recorded no image sizes, so the image engine needed a
-sizing transform even for images of one size; the writer now records `width` and `height` for the first image
-column, as `forebay.index.files` does.
+## Upstream
+[pytorch/examples](https://github.com/pytorch/examples/tree/acc295dc7b90714f1bf47f06004fc19a7fe235c4) at commit `acc295dc7b90714f1bf47f06004fc19a7fe235c4` (commit of 2025-09-01, the current head; no releases).
+
+- The "upstream default" row runs torchvision's dataset and the example's transforms and settings.
+- Upstream's own machine settings: 1 worker, persistent, `pin_memory=True`, batches of 64. The bench tunes workers and prefetch for the machine it runs on and prints what it chose.
+
+| what | upstream code |
+|---|---|
+| transforms, dataset and `DataLoader` | [`mnist/main.py`, line 116](https://github.com/pytorch/examples/blob/acc295dc7b90714f1bf47f06004fc19a7fe235c4/mnist/main.py#L116-L124) |
+| workers and pinning | [`mnist/main.py`, line 109](https://github.com/pytorch/examples/blob/acc295dc7b90714f1bf47f06004fc19a7fe235c4/mnist/main.py#L109-L112) |
+
+Our loader does not differ from upstream's in anything but the tuned settings.

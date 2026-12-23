@@ -1,7 +1,11 @@
 """STAR / RwSa face alignment on WFLW (98 landmarks): the constants of its WFLW data module
 (data/data_WFLW/datamodule.py: the flip mapping and the face-part contours its edge maps trace),
 and its training dataset (data/dataset.AlignmentDataset, from a checkout of the repo) for the
-canonical rows."""
+canonical rows.
+
+Upstream (README.md links each line, and says where this differs):
+https://github.com/ca-joe-yang/regression-without-softarg/tree/b391d21aae976fdeecbc22285aae8702faecd00e
+"""
 import os
 import sys
 
@@ -35,17 +39,16 @@ def dataset(repo, tsv, image_dir, train=True, edge_maps=True):
                           num_landmarks=dm.num_landmarks, crop_op=dm.crop_op, aug_prob=1.0 if train else 0.0,
                           edge_info=dm.edge_info, flip_mapping=dm.flip_mapping, is_training=train)
     if not edge_maps:
-        import data.fast_labels as fl
         import torch
 
         n = len(dm.edge_info)
-        fl.fast_edgemap = lambda ds, points, **_: torch.zeros(n, SIZE // 4, SIZE // 4)
         ds._generate_edgemap = lambda points: torch.zeros(n, SIZE // 4, SIZE // 4)
     return ds
 
 
 def env():
-    """The environment RwSa's training scripts set before workers fork: bit-exact fast labels
-    (data/fast_labels.py) and one OpenCV thread per worker."""
-    os.environ.setdefault("OLPCR_FAST_LABELS", "1")
+    """One OpenCV thread per worker (a checkout with an OLPCR_CV2_THREADS switch reads it when imported)."""
+    import cv2
+
     os.environ.setdefault("OLPCR_CV2_THREADS", "1")
+    cv2.setNumThreads(1)

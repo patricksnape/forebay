@@ -14,6 +14,7 @@ from _harness import Report, expected_tv, frequencies, tv  # noqa: E402
 import forebay  # noqa: E402
 import forebay_loader  # noqa: E402
 import reference  # noqa: E402
+import reference_optimized as O  # noqa: E402
 
 uri = sys.argv[1]
 M, B = 4, 64
@@ -72,4 +73,23 @@ for i, (_, b) in enumerate(it):
         break
 it.close()
 r.check("engine rows == plan.view() rows", got == rows[:5].tolist())
+# The optimized torch loader's transforms against torchvision's PIL ones, with the same draws, on photo-like noise.
+import torch  # noqa: E402
+import torchvision.transforms as T  # noqa: E402
+from PIL import Image  # noqa: E402
+from torchvision.transforms import v2  # noqa: E402
+
+pil, ten = T.Compose([T.RandomResizedCrop(224), T.RandomHorizontalFlip(), T.PILToTensor()]), O.transform()
+d = []
+for k in range(64):
+    g = np.random.default_rng(k)
+    small = Image.fromarray(g.integers(0, 256, (12, 16, 3), dtype=np.uint8))
+    im = small.resize((int(g.integers(200, 640)), int(g.integers(200, 640))), Image.BICUBIC)
+    torch.manual_seed(k)
+    want = pil(im)
+    torch.manual_seed(k)
+    got = ten(v2.functional.pil_to_tensor(im))
+    d.append(float((got.float() - want.float()).abs().mean()))
+r.check("optimized torch: the same crops and flips as torchvision's PIL transforms (mean abs, uint8)", max(d) < 1,
+        mean=float(np.mean(d)), worst=max(d))
 r.done()

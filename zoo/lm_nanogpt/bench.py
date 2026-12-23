@@ -12,6 +12,7 @@ import _bench  # noqa: E402
 
 import forebay_loader  # noqa: E402
 import reference  # noqa: E402
+import reference_optimized as O  # noqa: E402
 
 data_dir = sys.argv[1]
 B, T = 12, 1024
@@ -34,6 +35,20 @@ def forebay_run(blocks: bool):
     return gen
 
 
-_bench.compare("lm_nanogpt", {"nanoGPT get_batch": canonical,
-                              "forebay as-is (Shuffle.GLOBAL)": forebay_run(False),
-                              "forebay Blocks (1 MiB reads)": forebay_run(True)})
+def best_tuned():
+    pipe = _bench.tuned(forebay_loader.pipeline(os.path.join(data_dir, "train"), batch=B, block_size=T))
+
+    def gen():
+        it = iter(pipe.to_torch("cuda:0"))
+        try:
+            while True:
+                yield forebay_loader.get_batch(it)
+        finally:
+            it.close()
+    return gen
+
+
+_bench.compare("lm_nanogpt", {_bench.UPSTREAM: canonical, _bench.OPTIMIZED: lambda: O.loader(data_dir, B, T),
+                              _bench.DEFAULT: forebay_run(False), _bench.TUNED: best_tuned(),
+                              "forebay default, Blocks (1 MiB reads)": forebay_run(True)},
+               missing={_bench.PRIMED: "the token file is already what training reads"})

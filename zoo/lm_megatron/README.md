@@ -36,3 +36,20 @@ Gaps found:
   `Documents(eos=)` gives 0 where the input is the end-of-document id, as `--eod-mask-loss` does.
 - Open: Megatron shuffles the documents before it cuts samples, so a sample's neighbouring documents change each
   epoch; forebay cuts windows from the stream as stored and shuffles the windows.
+
+## Upstream
+[NVIDIA/Megatron-LM](https://github.com/NVIDIA/Megatron-LM/tree/f7aa73b2d9cdda75421be7067d221a5cb90e0f43) at commit `f7aa73b2d9cdda75421be7067d221a5cb90e0f43` (core_v0.20.1, installed).
+
+- The "upstream default" row runs Megatron-Core's dataset builder, imported.
+- Upstream's own machine settings: 2 workers, persistent, `pin_memory=True`. The bench tunes workers and prefetch for the machine it runs on and prints what it chose.
+
+| what | upstream code |
+|---|---|
+| dataset, `__getitem__` | [`megatron/core/datasets/gpt_dataset.py`, line 265](https://github.com/NVIDIA/Megatron-LM/blob/f7aa73b2d9cdda75421be7067d221a5cb90e0f43/megatron/core/datasets/gpt_dataset.py#L265-L386) |
+| masks and positions | [`megatron/core/datasets/gpt_dataset.py`, line 800](https://github.com/NVIDIA/Megatron-LM/blob/f7aa73b2d9cdda75421be7067d221a5cb90e0f43/megatron/core/datasets/gpt_dataset.py#L800-L874) |
+| `DataLoader` | [`megatron/training/datasets/data_samplers.py`, line 125](https://github.com/NVIDIA/Megatron-LM/blob/f7aa73b2d9cdda75421be7067d221a5cb90e0f43/megatron/training/datasets/data_samplers.py#L125-L134) |
+| workers | [`megatron/training/arguments.py`, line 3314](https://github.com/NVIDIA/Megatron-LM/blob/f7aa73b2d9cdda75421be7067d221a5cb90e0f43/megatron/training/arguments.py#L3314-L3315) |
+
+Where our loader differs from upstream's:
+
+- consecutive samples of the shuffled index, as its sampler gives one rank
