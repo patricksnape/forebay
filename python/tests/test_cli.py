@@ -4,6 +4,7 @@ calls, and errors on one line."""
 import argparse
 import json
 import re
+import shutil
 import struct
 import subprocess
 import sys
@@ -354,11 +355,28 @@ def test_calibrate_writes_what_was_measured(
     assert "pinned H2D 3.0 GB/s" in capsys.readouterr().out
 
 
-def test_probe_skips_a_directory_without_frames(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+def test_video_savings_needs_a_sequence(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    assert _exit(["probe", str(tmp_path)]) == 0
-    assert f"| {tmp_path.name} | <2 frames |" in capsys.readouterr().out
+    monkeypatch.setattr("shutil.which", lambda name: name)
+    assert _exit(["video-savings", str(tmp_path)]) == 1
+    got = capsys.readouterr()
+    assert "has 0 images" in got.err and str(tmp_path) in got.err and not got.out
+
+
+@pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="needs ffmpeg")
+def test_video_savings_takes_relative_paths_with_quotes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    Image = pytest.importorskip("PIL.Image")
+    frames = tmp_path / "it's a sequence"
+    frames.mkdir()
+    for i in range(3):
+        a = np.random.default_rng(i).integers(0, 255, (64, 64, 3), np.uint8)
+        Image.fromarray(a).save(frames / f"it's {i}.png")
+    monkeypatch.chdir(tmp_path)
+    assert _exit(["video-savings", frames.name, "--frames", "3"]) == 0
+    assert "| it's a sequence | 3 | hevc444-crf10 |" in capsys.readouterr().out
 
 
 def test_kernels_bundle_takes_kernels_of_a_module_in_the_working_directory(

@@ -1,4 +1,4 @@
-"""`forebay info`, `forebay calibrate` and `forebay probe`: this machine and your frames."""
+"""`forebay info`, `forebay calibrate` and `forebay video-savings`: this machine and your frames."""
 
 from __future__ import annotations
 
@@ -45,18 +45,14 @@ def _calibrate(a: argparse.Namespace) -> None:
     print(f"written to {path}, which the estimates on this machine use")
 
 
-def _probe(a: argparse.Namespace) -> None:
-    from forebay._storage_probe import probe
+def _video_savings(a: argparse.Namespace) -> None:
+    from forebay._video_savings import video_savings
 
+    found = [(d, *video_savings(d, a.frames, a.crf)) for d in a.frames_dirs]
     print("| sequence | frames | codec | smaller than source | PSNR | mean error | p99.9 error |")
     print("|---|---|---|---|---|---|---|")
-    for d in a.frames_dirs:
-        name = os.path.basename(d.rstrip("/"))
-        result = probe(d, a.frames, a.crf)
-        if result is None:
-            print(f"| {name} | <2 frames | | | | | |")
-            continue
-        n, _, codecs = result
+    for d, n, _, codecs in found:
+        name = os.path.basename(os.path.abspath(d))
         for codec, (ratio, psnr, mean, p999) in codecs.items():
             print(
                 f"| {name} | {n} | {codec} | {ratio:.1f}x | {psnr:.1f} dB | {mean:.2f} "
@@ -65,7 +61,7 @@ def _probe(a: argparse.Namespace) -> None:
 
 
 def add(commands: Command) -> None:
-    """Add `forebay info`, `forebay calibrate` and `forebay probe`."""
+    """Add `forebay info`, `forebay calibrate` and `forebay video-savings`."""
     commands.leaf(
         "info",
         _info,
@@ -86,8 +82,8 @@ def add(commands: Command) -> None:
     p.option("json_path", "where to write the numbers (default: where the estimates look)",
              metavar="FILE")  # fmt: skip
     p = commands.leaf(
-        "probe",
-        _probe,
+        "video-savings",
+        _video_savings,
         "measure what near-lossless video would save on image sequences",
         "Encode the first frames of each directory as video, and print how much smaller the video "
         "is than the files and how far its pixels are from theirs (0-255). Needs ffmpeg.",

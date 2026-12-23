@@ -9,8 +9,8 @@ All notable changes to forebay are recorded here. The format follows
 
 ### Added
 
-- The `forebay` command, which `python -m forebay` runs too: `forebay index`, `ingest`, `info`, `calibrate`, `probe`,
-  `report` and `kernels`. Each calls one Python function, and its options have the names of the function's parameters.
+- The `forebay` command, which `python -m forebay` runs too: `forebay index`, `ingest`, `info`, `calibrate`,
+  `video-savings`, `report` and `kernels`. Each calls one Python function, and its options have the names of the function's parameters.
   An error is one line, with the traceback under `--traceback`. The commands `python -m forebay.tools.*` and
   `python -m forebay.kernels.aot` are gone. `python -m forebay` alone prints the help, and `forebay info` what it
   printed before. See the page Command line of the API reference.

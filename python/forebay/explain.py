@@ -877,7 +877,7 @@ def _explain_image(pipe: Pipeline, st: _Stats, verdict: _Verdict) -> Report:
                 "PNG (Sintel pairs: 250 vs 710/s here), so it pays when storage or IO binds "
                 "(object storage, datasets larger than RAM). Lossless RGB video is not worth it: "
                 "only ~1.4x smaller than PNG and 4-8x slower to decode",
-                "measure on your frames: forebay probe FRAMES_DIR; then "
+                "measure on your frames: forebay video-savings FRAMES_DIR; then "
                 "encode with ffmpeg -c:v libx265 -pix_fmt yuv444p -x265-params crf=10:keyint=8 "
                 "and write them with forebay.ingest.video",
                 kind=FindingKind.COST,
