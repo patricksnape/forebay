@@ -19,7 +19,7 @@ parser.add_argument(
 args = parser.parse_args()
 
 accelerator = Accelerator(cpu=args.cpu, gradient_accumulation_steps=2)
-files = sorted(os.path.abspath(f) for f in glob.glob("data/images/*/*.jpg"))
+files = sorted(glob.glob("data/images/*/*.jpg"))
 with (
     accelerator.main_process_first()
 ):  # (indexed once, by the main process, before the others read it)

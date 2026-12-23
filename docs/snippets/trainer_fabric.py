@@ -19,7 +19,7 @@ parser.add_argument(
 )
 args = parser.parse_args()
 
-files = sorted(os.path.abspath(f) for f in glob.glob("data/images/*/*.jpg"))
+files = sorted(glob.glob("data/images/*/*.jpg"))
 if not os.path.exists(
     "data/fa_train/_forebay"
 ):  # (once: fabric.launch() runs this script again per rank)

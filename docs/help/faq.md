@@ -79,12 +79,12 @@ scheduler. The usual cause is a slow or hung store, and `pipe.stats()["io"]` sho
 The other common cause is a read arena too small for the batch. Its size is the `read_arena_mb` field of
 `forebay.tuning.IO`.
 
-### Relative file paths in `index_table` / `index_files`
+### Relative file paths in `index.table` / `index.files`
 
-Relative paths in the rows you pass resolve against the dataset, which is the first argument, and not
-against the current directory. Indexing `data/images/cat/001.jpg` into `data/train_ds` looks for
-`data/train_ds/data/images/cat/001.jpg`. When the files live elsewhere, pass absolute paths (from
-`os.path.abspath`) or URIs, as the [training example](../examples/train.md) does.
+Relative paths in a list of files or in a table's file columns start from the working directory. When they are
+relative to another directory, such as the folder of the CSV that lists them, pass it as `files_dir=`. The error
+`... is not in the working directory (...), where relative paths start, but it is in 'data/ds'` means that the
+paths are relative to the dataset's directory: pass `files_dir="data/ds"`.
 
 ### `RuntimeError: forebay: Image(resize_on=forebay.ResizeOn.GPU) needs a CUDA device, and this pipeline runs on the CPU ...`
 

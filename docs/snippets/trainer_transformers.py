@@ -45,7 +45,7 @@ targs = TrainingArguments(
     logging_strategy="no",
     disable_tqdm=True,
 )
-files = sorted(os.path.abspath(f) for f in glob.glob("data/images/*/*.jpg"))
+files = sorted(glob.glob("data/images/*/*.jpg"))
 # (indexed once, by the main process, before the others read it)
 with targs.main_process_first():
     if not os.path.exists("data/hf_train/_forebay"):

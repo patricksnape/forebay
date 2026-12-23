@@ -28,7 +28,7 @@ from dataclasses import KW_ONLY, dataclass
 from typing import IO, Any
 
 from forebay.tools import _manifest as M
-from forebay.tools._indexed import Indexed, written_to
+from forebay.tools._indexed import Indexed, resolver, written_to
 
 
 @dataclass(frozen=True)
@@ -205,12 +205,14 @@ def index_tfrecord(
 
     Args:
         manifest_dir: Where to write the manifest: a directory, or an `s3://` prefix.
-        file_paths: A glob, or a list of TFRecord files, in the store of `files_dir`.
+        file_paths: A glob, or a list of TFRecord files, in the store of `files_dir`. Relative
+            paths in a list start from `files_dir`, or from the working directory without it.
         features: `{feature key: spec}`, where each spec is a `Bytes`, `Str`, `Int`, `Float` or
             `FloatList` that names the column it becomes. `None` indexes whole records, as a
             `record` blob of serialised `tf.Example` bytes, for `Python`.
-        files_dir: The directory, `s3://` or `http(s)://` prefix the files are in. `None` uses
-            `manifest_dir`.
+        files_dir: The directory, `s3://` or `http(s)://` prefix that relative paths in a list start
+            from. All files must be in its store. With `None`, they start from the working
+            directory, and the files are in the store of `manifest_dir`.
         endpoint: The object-store endpoint for `s3://` paths.
 
     Returns:
@@ -223,7 +225,7 @@ def index_tfrecord(
     from forebay.tools.index_files import _paths
 
     dataset_uri, out = written_to(manifest_dir, files_dir)
-    uris = _paths(file_paths, endpoint)
+    uris = _paths(file_paths, resolver(manifest_dir, files_dir), endpoint)
     if not uris:
         raise ValueError(f"no TFRecord files from {file_paths!r}")
     M.check_same_store(dataset_uri, uris)
@@ -345,10 +347,12 @@ def index_lines(
 
     Args:
         manifest_dir: Where to write the manifest: a directory, or an `s3://` prefix.
-        file_paths: A glob, or a list of text files, in the store of `files_dir`.
+        file_paths: A glob, or a list of text files, in the store of `files_dir`. Relative paths in
+            a list start from `files_dir`, or from the working directory without it.
         fields: The JSON keys to store as scalar columns. `None` parses nothing.
-        files_dir: The directory, `s3://` or `http(s)://` prefix the files are in. `None` uses
-            `manifest_dir`.
+        files_dir: The directory, `s3://` or `http(s)://` prefix that relative paths in a list start
+            from. All files must be in its store. With `None`, they start from the working
+            directory, and the files are in the store of `manifest_dir`.
         endpoint: The object-store endpoint for `s3://` paths.
         skip_header: Skip the first line of each file.
 
@@ -358,7 +362,7 @@ def index_lines(
     from forebay.tools.index_files import _paths
 
     dataset_uri, out = written_to(manifest_dir, files_dir)
-    uris = _paths(file_paths, endpoint)
+    uris = _paths(file_paths, resolver(manifest_dir, files_dir), endpoint)
     M.check_same_store(dataset_uri, uris)
     blobs: dict[str, tuple[list[int], list[int], list[int]]] = {"line": ([], [], [])}
     scalars: dict[str, list[Any]] = {"source": [], **{c: [] for c in (fields or [])}}

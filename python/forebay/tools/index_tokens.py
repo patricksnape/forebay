@@ -41,7 +41,7 @@ import numpy as np
 from forebay.options import DType
 from forebay.tools import _manifest as M
 from forebay.tools import _npy
-from forebay.tools._indexed import Indexed, written_to
+from forebay.tools._indexed import Indexed, resolver, written_to
 from forebay.tools._template import Template, canonical, common_dir, glob_root
 from forebay._paths import location, path_str
 
@@ -154,6 +154,8 @@ def index_tokens(
     Args:
         manifest_dir: Where to write the manifest: a directory, or an `s3://` prefix.
         file_paths: A glob (`*`, `?`, `[`, `**`), or a list of paths / URLs in stream order.
+            Relative paths in a list start from `files_dir`, or from the working directory without
+            it.
         format: How the files store ids. `None` goes by the extension (`.bin` Megatron, `.npy`
             NumPy, `.ds` datatrove).
         dtype: The ids' dtype (`forebay.DType.UINT16`, `UINT32` or `INT32`): required for raw files
@@ -161,8 +163,9 @@ def index_tokens(
         fields_from_path: Fields to read from each file's path (`forebay.index.Template`), such as
             the corpus a file belongs to, for `forebay.Mixture` and `where`.
         piece_mb: The largest row: files are split into rows of at most this many MiB (below 4096).
-        files_dir: The directory, `s3://` or `http(s)://` prefix the files are in. `None` uses
-            `manifest_dir`.
+        files_dir: The directory, `s3://` or `http(s)://` prefix that relative paths in a list start
+            from. All files must be in its store. With `None`, they start from the working
+            directory, and the files are in the store of `manifest_dir`.
         endpoint: The URL of an S3-compatible service. `None` uses AWS.
 
     Returns:
@@ -194,7 +197,8 @@ def index_tokens(
             else common_dir([canonical(pattern)])
         )
     else:
-        uris = [u if "://" in u else location(u) for u in map(path_str, files)]
+        resolve = resolver(manifest_dir, files_dir)
+        uris = [resolve(path_str(u)) for u in files]
         listed = list(zip(uris, M.sizes(uris, endpoint)))
         root = common_dir([canonical(u) for u in uris])
     if not listed:

@@ -87,7 +87,7 @@ args = parser.parse_args()
 
 # The toy images, every 8th held out. Indexed once: Lightning's DDP starts the
 # other ranks by running this script again.
-files = sorted(os.path.abspath(f) for f in glob.glob("data/images/*/*.jpg"))
+files = sorted(glob.glob("data/images/*/*.jpg"))
 if not os.path.exists("data/lt_train/_forebay"):
     forebay.index.files(
         "data/lt_train",
@@ -277,7 +277,7 @@ parser.add_argument(
 )
 args = parser.parse_args()
 
-files = sorted(os.path.abspath(f) for f in glob.glob("data/images/*/*.jpg"))
+files = sorted(glob.glob("data/images/*/*.jpg"))
 if not os.path.exists(
     "data/fa_train/_forebay"
 ):  # (once: fabric.launch() runs this script again per rank)
@@ -414,7 +414,7 @@ parser.add_argument(
 args = parser.parse_args()
 
 accelerator = Accelerator(cpu=args.cpu, gradient_accumulation_steps=2)
-files = sorted(os.path.abspath(f) for f in glob.glob("data/images/*/*.jpg"))
+files = sorted(glob.glob("data/images/*/*.jpg"))
 with (
     accelerator.main_process_first()
 ):  # (indexed once, by the main process, before the others read it)
@@ -590,7 +590,7 @@ targs = TrainingArguments(
     logging_strategy="no",
     disable_tqdm=True,
 )
-files = sorted(os.path.abspath(f) for f in glob.glob("data/images/*/*.jpg"))
+files = sorted(glob.glob("data/images/*/*.jpg"))
 # (indexed once, by the main process, before the others read it)
 with targs.main_process_first():
     if not os.path.exists("data/hf_train/_forebay"):
@@ -1370,7 +1370,7 @@ import torch
 
 import forebay
 
-files = sorted(os.path.abspath(f) for f in glob.glob("data/images/*/*.jpg"))
+files = sorted(glob.glob("data/images/*/*.jpg"))
 if not os.path.exists("data/ks_train/_forebay"):
     forebay.index.files(
         "data/ks_train",
@@ -1553,7 +1553,7 @@ if args.processes > 1:
         "localhost:12355", args.processes, args.process_id
     )
 
-files = sorted(os.path.abspath(f) for f in glob.glob("data/images/*/*.jpg"))
+files = sorted(glob.glob("data/images/*/*.jpg"))
 if jax.process_index() == 0 and not os.path.exists("data/jx_train/_forebay"):
     forebay.index.files(
         "data/jx_train", files, fields_from_path=forebay.index.PARENT

@@ -57,12 +57,12 @@ cat <- name of the first row's class
 The column argument names the blob column. The same name is the batch key, and it is the column that
 `forebay.Image("photo")` reads.
 
-!!! warning "Relative file paths resolve against the dataset directory"
-    A relative path listed as a file, in a list passed to `index_files` or in a `File()` column of
-    `index_table`, is taken relative to the *dataset directory*, not the working directory. If your paths
-    are relative to where you run, make them absolute with `os.path.abspath(...)`. Globs are expanded from
-    the working directory and stored as absolute paths. The dataset location itself may be relative, as in
-    `forebay.index.files("data/ds", ...)` or `forebay.Dataset("data/ds")`.
+!!! note "Relative paths start from the working directory"
+    A relative path in a list passed to `index.files`, or in a file column of `index.table`, starts from the
+    working directory, as a pattern does. With `files_dir=`, the paths of a list or a column start from that
+    directory or prefix. The manifest records absolute paths, so the dataset reads the same files from any
+    working directory. Pass `files_dir=` when the paths of a table come from a file made elsewhere, such as a
+    CSV that names files relative to its own folder.
 
 Indexing reads no pixels. For video files, it reads each file's packet table once, with the FFmpeg
 libraries the wheel bundles (no external program), and stores forebay's media index beside the manifest, in `<dataset>/_forebay_media/`. It also adds the planner columns `duration`,

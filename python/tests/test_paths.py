@@ -24,7 +24,7 @@ def _blobs(ds_uri, n):
 
 
 @pytest.mark.parametrize(
-    "paths", ["inside_absolute", "inside_relative_to_dataset", "outside_relative_to_cwd"]
+    "paths", ["inside_absolute", "inside_relative_to_files_dir", "outside_relative_to_cwd"]
 )
 def test_relative_dataset_reads_its_files(tmp_path, monkeypatch, paths):
     monkeypatch.chdir(tmp_path)
@@ -33,16 +33,15 @@ def test_relative_dataset_reads_its_files(tmp_path, monkeypatch, paths):
     rows = []
     for i in range(6):
         if paths == "outside_relative_to_cwd":
-            f = f"elsewhere/{i}.bin"
-            # index_table resolves relative file paths against the dataset.
-            ref = os.path.abspath(f)
+            f = ref = f"elsewhere/{i}.bin"
         else:
             f = f"data/ds/files/{i}.bin"
             ref = os.path.abspath(f) if paths == "inside_absolute" else f"files/{i}.bin"
         with open(f, "wb") as fh:
             fh.write(bytes([i]) * 5)
         rows.append({"blob": ref, "label": i})
-    fb.index.table("data/ds", rows, file_columns={"blob": fb.index.File()})
+    files_dir = "data/ds" if paths == "inside_relative_to_files_dir" else None
+    fb.index.table("data/ds", rows, file_columns={"blob": fb.index.File()}, files_dir=files_dir)
     want = [bytes([i]) * 5 for i in range(6)]
     assert _blobs("data/ds", 6) == want
     assert _blobs(str(tmp_path / "data" / "ds"), 6) == want

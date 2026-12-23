@@ -22,7 +22,7 @@ args = parser.parse_args()
 
 # The toy images, every 8th held out. Indexed once: Lightning's DDP starts the
 # other ranks by running this script again.
-files = sorted(os.path.abspath(f) for f in glob.glob("data/images/*/*.jpg"))
+files = sorted(glob.glob("data/images/*/*.jpg"))
 if not os.path.exists("data/lt_train/_forebay"):
     forebay.index.files(
         "data/lt_train",

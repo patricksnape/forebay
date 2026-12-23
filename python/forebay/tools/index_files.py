@@ -32,9 +32,9 @@ forebay.index.table(
 
 The manifest (`MANIFEST_DIR/_forebay`) points at the files themselves: every source reads them with
 ranged reads, nothing is copied. Files live in one store (one filesystem / bucket / host), relative
-paths starting from `files_dir` (default `manifest_dir`); an `http(s)://` `files_dir` takes a local
-or `s3://` `manifest_dir`. Rows of a table may share files or ranges (Sintel's clean / final pairs
-share one flow file, neighbouring pairs share frames).
+paths starting from `files_dir` (default: the working directory); an `http(s)://` `files_dir` takes
+a local or `s3://` `manifest_dir`. Rows of a table may share files or ranges (Sintel's clean / final
+pairs share one flow file, neighbouring pairs share frames).
 """
 
 from __future__ import annotations
@@ -44,13 +44,13 @@ import hashlib
 import os
 import pathlib
 import warnings
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import KW_ONLY, dataclass
 from typing import TYPE_CHECKING, Any
 
 from forebay.tools import _manifest as M
 from forebay.tools import _npy
-from forebay.tools._indexed import Indexed, written_to
+from forebay.tools._indexed import Indexed, resolver, written_to
 from forebay.tools._template import IMAGE_FOLDER, PARENT, Template, canonical, common_dir, glob_root
 from forebay._paths import location, path_str
 
@@ -86,15 +86,13 @@ class File:
     fields_from_path: "Template | None" = None
 
 
-def _root(spec: File, dataset_uri: str) -> str:
-    """What a file column's relative paths start from."""
-    return path_str(spec.files_dir or dataset_uri)
-
-
-def _resolve(v: str, root: str) -> str:
-    if "://" in v or os.path.isabs(v):
-        return v
-    return root.rstrip("/") + "/" + v
+def _absolute(v: Any, resolve: Callable[[str], str]) -> Any:
+    """A file column's value with its path absolute: a path, `(path, offset, length)` or `None`."""
+    if v is None:
+        return None
+    if isinstance(v, (tuple, list)):
+        return (resolve(path_str(v[0])), *v[1:])
+    return resolve(path_str(v))
 
 
 def index_table(
@@ -141,7 +139,8 @@ def index_table(
         file_columns: The columns that hold files. `None` or empty for a table of values only.
         scalars: The other columns to keep. `None` keeps all of them.
         files_dir: The directory, `s3://` or `http(s)://` prefix that relative paths in the table
-            start from. All files must be in its store. `None` uses `manifest_dir`.
+            start from. All files must be in its store. With `None`, they start from the working
+            directory, and the files are in the store of `manifest_dir`.
         endpoint: The URL of an S3-compatible service.
         key: The column that identifies rows. `None` uses the paths of the first file column, or row
             numbers if there are no files.
@@ -176,7 +175,18 @@ def index_table(
     table = rows_path if rows is None else rows
     assert table is not None
     return _index_table(
-        dataset_uri, table, file_columns or {}, scalars, out, endpoint, key, classes=classes
+        dataset_uri,
+        table,
+        file_columns or {},
+        scalars,
+        out,
+        endpoint,
+        key,
+        classes=classes,
+        resolvers={
+            c: resolver(manifest_dir, files_dir if spec.files_dir is None else spec.files_dir)
+            for c, spec in (file_columns or {}).items()
+        },
     )
 
 
@@ -190,8 +200,11 @@ def _index_table(
     key: str | None = None,
     categories: Sequence[str] = (),
     classes: Mapping[str, Sequence[str]] | None = None,
+    *,
+    resolvers: Mapping[str, Callable[[str], str]],
 ) -> Indexed:
     # `categories`: string columns declared categories, besides the file columns' path templates.
+    # `resolvers`: what makes each file column's paths absolute.
     dataset_uri = location(dataset_uri)
     from forebay.annotations import _read_table
 
@@ -210,14 +223,11 @@ def _index_table(
     for c in files:
         if c not in cols:
             raise ValueError(f"file_columns: no column {c!r} (have {sorted(cols)})")
-        cols[c] = [path_str(v) if isinstance(v, os.PathLike) else v for v in cols[c]]
+        cols[c] = [_absolute(v, resolvers[c]) for v in cols[c]]
     # Path templates: each file column's fields from its paths (as resolved), as columns.
     for c, spec in files.items():
         if spec.fields_from_path is not None:
-            canon = [
-                canonical(_resolve(v if isinstance(v, str) else v[0], _root(spec, dataset_uri)))
-                for v in cols[c]
-            ]
+            canon = [canonical(v if isinstance(v, str) else v[0]) for v in cols[c]]
             for k, v in spec.fields_from_path.columns(canon, common_dir(canon)).items():
                 if k in cols:
                     raise ValueError(
@@ -239,9 +249,8 @@ def _index_table(
                 and not any(v.lower().endswith(IMAGE_EXT) for v in vals)
                 and f"{c}_index" not in cols
             ):
-                root = _root(files[c], dataset_uri)
                 at = [i for i, v in enumerate(cols[c]) if isinstance(v, str)]
-                videos = [_resolve(cols[c][i], root) for i in at]
+                videos = [cols[c][i] for i in at]
                 named.update(videos)
                 got = _media_indexes(dataset_uri, videos, c)
                 idx: dict[str, list[Any]] = {k: [None] * n for k in got}
@@ -270,10 +279,7 @@ def _index_table(
                 and files[c].offset == 0
                 and files[c].length is None
             ):
-                root = _root(files[c], dataset_uri)
-                cols["duration"] = _durations(
-                    [None if v is None else _resolve(v, root) for v in cols[c]]
-                )
+                cols["duration"] = _durations(cols[c])
                 break
     # Local image file columns: width / height from headers, for crop reporting and planning.
     if "://" not in dataset_uri and "width" not in cols and "height" not in cols:
@@ -286,7 +292,7 @@ def _index_table(
                 and files[c].offset == 0
                 and files[c].length is None
             ):
-                sizes = _image_sizes([_resolve(v, _root(files[c], dataset_uri)) for v in vals])
+                sizes = _image_sizes(vals)
                 if sizes is not None:
                     of = iter(sizes)
                     wh = [(0, 0) if v is None else next(of) for v in cols[c]]
@@ -294,17 +300,14 @@ def _index_table(
                 break
     refs: dict[str, list[tuple[str, int, int | None] | None]] = {}
     for c, spec in files.items():
-        root = _root(spec, dataset_uri)
         out_c: list[tuple[str, int, int | None] | None] = []
         for v in cols[c]:
             if v is None:
                 out_c.append(None)
             elif isinstance(v, (tuple, list)):
-                out_c.append(
-                    (_resolve(str(v[0]), root), int(v[1]), None if v[2] is None else int(v[2]))
-                )
+                out_c.append((str(v[0]), int(v[1]), None if v[2] is None else int(v[2])))
             else:
-                out_c.append((_resolve(str(v), root), spec.offset, spec.length))
+                out_c.append((str(v), spec.offset, spec.length))
         refs[c] = out_c
     uris = sorted({r[0] for c in refs for r in refs[c] if r is not None})
     M.check_same_store(dataset_uri, uris)
@@ -414,8 +417,11 @@ def _index_table(
 
 
 def _paths(
-    files: str | os.PathLike[str] | Sequence[str | os.PathLike[str]], endpoint: str | None = None
+    files: str | os.PathLike[str] | Sequence[str | os.PathLike[str]],
+    resolve: Callable[[str], str],
+    endpoint: str | None = None,
 ) -> list[str]:
+    """The files of a pattern, or those of a list (or a file that lists them), by `resolve`."""
     if isinstance(files, os.PathLike):
         files = path_str(files)
     if not isinstance(files, str):
@@ -426,7 +432,7 @@ def _paths(
                     "Pass one pattern as a string, or expand each with "
                     "glob.glob(pattern, recursive=True)"
                 )
-        return [path_str(f) for f in files]
+        return [resolve(path_str(f)) for f in files]
     if any(ch in files for ch in "*?["):
         found = [u for u, _ in M.list_files(files, endpoint)]
         _warn_unmatched(files, found)
@@ -435,7 +441,7 @@ def _paths(
         with M.open_ranged(files, endpoint) as f:
             listing = f.read().decode()
         return [
-            line.strip()
+            resolve(line.strip())
             for line in listing.splitlines()
             if line.strip() and not line.startswith("#")
         ]
@@ -506,13 +512,15 @@ def index_files(
         manifest_dir: Where to write the manifest: a directory, or an `s3://` prefix. Open the
             result with `forebay.Dataset(manifest_dir)`.
         file_paths: A pattern such as `data/**/*.jpg`, a list of paths, or a `.txt`, `.lst` or
-            `.list` file with one path per line. Relative paths in a list start from `files_dir`.
+            `.list` file with one path per line. Relative paths in a list or such a file start from
+            `files_dir`, or from the working directory without it.
         column: The name of the column that holds the files.
         fields_from_path: How to read labels and other columns from each path. `IMAGE_FOLDER` uses
             the first folder as the class, and `PARENT` the folder that each file is in. Write a
             [`Template`][forebay.index.Template] for other layouts.
-        files_dir: The directory, `s3://` or `http(s)://` prefix that relative paths start from. All
-            files must be in its store. `None` uses `manifest_dir`.
+        files_dir: The directory, `s3://` or `http(s)://` prefix that relative paths in a list start
+            from. All files must be in its store. With `None`, they start from the working
+            directory, and the files are in the store of `manifest_dir`.
         endpoint: The URL of an S3-compatible service.
 
     Returns:
@@ -528,7 +536,8 @@ def index_files(
         manifest_dir = path_str(manifest_dir)
     if isinstance(file_paths, os.PathLike):
         file_paths = path_str(file_paths)
-    paths = _paths(file_paths, endpoint)
+    resolve = resolver(manifest_dir, files_dir)
+    paths = _paths(file_paths, resolve, endpoint)
     if not paths:
         raise ValueError(f"no files from {file_paths!r}")
     rows: dict[str, list[Any]] = {column: paths}
@@ -554,6 +563,7 @@ def index_files(
         out=out,
         endpoint=endpoint,
         categories=fields_from_path.categories() if fields_from_path is not None else (),
+        resolvers={column: resolve},
     )
 
 
@@ -646,7 +656,7 @@ def _report_missing(gone: Sequence[str], of: int) -> None:
     if len(gone) == of:
         raise FileNotFoundError(
             f"forebay.index: none of the {of} files exists ({shown}); relative paths start from "
-            "files_dir="
+            "files_dir=, or from the working directory without it"
         )
     warnings.warn(
         f"forebay.index: {len(gone)} of {of} files do not exist ({shown}). Their rows are kept, "
@@ -765,7 +775,9 @@ def main(argv: Sequence[str] | None = None) -> None:
         "--file-column", action="append", default=[], help="table mode: columns holding paths"
     )
     ap.add_argument(
-        "--files-dir", default=None, help="what relative paths start from (default: MANIFEST_DIR)"
+        "--files-dir",
+        default=None,
+        help="what relative paths start from (default: the working directory)",
     )
     ap.add_argument("--endpoint", default=None)
     a = ap.parse_args(argv)

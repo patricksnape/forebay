@@ -11,7 +11,6 @@ classes. Every eighth image is held out for evaluation, and both sets are indexe
 
 ```python
 import glob
-import os
 from typing import Any
 
 import torch
@@ -25,8 +24,7 @@ amp_dtype = torch.float16 if device != "cpu" else torch.bfloat16
 torch.manual_seed(0)
 
 # --- data: every 8th toy image is held out, and both sets are indexed in place
-# The paths are absolute: relative ones would resolve against the dataset.
-files = sorted(os.path.abspath(f) for f in glob.glob("data/images/*/*.jpg"))
+files = sorted(glob.glob("data/images/*/*.jpg"))
 forebay.index.files(
     "data/train_ds",
     [f for i, f in enumerate(files) if i % 8],

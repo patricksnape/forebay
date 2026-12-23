@@ -6,6 +6,7 @@ The indexers are `forebay.index.files`, `table`, `shards`, `tfrecord`, `lines` a
 from __future__ import annotations
 
 import os
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
@@ -56,6 +57,53 @@ def written_to(
         return manifest_dir, None
     sep = "/" if "://" in manifest_dir else os.sep
     return files_dir, manifest_dir.rstrip("/\\") + sep + "_forebay"
+
+
+def resolver(
+    manifest_dir: str | os.PathLike[str], files_dir: str | os.PathLike[str] | None
+) -> Callable[[str], str]:
+    """What makes the paths that a caller lists absolute, one at a time.
+
+    A relative path starts from `files_dir`, or from the working directory without it. The manifest
+    records the absolute path, so it reads the same files from any working directory.
+
+    Args:
+        manifest_dir: Where the manifest is written, for the messages.
+        files_dir: The caller's `files_dir=`.
+
+    Returns:
+        The function of one path. For the first relative path, it raises FileNotFoundError when the
+        file is in `manifest_dir` and not in the working directory, and ValueError when
+        `manifest_dir` is a URL and `files_dir` is `None`."""
+    from forebay._paths import location, path_str
+
+    base = None if files_dir is None else location(files_dir).rstrip("/\\")
+    checked = False
+
+    def resolve(path: str) -> str:
+        nonlocal checked
+        if "://" in path or os.path.isabs(path):
+            return path
+        if base is not None:
+            return base + "/" + path
+        found = location(path)
+        if not checked:
+            checked = True
+            root = path_str(manifest_dir)
+            if "://" in root and not root.startswith("file://"):
+                raise ValueError(
+                    f"{path!r}: a relative path starts from the working directory, and the "
+                    f"manifest is of files in {root}'s store: pass files_dir= with the prefix that "
+                    "the paths start from, or full URLs"
+                )
+            if not os.path.exists(found) and os.path.exists(os.path.join(location(root), path)):
+                raise FileNotFoundError(
+                    f"{path!r} is not in the working directory ({os.getcwd()}), where relative "
+                    f"paths start, but it is in {root!r}: pass files_dir={root!r}"
+                )
+        return found
+
+    return resolve
 
 
 def indexed(

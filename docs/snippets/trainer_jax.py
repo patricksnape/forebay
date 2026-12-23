@@ -26,7 +26,7 @@ if args.processes > 1:
         "localhost:12355", args.processes, args.process_id
     )
 
-files = sorted(os.path.abspath(f) for f in glob.glob("data/images/*/*.jpg"))
+files = sorted(glob.glob("data/images/*/*.jpg"))
 if jax.process_index() == 0 and not os.path.exists("data/jx_train/_forebay"):
     forebay.index.files(
         "data/jx_train", files, fields_from_path=forebay.index.PARENT

@@ -62,6 +62,10 @@ All notable changes to forebay are recorded here. The format follows
 
 ### Changed
 
+- A relative path in a list of files, or in a file column of `forebay.index.table`, starts from the working directory,
+  as a pattern does, unless `files_dir=` is given. In `index.files` and `index.table` it started from `manifest_dir`: pass
+  `files_dir=manifest_dir` for that. `index.tokens`, `index.lines` and `index.tfrecord` start such paths from
+  `files_dir=` too, where they ignored it. Manifests are unchanged: they record absolute paths.
 - Optional arguments of the declarations and of the data-in functions are given by name. A call takes by position only
   the arguments it needs, or its first when it needs none: `forebay.Plan(dataset, global_batch_size=256)`,
   `forebay.Clips(16, stride=4)`, `forebay.Tensor("depth", dtype=...)`, `forebay.prime(source, dataset_dir, columns=...)`.

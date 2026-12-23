@@ -12,7 +12,7 @@ import torch
 
 import forebay
 
-files = sorted(os.path.abspath(f) for f in glob.glob("data/images/*/*.jpg"))
+files = sorted(glob.glob("data/images/*/*.jpg"))
 if not os.path.exists("data/ks_train/_forebay"):
     forebay.index.files(
         "data/ks_train",
