@@ -49,4 +49,4 @@ Where our loader differs from upstream's:
 
 - Argoverse 2 ring cameras in place of nuScenes; the sampling, the BGR images and the channel swap on the GPU are upstream's
 - images are read by OpenCV, mmcv's default backend, and resized to 256 x 512 in the worker as uint8 (upstream resizes in each project's own transform)
-- the previous sweeps are given as rows, not read as point clouds: forebay's batch has none
+- the previous sweeps are given as rows, not read as point clouds: Forebay's batch has none

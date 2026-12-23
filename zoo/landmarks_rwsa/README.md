@@ -63,5 +63,5 @@ Gaps found:
 
 Where our loader differs from upstream's:
 
-- without the edge-map labels, which forebay's batch does not hold; the bench has an extra row with them
+- without the edge-map labels, which Forebay's batch does not hold; the bench has an extra row with them
 - one OpenCV thread for each worker, and persistent workers

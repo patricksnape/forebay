@@ -48,6 +48,6 @@ Gaps found:
 
 Where our loader differs from upstream's:
 
-- no resampling, orientation or foreground crop: forebay's volumes were written without them
+- no resampling, orientation or foreground crop: Forebay's volumes were written without them
 - the workers persist: an epoch here is 4 batches, and restarting them would dominate
 - the case 95 slices deep is zero-padded to 96, so that batches collate

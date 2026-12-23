@@ -54,5 +54,5 @@ Gaps found:
 Where our loader differs from upstream's:
 
 - 8 consecutive 300VW frames under one draw, from frames stored as JPEG files
-- STAR's flip, crop and random similarity, without its texture augmentation, heatmaps and edge maps: forebay's batch has none
+- STAR's flip, crop and random similarity, without its texture augmentation, heatmaps and edge maps: Forebay's batch has none
 - pinned batches and persistent workers

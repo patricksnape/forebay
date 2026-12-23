@@ -78,7 +78,7 @@ ENTRIES: dict[str, Upstream] = {
         differs=[
             "Argoverse 2 ring cameras in place of nuScenes; the sampling, the BGR images and the channel swap on the GPU are upstream's",
             "images are read by OpenCV, mmcv's default backend, and resized to 256 x 512 in the worker as uint8 (upstream resizes in each project's own transform)",
-            "the previous sweeps are given as rows, not read as point clouds: forebay's batch has none",
+            "the previous sweeps are given as rows, not read as point clouds: Forebay's batch has none",
         ]),
     "medical_monai": Upstream(
         "Project-MONAI/tutorials", "6479351b47857b95d120a6ab6f204f27b095ccf5",
@@ -96,7 +96,7 @@ ENTRIES: dict[str, Upstream] = {
                  "\"        train_ds = CacheDataset(\\n\","),
         ],
         differs=[
-            "no resampling, orientation or foreground crop: forebay's volumes were written without them",
+            "no resampling, orientation or foreground crop: Forebay's volumes were written without them",
             "the workers persist: an epoch here is 4 batches, and restarting them would dominate",
             "the case 95 slices deep is zero-padded to 96, so that batches collate",
         ],
@@ -148,7 +148,7 @@ ENTRIES: dict[str, Upstream] = {
                  "class DataModuleWFLW(BaseDataModule):"),
         ],
         differs=[
-            "without the edge-map labels, which forebay's batch does not hold; the bench has an extra row with them",
+            "without the edge-map labels, which Forebay's batch does not hold; the bench has an extra row with them",
             "one OpenCV thread for each worker, and persistent workers",
         ]),
     "image_cls_timm": Upstream(
@@ -262,7 +262,7 @@ ENTRIES: dict[str, Upstream] = {
         ],
         differs=[
             "8 consecutive 300VW frames under one draw, from frames stored as JPEG files",
-            "STAR's flip, crop and random similarity, without its texture augmentation, heatmaps and edge maps: forebay's batch has none",
+            "STAR's flip, crop and random similarity, without its texture augmentation, heatmaps and edge maps: Forebay's batch has none",
             "pinned batches and persistent workers",
         ]),
     "sd_kohya": Upstream(
