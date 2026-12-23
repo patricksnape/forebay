@@ -34,14 +34,14 @@ schema = {"scan": writer.Tensor(np.float32, (16, 16)), "label": np.int64}
 os.makedirs("data", exist_ok=True)
 try:
     forebay.ingest.from_loader(
-        "data/scans", JitteredScans(), schema, overwrite=True
+        "data/packed_scans", JitteredScans(), schema, overwrite=True
     )
 except ValueError as e:
     # the randomness check refuses to freeze the jitter into the data
     print(str(e).split(". ")[0])
 
 indexed = forebay.ingest.from_loader(
-    "data/scans", Scans(), schema, overwrite=True
+    "data/packed_scans", Scans(), schema, overwrite=True
 )
 plan = forebay.Plan(indexed.dataset, global_batch_size=8, seed=0)
 
