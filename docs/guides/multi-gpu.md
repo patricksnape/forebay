@@ -92,7 +92,9 @@ torchrun --standalone --nproc-per-node=4 multigpu_torchrun.py
 
 `RANK` identifies the process across all machines. `LOCAL_RANK` selects a GPU
 on this machine. If you omit the rank and world size from the plan, each
-process gets the entire batch.
+process gets the entire batch. Forebay warns about this when the processes
+have joined a `torch.distributed` group. Pass `world_size=1` if you want
+every process to read the same samples.
 
 Forebay divides the data. Your training framework synchronises the model.
 See the [distributed PyTorch loop](../examples/train.md#the-same-loop-under-torchrun-ddp)
