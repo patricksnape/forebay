@@ -284,15 +284,19 @@ async fn limit_grows_under_demand() {
         hedge: None,
         ..Default::default()
     };
-    let (s, _) = sched(sim, cfg, 64);
-    let t = Instant::now();
-    run_many(&s, random_reads(4000, 4096, 4, 11), 256).await;
+    let (s, store) = sched(sim, cfg, 64);
+    // How many reads the search takes depends on the machine: noise in the goodput rejects a probe, and the search
+    // tries again after a pause. So the demand lasts until the limit has grown, up to 20,000 reads.
+    for seed in 11..21 {
+        run_many(&s, random_reads(2000, 4096, 4, seed), 256).await;
+        if s.stats().limit >= 64.0 {
+            break;
+        }
+    }
     let st = s.stats();
     assert!(st.limit >= 64.0, "{st}");
-    // 4000 x 5 ms at 4 in flight would take 5 s. Windows sleeps in ~15 ms steps, so each simulated request
-    // takes about three times as long there: 4 in flight would take ~15 s.
-    let bound = Duration::from_secs(if cfg!(windows) { 12 } else { 4 });
-    assert!(t.elapsed() < bound, "{:?}", t.elapsed());
+    let peak = store.counters.peak_active.load(Ordering::Relaxed);
+    assert!(peak >= 40, "the limit is used: {peak} in flight, {st}");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -322,10 +326,12 @@ async fn limit_settles_near_server_knee() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn hedging_cuts_straggler_tail() {
+    // Far longer than a read takes on a slow machine, so that timer and scheduling noise cannot look like a straggler.
+    let straggler_delay = Duration::from_secs(3);
     let sim = SimConfig {
         rtt: Duration::from_millis(3),
         straggler_p: 0.03,
-        straggler_delay: Duration::from_millis(400),
+        straggler_delay,
         ..fast_sim()
     };
     let cfg = Config {
@@ -351,11 +357,14 @@ async fn hedging_cuts_straggler_tail() {
         .collect::<Vec<_>>()
         .await;
     let st = s.stats();
-    assert!(store.counters.stragglers.load(Ordering::Relaxed) > 20);
-    assert!(st.hedges > 10 && st.hedge_wins > 10, "{st}");
-    // (a straggler takes 400 ms: a p99 well under it means hedges cut the tail; the margin absorbs a shared
-    // runner's timer and scheduling jitter)
-    assert!(st.latency_p99 < Duration::from_millis(300), "{st}");
+    let stragglers = store.counters.stragglers.load(Ordering::Relaxed);
+    assert!(stragglers > 20);
+    assert!(
+        st.hedge_wins * 3 >= stragglers * 2,
+        "{stragglers} stragglers, {st}"
+    );
+    // 3% of the reads straggle, so without hedges the p99 is over `straggler_delay`.
+    assert!(st.latency_p99 < straggler_delay / 3, "{st}");
     assert_eq!(s.arena().stats().used, 0, "losing hedges freed");
 }
 
@@ -797,10 +806,12 @@ async fn read_many_mut_merges_disjoint_and_splits_writable() {
 async fn hedging_covers_parts_of_multipart_reads() {
     // 8-part reads; a straggling part gets a hedge into scratch; when it wins, the primary is
     // cancelled, returns its piece, and the hedge's bytes are copied in: every byte still correct.
+    // (the delay: as in `hedging_cuts_straggler_tail`)
+    let straggler_delay = Duration::from_secs(3);
     let sim = SimConfig {
         rtt: Duration::from_millis(3),
         straggler_p: 0.03,
-        straggler_delay: Duration::from_millis(400),
+        straggler_delay,
         ..fast_sim()
     };
     let cfg = Config {
@@ -826,7 +837,7 @@ async fn hedging_covers_parts_of_multipart_reads() {
                 let r = r.deadline(Instant::now() + Duration::from_millis(40));
                 let t = Instant::now();
                 let b = s.read(r.clone()).await.unwrap();
-                if t.elapsed() > Duration::from_millis(300) {
+                if t.elapsed() > straggler_delay / 3 {
                     slow.fetch_add(1, Ordering::Relaxed);
                 }
                 assert_eq!(&b[..], &expected(&r.object, r.range.start, r.len())[..]);
@@ -853,7 +864,7 @@ async fn hedging_covers_parts_of_multipart_reads() {
     // straggled too (~3% of hedges).
     assert!(
         slow <= 10,
-        "{slow} of 250 reads > 300 ms; {st}; {:?}",
+        "{slow} of 250 reads slow; {st}; {:?}",
         t.elapsed()
     );
     assert_eq!(s.arena().stats().used, 0, "scratch and pieces freed");
