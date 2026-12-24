@@ -1,24 +1,45 @@
-# Language-model pretraining: Megatron-Core's GPT samples
+# Pretrain a language model with Megatron samples
+
+If you have tokenized a corpus for Megatron-LM, you have a `.bin` file of token IDs and an
+`.idx` file that says where each document starts. This example trains from the same two
+files and gives the batch that Megatron's `GPTDataset` gives, with positions and a loss
+mask that respect the document boundaries.
 
 ## What the canonical loader does
-`reference.py` builds Megatron-Core's `GPTDataset` as Megatron-LM's `pretrain_gpt.py` builds it. Each epoch
-shuffles the documents of the `.bin` / `.idx` shard, concatenates them, cuts samples of `sequence_length + 1` ids
-and shuffles the samples. With `--reset-position-ids --eod-mask-loss`, a sample's positions restart after each
-end-of-document id, and the loss is 0 where the input is that id. A torch DataLoader batches the samples.
+
+`reference.py` builds Megatron-Core's `GPTDataset` as Megatron-LM's `pretrain_gpt.py`
+does. For each epoch it
+
+1. shuffles the documents and joins them end to end;
+2. cuts samples of `sequence_length + 1` IDs;
+3. shuffles the samples.
+
+An end-of-document ID separates the documents. With `--reset-position-ids`, positions
+start again from 0 after it. With `--eod-mask-loss`, the loss is 0 where the input is that
+ID. A torch `DataLoader` batches the samples.
 
 ## The Forebay pipeline
+
 ```python
 --8<-- "zoo/lm_megatron/forebay_loader.py"
 ```
 
-- [`forebay.index.tokens`][forebay.index.tokens] reads the Megatron shard in place, its `.idx` included.
-- [`Documents(position_ids=True, eos=50256)`][forebay.Documents] gives the positions within each document, and
-  `loss_mask=True` gives 0 where the input is the end-of-document id.
-- `megatron_batch` names the batch's views as Megatron does: `tokens`, `labels`, `loss_mask`, `position_ids`.
+[`forebay.index.tokens`][forebay.index.tokens] indexes the Megatron files where they are,
+including the `.idx`. The plan cuts the stream into windows of `seq` inputs plus one ID
+for the last target.
+
+[`Documents(position_ids=True, eos=50256)`][forebay.Documents] gives the position of each
+ID in its own document. `loss_mask=True` gives 0 where the input is the end-of-document
+ID, 50256 for GPT-2.
+
+`megatron_batch` renames the results to Megatron's keys, `tokens`, `labels`, `loss_mask`
+and `position_ids`. The inputs and labels are two views of the same tensor, shifted by one
+ID.
 
 ## Checked against the canonical loader
-`python zoo/lm_megatron/check.py OUT` runs the check on the TinyStories shard that `zoo/lm_nanogpt/prepare.py`
-writes.
+
+`python zoo/lm_megatron/check.py OUT` runs the check on TinyStories, in the files that
+`zoo/lm_nanogpt/prepare.py` writes.
 
 | | Megatron | Forebay |
 |---|---|---|
@@ -27,16 +48,20 @@ writes.
 | an epoch | every id of the corpus once | every id once |
 
 ## Throughput
-Batches of 8 x 1024 ids with position ids and loss mask to the GPU, the data in the page cache, on a Ryzen 5 3600
-with an RTX 2060 SUPER. To reproduce, run `python zoo/lm_megatron/bench.py OUT`.
+
+The workload is batches of 8 x 1,024 IDs with position IDs and the loss mask, delivered to
+the GPU. The machine had a Ryzen 5 3600 and an RTX 2060 SUPER, and the data was in the
+page cache. To reproduce, run `python zoo/lm_megatron/bench.py OUT`.
 
 | Megatron `GPTDataset` (12 workers) | Forebay as-is |
 |---|---|
 | 6,188/s | 20,894/s (x3.4) |
 
 ## Caveats
-Megatron shuffles the documents before it cuts samples, so the documents next to each other in a sample change
-from epoch to epoch. Forebay cuts windows from the stream as it is stored and shuffles the windows.
+
+Megatron shuffles the documents before it cuts samples, so a document has different
+neighbours in each epoch. Forebay cuts windows from the stream in its stored order and
+shuffles the windows.
 
 ## Upstream
 [NVIDIA/Megatron-LM](https://github.com/NVIDIA/Megatron-LM/tree/f7aa73b2d9cdda75421be7067d221a5cb90e0f43) at commit `f7aa73b2d9cdda75421be7067d221a5cb90e0f43` (core_v0.20.1, installed).

@@ -1,67 +1,112 @@
-# Text-to-video training on images and videos: Wan (musubi-tuner)
+# Train Wan on images and videos
+
+Text-to-video models such as Wan 2.1 and 2.2 train on images and videos together. An image
+is a clip of one frame, and videos come in many lengths and shapes. Only samples of the
+same size can share a batch. This example plans both kinds with the rules of musubi-tuner,
+by kohya-ss, and reads either the pixels or cached latents.
 
 ## What the canonical loader does
-musubi-tuner (kohya-ss) trains Wan 2.1 and 2.2 on images and videos together. Its dataset code
-(`src/musubi_tuner/dataset/`: `bucket.py`, `media_utils.py`, `image_video_dataset.py`) prepares each sample in
-these steps:
 
-1. It picks the bucket of a fixed area (480p: 832 x 480) whose aspect ratio is nearest the sample's, every side
-   a multiple of 16 (`BucketSelector`).
-2. A video gives a clip of 4k + 1 frames at 16 fps from its first frame (`frame_extraction="head"`), of each
-   target frame count it holds; an image is a one-frame clip.
-3. It resizes each frame to cover the bucket and crops the centre (`resize_image_to_bucket`).
-4. A cache step encodes each sample's VAE latent and T5 text embedding once, and training reads the cache in
-   batches of one `(frames, height, width)` key.
+`reference.py` imports the rules from a clone of musubi-tuner. They are in
+`src/musubi_tuner/dataset/`, in `bucket.py`, `media_utils.py` and
+`image_video_dataset.py`.
 
-The entry imports these rules from a clone of musubi-tuner, in `reference.py`.
+1. **Choose a size.** `BucketSelector` holds sizes of one area, 832 x 480 for 480p, whose
+   sides are multiples of 16. Each sample takes the one with the nearest aspect ratio.
+2. **Choose a length.** A video gives a clip of 4k + 1 frames at 16 fps, starting at its
+   first frame (`frame_extraction="head"`). It gives one for each target length it can
+   fill. An image is a clip of one frame.
+3. **Resize.** `resize_image_to_bucket` makes each frame cover its bucket and crops the
+   centre.
+4. **Cache.** A separate step encodes the VAE latent and the T5 text embedding of each
+   sample once. Training reads this cache, in batches that share one
+   `(frames, height, width)` key.
 
 ## The Forebay pipeline
+
+One plan holds the images and the videos.
+
+```python
+plan = forebay.Plan(
+    forebay.Dataset(dataset_dir),
+    global_batch_size=8,
+    seed=0,
+    units=forebay.Clips(frames=(81, 49, 33, 17), fps=16, column="video"),
+    batching=forebay.Buckets(
+        sizes=sizes, batch=batch_table, metric=forebay.BucketMetric.ASPECT
+    ),
+)
+```
+
+[`forebay.Clips`][forebay.Clips] with several frame counts gives each video one clip, of
+the longest count it can fill. A video too short for 17 frames at 16 fps is not used. An
+image row is a clip of one frame.
+
+[`forebay.Buckets`][forebay.Buckets] gives each sample the nearest size.
+`BucketMetric.ASPECT` measures the distance as musubi does. The sample's key is then
+`(frames, height, width)`, and `batch=` sets how many samples of each key each rank gets
+in a step. A step is all images or all clips, on every rank.
+
+`plan.steps(epoch)` and `plan.samples(epoch)` count an epoch exactly before anything is
+read. The counts vary between epochs. By default (`Last.WRAP`), the samples left over for
+each key move into the next epoch.
+
+### Pixels or latents
+
+| Function | What it reads | What it delivers |
+|---|---|---|
+| `pixel_pipeline` | Images with [`forebay.Image`][forebay.Image] and clips with [`forebay.Video`][forebay.Video]. Each sample is resized to cover its bucket and cropped at the centre, on the GPU. | `batch["video"]`, `[B, frames, 3, H, W]` as `uint8`. An image has 1 frame. |
+| `latent_pipeline` | The cached rows, with [`forebay.Tensor`][forebay.Tensor]. | The latents in the shape of the step's key, `[B, 16, F', H', W']`, and the text embeddings padded to 512 with their lengths. |
+
+Every batch also has `batch["weight"]`. For a real sample it is one over the number of
+real samples in the step, over every rank. With `Last.PARTIAL`, some slots at the end of
+an epoch are filler, and their weight is 0.
+
+<details markdown="1">
+<summary>The complete loader</summary>
+
 ```python
 --8<-- "zoo/t2v_wan/forebay_loader.py"
 ```
 
-- One plan holds both media: `forebay.Clips(frames=(81, 49, 33, 17), fps=16)` gives each video one clip of the
-  longest tier it holds (a shorter video is not used), and an image row is a one-frame clip.
-  `forebay.Buckets(sizes=..., batch=...)` gives each sample the nearest bucket, so its key is `(frames, height,
-  width)`, and each key its own batch size per rank. Each step is all images or all clips on every rank.
-- `plan.steps(epoch)` and `plan.samples(epoch)` count an epoch exactly before anything is read; they vary from
-  epoch to epoch, because each key's leftover samples carry into the next epoch (`Last.WRAP`).
-- The pixel path reads the image steps with [`forebay.Image`][forebay.Image] and the clip steps with
-  [`forebay.Video`][forebay.Video], each sample resized to cover its bucket and centre cropped on the GPU:
-  `batch["video"]` is `[B, frames, 3, H, W]` uint8, an image step's frames 1.
-- The latent path reads the cached rows with [`forebay.Tensor`][forebay.Tensor]: each step's latents at its key's
-  shape, `[B, 16, F', H', W']`, and the text embeddings padded to 512 with their lengths.
-- Every batch has `batch["weight"]`: one over the step's real samples, over every rank, and 0 for a filler slot
-  (`Last.PARTIAL`).
+</details>
 
 ## A training step
-The loss weighs each sample by `batch["weight"]`, so a step of 8 images and a step of 1 clip count alike. This
-runs on the toy data it makes, on a GPU or the CPU:
+
+A step may hold 8 images or 1 clip. Multiply the loss of each sample by `batch["weight"]`
+and sum, so that both kinds of step count alike. This script makes its own toy data and
+runs on a GPU or the CPU.
 
 ```python
 --8<-- "docs/snippets/trainer_wan.py"
 ```
 
 ## Checked against the canonical loader
-`python zoo/t2v_wan/check.py OUT_DIR MUSUBI_REPO` (musubi-tuner f8a1b03) runs on 120 OpenVid-1M clips and 600
-PD12M images, primed with `forebay.prime` (videos re-encoded as H.264, both media at a short side of at most 480):
+
+`python zoo/t2v_wan/check.py OUT_DIR MUSUBI_REPO` runs the check, here against
+musubi-tuner f8a1b03. The data is 120 clips of OpenVid-1M and 600 images of PD12M.
+`forebay.prime` prepared both with a short side of at most 480, and encoded the videos
+again as H.264.
 
 | | result |
 |---|---|
 | bucket sizes = musubi's `BucketSelector((832, 480), "wan")` | 42 / 42 |
-| each sample's bucket = musubi's | 714 / 720; the other 6 sit between two buckets |
+| each sample's bucket = musubi's | 716 / 720; the other 4 sit between two buckets |
 | each video's tier = musubi's longest target frame count at 16 fps | 120 / 120 |
 | epoch 0: every sample once, each step one key at its batch size and shape | 720 samples, 35 keys, 282 steps |
 | images against `resize_image_to_bucket` (forebay: GPU bilinear) | median 1.28, worst 6.60 uint8 levels |
-| clip frames against `load_video` at the bucket | median 1.33, worst 3.71 uint8 levels |
+| clip frames against `load_video` at the bucket | median 1.35, worst 4.74 uint8 levels |
 | latents: each step one key, `[B, 16, F', H', W']`, each slot its row's | 282 / 282 steps |
 
-The six samples between two buckets differ because musubi takes the nearest width over height and the default
-metric the nearest log aspect ratio; `forebay.Buckets(metric=forebay.BucketMetric.ASPECT)` takes musubi's.
+Four images get another bucket because they sit almost exactly between two. The manifest
+of a primed dataset keeps the size of the source image. Resizing rounds the aspect ratio
+slightly, and musubi measures the stored file.
 
 ## Throughput
-On a Ryzen 5 3600 with an RTX 2060 SUPER and 32 GB (`bench.py OUT_DIR MUSUBI_REPO`; images and clips each count as
-one sample, 20 s runs after a warm-up, median of 3):
+
+The machine had a Ryzen 5 3600, an RTX 2060 SUPER and 32 GB of RAM.
+`bench.py OUT_DIR MUSUBI_REPO` counts an image or a clip as one sample. Rates are the
+median of three runs of 20 s after a warm-up.
 
 | | samples/s | RAM added / VRAM added | first batch |
 |---|---|---|---|
@@ -69,14 +114,18 @@ one sample, 20 s runs after a warm-up, median of 3):
 | Forebay pixel path | 492 (x30) | +0.5 / +3.6 GB | 0.12 s |
 | Forebay latent path (cached rows, ~1 MB each) | 7,114 | +0.3 / +0.2 GB | 0.15 s |
 
-musubi's number is the work of its cache step per sample; its training reads per-item `.safetensors` caches,
-which this entry does not write.
+The rate for musubi-tuner is for its caching step. In training it reads a `.safetensors`
+file per sample, which this example does not write.
 
 ## Caveats
-- The entry's latent and text encoders are deterministic stand-ins with Wan's shapes and strides: the real
-  encoders do not fit next to the loader on an 8 GB GPU, and the entry checks the loader.
-- musubi caches a clip of every tier a video holds; the plan takes one clip of the longest per video and epoch.
-- The latent path reads tensors alone; a cached text embedding beside the pixel path is not offered.
+
+- **The encoders are stand-ins.** The latents and text embeddings have Wan's shapes and
+  strides, but a simple fixed function makes them. The real encoders do not fit beside the
+  loader on an 8 GB GPU, and this example checks the loader.
+- **One clip per video.** musubi caches a clip of every length a video can fill. The plan
+  takes the longest one, once per epoch.
+- **Latents come alone.** The latent path reads only tensors. You cannot read a cached
+  text embedding beside the pixel path.
 
 ## Upstream
 [kohya-ss/musubi-tuner](https://github.com/kohya-ss/musubi-tuner/tree/f8a1b03794a49239a3539015075f5123d6c07d66) at commit `f8a1b03794a49239a3539015075f5123d6c07d66` (v0.3.6).

@@ -1,25 +1,44 @@
-# Language-model pretraining: nanoGPT's batches
+# Pretrain a language model with nanoGPT batches
+
+nanoGPT stores its training text as one long file of token IDs, `train.bin`. Each sample
+is a slice of that file, and the target is the same slice moved along by one ID. This
+example reads the same file and gives the same `x` and `y`.
 
 ## What the canonical loader does
-`reference.py` is [nanoGPT](https://github.com/karpathy/nanoGPT)'s `get_batch`. nanoGPT trains on `train.bin`:
-GPT-2 ids as uint16 in one stream, with the end-of-text id after every document. Each batch opens a fresh
-`np.memmap`, draws `batch_size` offsets uniformly with replacement, stacks `block_size + 1` ids from each as int64
-inputs and targets, and copies them from pinned memory to the GPU on the training thread.
+
+`reference.py` is the `get_batch` function of
+[nanoGPT](https://github.com/karpathy/nanoGPT). `train.bin` holds GPT-2 IDs as `uint16` in
+one stream, with the end-of-text ID after every document. For each batch, the training
+thread
+
+1. opens a new `np.memmap` of the file;
+2. draws `batch_size` offsets uniformly, with replacement;
+3. stacks `block_size + 1` IDs from each offset, as `int64` inputs and targets;
+4. copies them to the GPU from pinned memory.
 
 ## The Forebay pipeline
+
 ```python
 --8<-- "zoo/lm_nanogpt/forebay_loader.py"
 ```
 
-- [`forebay.index.tokens`][forebay.index.tokens] reads nanoGPT's `train.bin` as it is, and
-  `Plan(units=forebay.TokenWindows(block_size))` cuts windows of `block_size + 1` ids from it, and [`forebay.Tokens`][forebay.Tokens] delivers them.
-- Windows start at multiples of `block_size`. Every epoch reads each window once in a fresh order
-  (`Shuffle.GLOBAL`), or shuffles them within 1 MiB blocks ([`Blocks`][forebay.Blocks]) for larger reads.
-- The inputs and targets are views of one int64 batch on the GPU.
+[`forebay.index.tokens`][forebay.index.tokens] indexes `train.bin` where it is.
+`Plan(units=forebay.TokenWindows(block_size))` cuts the stream into windows of
+`block_size + 1` IDs, and [`forebay.Tokens`][forebay.Tokens] delivers them. The inputs and
+targets are views of one `int64` batch on the GPU.
+
+Windows start at multiples of `block_size`, and each epoch reads every window once. You
+can choose how they are shuffled.
+
+| Order | What it does |
+|---|---|
+| `Shuffle.GLOBAL` | Shuffles all windows afresh each epoch. |
+| [`Blocks`][forebay.Blocks], with `blocks=True` | Reads 1 MiB at a time and shuffles the windows of 64 such blocks together. The reads are larger. |
 
 ## Checked against the canonical loader
-`python zoo/lm_nanogpt/check.py OUT` runs the check on TinyStories tokenized with GPT-2 by `zoo/lm_nanogpt/prepare.py`
-(541,469,600 ids).
+
+`python zoo/lm_nanogpt/check.py OUT` runs the check on TinyStories.
+`zoo/lm_nanogpt/prepare.py` tokenizes it with GPT-2 into 541,469,600 IDs.
 
 | | nanoGPT | Forebay |
 |---|---|---|
@@ -29,20 +48,29 @@ inputs and targets, and copies them from pinned memory to the GPU on the trainin
 | where windows start | uniform offsets | the same spread over 100 parts of the corpus (TV 0.023, noise bound 0.054) |
 | an epoch | draws with replacement cover 63% of the windows | every window once |
 
+TV is the total variation distance between two distributions. It is 0 when they are
+identical. The noise bound is what random sampling alone would give.
+
+Look at the last row. Drawing with replacement repeats some windows and misses others, so
+nanoGPT covers 63% of the windows with as many draws as Forebay makes in an epoch.
+
 ## Throughput
-Batches of 12 x 1024 ids to the GPU, the data in the page cache, on a Ryzen 5 3600 with an RTX 2060 SUPER. To
-reproduce, run `python zoo/lm_nanogpt/bench.py OUT`.
+
+The workload is batches of 12 x 1,024 IDs, delivered to the GPU. The machine had a Ryzen 5
+3600 and an RTX 2060 SUPER, and the data was in the page cache. To reproduce, run
+`python zoo/lm_nanogpt/bench.py OUT`.
 
 | nanoGPT `get_batch` | Forebay as-is (`Shuffle.GLOBAL`) | Forebay `Blocks` |
 |---|---|---|
 | 24,528/s | 63,924/s (x2.6) | 48,162/s (x2.0) |
 
-For a corpus that does not fit in memory, [Language models](../guides/language-models.md#performance) compares
-the loaders cold.
+For a corpus that does not fit in memory, [Language
+models](../guides/language-models.md#performance) compares the loaders with a cold cache.
 
 ## Caveats
-nanoGPT starts windows at any offset. Forebay's windows start at multiples of `block_size`, and an epoch reads
-each one once.
+
+nanoGPT can start a window at any offset. Forebay's windows start at multiples of
+`block_size`.
 
 ## Upstream
 [karpathy/nanoGPT](https://github.com/karpathy/nanoGPT/tree/3adf61e154c3fe3fca428ad6bc3818b27a3b8291) at commit `3adf61e154c3fe3fca428ad6bc3818b27a3b8291` (commit of 2025-11-12, the current head; no releases).

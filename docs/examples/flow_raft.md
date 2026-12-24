@@ -1,23 +1,49 @@
-# Optical flow: RAFT FlowAugmentor
+# Read frame pairs and optical flow
+
+An optical flow model takes two frames and predicts how far each pixel moves between them.
+When you crop, scale or flip the frames, the flow has to change with them. This example
+applies RAFT's augmentation to pairs of frames from Sintel.
 
 ## What the canonical loader does
-The canonical loader is `core/utils/augmentor.py` from princeton-vl/RAFT, with its draws ported in `reference.py`.
 
-- `color_transform` gives each frame its own `ColorJitter(0.4, 0.4, 0.4, 0.5/3.14)` draw with probability 0.2. Otherwise it applies one draw to the stacked pair.
-- `eraser_transform` runs with probability 0.5. It draws 1 or 2 boxes with sides of 50-99 on the second image and fills them with that image's mean colour.
-- The spatial part (scale, stretch, crop and flips) uses Forebay's geometric ops, which `bench/spec/check_sintel.py` checks.
+The original is `core/utils/augmentor.py` from princeton-vl/RAFT. `reference.py` ports its
+random draws.
+
+- **Colour.** With probability 0.2, `color_transform` gives each frame its own
+  `ColorJitter(0.4, 0.4, 0.4, 0.5/3.14)` draw. This is the *asymmetric* case. Otherwise
+  both frames share one draw.
+- **Occlusion.** With probability 0.5, `eraser_transform` draws one or two boxes on the
+  second frame, with sides of 50 to 99 pixels. It fills them with the mean colour of that
+  frame.
+- **Geometry.** RAFT then scales, stretches, crops and flips the pair.
+  `bench/spec/check_sintel.py` checks Forebay's geometric operations separately, and the
+  reference uses them for this part.
 
 ## The Forebay pipeline
+
 ```python
 --8<-- "zoo/flow_raft/forebay_loader.py"
 ```
 
-- Two [`forebay.Image`][forebay.Image] sources, `img1` and `img2`, read the frames, and a [`forebay.Tensor`][forebay.Tensor] source reads the `float32` flow field, declared as `role=forebay.Role.VECTOR_FIELD, belongs_to="img1"`.
-- [`Pipeline.transform`][forebay.Pipeline.transform] runs [`RandomScaleCrop`][forebay.RandomScaleCrop], [`HFlip`][forebay.HFlip], [`VFlip`][forebay.VFlip], [`ColorJitter`][forebay.ColorJitter] and [`Occlude`][forebay.Occlude] on both images. The flow is a vector-field target, so it moves through the same geometry.
-- `ColorJitter` gives the columns after the first their own draws with probability 0.2. `Occlude` is restricted to the second image's column, so its boxes land only on `img2`.
+Two [`forebay.Image`][forebay.Image] sources, `img1` and `img2`, read the frames. A
+[`forebay.Tensor`][forebay.Tensor] source reads the flow as `float32`.
+
+`role=forebay.Role.VECTOR_FIELD` and `belongs_to="img1"` tell Forebay that the flow
+describes the motion of the first image. The geometric transforms then move the flow
+through the same crop and flips, and [`Pipeline.transform`][forebay.Pipeline.transform]
+only has to name the two images.
+
+| RAFT | Forebay |
+|---|---|
+| random scale, stretch and crop | [`RandomScaleCrop`][forebay.RandomScaleCrop] |
+| flips | [`HFlip`][forebay.HFlip] and [`VFlip`][forebay.VFlip] |
+| `color_transform` | [`ColorJitter`][forebay.ColorJitter] with `asymmetric=0.2`, which gives the second image its own draw with probability 0.2 |
+| `eraser_transform` | [`Occlude`][forebay.Occlude] with `columns=("img2",)`, which restricts the boxes to the second image |
 
 ## Checked against the canonical loader
-`python zoo/flow_raft/check.py SINTEL_VIEW SINTEL_ROOT` runs the check.
+
+`python zoo/flow_raft/check.py SINTEL_VIEW SINTEL_ROOT` compares the random decisions of
+both, then checks batches of Sintel.
 
 | | RAFT | Forebay |
 |---|---|---|
@@ -28,7 +54,14 @@ The canonical loader is `core/utils/augmentor.py` from princeton-vl/RAFT, with i
 | Sintel batches: symmetric samples share one jitter, boxes only in img2 with one colour, img1 untouched | | yes |
 
 ## Throughput
-The workload is Sintel pairs with flow at batch 6. Figures are samples/s in steady state, the median of alternating runs, on an A100-SXM4-80GB with 16 CPU cores and 64 GiB of RAM (Modal) and the data in the page cache. "As-is" is Forebay on the data as it is, indexed in place with default settings. "Primed + tuned" is Forebay on data prepared with [`prime_for`][forebay.priming.prime_for], with settings from [`tune`][forebay.tune]. [Performance](../performance/index.md) describes the method.
+
+The workload is Sintel pairs with their flow, in batches of 6. Rates are samples per
+second in steady state, each the median of alternating runs. The machine had an
+A100-SXM4-80GB, 16 CPU cores and 64 GiB of RAM (Modal), and the data was in the page
+cache. "As-is" reads the source files in place with the default settings. "Primed" reads a
+copy of the data prepared with [`prime_for`][forebay.priming.prime_for]. "Tuned" uses the
+settings that [`tune`][forebay.tune] measured on this machine.
+[Performance](../performance/index.md) describes the method.
 
 | loader | rate | vs canonical | RAM added | VRAM added | first batch |
 |---|---|---|---|---|---|
@@ -37,12 +70,19 @@ The workload is Sintel pairs with flow at batch 6. Figures are samples/s in stea
 | Forebay primed | 1,633/s | x15.1 | 0.5 GB | 0.3 GB | 0.25 s |
 | Forebay primed + tuned | 1,612/s | x14.9 | 0.5 GB | 0.3 GB | 0.50 s |
 
-As-is, PNG decode on the CPU (14 of 16 cores) and the GPU (75%) both run near their limits. Primed to FBZC, the GPU sets the pace (91% busy, 8.9 GB/s over PCIe).
+As-is, decoding PNG on the CPU (14 of 16 cores) and the work on the GPU (75% busy) both
+run near their limits. The primed copy uses FBZC, Forebay's lossless codec. The GPU then
+sets the pace. It is 91% busy and receives 8.9 GB/s over PCIe.
 
 ## Caveats
-- In symmetric samples RAFT jitters the stacked pair, so its contrast uses the pair's mean. Forebay applies the same factors to each frame, so its contrast uses each frame's own mean.
-- RAFT erases before the spatial transform, placing boxes in source pixels that are then scaled. Forebay erases after the crop.
-- KITTI, with sparse 16-bit flow, a valid mask and `SparseFlowAugmentor`, is not covered.
+
+- **Contrast differs slightly for shared draws.** RAFT jitters the two frames as one
+  stacked image, so the contrast is relative to the mean of the pair. Forebay applies the
+  same factors to each frame, relative to that frame's own mean.
+- **The boxes are placed at another point.** RAFT erases before the spatial transform, so
+  its boxes are scaled with the image. Forebay erases after the crop.
+- **KITTI is not covered.** It needs sparse 16-bit flow, a mask of valid pixels and
+  `SparseFlowAugmentor`.
 
 ## Upstream
 [princeton-vl/RAFT](https://github.com/princeton-vl/RAFT/tree/2888e15a51fa41140771d3f498ed8023cff098d1) at commit `2888e15a51fa41140771d3f498ed8023cff098d1` (commit of 2025-08-24, the current head; no releases).

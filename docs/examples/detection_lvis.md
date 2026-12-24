@@ -1,27 +1,85 @@
-# Detection: LVIS with detectron2 repeat-factor sampling and aspect grouping
+# Group LVIS detection images
+
+LVIS has over a thousand object categories, and many appear in only a few images.
+detectron2 trains on it by repeating images with rare categories and by batching images of
+the same orientation to reduce padding. This example does both, and moves the boxes and
+polygons with each image.
 
 ## What the canonical loader does
-`reference.py` ports detectron2, which needs a compiled install. The sources are `data/samplers/distributed_sampler.py`, `data/common.py` and `data/dataset_mapper.py`.
 
-- `RepeatFactorTrainingSampler.repeat_factors_from_category_frequency` gives each category `c` the repeat factor `r(c) = max(1, sqrt(t / f(c)))`, where `f(c)` is the share of images that contain `c` and `t = 0.001`. An image's `r` is the maximum over its categories.
-- `_get_epoch_indices` rounds each repeat factor stochastically per epoch (`floor(r) + (U < frac)`), so an epoch holds `sum(r)` samples.
-- `AspectRatioGroupedDataset` gives each batch one orientation: either `w > h` or not.
-- The mapper applies `ResizeShortestEdge`, with the short side drawn from 640..800 and the long side at most 1333, then a flip. `ImageList.from_tensors(size_divisibility=32)` pads each batch to its largest image.
+detectron2 needs a compiled install, so `reference.py` ports the parts that decide what is
+loaded. They come from `data/samplers/distributed_sampler.py`, `data/common.py` and
+`data/dataset_mapper.py`.
+
+1. **Repeat rare images.** `RepeatFactorTrainingSampler` gives each category `c` the
+   repeat factor `r(c) = max(1, sqrt(t / f(c)))`. Here `f(c)` is the share of images that
+   contain `c`, and `t` is 0.001. An image takes the largest factor of its categories.
+2. **Round per epoch.** A factor of 1.3 cannot be used directly. `_get_epoch_indices`
+   rounds it at random, to `floor(r) + (U < frac)`, so an epoch holds `sum(r)` samples on
+   average.
+3. **Group by shape.** `AspectRatioGroupedDataset` fills each batch either with images
+   wider than they are tall or with the others.
+4. **Resize and pad.** `ResizeShortestEdge` draws the length of the short side from 640 to
+   800, with the long side at most 1333. A random flip follows.
+   `ImageList.from_tensors(size_divisibility=32)` pads each batch to its largest image.
 
 ## The Forebay pipeline
-`python zoo/detection_lvis/prepare.py COCO_VAL2017 LVIS_V1_VAL_JSON OUT` prepares the data: the val2017 part of LVIS v1 val, 4,752 annotated images. The categories become an annotation set `lvis` of [`Tags`][forebay.annotations.Tags].
+
+The data is the part of the LVIS v1 validation set whose images are in COCO val2017, 4,752
+annotated images.
+
+```sh
+python zoo/detection_lvis/prepare.py COCO_VAL2017 LVIS_V1_VAL_JSON OUT
+```
+
+The categories of each image become an annotation set of
+[`Tags`][forebay.annotations.Tags] called `lvis`. The plan then does steps 1 to 3.
+
+```python
+plan = forebay.Plan(
+    forebay.Dataset("OUT"),
+    global_batch_size=16,
+    seed=0,
+    weights=forebay.RepeatFactor("cats", thresh=0.001),
+    rule=forebay.Homogeneous("orient"),
+    window=forebay.StorageWindow(reuse=8, pool_mb=128, block_mb=8),
+)
+```
+
+[`forebay.RepeatFactor`][forebay.RepeatFactor] computes the same factors as detectron2,
+and an epoch holds `sum(r)` samples. [`forebay.Homogeneous`][forebay.Homogeneous] keeps
+one orientation in each batch. A rule like this chooses samples together, so it needs the
+[`forebay.StorageWindow`][forebay.StorageWindow].
+
+### Images of different sizes in one batch
+
+`train_pipeline` adds `ResizeShortestEdge` to [`forebay.Image`][forebay.Image]. The images
+in a batch then have different sizes. Forebay places each at the top left of a shared
+canvas and fills the rest with zeros. The canvas is the size of the largest image, rounded
+up to a multiple of 32. Forebay works it out from the sizes in the manifest, before it
+reads any image. `batch["image_size"]` holds the height and width of each image inside the
+canvas.
+
+### Boxes and polygons
+
+`instances_pipeline` adds a map stage, `Instances`. For each image, `batch["crop"]` gives
+the rectangle of the source it came from and `batch["flip"]` says whether it was mirrored.
+The stage passes both to `forebay.geometric.crop_boxes` and `crop_points` to move the
+annotations. [`forebay.source_rows`][forebay.source_rows] tells it which annotations
+belong to each row.
+
+<details markdown="1">
+<summary>The complete loader</summary>
 
 ```python
 --8<-- "zoo/detection_lvis/forebay_loader.py"
 ```
 
-- [`forebay.RepeatFactor`][forebay.RepeatFactor] gives detectron2's repeat factors, and an epoch holds `sum(r)` uses.
-- [`forebay.Homogeneous`][forebay.Homogeneous] keeps one orientation per batch. It needs a [`forebay.StorageWindow`][forebay.StorageWindow] plan.
-- In `train_pipeline`, [`forebay.Image`][forebay.Image] with `ResizeShortestEdge` resizes the short side to a drawn length and caps the long side. Each image sits at the top left of a per-batch canvas, with zeros elsewhere. The canvas is the batch's largest image rounded up to 32, computed from the manifest sizes before any image is read. `batch["image_size"]` holds each image's `(h, w)`.
-- In `instances_pipeline`, image batches report each item's source rectangle in `batch["crop"]` and its flip in `batch["flip"]`. The `Instances` map stage moves boxes and polygons with `forebay.geometric.crop_boxes` and `crop_points`, and finds each image's annotations through [`forebay.source_rows`][forebay.source_rows].
+</details>
 
 ## Checked against the canonical loader
-`python zoo/detection_lvis/check.py OUT` runs the check over 4 epochs at batch 16.
+
+`python zoo/detection_lvis/check.py OUT` runs both over 4 epochs in batches of 16.
 
 | | detectron2 | Forebay |
 |---|---|---|
@@ -37,8 +95,18 @@
 | pixels vs PIL bilinear (detectron2 ResizeTransform) of the (flipped) image | | 0.16 levels mean; flipped 48% |
 | box / polygon transform vs detectron2 | | equal to 6e-5 px (1,353 polygons) |
 
+TV is the total variation distance between two distributions. It is 0 when they are
+identical and 1 when they have nothing in common.
+
 ## Throughput
-The workload is repeat-factor sampling with aspect grouping at batch 16. Figures are samples/s in steady state, the median of alternating runs, on an A100-SXM4-40GB with 16 CPU cores and 64 GiB of RAM (Modal) and the data in the page cache. "As-is" is Forebay on the data as it is, indexed in place with default settings. "Primed + tuned" is Forebay on data prepared with [`prime_for`][forebay.priming.prime_for], with settings from [`tune`][forebay.tune]. [Performance](../performance/index.md) describes the method.
+
+The workload is repeat-factor sampling with aspect grouping in batches of 16. Rates are
+samples per second in steady state, each the median of alternating runs. The machine had
+an A100-SXM4-40GB, 16 CPU cores and 64 GiB of RAM (Modal), and the data was in the page
+cache. "As-is" reads the source files in place with the default settings. "Primed" reads a
+copy of the data prepared with [`prime_for`][forebay.priming.prime_for]. "Tuned" uses the
+settings that [`tune`][forebay.tune] measured on this machine.
+[Performance](../performance/index.md) describes the method.
 
 | loader | rate | vs canonical | RAM added | VRAM added | first batch |
 |---|---|---|---|---|---|
@@ -46,11 +114,19 @@ The workload is repeat-factor sampling with aspect grouping at batch 16. Figures
 | Forebay as-is (JPEGs in place) | 7,532/s | x8.9 | 1.0 GB | 0.8 GB | 0.38 s |
 | Forebay primed + tuned | 9,740/s | x11.4 | 1.0 GB | 0.8 GB | 0.40 s |
 
-The cores set the pace: decoding the JPEGs at full size keeps all 16 busy, while the GPU is at 56% as-is and 75% primed. COCO's images are mostly smaller than the 800-pixel short side, so priming stores them at about their size, and it gains less here (+29%) than in entries whose training resolution is smaller than their images.
+The CPU sets the pace. Decoding the JPEGs at full size keeps all 16 cores busy, while the
+GPU is 56% busy as-is and 75% busy with the primed copy.
+
+Priming adds 29% here, less than in the examples that train on small crops. Most COCO
+images are smaller than the 800-pixel short side, so the primed copy stores them at about
+their original size.
 
 ## Caveats
-- Polygons move with the image but are not rasterised. Masks are the model's job.
-- The pixel comparison is against PIL bilinear on the decoded image. Forebay decodes at a reduced DCT scale and resizes on the GPU.
+
+- Forebay moves the polygons with the image but does not turn them into masks. Your model
+  does that.
+- The pixel comparison is against PIL's bilinear resize of the fully decoded image.
+  Forebay decodes at a reduced DCT scale and resizes on the GPU.
 
 ## Upstream
 [facebookresearch/detectron2](https://github.com/facebookresearch/detectron2/tree/8b61e102e7708427e039ecd9691bf159f4d34e5d) at commit `8b61e102e7708427e039ecd9691bf159f4d34e5d` (commit of 2026-12-18, the current head; the last release, v0.6, is from 2021).

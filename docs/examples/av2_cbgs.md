@@ -1,22 +1,49 @@
-# Driving: class-balanced grouping and sampling (mmdet3d CBGS) on Argoverse 2
+# Balance multi-camera driving data
 
-Argoverse 2 stands in for nuScenes because it is public and needs no account.
+In driving data, cars appear in most frames and wheelchairs in very few. Class-balanced
+grouping and sampling (CBGS), from mmdet3d, shows the rare classes more often. This
+example reproduces it on Argoverse 2 and reads seven camera images for each sample.
+
+CBGS is usually run on nuScenes. Argoverse 2 takes its place here because it is public and
+needs no account.
 
 ## What the canonical loader does
-`reference.py` ports mmdet3d's `CBGSDataset._get_sample_indices`. For each class it collects the samples that contain it, `D` samples in total over all classes. Every class then draws `int(D / C)` samples with replacement from its own list, so a sample counts once for each class it holds.
+
+`reference.py` ports `CBGSDataset._get_sample_indices` from mmdet3d.
+
+1. For each class, list the samples that contain it. Over all `C` classes, the lists hold
+   `D` entries in total. A sample appears once for each class it holds.
+2. From each list, draw `int(D / C)` samples with replacement.
+
+Every class therefore contributes the same number of draws, however rare it is.
 
 ## The Forebay pipeline
-The data is 4 Argoverse 2 Sensor val logs. `prepare.py` writes one row per annotated lidar sweep (628 rows), each with the nearest frames of the 7 ring cameras, indexed in place. The 14 categories become an annotation set of [`Tags`][forebay.annotations.Tags].
+
+The data is four logs from the Argoverse 2 Sensor validation set. `prepare.py` writes one
+row per annotated lidar sweep, 628 in all. Each row names the nearest frame from each of
+the seven ring cameras. The images are indexed in place. The 14 categories become an
+annotation set of [`Tags`][forebay.annotations.Tags], since one sweep can hold several.
 
 ```python
 --8<-- "zoo/av2_cbgs/forebay_loader.py"
 ```
 
-- [`forebay.Balance`][forebay.Balance] with summed shares gives each sample the sum of its classes' shares, which is the CBGS weighting. Untagged samples get weight 0. The epoch size is `C x int(D / C)`.
-- Each camera has its own [`forebay.Image`][forebay.Image] source, which resizes the whole frame, uncropped, to 256 x 512.
-- [`forebay.Fields`][forebay.Fields] with [`forebay.RowOffsets`][forebay.RowOffsets] reads the timestamps of the previous 5 sweeps within the same log as `batch["timestamp_ns"]`. At the start of a log the missing sweeps are flagged in `batch[forebay.keys.is_pad_of("timestamp_ns")]`.
+Three parts of this loader do the work.
+
+- **The weights.** [`forebay.Balance`][forebay.Balance] gives each class an equal share.
+  With `multi=forebay.Multi.SUM`, a sample gets the sum of its classes' shares, which is
+  the CBGS weighting. Samples without a tag get weight 0. The epoch has `C x int(D / C)`
+  samples, as in CBGS.
+- **The cameras.** Each camera has its own [`forebay.Image`][forebay.Image] source. It
+  resizes the whole frame to 256 x 512 without cropping.
+- **The previous sweeps.** [`forebay.Fields`][forebay.Fields] with
+  [`forebay.RowOffsets`][forebay.RowOffsets] reads the timestamps of the previous five
+  sweeps in the same log, followed by the sweep's own, into `batch["timestamp_ns"]`. At
+  the start of a log some of those sweeps do not exist.
+  `batch[forebay.keys.is_pad_of("timestamp_ns")]` marks them.
 
 ## Checked against the canonical loader
+
 `python zoo/av2_cbgs/check.py DATA` compares 40 Forebay epochs with 40 CBGS draws.
 
 | | CBGS | Forebay |
@@ -28,20 +55,37 @@ The data is 4 Argoverse 2 Sensor val logs. `prepare.py` writes one row per annot
 | 7 cameras vs the files at the row | | 0.85 uint8 levels |
 | previous sweeps within the log | | yes |
 
+TV is the total variation distance between two distributions. It is 0 when they are
+identical and 1 when they have nothing in common. The rarest class rises from 0.6% of the
+data to 1.4% of the samples drawn.
+
 ## Throughput
-The workload is AV2 val with the 7 ring cameras at 256 x 512, CBGS sampling and batch 4. Figures are samples/s in steady state, the median of alternating runs, on an A100-SXM4-80GB with 16 CPU cores and 64 GiB of RAM (Modal) and the data in the page cache. "As-is" is Forebay on the data as it is, indexed in place with default settings. "Primed + tuned" is Forebay on data prepared with [`prime_for`][forebay.priming.prime_for], with settings from [`tune`][forebay.tune]. [Performance](../performance/index.md) describes the method.
+
+The workload is the Argoverse 2 validation data with seven ring cameras at 256 x 512, CBGS
+sampling and batches of 4. Rates are samples per second in steady state, each the median
+of alternating runs. The machine had an A100-SXM4-80GB, 16 CPU cores and 64 GiB of RAM
+(Modal), and the data was in the page cache. [Performance](../performance/index.md)
+describes the method.
 
 | loader | rate | vs canonical | RAM added | VRAM added | first batch |
 |---|---|---|---|---|---|
 | mmdet3d path ported: CBGS + cv2 multi-view load (workers 12) | 70/s |  | 1.2 GB | 0.0 GB | 1.33 s |
 | Forebay (7 image sources, DCT-scaled decode) | 381/s | x5.5 | 0.9 GB | 0.2 GB | 0.29 s |
 
-The loader is CPU-bound on the seven large camera JPEGs per sample (13 of 16 cores, the GPU 14% busy).
+Each sample holds seven large camera JPEGs, so the CPU sets the pace. The loader used 13
+of the 16 cores, and the GPU was 14% busy.
 
 ## Caveats
-- Lidar sweep point clouds are not read, and they are not ego-motion compensated as `LoadPointsFromMultiSweeps` does. Forebay gathers the sweep rows; loading them would be a custom map stage. At the start of a log mmdet3d uses fewer sweeps, while Forebay repeats the first sweep and flags it in `*_is_pad`.
-- CBGS draws its list once for all epochs. Forebay draws once per epoch, with the same expectation.
-- Camera intrinsics and extrinsics under geometric augmentation are not covered.
+
+- **Point clouds are not read.** Forebay gathers the rows of the previous sweeps. Loading
+  their points, and compensating for the car's motion as `LoadPointsFromMultiSweeps` does,
+  would be a `.map` stage of your own.
+- **The start of a log differs.** mmdet3d uses fewer sweeps there. Forebay repeats the
+  first sweep and flags it in the `*_is_pad` output.
+- **Each epoch is drawn afresh.** CBGS draws its list once and uses it for every epoch.
+  Forebay draws a new one per epoch, with the same expected number of uses.
+- **Camera calibration is not covered.** If you add geometric augmentation, update the
+  intrinsics and extrinsics yourself.
 
 ## Upstream
 [open-mmlab/mmdetection3d](https://github.com/open-mmlab/mmdetection3d/tree/fe25f7a51d36e3702f961e198894580d83c4387b) at commit `fe25f7a51d36e3702f961e198894580d83c4387b` (v1.4.0).

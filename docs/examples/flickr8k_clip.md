@@ -1,13 +1,20 @@
-# Flickr8k CLIP training from its Lance release
+# Read Flickr8k images and captions
+
+Flickr8k has five captions for each image. This example trains a CLIP-style model on the
+longest one. It reads the dataset's Lance release in place, and matches the pixels and
+tokens of the recipe it comes with.
 
 ## What the canonical loader does
 
-The canonical loader is the CLIP training example of
-[lance-deeplearning-recipes](https://github.com/lancedb/lance-deeplearning-recipes/tree/27ddd608177205cc6f6fc9302f38b2d9df6dd56c/examples/clip-training),
-which reads Flickr8k from a Lance dataset. Each item is two Lance `take`s. The image is decoded with OpenCV,
-converted to a tensor, resized to 128 x 128 and normalised to [-1, 1]. The caption is the longest of the
-image's five, tokenised with bert-base-cased to 18 tokens. A torch DataLoader batches 32 items without
-shuffling.
+The original loader is the CLIP training example of
+[lance-deeplearning-recipes](https://github.com/lancedb/lance-deeplearning-recipes/tree/27ddd608177205cc6f6fc9302f38b2d9df6dd56c/examples/clip-training).
+Each item takes two Lance `take` calls.
+
+- **The image** is decoded with OpenCV, converted to a tensor, resized to 128 x 128 and
+  normalised to [-1, 1].
+- **The caption** is the longest of the five, tokenized with bert-base-cased to 18 tokens.
+
+A torch `DataLoader` makes batches of 32 without shuffling.
 
 ## The Forebay pipeline
 
@@ -15,19 +22,25 @@ shuffling.
 --8<-- "zoo/flickr8k_clip/forebay_loader.py"
 ```
 
-- Forebay reads the same Lance dataset in place: its images are a plain binary column in Lance's legacy file
-  format, so the [manifest](../concepts/manifest.md) records each JPEG as a byte range
-  ([Lance datasets written elsewhere](../guides/ingest.md#lance-datasets)).
-- [`forebay.Image`][forebay.Image] decodes each image at full size and resizes it on its CPU
-  threads, whose filter is torchvision's antialiased bilinear, so the pixels match the recipe's.
-- [`forebay.Text`][forebay.Text] reads the list of captions, [`forebay.text.Longest`][forebay.text.Longest]
-  takes the longest, and [`forebay.text.Tokenizer`][forebay.text.Tokenizer] tokenises it in Rust with the same
-  bert-base-cased vocabulary. A map stage adds the attention mask and token types that BERT takes.
+The images are a plain binary column in Lance's legacy file format, so the
+[manifest](../concepts/manifest.md) can record each JPEG as a byte range and nothing is
+copied. [Lance datasets written elsewhere](../guides/ingest.md#lance-datasets) describes
+which layouts work.
+
+**To match the pixels**, [`forebay.Image`][forebay.Image] uses two options.
+`dct_scaling=False` decodes each image at full size. `resize_on=forebay.ResizeOn.CPU`
+resizes it on the CPU threads, whose filter is torchvision's antialiased bilinear.
+
+**To match the tokens**, [`forebay.Text`][forebay.Text] reads the list of captions and
+[`forebay.text.Longest`][forebay.text.Longest] keeps the longest.
+[`forebay.text.Tokenizer`][forebay.text.Tokenizer] tokenizes it in Rust with the
+bert-base-cased vocabulary. A map stage, `BertInputs`, adds the attention mask and token
+types that BERT expects.
 
 ## Checked against the canonical loader
 
-`python zoo/flickr8k_clip/check.py flickr8k.lance` runs the check. Both loaders read the rows in order, and
-for every row the recipe's own dataset class provides the expected tokens and pixels.
+`python zoo/flickr8k_clip/check.py flickr8k.lance` reads the rows in order with both
+loaders. The recipe's own dataset class provides the tokens and pixels to compare with.
 
 | | recipe | Forebay |
 |---|---|---|
@@ -36,13 +49,18 @@ for every row the recipe's own dataset class provides the expected tokens and pi
 | attention masks | | equal for all 960 rows |
 | pixels | OpenCV and torchvision | within 0.97 of a level (mean 0.26) |
 
+A level is a difference of one in an 8-bit pixel value.
+
 ## Throughput
 
-The workload is the 8,091 images of the Lance release at the recipe's batch of 32. Figures are samples/s in
-steady state, the median of alternating runs, on an A100-SXM4-80GB with 16 CPU cores and 64 GiB of RAM (Modal) and the data in the page cache. Other work was running on the machine at the time, at a load average
-of about 5. "As-is" is Forebay on the Lance dataset indexed in place with default settings. "Primed + tuned" is
-Forebay on data prepared with [`prime_for`][forebay.priming.prime_for], with settings from [`tune`][forebay.tune].
-[Performance](../performance/index.md) describes the method.
+The workload is the 8,091 images of the Lance release in the recipe's batches of 32. Rates
+are samples per second in steady state, each the median of alternating runs. The machine
+had an A100-SXM4-80GB, 16 CPU cores and 64 GiB of RAM (Modal), and the data was in the
+page cache. "As-is" reads the source files in place with the default settings. "Primed"
+reads a copy of the data prepared with [`prime_for`][forebay.priming.prime_for]. "Tuned"
+uses the settings that [`tune`][forebay.tune] measured on this machine.
+[Performance](../performance/index.md) describes the method. Other work was running on the
+machine at the time, at a load average of about 5.
 
 | loader | rate | vs canonical | RAM added | VRAM added | first batch |
 |---|---|---|---|---|---|
@@ -50,16 +68,18 @@ Forebay on data prepared with [`prime_for`][forebay.priming.prime_for], with set
 | Forebay as-is (Lance, in place) | 8,972/s | x7.4 | 0.1 GB | 0.1 GB | 0.06 s |
 | Forebay primed + tuned | 10,402/s | x8.6 | 0.0 GB | 0.0 GB | 0.03 s |
 
-As-is, Forebay is bound by decoding the full-size JPEGs on the CPU (all 16 cores). The primed dataset stores the
-images at 128 x 128; then 3 cores and a 7% busy GPU deliver 10.7k samples/s, and the text stage on the training
-thread is the largest cost.
+As-is, decoding the full-size JPEGs keeps all 16 cores busy. The primed copy stores the
+images at 128 x 128. In a profiled run, 3 cores and a GPU that was 7% busy then delivered
+10,700 samples/s. The largest remaining cost is the text stage on the training thread.
 
 ## Caveats
 
-- Forebay's GPU resize uses its own footprint-averaged bilinear filter, which is on average 1.4 levels from
-  torchvision's. The loader resizes on the CPU to match the recipe; a pipeline that does not need
-  torchvision's exact pixels can resize on the GPU instead.
-- The recipe's loader needs `pylance`; Forebay reads the dataset with its own built-in Lance support.
+- **GPU resizing gives different pixels.** Forebay's bilinear filter on the GPU averages
+  over each output pixel's footprint. It differs from torchvision's by 1.4 levels on
+  average. This loader resizes on the CPU to match the recipe. If you do not need
+  torchvision's exact pixels, you can resize on the GPU.
+- The recipe's loader needs `pylance`. Forebay reads this dataset with its own Lance
+  support.
 
 ## Upstream
 [lancedb/lance-deeplearning-recipes](https://github.com/lancedb/lance-deeplearning-recipes/tree/27ddd608177205cc6f6fc9302f38b2d9df6dd56c) at commit `27ddd608177205cc6f6fc9302f38b2d9df6dd56c` (commit of 2025-06-09, the current head; no releases).

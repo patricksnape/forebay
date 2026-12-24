@@ -1,24 +1,73 @@
-# Face alignment clips: STAR augmentation on 300VW
+# Sample face tracks from video
+
+To train a facial landmark model on video, you need short clips that follow one face, with
+the landmarks in the right place in every frame. This example cuts such clips from the
+300VW videos and applies the geometric augmentation of STAR, a landmark detector.
 
 ## What the canonical loader does
-`reference.py` ports ZhenglinZhou/STAR and applies it per clip. `Flip` mirrors the clip with probability 0.5, using 300W's 68-point flip mapping. The face crop matrix is then composed with `GetRandomGeometryMatrix`, which uses normal draws about the output centre: rotation sigma 18 degrees, scale sigma 0.1 and shift sigma 0.05 x size. One cv2 warp by the composed matrix moves the images and the landmarks.
+
+`reference.py` ports the augmentation from ZhenglinZhou/STAR and applies it to a whole
+clip at a time.
+
+- `Flip` mirrors the clip with probability 0.5. It swaps the left and right landmarks
+  using 300W's mapping for 68 points.
+- `GetRandomGeometryMatrix` draws a rotation, a scale and a shift from normal
+  distributions, about the centre of the output. The standard deviations are 18 degrees,
+  0.1 and 0.05 times the size.
+- One cv2 warp combines that matrix with the crop around the face. It moves the images and
+  the landmarks together.
 
 ## The Forebay pipeline
-The data is 300VW converted to videos in Lance, with 2 s face tracks (spans with boxes) and `landmarks.npz`. `convert_300vw` in `bench/loadbench` does the conversion.
+
+The data is 300VW converted to videos in Lance by `convert_300vw` in `bench/loadbench`. It
+comes with face tracks of 2 seconds, each a span of time with a box around the face, and
+with the landmarks in `landmarks.npz`.
+
+The tracks are an [annotation set](../guides/annotations.md) of spans with boxes. The plan
+takes one clip from each track and crops it to the track's box.
+
+```python
+units = forebay.Clips(
+    frames=8, stride=1, within="tracks", crop="box", jitter=(0.1, 0.05)
+)
+```
+
+[`forebay.Video`][forebay.Video] decodes the clip, and three more steps follow in
+`pipeline`.
+
+1. **Find the landmarks.** A [`Pipeline.map`][forebay.Pipeline.map] stage, `Landmarks`,
+   looks up the landmarks of each frame with `batch["frame"]`. It uses `batch["crop"]` and
+   `forebay.geometric.crop_points` to turn them into output pixels.
+2. **Say what they are.** 300VW stores pixel indices, where an integer is the centre of a
+   pixel ([`Coords`][forebay.options.Coords]). The stage declares this with
+   `targets={"lmk": forebay.Target(forebay.Role.POINTS_INDEX, belongs_to="video")}`. Later
+   transforms then move the landmarks with the video.
+3. **Augment.** [`forebay.HFlip`][forebay.HFlip] swaps the left and right landmarks with
+   the 300W pairs. [`forebay.RandomAffine`][forebay.RandomAffine] with normal draws gives
+   STAR's rotation, scale and shift. Each clip gets one draw, so all its frames move
+   alike.
+
+### Two faster ways to store the faces
+
+Most of each video frame is not the face. The loader has two variants that read less.
+
+| Function | What it reads |
+|---|---|
+| `pipeline` | The original videos. |
+| `pipeline_precrop` | A primed dataset with one small video per track, cut around the face. Each is the box enlarged 1.2 times, at 308 x 308 in H.264, with a keyframe every 0.5 s. Decoding touches about 13% of the source pixels. |
+| `pipeline_frames` | The JPEG frames that STAR extracts, one row per frame. [`forebay.Image`][forebay.Image] reads them under `forebay.Clips(group="track", crop="box")` and decodes only the box around each face. |
+
+<details markdown="1">
+<summary>The complete loader</summary>
 
 ```python
 --8<-- "zoo/faces_star/forebay_loader.py"
 ```
 
-`pipeline` reads the videos as they are:
-
-- The face tracks are an [annotation set](../guides/annotations.md) of spans with boxes, and `Plan(units=forebay.Clips(within="tracks", crop="box", jitter=...))` gives one sample per track, each clip cropped to its track's box, with jitter. [`forebay.Video`][forebay.Video] decodes the clip.
-- A [`Pipeline.map`][forebay.Pipeline.map] stage, `Landmarks`, gathers each frame's landmarks using `batch["frame"]` and `batch["crop"]`, and maps them into output pixels with `forebay.geometric.crop_points`. 300VW stores pixel indices, so the points are index coordinates ([`Coords`][forebay.options.Coords]), declared with `targets={"lmk": forebay.Target(forebay.Role.POINTS_INDEX, belongs_to="video")}`.
-- [`forebay.HFlip`][forebay.HFlip] swaps the left and right landmarks on a flip, using the 300W pairs. [`forebay.RandomAffine`][forebay.RandomAffine] with normal draws reproduces STAR's rotation, scale and shift. There is one draw per clip, and the landmarks move with it as a `forebay.Role.POINTS_INDEX` target.
-
-Two variants are there for speed. `pipeline_precrop` reads each track pre-cut as its own small video around its face. This is a primed dataset: the box x 1.2 at 308^2, H.264, with a keyframe every 0.5 s, so decoding touches about 13% of the source pixels. `pipeline_frames` reads STAR's own pre-extracted JPEG frames, one row per frame, with [`forebay.Image`][forebay.Image] under `forebay.Clips(group="track", crop="box")`, and decodes only each face box.
+</details>
 
 ## Checked against the canonical loader
+
 `python zoo/faces_star/check.py w7/lance w7` runs the check.
 
 | | STAR | Forebay |
@@ -29,8 +78,19 @@ Two variants are there for speed. `pipeline_precrop` reads each track pre-cut as
 | landmarks vs mapped points | | 3e-5 px |
 | right eye corner left of left (upright faces) | 1.0 | 1.0 with pairs; 0.54 without |
 
+KS is the Kolmogorov-Smirnov statistic, the largest gap between two cumulative
+distributions. It is 0 when they match, and the check passes below 0.016. The last row
+shows why the landmark pairs matter. Without them, a flipped face has its left and right
+eyes the wrong way round.
+
 ## Throughput
-The workload is 300VW as 8-frame 256^2 clips at batch 8. Figures are samples/s in steady state, the median of alternating runs, on an A100-SXM4-40GB with 16 CPU cores and 64 GiB of RAM (Modal) and the data in the page cache. "As-is" is Forebay on the data as it is, indexed in place with default settings. "Primed + tuned" is Forebay on data prepared with [`prime_for`][forebay.priming.prime_for], with settings from [`tune`][forebay.tune]. [Performance](../performance/index.md) describes the method.
+
+The workload is 300VW in clips of 8 frames at 256 x 256, in batches of 8. Rates are
+samples per second in steady state, each the median of alternating runs. The machine had
+an A100-SXM4-40GB, 16 CPU cores and 64 GiB of RAM (Modal), and the data was in the page
+cache. "Primed" reads a copy of the data prepared with
+[`prime_for`][forebay.priming.prime_for]. [Performance](../performance/index.md) describes
+the method.
 
 | loader | rate | vs canonical | RAM added | VRAM added | first batch |
 |---|---|---|---|---|---|
@@ -40,11 +100,17 @@ The workload is 300VW as 8-frame 256^2 clips at batch 8. Figures are samples/s i
 | Forebay primed: per-track cropped videos (hybrid) | 2,322/s | x11.9 | 0.3 GB | 0.5 GB | 0.35 s |
 | Forebay on STAR's JPEG frames (image clips) | 3,220/s | x16.5 | 0.4 GB | 0.0 GB | 0.13 s |
 
-As-is, NVDEC is the limit: the default of one session per engine keeps the A100's five engines about 84% busy. The hybrid path adds CPU decoders, and the per-track cropped videos and the JPEG frames decode far less.
+On the original videos, NVDEC is the limit. By default Forebay opens one decoder session
+per NVDEC engine, which keeps the A100's five engines about 84% busy. Hybrid decoding adds
+CPU decoders beside them. The cropped videos and the JPEG frames have far fewer pixels to
+decode.
 
 ## Caveats
-- This entry reproduces STAR's geometry only. [landmarks_rwsa](landmarks_rwsa.md) covers the texture ops.
-- A Python map stage gathers the landmarks from `batch["frame"]` and `batch["crop"]`. There is no declarative per-frame annotation target for video clips.
+
+- This example covers STAR's geometry only. See [Train a facial landmark
+  detector](landmarks_rwsa.md) for the changes to texture.
+- You need a map stage to gather the landmarks for each frame of a video clip. An
+  annotation set cannot deliver a target per frame.
 
 ## Upstream
 [ZhenglinZhou/STAR](https://github.com/ZhenglinZhou/STAR/tree/9b125749b0d35766ed83d047036d1aa5e384984c) at commit `9b125749b0d35766ed83d047036d1aa5e384984c` (commit of 2024-06-06, the current head; no releases).

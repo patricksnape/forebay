@@ -1,24 +1,45 @@
-# Metric learning: P x K batches (MPerClassSampler)
+# Build batches for metric learning
+
+Metric learning teaches a model to put images of the same class close together. The loss
+compares images within a batch, so each batch needs several classes and several images of
+each. This is often called *P x K* sampling. This example builds such batches as
+`MPerClassSampler` does.
 
 ## What the canonical loader does
-The canonical loader is `pytorch_metric_learning.samplers.MPerClassSampler(labels, m, batch_size)` (v3,
-[source](https://github.com/KevinMusgrave/pytorch-metric-learning/blob/0e0a963a047c4c3e92c262d49f6ae41553338f8b/src/pytorch_metric_learning/samplers/m_per_class_sampler.py)).
-Each batch holds `batch / m` classes, taken from a class rotation that is shuffled and reshuffled when exhausted, so every class appears equally often.
-Each class contributes `m` members, taken from a per-class rotation. Each sample is used about equally often, and a batch has no repeats while a class has at least `m` rows.
-An epoch is long enough to cover the largest class.
+
+The original is `MPerClassSampler(labels, m, batch_size)` from pytorch-metric-learning v3
+([source](https://github.com/KevinMusgrave/pytorch-metric-learning/blob/0e0a963a047c4c3e92c262d49f6ae41553338f8b/src/pytorch_metric_learning/samplers/m_per_class_sampler.py)).
+
+- **Classes.** Each batch takes the next `batch / m` classes from a shuffled list. When
+  the list runs out, it is shuffled again. Every class appears equally often.
+- **Images.** Each class gives `m` images from a shuffled list of its own. The images of a
+  class are used about equally often, and a batch has no repeats if the class has at least
+  `m` images.
+- **Epochs.** An epoch is long enough to cover the largest class.
 
 ## The Forebay pipeline
+
 ```python
 --8<-- "zoo/metric_learning/forebay_loader.py"
 ```
 
-- [`forebay.Balance`][forebay.Balance] makes every class equally frequent.
-- [`forebay.PerBatch`][forebay.PerBatch] composes each batch of `batch / m` classes with `m` distinct rows each. A rule like this needs a window plan, so the plan carries a [`forebay.StorageWindow`][forebay.StorageWindow].
-- The plan's epoch size follows MPerClassSampler's rule: enough batches to cover the largest class.
-- [`forebay.Image`][forebay.Image] decodes and crops on the GPU.
+Four arguments of the plan replace the sampler.
+
+| Argument | What it does |
+|---|---|
+| [`weights=forebay.Balance("label")`][forebay.Balance] | Makes every class equally frequent. |
+| [`rule=forebay.PerBatch("label", k=m)`][forebay.PerBatch] | Fills each batch with `batch / m` classes and `m` different images of each. |
+| [`window=forebay.StorageWindow(...)`][forebay.StorageWindow] | Keeps a pool of images in memory to build the batches from. A rule needs one. |
+| `epoch_size=epoch_batches * batch` | Sets the length of an epoch. Pass enough batches to cover the largest class, as `MPerClassSampler` does. |
+
+[`forebay.Image`][forebay.Image] then decodes the images, crops them at random and flips
+them.
 
 ## Checked against the canonical loader
-`python zoo/metric_learning/check.py <image lance with a label column>` runs the check. Here it ran on ImageNet val with `m = 4` at batch 64.
+
+`python zoo/metric_learning/check.py IMAGE_LANCE` runs the check on a Lance dataset of
+images with a `label` column. These results are for the ImageNet validation set with
+`m = 4` and batches of 64.
 
 | | MPerClassSampler | Forebay |
 |---|---|---|
@@ -27,8 +48,18 @@ An epoch is long enough to cover the largest class.
 | class frequency vs uniform (TV) | - | 0.023 (sampling noise 0.055) |
 | delivered rows == plan view | - | yes |
 
+TV is the total variation distance between two distributions. Random sampling alone would
+give about 0.055 here, so 0.023 is no sign of an imbalance.
+
 ## Throughput
-The workload is ImageNet-500 with 64 classes x 4 at batch 256. Figures are samples/s in steady state, the median of alternating runs, on an A100-SXM4-80GB with 16 CPU cores and 64 GiB of RAM (Modal) and the data in the page cache. "As-is" is Forebay on the data as it is, indexed in place with default settings. "Primed + tuned" is Forebay on data prepared with [`prime_for`][forebay.priming.prime_for], with settings from [`tune`][forebay.tune]. [Performance](../performance/index.md) describes the method.
+
+The workload is 500 ImageNet classes, in batches of 256 with 64 classes and 4 images of
+each. Rates are samples per second in steady state, each the median of alternating runs.
+The machine had an A100-SXM4-80GB, 16 CPU cores and 64 GiB of RAM (Modal), and the data
+was in the page cache. "As-is" reads the source files in place with the default settings.
+"Primed" reads a copy of the data prepared with [`prime_for`][forebay.priming.prime_for].
+"Tuned" uses the settings that [`tune`][forebay.tune] measured on this machine.
+[Performance](../performance/index.md) describes the method.
 
 | loader | rate | vs canonical | RAM added | VRAM added | first batch |
 |---|---|---|---|---|---|
@@ -36,10 +67,15 @@ The workload is ImageNet-500 with 64 classes x 4 at batch 256. Figures are sampl
 | Forebay as-is (JPEG folder) | 28,986/s | x11.1 | 1.6 GB | 0.7 GB | 1.51 s |
 | Forebay primed + tuned | 33,014/s | x12.6 | 1.5 GB | 0.4 GB | 0.53 s |
 
-JPEG decode on the CPU is the limit: as-is and primed, the loader uses all 16 cores, with the GPU about half busy.
+Decoding JPEG on the CPU is the limit. The loader uses all 16 cores, both as-is and with
+the primed copy, and the GPU is about half busy.
 
 ## Caveats
-- Forebay composes batches inside resident windows, while the reference rotates endlessly with random access. A few remainders at window boundaries are therefore relaxed. They account for the 0.4% of batches that are not exactly P x m, and for the repeated rows above.
+
+A few batches are not exactly P x K. Forebay builds batches from the images in the current
+window, while `MPerClassSampler` can reach any image at any time. Where a window ends,
+Forebay relaxes the rule for the images that are left. This accounts for the 0.4% of
+batches and the repeated images in the table.
 
 ## Upstream
 [KevinMusgrave/pytorch-metric-learning](https://github.com/KevinMusgrave/pytorch-metric-learning/tree/0e0a963a047c4c3e92c262d49f6ae41553338f8b) at commit `0e0a963a047c4c3e92c262d49f6ae41553338f8b` (3.0.4, installed; 3.0.6 is current).

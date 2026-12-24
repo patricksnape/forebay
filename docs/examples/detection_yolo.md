@@ -1,23 +1,62 @@
-# Detection: YOLO (ultralytics) Mosaic + RandomPerspective
+# Apply YOLO mosaic augmentation
+
+A mosaic joins four training images into one, so the model sees more objects at more
+scales in every sample. The boxes have to move with their images, and some fall outside
+the result. This example reproduces the Ultralytics YOLO version on the GPU.
 
 ## What the canonical loader does
-The canonical loader is ultralytics 8.x `data/augment.py`, whose own classes `check.py` drives.
 
-- `Mosaic(imgsz=640)` builds a 1280 x 1280 canvas filled with 114 and draws its centre from U[320, 960). It resizes four images with their long side at 640 (`load_image`) and pins them around the centre. Boxes are shifted and clipped, and zero-area boxes are dropped.
-- `RandomPerspective(translate=0.1, scale=0.5, size=640)` composes `M = T S R C` and warps with `cv2.warpAffine` (border 114). It maps box corners through `M` and clips them. `box_candidates` then keeps boxes with w and h > 2, area > 10% of the scaled box and aspect < 100.
-- `RandomHSV(0.015, 0.7, 0.4)` and `RandomFlip(0.5)` follow.
+The original is `data/augment.py` from ultralytics 8.x. `check.py` runs its own classes.
+
+1. **`Mosaic(imgsz=640)`** starts from a 1280 x 1280 canvas filled with the value 114. It
+   draws the centre of the mosaic from U[320, 960). `load_image` resizes four images so
+   that the long side is 640, and the mosaic places them around the centre. Boxes are
+   shifted and clipped, and boxes with no area left are dropped.
+2. **`RandomPerspective(translate=0.1, scale=0.5, size=640)`** composes the matrix
+   `M = T S R C` and warps the canvas with `cv2.warpAffine`, with a border of 114. It
+   moves the corners of each box through `M` and clips them. `box_candidates` keeps the
+   boxes that are more than 2 pixels wide and tall, have more than 10% of their scaled
+   area left, and have an aspect ratio below 100.
+3. **`RandomHSV(0.015, 0.7, 0.4)`** and **`RandomFlip(0.5)`** follow.
 
 ## The Forebay pipeline
+
+Prepare the data from an index of LVIS val2017 (see [the LVIS
+example](detection_lvis.md)).
+
+```sh
+python zoo/detection_yolo/prepare.py LVIS_INDEX LVIS_JSON YOLO_DIR
+```
+
+It uses [`forebay.index.table`][forebay.index.table] to store the boxes and classes of
+each image in the dataset.
+
 ```python
 --8<-- "zoo/detection_yolo/forebay_loader.py"
 ```
 
-- [`forebay.Image`][forebay.Image] with `ResizeShortestEdge` resizes each image with its long side at 640 and places it at the top left, as ultralytics' `load_image` does.
-- The dataset stores each image's boxes and classes, which `prepare.py` writes with [`forebay.index.table`][forebay.index.table]. [`forebay.Tensor`][forebay.Tensor] delivers them padded to 300 per image (the images have at most 294), with their number in `batch["boxes_len"]`. The boxes belong to the image, so the resize scales them too; the classes belong to the boxes, so the mosaic keeps both in step.
-- [`Pipeline.mosaic`][forebay.Pipeline.mosaic] with [`forebay.Mosaic`][forebay.Mosaic] composes the canvas on the GPU, warps with cv2's pixel convention and applies the same box rules. It also does RandomHSV, with OpenCV's 8-bit HSV conversion ported and per-image LUTs as in ultralytics, and the flip. Draws are keyed by seed and position, and mosaic partners come from the batch.
+Look at how the sources refer to one another. The boxes belong to the image, so resizing
+the image scales them too. The classes belong to the boxes, so when the mosaic drops a
+box, it drops its class as well.
+
+[`forebay.Tensor`][forebay.Tensor] pads both to 300 entries per image, and
+`batch["boxes_len"]` counts the real ones. The most any image here has is 294. An image
+with more than `pad` boxes would stop the run.
+
+`ResizeShortestEdge` with the same value for both sides gives a long side of 640. Each
+image sits at the top left, as in `load_image`.
+
+[`Pipeline.mosaic`][forebay.Pipeline.mosaic] with [`forebay.Mosaic`][forebay.Mosaic] does
+all three steps on the GPU. It uses OpenCV's pixel convention for the warp and the same
+rules for the boxes. RandomHSV uses a port of OpenCV's 8-bit HSV conversion, with a lookup
+table for each image as in ultralytics. The random draws depend on the seed and the
+position of the sample. The other three images of a mosaic come from the same batch.
 
 ## Checked against the canonical loader
-`python zoo/detection_yolo/check.py YOLO_DIR` runs the check on COCO val2017 images with LVIS boxes.
+
+`python zoo/detection_yolo/check.py YOLO_DIR` uses the COCO val2017 images with LVIS
+boxes. It replays Forebay's random draws through the ultralytics classes and compares the
+results.
 
 | | result |
 |---|---|
@@ -26,9 +65,18 @@ The canonical loader is ultralytics 8.x `data/augment.py`, whose own classes `ch
 | centre / scale / translation draws | U[320, 960) / U(0.5, 1.5) / 640 x U(0.4, 0.6) |
 
 ## Throughput
-The workload is LVIS val2017 at imgsz 640 and batch 16. Prepare it with `python zoo/detection_yolo/prepare.py LVIS_INDEX LVIS_JSON YOLO_DIR`, then run `bench.py YOLO_DIR`. Figures are samples/s in steady state, the median of alternating runs, on an A100-SXM4-80GB with 16 CPU cores and 64 GiB of RAM (Modal) and the data in the page cache. "As-is" is Forebay on the data as it is, indexed in place with default settings. "Primed + tuned" is Forebay on data prepared with [`prime_for`][forebay.priming.prime_for], with settings from [`tune`][forebay.tune]. [Performance](../performance/index.md) describes the method.
 
-The Forebay rows were measured with a loader that attached the boxes in a `Pipeline.map`, not with the one above.
+The workload is LVIS val2017 at an image size of 640, in batches of 16. To reproduce it,
+run `python zoo/detection_yolo/bench.py YOLO_DIR` on the prepared data. Rates are samples
+per second in steady state, each the median of alternating runs. The machine had an
+A100-SXM4-80GB, 16 CPU cores and 64 GiB of RAM (Modal), and the data was in the page
+cache. "As-is" reads the source files in place with the default settings. "Primed" reads a
+copy of the data prepared with [`prime_for`][forebay.priming.prime_for]. "Tuned" uses the
+settings that [`tune`][forebay.tune] measured on this machine.
+[Performance](../performance/index.md) describes the method.
+
+The Forebay rows were measured with a loader that attached the boxes in a `Pipeline.map`,
+not with the one above.
 
 | loader | rate | vs canonical | RAM added | VRAM added | first batch |
 |---|---|---|---|---|---|
@@ -36,11 +84,15 @@ The Forebay rows were measured with a loader that attached the boxes in a `Pipel
 | Forebay (`forebay.Image` + mosaic kernel) | 2,363/s | x2.0 | 0.1 GB | 0.1 GB | 0.09 s |
 | Forebay primed + tuned | 6,266/s | x5.4 | 0.4 GB | 0.2 GB | 0.09 s |
 
-As-is, neither the cores (6 of 16) nor the GPU (18%) is busy, so decode is not the limit; the limiting stage has not been identified. Primed, the GPU sets the pace (90% busy on mosaic and resize).
+As-is, neither the CPU (6 of 16 cores) nor the GPU (18%) is busy, so decoding is not the
+limit. The stage that does limit it has not been identified. With the primed copy, the GPU
+sets the pace. It is 90% busy with the mosaic and the resize.
 
 ## Caveats
-- CopyPaste and MixUp are not implemented. Both default to 0 in ultralytics.
-- Mosaic partners are drawn from the current batch. ultralytics draws them from a buffer of recently loaded images.
+
+- CopyPaste and MixUp are not implemented. Both are off by default in ultralytics.
+- Forebay takes the other images of a mosaic from the current batch. ultralytics takes
+  them from a buffer of images it loaded recently.
 
 ## Upstream
 [ultralytics/ultralytics](https://github.com/ultralytics/ultralytics/tree/3a31e32f2e254a13f86ea274d6331e19d0cb4d47) at commit `3a31e32f2e254a13f86ea274d6331e19d0cb4d47` (v8.4.219, installed).

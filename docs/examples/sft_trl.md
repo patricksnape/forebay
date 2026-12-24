@@ -1,27 +1,49 @@
-# Supervised fine-tuning: TRL's packed samples
+# Pack fine-tuning records with TRL
+
+Instruction data has short records. If each one filled a sample of 1,024 tokens on its
+own, most of the batch would be padding. *Packing* puts several records in one sample, and
+a mask limits the loss to the answers. This example packs records as TRL's `SFTTrainer`
+does.
 
 ## What the canonical loader does
-`reference.py` runs [TRL](https://github.com/huggingface/trl)'s `SFTTrainer` with `packing=True`,
-`padding_free=True` and `completion_only_loss=True`, on trl-lib/tldr's prompt / completion records. TRL appends the
-end-of-sequence token to each completion and tokenizes the prompt and the prompt + completion; the completion is
-where the two diverge. It packs the records best fit decreasing over each batch of 1,000, cutting a record longer
-than `max_length`. Its collator concatenates a batch's packed rows into one row, with position ids that restart in
-each record and labels of -100 outside the completions.
+
+`reference.py` runs `SFTTrainer` from [TRL](https://github.com/huggingface/trl) with
+`packing=True`, `padding_free=True` and `completion_only_loss=True`. The data is the
+prompts and completions of trl-lib/tldr.
+
+1. **Tokenize.** TRL adds the end-of-sequence token to each completion. It tokenizes the
+   prompt alone, and the prompt and completion together. The completion starts where the
+   two differ.
+2. **Pack.** It takes 1,000 records at a time and packs them best fit decreasing: the
+   longest records first, each into the fullest sample it still fits. A record longer than
+   `max_length` is cut.
+3. **Collate.** It joins the samples of a batch into one long row. Position IDs start
+   again in each record, and the labels are -100 outside the completions.
 
 ## The Forebay pipeline
+
 ```python
 --8<-- "zoo/sft_trl/forebay_loader.py"
 ```
 
-- [`forebay.ingest.tokenize(prompt=...)`][forebay.ingest.tokenize] tokenizes the records once into a Megatron shard,
-  with a loss mask beside it that counts each completion and its end-of-text id.
-- [`DocumentPacking`][forebay.DocumentPacking] packs whole records into samples of 1,024 ids, best fit
-  decreasing, over pools of 1,000 records ([`Blocks(10, 100)`][forebay.Blocks]) or the whole epoch.
-- `loss_mask=True` and [`Documents(cu_seqlens=True, position_ids=True)`][forebay.Documents] give the loss's mask
-  and each record's positions and segment.
+**Tokenize once.** [`forebay.ingest.tokenize(prompt=...)`][forebay.ingest.tokenize] writes
+the records to a Megatron shard before training. Next to it goes a loss mask that counts
+each completion and its end-of-text ID.
+
+**Pack in the plan.** [`DocumentPacking`][forebay.DocumentPacking] puts whole records into
+samples of 1,024 IDs, best fit decreasing. The shuffle decides which records can share a
+sample. With [`Blocks(10, 100)`][forebay.Blocks], they come from pools of 1,000 records,
+as in TRL. With `Shuffle.GLOBAL`, the whole epoch is one pool.
+
+**Keep the records apart.** `loss_mask=True` delivers the mask for the loss.
+[`Documents(cu_seqlens=True, position_ids=True)`][forebay.Documents] delivers where each
+record starts and the position of each ID in its record. An attention layer can use them
+to stop records from seeing each other.
 
 ## Checked against the canonical loader
-`python zoo/sft_trl/check.py TLDR_DIR GPT2_DIR OUT` runs the check on the `train` split (116,722 records).
+
+`python zoo/sft_trl/check.py TLDR_DIR GPT2_DIR OUT` runs the check on the `train` split,
+116,722 records.
 
 | | TRL | Forebay |
 |---|---|---|
@@ -31,19 +53,25 @@ each record and labels of -100 outside the completions.
 | samples per epoch | 45,131 | 45,134 with pools of 1,000 records; 45,024 packing the whole epoch |
 
 ## Throughput
-Batches of 8 packed samples of up to 1,024 ids, with the loss mask and position ids, to the GPU, on a Ryzen 5 3600
-with an RTX 2060 SUPER. To reproduce, run `python zoo/sft_trl/bench.py TLDR_DIR GPT2_DIR OUT`. Tokenizing the
-records takes 12 s with `forebay.ingest.tokenize`; TRL's own preparation takes 36 s with 6 processes.
+
+The workload is batches of 8 packed samples of up to 1,024 IDs, with the loss mask and
+position IDs, delivered to the GPU. The machine had a Ryzen 5 3600 and an RTX 2060 SUPER.
+To reproduce, run `python zoo/sft_trl/bench.py TLDR_DIR GPT2_DIR OUT`.
 
 | TRL `SFTTrainer` dataloader (8 workers) | Forebay (pools of 1,000) | Forebay (whole epoch) |
 |---|---|---|
 | 5,047/s | 19,454/s (x3.9) | 15,504/s (x3.1) |
 
+Tokenizing the records takes 12 s with `forebay.ingest.tokenize`. TRL's own preparation
+takes 36 s with 6 processes.
+
 ## Caveats
-- TRL's collator concatenates a batch's packed rows into one row, so its batches hold no padding. Forebay pads
-  each sample to `max_length`: 4.6% of the ids on tldr, which the loss mask leaves out.
-- TRL tokenizes the prompt and completion as one string, so tokens can merge across the boundary. Forebay
-  tokenizes them apart, as a model meets them at inference. On tldr the ids are the same.
+
+- **Padding.** TRL's joined row has no padding. Forebay pads each sample to `max_length`.
+  On tldr that is 4.6% of the IDs, and the loss mask leaves them out.
+- **The boundary between prompt and completion.** TRL tokenizes both as one string, so a
+  token can span the boundary. Forebay tokenizes them apart, as a model meets them at
+  inference. On tldr the IDs are the same.
 
 ## Upstream
 [huggingface/trl](https://github.com/huggingface/trl/tree/dd872e1bc0a1adae06d3629913d112ba23f679e2) at commit `dd872e1bc0a1adae06d3629913d112ba23f679e2` (v1.20.0, installed).

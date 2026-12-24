@@ -1,18 +1,55 @@
-# Medical 3D patches: MONAI RandCropByPosNegLabeld (MSD Spleen)
+# Sample 3D medical image patches
+
+A CT scan is often too large to train on whole, and the organ you care about may fill a
+small part of it. A common answer is to cut small boxes, half of them centred on the
+organ. This example does this for the spleen, on the Medical Segmentation Decathlon, with
+the sampling rule of MONAI's `RandCropByPosNegLabeld`.
 
 ## What the canonical loader does
-`reference.py` uses MONAI 1.6's own functions. `map_binary_to_indices` splits the voxels into foreground (label > 0) and background (label 0 and image > `image_threshold`). `generate_pos_neg_label_crop_centers` chooses a class with probability `pos / (pos + neg)`, picks a uniform voxel of that class, and corrects the centre so the crop fits. The configuration follows the spleen tutorial: `ScaleIntensityRanged(-57, 164, 0, 1, clip)`, then `RandCropByPosNegLabeld(96^3, pos=1, neg=1, num_samples=4, image_key="image", image_threshold=0)`.
+
+`reference.py` calls the functions of MONAI 1.6.
+
+1. `map_binary_to_indices` sorts the voxels into two lists. *Foreground* voxels have a
+   label above 0. *Background* voxels have the label 0 and an image value above
+   `image_threshold`, which leaves out the air around the patient.
+2. `generate_pos_neg_label_crop_centers` picks the foreground with probability
+   `pos / (pos + neg)` and draws one voxel of the chosen list as the centre.
+3. It moves the centre if the crop would not fit in the volume.
+
+The settings follow MONAI's spleen tutorial. `ScaleIntensityRanged(-57, 164, 0, 1, clip)`
+scales the image, and
+`RandCropByPosNegLabeld(96^3, pos=1, neg=1, num_samples=4, image_key="image", image_threshold=0)`
+cuts four crops from each volume.
 
 ## The Forebay pipeline
-`python zoo/medical_monai/prepare.py Task09_Spleen OUT` ingests 8 cases both with an image threshold of -57 and without one. The volumes store HU, so -57 means "> 0 after the tutorial's scaling". At ingest, `ingest_volumes` stores the valid background as runs of the linear voxel index, 854 KB per 512x512x51 volume, and the patch sampler draws from these runs uniformly.
+
+First write the volumes as a Forebay dataset.
+
+```sh
+python zoo/medical_monai/prepare.py Task09_Spleen OUT
+```
+
+The script calls [`forebay.ingest.volumes`][forebay.ingest.volumes] on 8 cases, once with
+`image_threshold=-57` and once without. The stored volumes are in Hounsfield units, so -57
+is the same as MONAI's threshold of 0 after scaling.
+
+Finding valid background voxels takes a scan of the whole volume, so it happens here and
+not in training. Forebay stores them as runs of consecutive voxels. A volume of 512 x 512
+x 51 needs 854 KB for its list, and training draws from it uniformly.
 
 ```python
 --8<-- "zoo/medical_monai/forebay_loader.py"
 ```
 
-`Plan(units=forebay.Boxes(size=(96, 96, 96), per_row=4, center=forebay.Foreground("label", fraction=0.5)))` cuts four fixed-size boxes from each volume, half centred on foreground and half on background, as MONAI's `pos=1, neg=1`. [`forebay.Tensor`][forebay.Tensor] sources read the image and its label map, cut by the same box; the image's applies the intensity window `(-57, 164, 0, 1)`, clipped, on the GPU.
+[`forebay.Boxes`][forebay.Boxes] takes four boxes of 96 x 96 x 96 voxels from each volume.
+[`Foreground("label", fraction=0.5)`][forebay.Foreground] centres half of them on the
+foreground, like MONAI's `pos=1, neg=1`.
+
+Two [`forebay.Tensor`][forebay.Tensor] sources read the image and its label map, and the
+same box cuts both. `intensity=(-57, 164, 0, 1)` scales and clips the image on the GPU.
 
 ## Checked against the canonical loader
+
 `python zoo/medical_monai/check.py Task09_Spleen OUT` runs the check.
 
 | | MONAI | Forebay |
@@ -24,8 +61,16 @@
 | centre position per axis (TV) | | <= 0.042 |
 | patch voxels vs scaled raw crop | | max 6e-8 |
 
+A *drawn* centre is the voxel that was picked. A *corrected* centre is where it ends up
+after moving the box inside the volume, which can be in air or off the organ. TV is the
+total variation distance between two distributions, and is 0 when they are identical.
+
 ## Throughput
-The workload is MSD Spleen with 4 patches of 96^3 per volume, at batch 8. Figures are samples/s in steady state, the median of alternating runs, on an A100-SXM4-80GB with 16 CPU cores and 64 GiB of RAM (Modal) and the data in the page cache. "As-is" is Forebay on the data as it is, indexed in place with default settings. "Primed + tuned" is Forebay on data prepared with [`prime_for`][forebay.priming.prime_for], with settings from [`tune`][forebay.tune]. [Performance](../performance/index.md) describes the method.
+
+The workload is the spleen task with 4 boxes of 96 x 96 x 96 per volume, in batches of 8.
+Rates are samples per second in steady state, each the median of alternating runs. The
+machine had an A100-SXM4-80GB, 16 CPU cores and 64 GiB of RAM (Modal), and the data was in
+the page cache. [Performance](../performance/index.md) describes the method.
 
 | loader | rate | vs canonical | RAM added | VRAM added | first batch |
 |---|---|---|---|---|---|
@@ -33,11 +78,17 @@ The workload is MSD Spleen with 4 patches of 96^3 per volume, at batch 8. Figure
 | Forebay (ingested volumes) | 2,163/s | x74.3 | 1.9 GB | 0.8 GB | 0.70 s |
 | Forebay + window plan | 1,906/s | x65.5 | 3.1 GB | 0.8 GB | 1.46 s |
 
-Both paths are GPU-bound (93-94% busy) on nvCOMP decompression and the patch gather. On page-cached volumes the plain path is faster than the window plan.
+The GPU sets the pace for both Forebay rows. It is 93% to 94% busy decompressing chunks
+with nvCOMP and gathering the boxes. When the volumes are in the page cache, the plain
+plan is faster than the window plan.
 
 ## Caveats
-- Forebay cuts patches from the volumes as they were ingested. MONAI pipelines usually resample first with `Spacingd` and `Orientationd`. With Forebay, do that at ingest with a `preprocess` function.
-- When an axis is shorter than the patch, MONAI's `allow_smaller` shrinks the crop, while Forebay pads it with a pad value.
+
+- **Resample before you train.** MONAI pipelines usually run `Spacingd` and `Orientationd`
+  first. Forebay cuts boxes from the volumes as you stored them. Pass a `preprocess`
+  function to `forebay.ingest.volumes` to do this once.
+- **Short axes are padded.** If an axis is shorter than the box, Forebay fills the rest
+  with a pad value. MONAI's `allow_smaller` returns a smaller crop.
 
 ## Upstream
 [Project-MONAI/tutorials](https://github.com/Project-MONAI/tutorials/tree/6479351b47857b95d120a6ab6f204f27b095ccf5) at commit `6479351b47857b95d120a6ab6f204f27b095ccf5` (commit of 2026-12-18, the current head; no releases. MONAI itself is the installed 1.6.2).

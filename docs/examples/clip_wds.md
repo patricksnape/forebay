@@ -1,23 +1,77 @@
-# CLIP image-text training on webdataset shards (OpenCLIP)
+# Load image–text pairs from WebDataset
+
+To train a CLIP model you need images and tokenized captions that stay in pairs. Large
+collections often come as WebDataset shards, tar files that hold an image and its caption
+next to each other. This example reads such shards in place and matches OpenCLIP's
+training input.
 
 ## What the canonical loader does
-The canonical loader is OpenCLIP's `get_wds_dataset` in `open_clip_train/data.py`. It reads tar shards, decodes them, renames the fields (`image` = jpg, `text` = txt) and tokenizes the text with the open_clip tokenizer. It then applies `open_clip.image_transform` and batches the result. For training the transform is `RandomResizedCrop(224, scale=(0.9, 1), bicubic, antialias)` followed by CLIP's `Normalize`; for evaluation it is a bicubic `Resize(224)` followed by `CenterCrop`. `reference.py` uses open_clip's own transforms and tokenizer over `webdataset`.
+
+The original loader is `get_wds_dataset` in OpenCLIP's `open_clip_train/data.py`. It reads
+the tar shards, decodes the images, and renames the fields so that `image` is the `jpg`
+file and `text` the `txt` file. It tokenizes the text with open_clip's tokenizer and
+applies `open_clip.image_transform`.
+
+| | Transform |
+|---|---|
+| Training | `RandomResizedCrop(224, scale=(0.9, 1), bicubic, antialias)`, then CLIP's `Normalize` |
+| Evaluation | bicubic `Resize(224)` and `CenterCrop`, then CLIP's `Normalize` |
+
+`reference.py` runs open_clip's own transforms and tokenizer over `webdataset`.
 
 ## The Forebay pipeline
-`python zoo/clip_wds/prepare.py COCO_VAL2017 captions_val2017.json OUT` makes 10 shards of COCO val2017. Each sample has `key.jpg`, `key.txt` (the first caption) and `key.captions` (all captions). `forebay.index.shards` indexes the tars without copying them.
+
+First make 10 shards from the COCO val2017 images.
+
+```sh
+python zoo/clip_wds/prepare.py COCO_VAL2017 captions_val2017.json OUT
+```
+
+Each sample has three files in a shard. `key.jpg` is the image, `key.txt` its first
+caption, and `key.captions` all of its captions. `forebay.index.shards` records where each
+file sits in the tars. It does not copy them.
 
 ```python
 --8<-- "zoo/clip_wds/forebay_loader.py"
 ```
 
-- [`forebay.Image`][forebay.Image] with a `RandomResizedCrop` does the training crop at 224 with a scale range of (0.9, 1.0), and a centre crop for evaluation. Bicubic interpolation selects the antialiased bicubic filter of PIL and torchvision on both the GPU and the CPU resize paths.
-- [`forebay.Normalize`][forebay.Normalize] applies the CLIP mean and std.
-- [`forebay.Text`][forebay.Text] reads a column of captions and tokenizes it. Any callable tokenizer works; here open_clip's runs in worker processes. [`forebay.text.Tokenizer`][forebay.text.Tokenizer] is Forebay's own Rust tokenizer, and `forebay.text.Tokenizer.clip()` gives the same tokens as open_clip's, as the check shows. For several captions per sample, write `forebay.Text("captions", forebay.text.Choice("\n"))`. [`Choice`][forebay.text.Choice] picks one caption per use, deterministically.
+[`forebay.Image`][forebay.Image] reads the image. For training, `RandomResizedCrop` takes
+a crop of between 90% and 100% of its area. `Interpolation.BICUBIC` selects the
+antialiased bicubic filter that PIL and torchvision use, whether the resize runs on the
+GPU or the CPU. [`forebay.Normalize`][forebay.Normalize] applies CLIP's mean and standard
+deviation.
 
-Text can also live outside the tars. One option is files plus a csv, parquet or jsonl table: index them with `forebay.index.table(manifest_dir, rows_path="meta.parquet", file_columns={"image": forebay.index.File()})`, then read the caption with `forebay.Text("caption")`. Another is a Lance table with an image blob column and a caption column. Parquet with embedded image bytes, in the Hugging Face, LAION and DataComp style, cannot be read as byte ranges. Ingest it once with `forebay.ingest.parquet(dataset_dir, "train-*.parquet", ["image"])`. [`forebay.index.table`][forebay.index.table] has the details.
+### Tokenize the captions
+
+[`forebay.Text`][forebay.Text] reads the captions and tokenizes them. You can pass any
+callable as the tokenizer. The loader above can run open_clip's in worker processes.
+Forebay also has a tokenizer of its own, written in Rust.
+[`forebay.text.Tokenizer.clip()`][forebay.text.Tokenizer] gives the same tokens as
+open_clip's, as the check below shows.
+
+If each image has several captions, let [`Choice`][forebay.text.Choice] pick one at random
+each time the image is used. The choice depends only on the plan's seed and the sample, so
+you can reproduce it.
+
+```python
+forebay.Text("captions", forebay.text.Choice("\n"))
+```
+
+### Captions outside the tars
+
+Your captions may live somewhere other than next to the images.
+
+| Where the captions are | What to do |
+|---|---|
+| A CSV, Parquet or JSONL table that names the image files | `forebay.index.table(manifest_dir, rows_path="meta.parquet", file_columns={"image": forebay.index.File()})`, then `forebay.Text("caption")` |
+| A Lance table with an image blob column and a caption column | Index it with `forebay.index.lance`, then read both columns. |
+| Parquet files that also hold the image bytes, as Hugging Face, LAION and DataComp publish them | Copy them once with `forebay.ingest.parquet(dataset_dir, "train-*.parquet", ["image"])`. Images inside Parquet cannot be read as byte ranges. |
+
+See [`forebay.index.table`][forebay.index.table] for the details.
 
 ## Checked against the canonical loader
-`python zoo/clip_wds/check.py OUT` runs the check.
+
+`python zoo/clip_wds/check.py OUT` compares the two loaders key by key.
 
 | | result |
 |---|---|
@@ -26,8 +80,19 @@ Text can also live outside the tars. One option is files plus a csv, parquet or 
 | eval images vs OpenCLIP | PSNR median 35.8 dB, p5 25.8 (bicubic + antialias; DCT-scaled decode) |
 | `Choice` over 5 captions | uniform (0.199-0.203 over 50k draws), deterministic |
 
+PSNR measures how close two images are, in decibels. Higher is closer. The evaluation
+images are not identical because Forebay decodes each JPEG at a reduced size before it
+resizes it.
+
 ## Throughput
-The workload is the COCO webdataset at batch 256. Figures are samples/s in steady state, the median of alternating runs, on an A100-SXM4-80GB with 16 CPU cores and 64 GiB of RAM (Modal) and the data in the page cache. "As-is" is Forebay on the data as it is, indexed in place with default settings. "Primed + tuned" is Forebay on data prepared with [`prime_for`][forebay.priming.prime_for], with settings from [`tune`][forebay.tune]. [Performance](../performance/index.md) describes the method.
+
+The workload is the COCO shards in batches of 256. Rates are samples per second in steady
+state, each the median of alternating runs. The machine had an A100-SXM4-80GB, 16 CPU
+cores and 64 GiB of RAM (Modal), and the data was in the page cache. "As-is" reads the
+source files in place with the default settings. "Primed" reads a copy of the data
+prepared with [`prime_for`][forebay.priming.prime_for]. "Tuned" uses the settings that
+[`tune`][forebay.tune] measured on this machine. [Performance](../performance/index.md)
+describes the method.
 
 | loader | rate | vs canonical | RAM added | VRAM added | first batch |
 |---|---|---|---|---|---|
@@ -36,9 +101,16 @@ The workload is the COCO webdataset at batch 256. Figures are samples/s in stead
 | Forebay primed | 14,815/s | x9.4 | 0.7 GB | 1.2 GB | 0.21 s |
 | Forebay primed + tuned | 23,300/s | x14.8 | 1.0 GB | 1.5 GB | 1.83 s |
 
+The first batch from the tars takes 23.85 s because the processes that run open_clip's
+tokenizer have to start.
+
 ## Caveats
-- Output pixels differ from OpenCLIP's because Forebay decodes at a reduced DCT scale (median PSNR 35.8 dB). The crop distribution is the same.
-- The primed path uses Forebay's tokenizer rather than open_clip's; the two give the same tokens on COCO captions. With open_clip's tokenizer in worker processes, the loader is capped near 9k/s.
+
+- The pixels differ from OpenCLIP's (median PSNR 35.8 dB) because Forebay decodes at a
+  reduced DCT scale. The crops follow the same distribution.
+- The primed rows use Forebay's tokenizer instead of open_clip's. The two give the same
+  tokens on the COCO captions. With open_clip's tokenizer in worker processes, the loader
+  cannot go much above 9,000 samples/s.
 
 ## Upstream
 [mlfoundations/open_clip](https://github.com/mlfoundations/open_clip/tree/4cc208d3a44a2fb6d6435006a46f520d2ccc29b1) at commit `4cc208d3a44a2fb6d6435006a46f520d2ccc29b1` (v4.2.2, installed).

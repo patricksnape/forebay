@@ -1,21 +1,57 @@
-# Robotics: LeRobot v3 (pusht, diffusion-policy deltas)
+# Align robot observations and actions
+
+A policy for a robot arm might look at the last two camera frames and predict the next
+second or so of movement. One training sample then needs video frames, states and actions
+from different moments of the same episode. This example assembles them from a LeRobot v3
+dataset, `pusht`, with the time offsets that diffusion policy uses.
 
 ## What the canonical loader does
-`reference.py` ports the `huggingface/lerobot` datasets. `delta_timestamps` become delta indices `round(s x fps)`. The query rows are `anchor + delta`, clamped to the episode's rows, with a `{key}_is_pad` flag. Video frames are decoded at the queried rows' timestamps plus the episode's `from_timestamp`, because all 206 episodes live in one AV1 mp4. The deltas are (-0.1, 0) s for image and state, and (-0.1 ... 1.4) s for action (16 steps).
+
+`reference.py` ports the datasets of `huggingface/lerobot`. You list the moments you want
+in `delta_timestamps`, in seconds from an *anchor* frame.
+
+| Data | Offsets from the anchor |
+|---|---|
+| image and state | -0.1 s and 0 s |
+| action | 16 steps from -0.1 s to 1.4 s |
+
+LeRobot turns each offset into a number of rows, `round(s x fps)`, and adds it to the
+anchor's row. Rows before the start or after the end of the episode are replaced by the
+nearest row inside it, and `{key}_is_pad` marks them.
+
+The video frames are decoded at the timestamps of those rows. All 206 episodes share one
+AV1 file, so LeRobot adds the episode's `from_timestamp` first.
 
 ## The Forebay pipeline
-Forebay reads the dataset as it is. `forebay.index.files(DIR, [the mp4], column="media")` writes a sidecar media index under `DIR` and leaves the video untouched ([`forebay.index.files`][forebay.index.files]).
+
+The `index` function writes a Forebay dataset with one row per frame, using
+[`forebay.index.table`][forebay.index.table]. A row holds the episode, the frame's number
+in the episode, its time in the shared video, its state and its action. Every row names
+the same MP4, which stays where it is. Forebay writes an index of the video next to the
+dataset.
 
 ```python
 --8<-- "zoo/lerobot_pusht/forebay_loader.py"
 ```
 
-- The dataset has one row per frame. `Plan(units=forebay.Clips(frames=2, offsets=(-0.1, 0.0), at="timestamp", clamp="episode_index"))` makes one clip per row, anchored at its time in the episode's video. Each clip is clamped to its episode, so offset frames before the start or after the end repeat the edge frame, as LeRobot pads.
-- [`forebay.Video`][forebay.Video] decodes the frames at offsets of -0.1 s and 0 s from each anchor. AV1 decodes on the CPU with libdav1d.
-- [`forebay.Fields`][forebay.Fields] with [`forebay.RowOffsets`][forebay.RowOffsets] reads the state and action columns at the delta rows. They are clamped to the episode and flagged in `batch[forebay.keys.is_pad_of(column)]`.
-- For several cameras, add one `forebay.Video("cam_a", name="cam_a")` source per camera to the same pipeline. The cameras share samples, starts and draws, and each arrives under its name, as `batch["cam_a"]`.
+**The frames.** The plan makes one clip per row, with `offsets=(-0.1, 0.0)`.
+`at="video_time"` anchors the clip at the row's time in the video. `clamp="episode"` keeps
+it inside the episode, so a frame before the start repeats the first one, as LeRobot pads.
+[`forebay.Video`][forebay.Video] decodes the frames. AV1 decodes on the CPU here, with
+libdav1d.
+
+**The states and actions.** [`forebay.Fields`][forebay.Fields] with
+[`forebay.RowOffsets`][forebay.RowOffsets] reads each column at the neighbouring rows of
+the same episode. `batch[forebay.keys.is_pad_of(column)]` marks the rows that were
+repeated.
+
+**Several cameras.** `pusht` has one camera. For more, add one source for each, such as
+`forebay.Video("cam_a", name="cam_a")`. The cameras share the plan, so they show the same
+samples at the same times with the same random draws. Each arrives under its own name,
+such as `batch["cam_a"]`.
 
 ## Checked against the canonical loader
+
 `python zoo/lerobot_pusht/check.py PUSHT INDEX_DIR` runs the check on 25,650 frames.
 
 | | result |
@@ -28,7 +64,13 @@ Forebay reads the dataset as it is. `forebay.index.files(DIR, [the mp4], column=
 | two cameras (video columns) in one pipeline, synchronised | yes |
 
 ## Throughput
-The workload is pusht with 2 x 96^2 frames, state and 16-step actions, at batch 64. Figures are samples/s in steady state, the median of alternating runs, on an A100-SXM4-80GB with 16 CPU cores and 64 GiB of RAM (Modal) and the data in the page cache. "As-is" is Forebay on the data as it is, indexed in place with default settings. "Primed + tuned" is Forebay on data prepared with [`prime_for`][forebay.priming.prime_for], with settings from [`tune`][forebay.tune]. [Performance](../performance/index.md) describes the method.
+
+The workload is `pusht` with two frames of 96 x 96, the states and 16 steps of action, in
+batches of 64. Rates are samples per second in steady state, each the median of
+alternating runs. The machine had an A100-SXM4-80GB, 16 CPU cores and 64 GiB of RAM
+(Modal), and the data was in the page cache. "Tuned" uses the settings that
+[`tune`][forebay.tune] measured on this machine. [Performance](../performance/index.md)
+describes the method.
 
 | loader | rate | vs canonical | RAM added | VRAM added | first batch |
 |---|---|---|---|---|---|
@@ -36,10 +78,13 @@ The workload is pusht with 2 x 96^2 frames, state and 16-step actions, at batch 
 | Forebay (AV1 in place, CPU decode, offsets) | 20,482/s | x24.7 | 0.3 GB | 0.0 GB | 0.12 s |
 | Forebay tuned | 24,356/s | x29.4 | 0.0 GB | 0.0 GB | 0.07 s |
 
-The loader is CPU-bound on AV1 decode with libdav1d.
+Decoding AV1 on the CPU with libdav1d is the limit.
 
 ## Caveats
-- GPU AV1 decode needs a GPU whose NVDEC decodes AV1, such as an RTX 30 or 40 series card, an A10 or an L4. On the others, the A100 and H100 included, AV1 decodes on the CPU.
+
+To decode AV1 on the GPU, you need one whose NVDEC supports it, such as an RTX 30 or 40
+series card, an A10 or an L4. On others, including the A100 and H100, AV1 decodes on the
+CPU.
 
 ## Upstream
 [huggingface/lerobot](https://github.com/huggingface/lerobot/tree/b07adcc5e3ce42c26a248236dbb3571f84c28c43) at commit `b07adcc5e3ce42c26a248236dbb3571f84c28c43` (a commit of the main branch after v0.7.1).
