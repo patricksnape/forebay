@@ -1,4 +1,4 @@
-# Align robot observations and actions
+# Align robot observations and actions { #robotics-lerobot-v3-pusht-diffusion-policy-deltas }
 
 A policy for a robot arm might look at the last two camera frames and predict the next
 second or so of movement. One training sample then needs video frames, states and actions

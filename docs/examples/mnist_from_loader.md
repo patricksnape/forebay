@@ -1,4 +1,4 @@
-# Convert MNIST with from_loader
+# Convert MNIST with from_loader { #data-no-source-reads-mnist-converted-with-from_loader }
 
 What if no Forebay source reads your format? If you already have a loader that does, run
 it once and store what it returns. MNIST is a small example. Its images come in a binary

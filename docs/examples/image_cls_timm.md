@@ -1,4 +1,4 @@
-# Classify images with timm
+# Classify images with timm { #image-classification-the-timm-imagenet-recipe }
 
 Many ImageNet recipes use the same strong augmentation from timm: random crops,
 RandAugment, random erasing, then Mixup or CutMix over the batch. It costs a lot of CPU

@@ -1,4 +1,4 @@
-# Pack fine-tuning records with TRL
+# Pack fine-tuning records with TRL { #supervised-fine-tuning-trls-packed-samples }
 
 Instruction data has short records. If each one filled a sample of 1,024 tokens on its
 own, most of the batch would be padding. *Packing* puts several records in one sample, and

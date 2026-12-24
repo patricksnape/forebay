@@ -1,4 +1,4 @@
-# Sample face tracks from video
+# Sample face tracks from video { #face-alignment-clips-star-augmentation-on-300vw }
 
 To train a facial landmark model on video, you need short clips that follow one face, with
 the landmarks in the right place in every frame. This example cuts such clips from the

@@ -1,4 +1,4 @@
-# Pretrain a language model with nanoGPT batches
+# Pretrain a language model with nanoGPT batches { #language-model-pretraining-nanogpts-batches }
 
 nanoGPT stores its training text as one long file of token IDs, `train.bin`. Each sample
 is a slice of that file, and the target is the same slice moved along by one ID. This

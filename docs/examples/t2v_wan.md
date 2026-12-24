@@ -1,4 +1,4 @@
-# Train Wan on images and videos
+# Train Wan on images and videos { #text-to-video-training-on-images-and-videos-wan-musubi-tuner }
 
 Text-to-video models such as Wan 2.1 and 2.2 train on images and videos together. An image
 is a clip of one frame, and videos come in many lengths and shapes. Only samples of the

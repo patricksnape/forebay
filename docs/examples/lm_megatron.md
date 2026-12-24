@@ -1,4 +1,4 @@
-# Pretrain a language model with Megatron samples
+# Pretrain a language model with Megatron samples { #language-model-pretraining-megatron-cores-gpt-samples }
 
 If you have tokenized a corpus for Megatron-LM, you have a `.bin` file of token IDs and an
 `.idx` file that says where each document starts. This example trains from the same two

@@ -1,4 +1,4 @@
-# Sample 3D medical image patches
+# Sample 3D medical image patches { #medical-3d-patches-monai-randcropbyposneglabeld-msd-spleen }
 
 A CT scan is often too large to train on whole, and the organ you care about may fill a
 small part of it. A common answer is to cut small boxes, half of them centred on the

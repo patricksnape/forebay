@@ -1,4 +1,4 @@
-# Align speech and video for TalkVerse
+# Align speech and video for TalkVerse { #speech-to-video-training-input-talkverse }
 
 A speech-to-video model learns to animate a face from its voice. Each training sample
 needs a long clip, the matching piece of audio and an embedding of the caption, and the

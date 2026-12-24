@@ -76,6 +76,8 @@ All notable changes to forebay are recorded here. The format follows
 
 ### Changed
 
+- The example pages, the guides to custom loaders, formats, kernels, raw pointers and logging, the introductions of the API
+  reference and the development pages are rewritten to start from what you want to do. No heading link changes.
 - The data guides show how to filter annotated rows, pair captions with images, read clips and audio,
   and check tensor and array shapes on the CPU. The FAQ groups fixes by symptom. The coding agents
   guide covers all three skills, including trainer integration.
@@ -272,7 +274,6 @@ All notable changes to forebay are recorded here. The format follows
   is intended.
 
 ### Removed
-
 - `forebay.Crop`, which no public function takes.
 - `forebay.debug(log=)`: use `forebay.log.set_level(forebay.log.Level.DEBUG)`.
 - `batch["skipped"]`: every failed sample is counted in `batch["failures"]`.

@@ -1,4 +1,4 @@
-# Apply YOLO mosaic augmentation
+# Apply YOLO mosaic augmentation { #detection-yolo-ultralytics-mosaic-randomperspective }
 
 A mosaic joins four training images into one, so the model sees more objects at more
 scales in every sample. The boxes have to move with their images, and some fall outside

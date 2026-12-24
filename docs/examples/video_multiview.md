@@ -1,4 +1,4 @@
-# Evaluate multiple views of a video
+# Evaluate multiple views of a video { #video-test-time-multi-view-mmaction2-videomae-kinetics-400 }
 
 To score a video classifier on Kinetics-400, you usually do not show it one clip. You take
 several clips across the video, crop each in several places and average the scores. This

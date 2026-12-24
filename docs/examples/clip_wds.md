@@ -1,4 +1,4 @@
-# Load image–text pairs from WebDataset
+# Load image–text pairs from WebDataset { #clip-image-text-training-on-webdataset-shards-openclip }
 
 To train a CLIP model you need images and tokenized captions that stay in pairs. Large
 collections often come as WebDataset shards, tar files that hold an image and its caption

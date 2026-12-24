@@ -1,4 +1,4 @@
-# Build batches for metric learning
+# Build batches for metric learning { #metric-learning-p-x-k-batches-mperclasssampler }
 
 Metric learning teaches a model to put images of the same class close together. The loss
 compares images within a batch, so each batch needs several classes and several images of

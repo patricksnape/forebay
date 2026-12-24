@@ -1,4 +1,4 @@
-# Read CINIC-10 from Lance
+# Read CINIC-10 from Lance { #cinic-10-from-its-lance-release }
 
 If your images are already in a Lance dataset, you may be able to train from it without
 converting anything. This example reads the published Lance release of CINIC-10, a set of

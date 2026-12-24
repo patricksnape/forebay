@@ -1,4 +1,4 @@
-# Balance multi-camera driving data
+# Balance multi-camera driving data { #driving-class-balanced-grouping-and-sampling-mmdet3d-cbgs-on-argoverse-2 }
 
 In driving data, cars appear in most frames and wheelchairs in very few. Class-balanced
 grouping and sampling (CBGS), from mmdet3d, shows the rare classes more often. This

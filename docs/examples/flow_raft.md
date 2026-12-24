@@ -1,4 +1,4 @@
-# Read frame pairs and optical flow
+# Read frame pairs and optical flow { #optical-flow-raft-flowaugmentor }
 
 An optical flow model takes two frames and predicts how far each pixel moves between them.
 When you crop, scale or flip the frames, the flow has to change with them. This example

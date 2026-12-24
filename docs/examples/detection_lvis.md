@@ -1,4 +1,4 @@
-# Group LVIS detection images
+# Group LVIS detection images { #detection-lvis-with-detectron2-repeat-factor-sampling-and-aspect-grouping }
 
 LVIS has over a thousand object categories, and many appear in only a few images.
 detectron2 trains on it by repeating images with rare categories and by batching images of

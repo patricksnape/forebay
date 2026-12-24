@@ -1,4 +1,4 @@
-# Bucket images for diffusion training
+# Bucket images for diffusion training { #stable-diffusion-fine-tuning-kohya-sd-scripts-buckets-repeats-captions }
 
 When you fine-tune Stable Diffusion, your images rarely share one shape. kohya's
 sd-scripts sort them into *buckets* of similar aspect ratio, so that each batch has a

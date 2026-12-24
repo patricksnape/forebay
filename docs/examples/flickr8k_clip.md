@@ -1,4 +1,4 @@
-# Read Flickr8k images and captions
+# Read Flickr8k images and captions { #flickr8k-clip-training-from-its-lance-release }
 
 Flickr8k has five captions for each image. This example trains a CLIP-style model on the
 longest one. It reads the dataset's Lance release in place, and matches the pixels and
