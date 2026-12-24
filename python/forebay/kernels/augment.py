@@ -13,6 +13,7 @@ import triton.language as tl
 
 # The op switches are defined in Rust (AugFlag); Triton reads globals only as constexprs.
 from forebay._forebay import AugFlag
+from forebay.kernels.sampling import bilinear, mapped, within
 
 F_GEOM = tl.constexpr(int(AugFlag.Geom))
 F_AFFINE = tl.constexpr(int(AugFlag.Affine))
@@ -158,13 +159,6 @@ def _unit(v):
 
 
 @triton.jit
-def _tap(base, plane, H, W, xi, yi, m):
-    ok = m & (xi >= 0) & (xi < W) & (yi >= 0) & (yi < H)
-    v = tl.load(base + plane + yi.to(tl.int64) * W + xi, mask=ok, other=0)
-    return _unit(v)
-
-
-@triton.jit
 def augment_main(
     x_ptr,
     out_ptr,
@@ -192,6 +186,7 @@ def augment_main(
     MODE: tl.constexpr,
     BLOCK: tl.constexpr,
 ):
+    BYTES: tl.constexpr = x_ptr.dtype.element_ty == tl.uint8
     GEOM = (FLAGS & F_GEOM) != 0
     AFFINE = (FLAGS & F_AFFINE) != 0
     CJ = (FLAGS & F_CJ) != 0
@@ -216,43 +211,18 @@ def augment_main(
         g0 = geo_ptr + s * 15
         qx = ox.to(tl.float32) + 0.5
         qy = oy.to(tl.float32) + 0.5
-        sxp = tl.load(g0 + 0) * qx + tl.load(g0 + 1) * qy + tl.load(g0 + 2)
-        syp = tl.load(g0 + 3) * qx + tl.load(g0 + 4) * qy + tl.load(g0 + 5)
-        ix = sxp - 0.5
-        iy = syp - 0.5
-        ix0f = tl.floor(ix)
-        iy0f = tl.floor(iy)
-        ix0 = ix0f.to(tl.int32)
-        iy0 = iy0f.to(tl.int32)
-        ix1 = ix0 + 1
-        iy1 = iy0 + 1
-        wnw = (ix1.to(tl.float32) - ix) * (iy1.to(tl.float32) - iy)
-        wne = (ix - ix0f) * (iy1.to(tl.float32) - iy)
-        wsw = (ix1.to(tl.float32) - ix) * (iy - iy0f)
-        wse = (ix - ix0f) * (iy - iy0f)
-        r = (
-            _tap(base, 0, H, W, ix0, iy0, m) * wnw
-            + _tap(base, 0, H, W, ix1, iy0, m) * wne
-            + _tap(base, 0, H, W, ix0, iy1, m) * wsw
-            + _tap(base, 0, H, W, ix1, iy1, m) * wse
-        )
-        g = (
-            _tap(base, HW, H, W, ix0, iy0, m) * wnw
-            + _tap(base, HW, H, W, ix1, iy0, m) * wne
-            + _tap(base, HW, H, W, ix0, iy1, m) * wsw
-            + _tap(base, HW, H, W, ix1, iy1, m) * wse
-        )
-        b = (
-            _tap(base, 2 * HW, H, W, ix0, iy0, m) * wnw
-            + _tap(base, 2 * HW, H, W, ix1, iy0, m) * wne
-            + _tap(base, 2 * HW, H, W, ix0, iy1, m) * wsw
-            + _tap(base, 2 * HW, H, W, ix1, iy1, m) * wse
-        )
+        sx, sy = mapped(g0, qx, qy)
+        r = bilinear(base, sx, sy, W, H, 1, W, m)
+        g = bilinear(base + HW, sx, sy, W, H, 1, W, m)
+        b = bilinear(base + 2 * HW, sx, sy, W, H, 1, W, m)
+        if BYTES:
+            r = r / 255.0
+            g = g / 255.0
+            b = b / 255.0
         if AFFINE:
             # Outside the pre-affine image (affine_inv, 2 x 3): the fill colour.
-            ax = tl.load(g0 + 6) * qx + tl.load(g0 + 7) * qy + tl.load(g0 + 8)
-            ay = tl.load(g0 + 9) * qx + tl.load(g0 + 10) * qy + tl.load(g0 + 11)
-            inside = (ax >= 0.0) & (ax < CW.to(tl.float32)) & (ay >= 0.0) & (ay < CH.to(tl.float32))
+            ax, ay = mapped(g0 + 6, qx, qy)
+            inside = within(ax, ay, CW, CH)
             r = tl.where(inside, r, tl.load(g0 + 12))
             g = tl.where(inside, g, tl.load(g0 + 13))
             b = tl.where(inside, b, tl.load(g0 + 14))

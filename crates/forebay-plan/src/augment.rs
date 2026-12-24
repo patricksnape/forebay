@@ -1692,7 +1692,7 @@ impl Dense {
     }
 }
 
-/// geometric_warp's float64 parameters per image, before its maps to the images between
+/// geometric_warp's float32 parameters per image, before its maps to the images between
 /// RandAugment's layers (BETWEEN_PARAMS each).
 pub const WARP_PARAMS: usize = 19;
 /// The first two rows of one such map.
@@ -1700,7 +1700,7 @@ pub const BETWEEN_PARAMS: usize = 6;
 
 /// geometric_warp's parameters of a `role` target with `channels` channels, per image (`frames`
 /// per sample): inv (6), affine_inv (6), a vector field's forward linear map (4: the affine's,
-/// then the drawn scale and flips, as float32 values), the image fill (3; / 255 unless
+/// then the drawn scale and flips), the image fill (3; / 255 unless
 /// `u8_values`), then the maps to the images between RandAugment's layers (6 each).
 pub fn warp_params(
     g: &GeoParams,
@@ -1708,39 +1708,40 @@ pub fn warp_params(
     channels: i64,
     frames: usize,
     u8_values: bool,
-) -> Vec<f64> {
+) -> Vec<f32> {
     let n = g.inv.len();
     let len = WARP_PARAMS + g.n_between * BETWEEN_PARAMS;
-    let mut prm = vec![0f64; n * frames * len];
+    let put = |to: &mut [f32], row: &[f64]| {
+        for (t, &v) in to.iter_mut().zip(row) {
+            *t = v as f32;
+        }
+    };
+    let mut prm = vec![0f32; n * frames * len];
     for i in 0..n * frames {
         let s = i / frames;
         let p = &mut prm[i * len..(i + 1) * len];
         let (inv, ai) = (&g.inv[s], &g.affine_inv[s]);
-        p[..3].copy_from_slice(&inv[0]);
-        p[3..6].copy_from_slice(&inv[1]);
-        p[6..9].copy_from_slice(&ai[0]);
-        p[9..12].copy_from_slice(&ai[1]);
+        put(&mut p[..3], &inv[0]);
+        put(&mut p[3..6], &inv[1]);
+        put(&mut p[6..9], &ai[0]);
+        put(&mut p[9..12], &ai[1]);
         if role == Role::VectorField {
             // (RAFT scales flow by the draw, not the rounded size)
             let a = inv3(ai);
             let (sx, sy) = (g.sx[s] * g.fx[s], g.sy[s] * g.fy[s]);
-            for (k, v) in [a[0][0] * sx, a[0][1] * sy, a[1][0] * sx, a[1][1] * sy]
-                .into_iter()
-                .enumerate()
-            {
-                p[12 + k] = v as f32 as f64;
-            }
+            let l = [a[0][0] * sx, a[0][1] * sy, a[1][0] * sx, a[1][1] * sy];
+            put(&mut p[12..16], &l);
         }
         if role == Role::Image && channels == 3 {
             let scale = if u8_values { 1.0 } else { 255.0 };
             for k in 0..3 {
-                p[16 + k] = g.fill[k] / scale;
+                p[16 + k] = (g.fill[k] / scale) as f32;
             }
         }
         let maps = &g.between[s * g.n_between..(s + 1) * g.n_between];
         for (q, m) in p[WARP_PARAMS..].chunks_mut(BETWEEN_PARAMS).zip(maps) {
-            q[..3].copy_from_slice(&m[0]);
-            q[3..].copy_from_slice(&m[1]);
+            put(&mut q[..3], &m[0]);
+            put(&mut q[3..], &m[1]);
         }
     }
     prm

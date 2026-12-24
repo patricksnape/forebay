@@ -1,15 +1,15 @@
 //! The geometric targets on the CPU (forebay.kernels.geometric: geometric_warp, geometric_points,
 //! geometric_boxes, geometric_intrinsics) through the batch's draws and per-image tables
 //! (forebay_plan::augment: geometric_params, warp_params, point_maps, point_perm,
-//! intrinsics_maps), with the kernels' arithmetic: the warp's grid in float64 normalised to
-//! float32, grid_sample's unnormalisation, bilinear in PyTorch's corner order or nearest (the pixel
-//! under the sample point, as the image decoder's nearest resize), uint8 rounded half to even;
-//! points through float32 maps in torch's operation order.
+//! intrinsics_maps), with the kernels' arithmetic: bilinear, or nearest (the pixel under the sample
+//! point, as the image decoder's nearest resize), through [`crate::sampling`], uint8 rounded half to
+//! even; points through float32 maps in torch's operation order.
 use forebay_plan::augment::{
     BETWEEN_PARAMS, GeoOp, GeoParams, WARP_PARAMS, WarpFlag, geometric_params,
 };
 use rayon::prelude::*;
 
+use crate::sampling::{Axis, Map, bilinear, map_at, mapped};
 use crate::{Planes, Result, WarpElem};
 use forebay_core::simd::multiversion;
 
@@ -57,11 +57,11 @@ struct Warp<'a, T> {
 
 /// Resample `x` ([images, C, H, W], any strides) into `out` ([images, C, ch, cw] at element
 /// strides `ost`, each image a contiguous block of `ost[0]` elements) through each image's
-/// `prm` (float64, as many per image, forebay_plan::augment::warp_params) with WarpFlag
+/// `prm` (as many per image, forebay_plan::augment::warp_params) with WarpFlag
 /// `flags`. Runs on the calling thread's rayon pool.
 pub fn warp<T: WarpElem>(
     x: Planes<'_, T>,
-    prm: &[f64],
+    prm: &[f32],
     flags: i64,
     (ch, cw): (usize, usize),
     out: &mut [T],
@@ -94,155 +94,105 @@ pub fn warp<T: WarpElem>(
     Ok(())
 }
 
-multiversion!(fn warp_image[T: WarpElem](w: &Warp<'_, T>, img: usize, p: &[f64], out: &mut [T]) => warp_body[T]);
+multiversion!(fn warp_image[T: WarpElem](w: &Warp<'_, T>, img: usize, p: &[f32], out: &mut [T]) => warp_body[T]);
 
-/// One axis of an output pixel's source taps (geometric_warp's per-axis arithmetic): the
-/// nearest index, the two bilinear indices with their weights and in-image flags, and whether the
-/// pre-affine coordinate is inside.
-#[derive(Clone, Copy, Default)]
-struct Axis {
-    n: i32,
-    n_ok: bool,
-    i0: i32,
-    i1: i32,
-    /// Weights of i0 (i1f - i) and i1 (i - i0f).
-    w0: f32,
-    w1: f32,
-    in0: bool,
-    in1: bool,
-    inside: bool,
+/// One image's maps. (Functions and not closures: a closure that is not inlined loses the AVX2
+/// and FMA of the body around it.)
+struct Grid {
+    /// From the output to the source, and to the image before the affine.
+    inv: Map,
+    pre: Map,
+    /// The source's (width, height).
+    size: (usize, usize),
+    /// The output's.
+    lim: (f32, f32),
 }
 
-impl Axis {
-    /// `s` the source coordinate (float64, the map's), `q` the pre-affine one; `len` source
-    /// pixels, `lim` the output extent the affine test uses.
+impl Grid {
+    /// The x and y samples of the output point (`ox`, `oy`).
     #[inline(always)]
-    fn new(s: f64, len: usize, q: f64, lim: f64) -> Axis {
-        let (lf, li) = (len as f32, len as i32);
-        let g = (s / len as f64).mul_add(2.0, -1.0) as f32;
-        let i = (g + 1.0).mul_add(lf, -1.0) / 2.0;
-        // (nearest: the pixel under the float64 sample point, `floor(s)`; a point on a pixel boundary takes the
-        // pixel it starts, as the image decoder's nearest resize does)
-        let n = s.floor() as i32;
-        let i0f = i.floor();
-        let i0 = i0f as i32;
-        let i1 = i0 + 1;
-        Axis {
-            n,
-            n_ok: n >= 0 && n < li,
-            i0,
-            i1,
-            w0: (i0f + 1.0) - i,
-            w1: i - i0f,
-            in0: i0 >= 0 && i0 < li,
-            in1: i1 >= 0 && i1 < li,
-            inside: q >= 0.0 && q < lim,
-        }
-    }
-}
-
-/// The x and y taps of output point (ox, oy) through parameters `p`; `src` the source (w, h),
-/// `lim` the output (cw, ch) the affine test uses.
-#[inline(always)]
-fn axes(
-    p: &[f64],
-    ox: f64,
-    oy: f64,
-    affine: bool,
-    src: (usize, usize),
-    lim: (f64, f64),
-) -> (Axis, Axis) {
-    let (qx, qy) = if affine {
+    fn axes(&self, ox: f32, oy: f32) -> (Axis, Axis) {
+        let ((sx, sy), (qx, qy)) = (mapped(&self.inv, ox, oy), mapped(&self.pre, ox, oy));
         (
-            p[6].mul_add(ox, p[7] * oy) + p[8],
-            p[9].mul_add(ox, p[10] * oy) + p[11],
+            Axis::new(sx, self.size.0, qx, self.lim.0),
+            Axis::new(sy, self.size.1, qy, self.lim.1),
         )
-    } else {
-        (0.0, 0.0)
-    };
-    (
-        Axis::new(p[0].mul_add(ox, p[1] * oy) + p[2], src.0, qx, lim.0),
-        Axis::new(p[3].mul_add(ox, p[4] * oy) + p[5], src.1, qy, lim.1),
-    )
+    }
+
+    /// Whether the output point lies in every image between RandAugment's layers.
+    #[inline(always)]
+    fn within(&self, between: &[Map], ox: f32, oy: f32) -> bool {
+        for m in between {
+            let (x, y) = mapped(m, ox, oy);
+            if !(x >= 0.0 && x < self.lim.0 && y >= 0.0 && y < self.lim.1) {
+                return false;
+            }
+        }
+        true
+    }
 }
 
 /// geometric_warp on one image (the kernel's per-pixel arithmetic, its contractions included).
 /// An axis-aligned map (x from the column only, y from the row only) takes its taps from per-column
 /// and per-row tables, the same values.
 #[inline(always)]
-fn warp_body<T: WarpElem>(wp: &Warp<'_, T>, img: usize, p: &[f64], out: &mut [T]) {
+fn warp_body<T: WarpElem>(wp: &Warp<'_, T>, img: usize, p: &[f32], out: &mut [T]) {
     let nearest = wp.flags & WarpFlag::Nearest as i64 != 0;
     let vector = wp.flags & WarpFlag::Vector as i64 != 0;
     let affine = wp.flags & WarpFlag::Affine as i64 != 0;
     let [_, nc, h, w] = wp.x.dims;
     let [sn, sc, sh, sw] = wp.x.strides;
     let data = &wp.x.data[img * sn..];
-    let (chd, cwd) = (wp.ch as f64, wp.cw as f64);
+    let (chf, cwf) = (wp.ch as f32, wp.cw as f32);
     let [dc, dh, dw] = wp.ost;
-    let fill = [p[16] as f32, p[17] as f32, p[18] as f32];
-    let l = [p[12] as f32, p[13] as f32, p[14] as f32, p[15] as f32];
-    // (fma(p0, ox, p1 oy) with p1 = 0 is p0 ox: the column's value for every row)
+    let fill: [f32; 3] = p[16..19].try_into().unwrap();
+    let l: [f32; 4] = p[12..16].try_into().unwrap();
+    // (without an affine, `pre` is the identity: always inside)
+    let (inv, pre) = (map_at(p, 0), map_at(p, 6));
+    let g = Grid {
+        inv,
+        pre,
+        size: (w, h),
+        lim: (cwf, chf),
+    };
     let between = p[WARP_PARAMS..].as_chunks::<BETWEEN_PARAMS>().0;
-    let aligned = p[1] == 0.0 && p[3] == 0.0 && (!affine || (p[7] == 0.0 && p[9] == 0.0));
+    // (a map's x is then its column's value for every row, and its y its row's for every column)
+    let aligned = inv[1] == 0.0 && inv[3] == 0.0 && (!affine || (pre[1] == 0.0 && pre[3] == 0.0));
     let cols: Vec<Axis> = if aligned {
         (0..wp.cw)
-            .map(|ox| axes(p, ox as f64 + 0.5, 0.5, affine, (w, h), (cwd, chd)).0)
+            .map(|ox| g.axes(ox as f32 + 0.5, 0.5).0)
             .collect()
     } else {
         Vec::new()
     };
-    let at = |c: usize, yy: i32, xx: i32| data[c * sc + yy as usize * sh + xx as usize * sw].load();
     for oyi in 0..wp.ch {
-        let oy = oyi as f64 + 0.5;
+        let oy = oyi as f32 + 0.5;
         let row = if aligned {
-            axes(p, 0.5, oy, affine, (w, h), (cwd, chd)).1
+            g.axes(0.5, oy).1
         } else {
             Axis::default()
         };
         #[allow(clippy::needless_range_loop)] // (cols is empty unless aligned)
         for oxi in 0..wp.cw {
-            let (ax, ay) = if aligned {
+            let ox = oxi as f32 + 0.5;
+            let (x, y) = if aligned {
                 (cols[oxi], row)
             } else {
-                axes(p, oxi as f64 + 0.5, oy, affine, (w, h), (cwd, chd))
+                g.axes(ox, oy)
             };
-            let inside = (!affine || (ax.inside && ay.inside))
-                && between.iter().all(|m| {
-                    let (x, y) = (oxi as f64 + 0.5, oy);
-                    let qx = m[0].mul_add(x, m[1] * y) + m[2];
-                    let qy = m[3].mul_add(x, m[4] * y) + m[5];
-                    qx >= 0.0 && qx < cwd && qy >= 0.0 && qy < chd
-                });
+            let inside = (!affine || (x.inside && y.inside))
+                && (between.is_empty() || g.within(between, ox, oy));
             let o = oyi * dh + oxi * dw;
-            let nok = ax.n_ok && ay.n_ok;
-            let (w_nw, w_ne, w_sw, w_se) =
-                (ax.w0 * ay.w0, ax.w1 * ay.w0, ax.w0 * ay.w1, ax.w1 * ay.w1);
             let mut v01 = [0f32; 2];
             for c in 0..nc {
+                let at = |r: usize, k: usize| data[c * sc + r * sh + k * sw].load();
                 let v = if nearest {
-                    if nok { at(c, ay.n, ax.n) } else { 0.0 }
+                    match (y.under, x.under) {
+                        (Some(r), Some(k)) => at(r, k),
+                        _ => 0.0,
+                    }
                 } else {
-                    let a = if ay.in0 && ax.in0 {
-                        at(c, ay.i0, ax.i0) * w_nw
-                    } else {
-                        0.0
-                    };
-                    let b = if ay.in0 && ax.in1 {
-                        at(c, ay.i0, ax.i1) * w_ne
-                    } else {
-                        0.0
-                    };
-                    let d = if ay.in1 && ax.in0 {
-                        at(c, ay.i1, ax.i0) * w_sw
-                    } else {
-                        0.0
-                    };
-                    let e = if ay.in1 && ax.in1 {
-                        at(c, ay.i1, ax.i1) * w_se
-                    } else {
-                        0.0
-                    };
-                    ((a + b) + d) + e
+                    bilinear::<true>(&x, &y, at)
                 };
                 if vector && c < 2 {
                     v01[c] = v; // (the vector: kept until both components are sampled)

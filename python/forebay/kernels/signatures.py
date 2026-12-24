@@ -107,7 +107,7 @@ def declarations() -> list[Kernel]:
             {
                 "src": In("src"),
                 "dst": In("dst"),
-                "prm": In("prm", DType.FLOAT64),
+                "prm": In("prm", DType.FLOAT32),
                 **_ints("n_c", "H", "W", "ch", "cw"),
                 **_i64s("s_b", "s_c", "s_h", "s_w", "d_b", "d_c", "d_h", "d_w"),
                 **_ints("FLAGS", "n_between"),
@@ -268,7 +268,7 @@ def declarations() -> list[Kernel]:
                 "f_ptr": In("f_ptr", DType.FLOAT32),
                 "mean_ptr": In("mean_ptr", DType.INT32),
                 "lut_ptr": In("lut_ptr", DType.UINT8),
-                "mat_ptr": In("mat_ptr", DType.FLOAT64),
+                "mat_ptr": In("mat_ptr", DType.FLOAT32),
                 "fill_ptr": In("fill_ptr", DType.INT32),
                 **_ints("H", "W"),
             },

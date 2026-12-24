@@ -355,11 +355,12 @@ impl AugmentExec {
                     .iter()
                     .map(|o| o.map_or(RaKind::Skip, |o| o.kind()) as i32)
                     .collect();
-                let mut mats = vec![0f64; imgs * 6];
+                let mut mats = vec![0f32; imgs * 6];
                 for (i, o) in ops.iter().enumerate() {
                     if let Some(o) = o.filter(|o| o.kind() == RaKind::Geo) {
-                        mats[i * 6..i * 6 + 6]
-                            .copy_from_slice(&ra_geo_matrix(o, args[i], w as f64, h as f64));
+                        mats[i * 6..i * 6 + 6].copy_from_slice(
+                            &ra_geo_matrix(o, args[i], w as f64, h as f64).map(|v| v as f32),
+                        );
                     }
                 }
                 let need: Vec<i32> = ops
@@ -435,7 +436,7 @@ impl AugmentExec {
         } else {
             "augment_main"
         };
-        let main = |src: Binding, dst: Binding, part: Binding, f: i32| {
+        let main = |src: Binding, dst: Binding, part: Binding, f: i32, (h, w): (u32, u32)| {
             vec![
                 src,
                 dst,
@@ -462,7 +463,22 @@ impl AugmentExec {
                 i32c(ndist),
             ]
         };
-        if sp.aug.jitter.is_some() && a.cj_order.iter().flatten().any(|&c| c == 1) {
+        let contrast = sp.aug.jitter.is_some() && a.cj_order.iter().flatten().any(|&c| c == 1);
+        let (mut kernel, mut size) = (kernel, (h, w));
+        let geom = bit(AugFlag::Geom) | bit(AugFlag::Affine);
+        if contrast && flags & geom != 0 {
+            // Two passes read the images: they are resampled once, before both.
+            let plane = n_img as i64 * 3 * (ch * cw) as i64;
+            let sampled = ks.output(OutputSpec::new("float32", &[plane], false, false));
+            ks.launches.push(Launch::new(
+                &format!("{kernel}_f32"),
+                main(src, b_out(sampled), b_out(means), flags & geom, size),
+                [n_img, nb_out, 1],
+            ));
+            flags &= !geom;
+            (src, kernel, size) = (b_out(sampled), "augment_main_float", (ch, cw));
+        }
+        if contrast {
             // The contrast means: per-block partial sums, then summed in a fixed order.
             let part = ks.output(OutputSpec::new(
                 "float32",
@@ -472,7 +488,7 @@ impl AugmentExec {
             ));
             ks.launches.push(Launch::new(
                 &format!("{kernel}_part"),
-                main(src.clone(), src.clone(), b_out(part), flags),
+                main(src.clone(), src.clone(), b_out(part), flags, size),
                 [n_img, nb_out, 1],
             ));
             ks.launches.push(Launch::new(
@@ -490,7 +506,7 @@ impl AugmentExec {
         if !blur {
             ks.launches.push(Launch::new(
                 &main_out,
-                main(src, b_out(out), b_out(means), flags | late),
+                main(src, b_out(out), b_out(means), flags | late, size),
                 [n_img, nb_out, 1],
             ));
         } else {
@@ -500,7 +516,7 @@ impl AugmentExec {
             let epix = late & bit(AugFlag::Epix);
             ks.launches.push(Launch::new(
                 &format!("{kernel}_f32"),
-                main(src, b_out(ta), b_out(means), flags | epix),
+                main(src, b_out(ta), b_out(means), flags | epix, size),
                 [n_img, nb_out, 1],
             ));
             let k = a.ksize.iter().copied().max().unwrap_or(1) as i64;

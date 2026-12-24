@@ -77,6 +77,12 @@ All notable changes to forebay are recorded here. The format follows
 
 ### Changed
 
+- Masks, depth, flow and images that only geometric transforms move are sampled at float32 coordinates, as the images of
+  the other transforms were: 3 to 17 times faster on a consumer GPU. A mask pixel whose sample point falls on the edge
+  between two pixels may take the other one. `ColorJitter` after a crop or an affine samples the images once, not twice,
+  and holds one more float32 batch on the GPU while it runs.
+- RandAugment's rotations, shears and translations of images use float32 too: about 2 times faster on a consumer GPU with
+  the default settings. An op's result may differ from PIL's by one level of 255, in under 1% of the pixels.
 - `.mosaic` and `.mixup` raise an error for an image whose mask, points or other targets they would leave behind. They
   changed the image alone, so the targets no longer fitted it.
 - A label outside `Mixup(num_classes=)` is an error. It gave targets that did not add up to 1.

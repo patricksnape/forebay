@@ -7,6 +7,8 @@ torch = pytest.importorskip("torch")
 if not torch.cuda.is_available():
     pytest.skip("needs CUDA", allow_module_level=True)
 
+from _pixel_edges import on_pixel_edge  # noqa: E402
+
 import forebay as fb  # noqa: E402
 import forebay.augment as A  # noqa: E402
 import forebay.geometric as G  # noqa: E402
@@ -90,8 +92,10 @@ def test_geometric_exec_equals_reference(ops, layout):
         if c == "img":
             assert d.max() <= 1 and d.mean() < 1e-3, (c, d.max().item(), d.mean().item())
         elif c in ("mask", "valid"):
-            # Nearest: a tie can round either way.
-            assert (d > 0).float().mean() < 1e-4, c
+            # Nearest: only a point on the edge between two pixels can take either of them.
+            assert on_pixel_edge(ops, batch["draw"], *batch["mask"].shape[1:])[
+                (d > 0).cpu()
+            ].all(), c
         else:
             assert d.max() < 2e-3 * max(1.0, a.float().abs().max().item()), (c, d.max().item())
 

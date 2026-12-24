@@ -16,6 +16,7 @@ use forebay_plan::augment::{
 };
 use rayon::prelude::*;
 
+use crate::sampling::{Axis, bilinear, map_at, mapped};
 use crate::{FloatElem, Planes, Result, rand, randaugment};
 use forebay_core::simd::multiversion;
 
@@ -530,42 +531,6 @@ fn load_planes(planes: &[f32], p: usize, o: usize, r: &mut [f32], g: &mut [f32],
     b.copy_from_slice(&planes[2 * p + o..2 * p + o + n]);
 }
 
-/// One axis of a bilinear tap pair: the two (clamped) source indices, their weights (0 for an
-/// index outside the image: the kernel's zero padding, as a zero weight on a valid texel gives the
-/// same sums) and whether the point is inside the pre-affine image along this axis.
-#[derive(Clone, Copy, Default)]
-struct Axis {
-    a: usize,
-    b: usize,
-    wa: f32,
-    wb: f32,
-    inside: bool,
-}
-
-impl Axis {
-    /// The taps of source coordinate `sp` (the map's output; pixel centres at + 0.5) in a source
-    /// of `n` pixels, and `q` (the pre-affine coordinate) inside [0, `lim`).
-    #[inline(always)]
-    fn new(sp: f32, n: usize, q: f32, lim: f32) -> Axis {
-        let i = sp - 0.5;
-        let i0f = i.floor();
-        let i0 = i0f as i32;
-        let i1 = i0 + 1;
-        let w1 = i1 as f32 - i; // (the weight of tap i0)
-        let w0 = i - i0f;
-        let n = n as i32;
-        let ok0 = i0 >= 0 && i0 < n;
-        let ok1 = i1 >= 0 && i1 < n;
-        Axis {
-            a: i0.clamp(0, n - 1) as usize,
-            b: i1.clamp(0, n - 1) as usize,
-            wa: if ok0 { w1 } else { 0.0 },
-            wb: if ok1 { w0 } else { 0.0 },
-            inside: q >= 0.0 && q < lim,
-        }
-    }
-}
-
 /// Whether sample `s`'s maps are axis-aligned (x from the column only, y from the row only): the
 /// taps then come from per-column and per-row tables, with the kernel's arithmetic unchanged.
 #[inline(always)]
@@ -586,18 +551,10 @@ fn column_taps(b: &Batch, s: usize, cols: &mut Vec<Axis>) {
     }));
 }
 
-/// The bilinear sample of one channel plane `p` (row taps `y`, column taps `x`), the kernel's
-/// corner order and fused multiply-adds.
+/// The bilinear sample of one channel plane `p`, in [0, 1].
 #[inline(always)]
-fn bilinear<I: Pixel>(u: &[f32; 256], p: &[I], sh: usize, sw: usize, y: &Axis, x: &Axis) -> f32 {
-    let (ra, rb) = (y.a * sh, y.b * sh);
-    let (ca, cb) = (x.a * sw, x.b * sw);
-    let t00 = p[ra + ca].unit(u);
-    let t10 = p[ra + cb].unit(u);
-    let t01 = p[rb + ca].unit(u);
-    let t11 = p[rb + cb].unit(u);
-    let (wnw, wne, wsw, wse) = (x.wa * y.wa, x.wb * y.wa, x.wa * y.wb, x.wb * y.wb);
-    t11.mul_add(wse, t01.mul_add(wsw, t00.mul_add(wnw, t10 * wne)))
+fn sample<I: Pixel>(u: &[f32; 256], p: &[I], sh: usize, sw: usize, y: &Axis, x: &Axis) -> f32 {
+    bilinear::<false>(x, y, |r, c| p[r * sh + c * sw].unit(u))
 }
 
 /// Output row `oy` before the photometric ops: the bilinear resample through the sample's map
@@ -632,14 +589,15 @@ fn resample_row<I: Pixel>(
     }
     let m = &b.geo[s];
     let fill = [m[12], m[13], m[14]];
+    let (inv, pre) = (map_at(m, 0), map_at(m, 6));
     let qy = oy as f32 + 0.5;
     if !cols.is_empty() {
         let y = Axis::new(m[4] * qy + m[5], b.h, m[10] * qy + m[11], b.ch as f32);
         for (ox, x) in cols.iter().enumerate() {
             let v = [
-                bilinear(u, planes[0], src.sh, src.sw, &y, x),
-                bilinear(u, planes[1], src.sh, src.sw, &y, x),
-                bilinear(u, planes[2], src.sh, src.sw, &y, x),
+                sample(u, planes[0], src.sh, src.sw, &y, x),
+                sample(u, planes[1], src.sh, src.sw, &y, x),
+                sample(u, planes[2], src.sh, src.sw, &y, x),
             ];
             let v = if b.affine && !(x.inside && y.inside) {
                 fill
@@ -652,22 +610,13 @@ fn resample_row<I: Pixel>(
     }
     for ox in 0..b.cw {
         let qx = ox as f32 + 0.5;
-        let x = Axis::new(
-            m[0].mul_add(qx, m[1] * qy) + m[2],
-            b.w,
-            m[6].mul_add(qx, m[7] * qy) + m[8],
-            b.cw as f32,
-        );
-        let y = Axis::new(
-            m[3].mul_add(qx, m[4] * qy) + m[5],
-            b.h,
-            m[9].mul_add(qx, m[10] * qy) + m[11],
-            b.ch as f32,
-        );
+        let ((sx, sy), (px, py)) = (mapped(&inv, qx, qy), mapped(&pre, qx, qy));
+        let x = Axis::new(sx, b.w, px, b.cw as f32);
+        let y = Axis::new(sy, b.h, py, b.ch as f32);
         let v = [
-            bilinear(u, planes[0], src.sh, src.sw, &y, &x),
-            bilinear(u, planes[1], src.sh, src.sw, &y, &x),
-            bilinear(u, planes[2], src.sh, src.sw, &y, &x),
+            sample(u, planes[0], src.sh, src.sw, &y, &x),
+            sample(u, planes[1], src.sh, src.sw, &y, &x),
+            sample(u, planes[2], src.sh, src.sw, &y, &x),
         ];
         let v = if b.affine && !(x.inside && y.inside) {
             fill

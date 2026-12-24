@@ -220,7 +220,8 @@ The magnitude is drawn from `N(m, mstd)` and clipped to `[0, mmax]`, and signed 
 time.
 
 RandAugment works on `uint8` images with PIL's arithmetic, and rounds each op's result to `uint8` as timm's PIL
-pipeline does. It cannot be combined with the batch geometric ops (`RandomScaleCrop`, `HFlip`, `VFlip`,
+pipeline does. Rotations, shears and translations are within one level of PIL's in under 1% of the pixels, and equal
+elsewhere. It cannot be combined with the batch geometric ops (`RandomScaleCrop`, `HFlip`, `VFlip`,
 `RandomAffine`) in one chain, and trying raises an error. Open the chain with `RandomResizedCrop` and `HFlip`,
 which run in the decoder, as timm does: `transform(forebay.RandomResizedCrop(224), forebay.HFlip(),
 forebay.RandAugment(), ...)`.

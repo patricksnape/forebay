@@ -4,6 +4,8 @@
 //! (their fused multiply-adds included), so the output equals the GPU's.
 use forebay_plan::augment::{LutOp, RaKind, RaOp, ra_geo_matrix};
 
+use crate::sampling::{Map, mapped};
+
 /// PIL's luma of 8-bit RGB (`(r 19595 + g 38470 + b 7471 + 0x8000) >> 16`).
 #[inline(always)]
 fn gray(r: u8, g: u8, b: u8) -> u8 {
@@ -118,7 +120,7 @@ fn layer(
             affine(
                 x,
                 y,
-                &ra_geo_matrix(op, arg, w as f64, h as f64),
+                &ra_geo_matrix(op, arg, w as f64, h as f64).map(|v| v as f32),
                 fill,
                 h,
                 w,
@@ -142,37 +144,36 @@ fn layer(
     }
 }
 
-/// PIL's affine of x into y: output pixel centre -> input through m (a, b, c, d, e, f), bilinear
-/// over edge-clamped taps in float64, the fill outside the image, floored.
+/// PIL's affine of x into y: output pixel centre -> input through m, bilinear over edge-clamped
+/// taps in float32, the fill outside the image, floored (at most one level from PIL's float64).
 #[inline(always)]
-fn affine(x: &[u8], y: &mut [u8], m: &[f64; 6], fill: [i32; 3], h: usize, w: usize) {
+fn affine(x: &[u8], y: &mut [u8], m: &Map, fill: [i32; 3], h: usize, w: usize) {
     let hw = h * w;
     let (wl, hl) = (w as i32 - 1, h as i32 - 1);
     for oy in 0..h {
-        let yy = oy as f64 + 0.5;
+        let yy = oy as f32 + 0.5;
         for ox in 0..w {
-            let xx = ox as f64 + 0.5;
-            // (the kernel's contraction: m0 xx + m1 yy -> fma(m0, xx, m1 yy))
-            let sx = m[0].mul_add(xx, m[1] * yy) + m[2] - 0.5;
-            let sy = m[3].mul_add(xx, m[4] * yy) + m[5] - 0.5;
+            let (ux, uy) = mapped(m, ox as f32 + 0.5, yy);
+            let inside = ux >= 0.0 && ux < w as f32 && uy >= 0.0 && uy < h as f32;
+            let (sx, sy) = (ux - 0.5, uy - 0.5);
             let (x0f, y0f) = (sx.floor(), sy.floor());
             let (fx, fy) = (sx - x0f, sy - y0f);
             let (x0, y0) = (x0f as i32, y0f as i32);
             let xa = x0.clamp(0, wl) as usize;
-            let xb = (x0 + 1).clamp(0, wl) as usize;
+            let xb = x0.saturating_add(1).clamp(0, wl) as usize;
             let ya = y0.clamp(0, hl) as usize;
-            let yb = (y0 + 1).clamp(0, hl) as usize;
-            let inside = sx >= -0.5 && sx < w as f64 - 0.5 && sy >= -0.5 && sy < h as f64 - 0.5;
+            let yb = y0.saturating_add(1).clamp(0, hl) as usize;
             let o = oy * w + ox;
             for c in 0..3 {
                 let p = &x[c * hw..(c + 1) * hw];
                 let v = if inside {
-                    let px = |yi: usize, xi: usize| p[yi * w + xi] as f64;
-                    let top = px(ya, xa).mul_add(1.0 - fx, px(ya, xb) * fx);
-                    let bot = px(yb, xa).mul_add(1.0 - fx, px(yb, xb) * fx);
+                    let (t0, t1) = (p[ya * w + xa] as f32, p[ya * w + xb] as f32);
+                    let (b0, b1) = (p[yb * w + xa] as f32, p[yb * w + xb] as f32);
+                    let top = t0.mul_add(1.0 - fx, t1 * fx);
+                    let bot = b0.mul_add(1.0 - fx, b1 * fx);
                     top.mul_add(1.0 - fy, bot * fy)
                 } else {
-                    fill[c] as f64
+                    fill[c] as f32
                 };
                 y[c * hw + o] = v.floor().clamp(0.0, 255.0) as u8;
             }

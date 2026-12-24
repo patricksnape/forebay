@@ -30,6 +30,7 @@ pub mod mosaic;
 pub mod offsets;
 pub mod rand;
 pub mod randaugment;
+pub mod sampling;
 
 pub use elem::{FloatElem, WarpElem};
 pub use exec_buf::quiesce;

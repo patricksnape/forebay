@@ -1,11 +1,10 @@
 """The geometric targets' kernel (forebay.geometric.apply on CUDA).
 
 geometric_warp: x [B, C, H, W] (any strides, uint8 / float / half) resampled through the batch's
-maps exactly as the grid_sample reference (forebay.geometric.apply_reference): the grid in float64
-normalised to float32, grid_sample's unnormalisation (align_corners False), bilinear with zero
-padding (corner weights in PyTorch's order) or nearest (the pixel under the sample point, floor, as
-the image decoder's nearest resize); vector fields through the forward linear map; pixels outside
-the pre-affine image take the fill; uint8 rounds half to even and clamps."""
+maps (forebay.kernels.sampling, as the images of the augment kernels): bilinear with zero padding,
+or nearest (the pixel under the sample point, as the image decoder's nearest resize); vector fields
+through the forward linear map; pixels outside the pre-affine image take the fill; uint8 rounds half
+to even and clamps."""
 
 import triton
 import triton.language as tl
@@ -13,6 +12,7 @@ from triton.language.extra import libdevice
 
 # The switches are defined once, in Rust (forebay_plan::augment::WarpFlag).
 from forebay._forebay import WarpFlag
+from forebay.kernels.sampling import bilinear, mapped, nearest, within
 
 F_NEAREST = tl.constexpr(int(WarpFlag.Nearest))
 F_VECTOR = tl.constexpr(int(WarpFlag.Vector))
@@ -44,7 +44,7 @@ def geometric_warp(
     """Resample src [B, C, H, W] into dst [B, C, ch, cw] (element strides).
 
     Src and dst of one dtype, the
-    variant; through each image's 19 + 6 n_between float64 parameters."""
+    variant; through each image's 19 + 6 n_between float32 parameters."""
     NEAREST = (FLAGS & F_NEAREST) != 0
     VECTOR = (FLAGS & F_VECTOR) != 0
     AFFINE = (FLAGS & F_AFFINE) != 0
@@ -52,74 +52,30 @@ def geometric_warp(
     b = tl.program_id(0).to(tl.int64)
     offs = tl.program_id(1) * BLOCK + tl.arange(0, BLOCK)
     live = offs < ch * cw
-    oy = (offs // cw).to(tl.float64) + 0.5
-    ox = (offs % cw).to(tl.float64) + 0.5
-    # Per-sample parameters (float64): inv (6), affine_inv (6), L (4), fill (3), then the maps to
-    # the images between RandAugment's layers (6 each).
+    oy = (offs // cw).to(tl.float32) + 0.5
+    ox = (offs % cw).to(tl.float32) + 0.5
+    # Per-sample parameters: inv (6), affine_inv (6), L (4), fill (3), then the maps to the images
+    # between RandAugment's layers (6 each).
     p = prm + b * (19 + 6 * n_between)
-    sx = tl.load(p + 0) * ox + tl.load(p + 1) * oy + tl.load(p + 2)
-    sy = tl.load(p + 3) * ox + tl.load(p + 4) * oy + tl.load(p + 5)
-    gx = (sx / W * 2 - 1).to(tl.float32)
-    gy = (sy / H * 2 - 1).to(tl.float32)
-    ix = ((gx + 1.0) * W - 1.0) / 2.0
-    iy = ((gy + 1.0) * H - 1.0) / 2.0
+    sx, sy = mapped(p, ox, oy)
     inside = live
     if AFFINE:
-        qx = tl.load(p + 6) * ox + tl.load(p + 7) * oy + tl.load(p + 8)
-        qy = tl.load(p + 9) * ox + tl.load(p + 10) * oy + tl.load(p + 11)
-        inside = (qx >= 0) & (qx < cw) & (qy >= 0) & (qy < ch)
+        qx, qy = mapped(p + 6, ox, oy)
+        inside = within(qx, qy, cw, ch)
         for j in range(0, n_between):
-            e = p + 19 + 6 * j
-            ex = tl.load(e + 0) * ox + tl.load(e + 1) * oy + tl.load(e + 2)
-            ey = tl.load(e + 3) * ox + tl.load(e + 4) * oy + tl.load(e + 5)
-            inside = inside & (ex >= 0) & (ex < cw) & (ey >= 0) & (ey < ch)
+            ex, ey = mapped(p + 19 + 6 * j, ox, oy)
+            inside = inside & within(ex, ey, cw, ch)
     oyi = offs // cw
     oxi = offs % cw
     base = src + b * s_b
-    # (Both samplers' indices: the switch is a runtime flag.)
-    nx = tl.floor(sx).to(tl.int32)
-    ny = tl.floor(sy).to(tl.int32)
-    ok = live & (nx >= 0) & (nx < W) & (ny >= 0) & (ny < H)
-    x0f = tl.floor(ix)
-    y0f = tl.floor(iy)
-    x0 = x0f.to(tl.int32)
-    y0 = y0f.to(tl.int32)
-    x1 = x0 + 1
-    y1 = y0 + 1
-    x1f = x0f + 1.0
-    y1f = y0f + 1.0
-    w_nw = (x1f - ix) * (y1f - iy)
-    w_ne = (ix - x0f) * (y1f - iy)
-    w_sw = (x1f - ix) * (iy - y0f)
-    w_se = (ix - x0f) * (iy - y0f)
-    in_x0 = (x0 >= 0) & (x0 < W)
-    in_x1 = (x1 >= 0) & (x1 < W)
-    in_y0 = (y0 >= 0) & (y0 < H)
-    in_y1 = (y1 >= 0) & (y1 < H)
     v0 = tl.zeros([BLOCK], tl.float32)
     v1 = tl.zeros([BLOCK], tl.float32)
     for c in range(0, n_c):
-        cb = base + c * s_c
+        # (the switch is a runtime flag)
         if NEAREST:
-            v = tl.load(cb + ny * s_h + nx * s_w, mask=ok, other=0).to(tl.float32)
+            v = nearest(base + c * s_c, sx, sy, W, H, s_w, s_h, live)
         else:
-            v = tl.zeros([BLOCK], tl.float32)
-            m = live & in_y0 & in_x0
-            v += tl.where(
-                m, tl.load(cb + y0 * s_h + x0 * s_w, mask=m, other=0).to(tl.float32) * w_nw, 0.0
-            )
-            m = live & in_y0 & in_x1
-            v += tl.where(
-                m, tl.load(cb + y0 * s_h + x1 * s_w, mask=m, other=0).to(tl.float32) * w_ne, 0.0
-            )
-            m = live & in_y1 & in_x0
-            v += tl.where(
-                m, tl.load(cb + y1 * s_h + x0 * s_w, mask=m, other=0).to(tl.float32) * w_sw, 0.0
-            )
-            m = live & in_y1 & in_x1
-            v += tl.where(
-                m, tl.load(cb + y1 * s_h + x1 * s_w, mask=m, other=0).to(tl.float32) * w_se, 0.0
-            )
+            v = bilinear(base + c * s_c, sx, sy, W, H, s_w, s_h, live)
         # The vector is kept until both components are sampled.
         if VECTOR and c < 2:
             if c == 0:
@@ -129,7 +85,7 @@ def geometric_warp(
         else:
             # Other channels (a vector field's validity): sampled and filled as is.
             if AFFINE:
-                v = tl.where(inside, v, tl.load(p + 16 + tl.minimum(c, 2)).to(tl.float32))
+                v = tl.where(inside, v, tl.load(p + 16 + tl.minimum(c, 2)))
             out = dst + b * d_b + c * d_c + oyi * d_h + oxi * d_w
             if OUT_U8:
                 tl.store(
@@ -140,10 +96,10 @@ def geometric_warp(
             else:
                 tl.store(out, v.to(dst.dtype.element_ty), mask=live)
     if VECTOR:
-        l00 = tl.load(p + 12).to(tl.float32)
-        l01 = tl.load(p + 13).to(tl.float32)
-        l10 = tl.load(p + 14).to(tl.float32)
-        l11 = tl.load(p + 15).to(tl.float32)
+        l00 = tl.load(p + 12)
+        l01 = tl.load(p + 13)
+        l10 = tl.load(p + 14)
+        l11 = tl.load(p + 15)
         r0 = l00 * v0 + l01 * v1
         r1 = l10 * v0 + l11 * v1
         if AFFINE:

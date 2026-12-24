@@ -15,6 +15,8 @@ import pytest
 torch = pytest.importorskip("torch")
 pytest.importorskip("torchvision")
 
+from _pixel_edges import on_pixel_edge  # noqa: E402
+
 import forebay as fb  # noqa: E402
 import forebay.augment as A  # noqa: E402
 import forebay.geometric as G  # noqa: E402
@@ -234,14 +236,15 @@ def test_randaugment_ops_match_reference(name):
     pos = np.arange(len(x)) * 11 + 7
     want = apply_reference(x, ra, pos).int()
     got = (A.fused(x, (ra,), pos) * 255).round().int()
-    assert (want - got).abs().max().item() <= (0 if name in _LUT_OPS else 1), name
+    d = (want - got).abs()
+    assert d.max().item() <= (0 if name in _LUT_OPS else 1), name
+    # (float32 coordinates: rarely the other side of PIL's floor)
+    assert (d > 0).float().mean().item() < 0.01, name
 
 
 @gpu
 def test_randaugment_equals_gpu():
-    """Bit-identical, except where an affine op's source point sits on a tie of its floor: the GPU
-    contracts the multiply-adds into FMAs in another association for some pixels (the largest shears
-    put ~3e-4 of the pixels on ties; random magnitudes almost none)."""
+    """Bit-identical."""
     from forebay.randaugment import RandAugment
 
     x = _ra_images(48)
@@ -254,15 +257,7 @@ def test_randaugment_equals_gpu():
             pos = np.arange(len(x)) * 11 + 1000 * seed
             got = (A.fused(x, (ra,), pos) * 255).round().int()
             want = (A.fused(x.cuda(), (ra,), pos) * 255).round().int().cpu()
-            frac = (got != want).float().mean().item()
-            geo = len(ra.ops) > 1 or ra.ops[0] in (
-                "Rotate",
-                "ShearX",
-                "ShearY",
-                "TranslateXRel",
-                "TranslateYRel",
-            )
-            assert frac == 0 or (geo and frac < 1e-3), (ra.ops, seed, frac)
+            assert torch.equal(got, want), (ra.ops, seed)
 
 
 GEO_OPS = [
@@ -338,8 +333,10 @@ def test_geometric_matches_reference(ops, layout):
         if c == "img":
             assert d.max() <= 1 and d.mean() < 1e-3, (c, d.max().item(), d.mean().item())
         elif c in ("mask", "valid"):
-            # Nearest: a tie can round either way.
-            assert (d > 0).float().mean() < 1e-4, c
+            # Nearest: only a point on the edge between two pixels can take either of them.
+            assert on_pixel_edge(ops, batch["draw"], *batch["mask"].shape[1:])[
+                (d > 0).cpu()
+            ].all(), c
         else:
             assert d.max() < 2e-3 * max(1.0, a.float().abs().max().item()), (c, d.max().item())
     np_out = G.apply(

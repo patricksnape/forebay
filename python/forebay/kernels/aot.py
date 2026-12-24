@@ -56,13 +56,18 @@ for _name, (_k, _d) in DECLARED.items():
 
 
 def source_sha256(name: str) -> str:
-    """sha256 of the kernel's source file (found without importing it: no Triton needed)."""
+    """sha256 of the kernel's source file and of the sampling the kernels share.
+
+    The files are found without importing them: no Triton needed."""
     import hashlib
     import importlib.util
 
-    spec = importlib.util.find_spec(KERNELS[name][0])
-    assert spec is not None and spec.origin is not None
-    return hashlib.sha256(pathlib.Path(spec.origin).read_bytes()).hexdigest()
+    sha = hashlib.sha256()
+    for module in (KERNELS[name][0], "forebay.kernels.sampling"):
+        spec = importlib.util.find_spec(module)
+        assert spec is not None and spec.origin is not None
+        sha.update(pathlib.Path(spec.origin).read_bytes())
+    return sha.hexdigest()
 
 
 def kernel_key(

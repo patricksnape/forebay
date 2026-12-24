@@ -11,6 +11,7 @@ import triton.language as tl
 from triton.language.extra import libdevice
 
 from forebay._forebay import LutOp, RaKind
+from forebay.kernels.sampling import mapped, within
 
 K_NONE = tl.constexpr(int(RaKind.Skip))
 K_BRIGHTNESS = tl.constexpr(int(RaKind.Brightness))
@@ -56,7 +57,7 @@ def _blendf(a, b, f):
 
 @triton.jit
 def _px(base, plane, W, xi, yi, m):
-    return tl.load(base + plane + yi.to(tl.int64) * W + xi, mask=m, other=0).to(tl.float64)
+    return tl.load(base + plane + yi.to(tl.int64) * W + xi, mask=m, other=0).to(tl.float32)
 
 
 @triton.jit
@@ -81,29 +82,34 @@ def randaugment_apply(
             vi = tl.load(base + c * HW + offs, mask=m, other=0).to(tl.int32)
             tl.store(ob + c * HW + offs, tl.load(lb + c * 256 + vi, mask=m, other=0), mask=m)
     elif kind == K_GEO:
-        # PIL affine: bilinear, edge-clamped taps, fill outside, truncated.
-        mb = mat_ptr + img * 6
-        xx = ox.to(tl.float64) + 0.5
-        yy = oy.to(tl.float64) + 0.5
-        sx = tl.load(mb + 0) * xx + tl.load(mb + 1) * yy + tl.load(mb + 2) - 0.5
-        sy = tl.load(mb + 3) * xx + tl.load(mb + 4) * yy + tl.load(mb + 5) - 0.5
+        # PIL's affine: bilinear, edge-clamped taps, fill outside, truncated. (The rounding is
+        # spelled out, as in forebay.kernels.sampling.)
+        xx = ox.to(tl.float32) + 0.5
+        yy = oy.to(tl.float32) + 0.5
+        ux, uy = mapped(mat_ptr + img * 6, xx, yy)
+        inside = within(ux, uy, W, H)
+        sx = libdevice.sub_rn(ux, 0.5)
+        sy = libdevice.sub_rn(uy, 0.5)
         x0f = tl.math.floor(sx)
         y0f = tl.math.floor(sy)
-        fx = sx - x0f
-        fy = sy - y0f
+        fx = libdevice.sub_rn(sx, x0f)
+        fy = libdevice.sub_rn(sy, y0f)
+        gx = libdevice.sub_rn(1.0, fx)
+        gy = libdevice.sub_rn(1.0, fy)
         x0 = x0f.to(tl.int32)
         y0 = y0f.to(tl.int32)
         xa = tl.minimum(tl.maximum(x0, 0), W - 1)
         xb = tl.minimum(tl.maximum(x0 + 1, 0), W - 1)
         ya = tl.minimum(tl.maximum(y0, 0), H - 1)
         yb = tl.minimum(tl.maximum(y0 + 1, 0), H - 1)
-        inside = (sx >= -0.5) & (sx < W - 0.5) & (sy >= -0.5) & (sy < H - 0.5)
         for c in tl.static_range(3):
             p = c * HW
-            vg = (_px(base, p, W, xa, ya, m) * (1.0 - fx) + _px(base, p, W, xb, ya, m) * fx) * (
-                1.0 - fy
-            ) + (_px(base, p, W, xa, yb, m) * (1.0 - fx) + _px(base, p, W, xb, yb, m) * fx) * fy
-            vg = tl.where(inside, vg, tl.load(fill_ptr + c).to(tl.float64))
+            top = libdevice.mul_rn(_px(base, p, W, xb, ya, m), fx)
+            top = tl.math.fma(_px(base, p, W, xa, ya, m), gx, top)
+            bot = libdevice.mul_rn(_px(base, p, W, xb, yb, m), fx)
+            bot = tl.math.fma(_px(base, p, W, xa, yb, m), gx, bot)
+            vg = tl.math.fma(top, gy, libdevice.mul_rn(bot, fy))
+            vg = tl.where(inside, vg, tl.load(fill_ptr + c).to(tl.float32))
             vg = tl.minimum(tl.maximum(tl.math.floor(vg), 0.0), 255.0)
             tl.store(ob + p + offs, vg.to(tl.uint8), mask=m)
     else:
