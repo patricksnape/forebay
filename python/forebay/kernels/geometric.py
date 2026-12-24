@@ -38,12 +38,13 @@ def geometric_warp(
     d_h,
     d_w,
     FLAGS,
+    n_between,
     BLOCK: tl.constexpr,
 ):
     """Resample src [B, C, H, W] into dst [B, C, ch, cw] (element strides).
 
     Src and dst of one dtype, the
-    variant; through each image's 19 float64 parameters at prm + 19 b."""
+    variant; through each image's 19 + 6 n_between float64 parameters."""
     NEAREST = (FLAGS & F_NEAREST) != 0
     VECTOR = (FLAGS & F_VECTOR) != 0
     AFFINE = (FLAGS & F_AFFINE) != 0
@@ -53,8 +54,9 @@ def geometric_warp(
     live = offs < ch * cw
     oy = (offs // cw).to(tl.float64) + 0.5
     ox = (offs % cw).to(tl.float64) + 0.5
-    # Per-sample parameters (float64): inv (6), affine_inv (6), L (4), fill (3).
-    p = prm + b * 19
+    # Per-sample parameters (float64): inv (6), affine_inv (6), L (4), fill (3), then the maps to
+    # the images between RandAugment's layers (6 each).
+    p = prm + b * (19 + 6 * n_between)
     sx = tl.load(p + 0) * ox + tl.load(p + 1) * oy + tl.load(p + 2)
     sy = tl.load(p + 3) * ox + tl.load(p + 4) * oy + tl.load(p + 5)
     gx = (sx / W * 2 - 1).to(tl.float32)
@@ -66,6 +68,11 @@ def geometric_warp(
         qx = tl.load(p + 6) * ox + tl.load(p + 7) * oy + tl.load(p + 8)
         qy = tl.load(p + 9) * ox + tl.load(p + 10) * oy + tl.load(p + 11)
         inside = (qx >= 0) & (qx < cw) & (qy >= 0) & (qy < ch)
+        for j in range(0, n_between):
+            e = p + 19 + 6 * j
+            ex = tl.load(e + 0) * ox + tl.load(e + 1) * oy + tl.load(e + 2)
+            ey = tl.load(e + 3) * ox + tl.load(e + 4) * oy + tl.load(e + 5)
+            inside = inside & (ex >= 0) & (ex < cw) & (ey >= 0) & (ey < ch)
     oyi = offs // cw
     oxi = offs % cw
     base = src + b * s_b

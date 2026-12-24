@@ -225,10 +225,9 @@ pipeline does. It cannot be combined with the batch geometric ops (`RandomScaleC
 which run in the decoder, as timm does: `transform(forebay.RandomResizedCrop(224), forebay.HFlip(),
 forebay.RandAugment(), ...)`.
 
-Its rotations, shears and translations move the image but no boxes, masks or points. When the image has
-such targets, choose the ops that change only colours, `forebay.RandAugment(ops=forebay.randaugment.COLOR)`, and
-move the image and its targets together with [`RandomAffine`](#geometric-transforms-and-targets) in a chain
-before it. Any other choice of ops raises an error.
+Boxes, masks, points and other [targets](#geometric-transforms-and-targets) follow its rotations, shears and
+translations. A translation can move an object out of the image, where its box keeps its mapped coordinates, so
+filter such boxes if the loss needs it.
 
 ```python
 pipe = (

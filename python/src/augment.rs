@@ -85,6 +85,14 @@ fn augment_draws<'py>(
         out.set_item("affine_inv", m3(&g.affine_inv))?;
         out.set_item("inv", m3(&g.inv))?;
         out.set_item("fwd", m3(&g.fwd))?;
+        out.set_item(
+            "between",
+            f64s(
+                py,
+                g.between.iter().flatten().flatten().copied(),
+                vec![n, g.n_between, 3, 3],
+            ),
+        )?;
         out.set_item("ch", g.ch)?;
         out.set_item("cw", g.cw)?;
         out.set_item("fill", (g.fill[0], g.fill[1], g.fill[2]))?;

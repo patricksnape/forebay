@@ -410,6 +410,11 @@ pub enum GeoOp {
         fill: [f64; 3],
         p: f64,
     },
+    /// The rotations, shears and translations that RandAugment draws, for the targets of the images
+    /// it augments. It stands alone: RandAugment runs with no other geometric op.
+    RandAugment {
+        spec: RaSpec,
+    },
 }
 
 pub type M3 = [[f64; 3]; 3];
@@ -433,6 +438,11 @@ pub struct GeoParams {
     pub fwd: Vec<M3>,
     pub fill: [f64; 3],
     pub affine: bool,
+    /// `between` maps per sample.
+    pub n_between: usize,
+    /// [n, n_between]: the maps from the output to the images between RandAugment's layers. A pixel
+    /// from outside any of them is filled there (the identity: no such image).
+    pub between: Vec<M3>,
 }
 
 const I3: M3 = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
@@ -527,6 +537,32 @@ pub fn crop_params(
     Ok(g)
 }
 
+/// Per sample, the map from the output of RandAugment's layers to their input, and the maps to the
+/// images between those layers (`ra.n - 1`; the identity where there is none), on (h, w) images.
+fn randaugment_maps(ra: &RaSpec, draws: &[u64], h: f64, w: f64) -> (Vec<M3>, Vec<M3>) {
+    let between = (ra.n as usize).saturating_sub(1);
+    let mut whole = Vec::with_capacity(draws.len());
+    let mut parts = Vec::with_capacity(draws.len() * between);
+    for layers in randaugment_draws(ra, draws) {
+        // Each layer maps its output to its input, so the last one comes first.
+        let mut m = I3;
+        let mut steps: Vec<M3> = Vec::new();
+        for (op, arg) in layers.into_iter().rev() {
+            let Some(op) = op.filter(|o| o.kind() == RaKind::Geo) else {
+                continue;
+            };
+            let [a, b, c, d, e, f] = ra_geo_matrix(op, arg, w, h);
+            m = matmul(&[[a, b, c], [d, e, f], [0.0, 0.0, 1.0]], &m);
+            steps.push(m);
+        }
+        steps.pop(); // (the whole map)
+        steps.resize(between, I3);
+        whole.push(m);
+        parts.extend(steps);
+    }
+    (whole, parts)
+}
+
 /// The geometric draws of `ops` for samples with draw keys `draws` of an (h, w) input.
 pub fn geometric_params(ops: &[GeoOp], draws: &[u64], h: u32, w: u32) -> Result<GeoParams, String> {
     let n = draws.len();
@@ -542,6 +578,7 @@ pub fn geometric_params(ops: &[GeoOp], draws: &[u64], h: u32, w: u32) -> Result<
         ..Default::default()
     };
     let mut aff = None;
+    let mut ra = None;
     for o in ops {
         match o {
             GeoOp::ScaleCrop {
@@ -583,6 +620,12 @@ pub fn geometric_params(ops: &[GeoOp], draws: &[u64], h: u32, w: u32) -> Result<
                 }
             }
             a @ GeoOp::Affine { .. } => aff = Some(a.clone()),
+            GeoOp::RandAugment { spec } => {
+                if ops.len() > 1 {
+                    return Err("RandAugment runs with no other geometric op".into());
+                }
+                ra = Some(spec);
+            }
         }
     }
     let (ch, cw) = (g.ch as f64, g.cw as f64);
@@ -658,6 +701,12 @@ pub fn geometric_params(ops: &[GeoOp], draws: &[u64], h: u32, w: u32) -> Result<
             };
             g.affine_inv[i] = matmul(&matmul(&c, &m), &ci);
         }
+    }
+    if let Some(ra) = ra {
+        g.affine = true;
+        g.fill = ra.fill.map(f64::from);
+        g.n_between = (ra.n as usize).saturating_sub(1);
+        (g.affine_inv, g.between) = randaugment_maps(ra, draws, hf, wf);
     }
     g.inv = g
         .crop
@@ -1643,13 +1692,16 @@ impl Dense {
     }
 }
 
-/// geometric_warp's float64 parameters per image.
+/// geometric_warp's float64 parameters per image, before its maps to the images between
+/// RandAugment's layers (BETWEEN_PARAMS each).
 pub const WARP_PARAMS: usize = 19;
+/// The first two rows of one such map.
+pub const BETWEEN_PARAMS: usize = 6;
 
 /// geometric_warp's parameters of a `role` target with `channels` channels, per image (`frames`
 /// per sample): inv (6), affine_inv (6), a vector field's forward linear map (4: the affine's,
 /// then the drawn scale and flips, as float32 values), the image fill (3; / 255 unless
-/// `u8_values`).
+/// `u8_values`), then the maps to the images between RandAugment's layers (6 each).
 pub fn warp_params(
     g: &GeoParams,
     role: Role,
@@ -1658,10 +1710,11 @@ pub fn warp_params(
     u8_values: bool,
 ) -> Vec<f64> {
     let n = g.inv.len();
-    let mut prm = vec![0f64; n * frames * WARP_PARAMS];
+    let len = WARP_PARAMS + g.n_between * BETWEEN_PARAMS;
+    let mut prm = vec![0f64; n * frames * len];
     for i in 0..n * frames {
         let s = i / frames;
-        let p = &mut prm[i * WARP_PARAMS..(i + 1) * WARP_PARAMS];
+        let p = &mut prm[i * len..(i + 1) * len];
         let (inv, ai) = (&g.inv[s], &g.affine_inv[s]);
         p[..3].copy_from_slice(&inv[0]);
         p[3..6].copy_from_slice(&inv[1]);
@@ -1683,6 +1736,11 @@ pub fn warp_params(
             for k in 0..3 {
                 p[16 + k] = g.fill[k] / scale;
             }
+        }
+        let maps = &g.between[s * g.n_between..(s + 1) * g.n_between];
+        for (q, m) in p[WARP_PARAMS..].chunks_mut(BETWEEN_PARAMS).zip(maps) {
+            q[..3].copy_from_slice(&m[0]);
+            q[3..].copy_from_slice(&m[1]);
         }
     }
     prm
@@ -1771,6 +1829,64 @@ mod tests {
         assert_ne!(base, uniform(7, 4, 1));
         assert_ne!(base, uniform(7, 3, 2));
         assert_eq!(base, uniform(7, 3, 1));
+    }
+
+    fn ra(ops: &[RaOp], n: u32) -> RaSpec {
+        RaSpec {
+            ops: ops.to_vec(),
+            n,
+            m: 9.0,
+            mstd: 0.5,
+            p: 1.0,
+            mmax: 10.0,
+            fill: [124, 116, 104],
+            translate_pct: 0.45,
+        }
+    }
+
+    /// The composed map takes an output point where the layers' maps take it one after the other.
+    #[test]
+    fn randaugment_layers_compose() {
+        let ops = [
+            RaOp::Rotate,
+            RaOp::Invert,
+            RaOp::ShearX,
+            RaOp::TranslateYRel,
+        ];
+        let (spec, keys, w, h) = (ra(&ops, 3), [1u64, 2, 3, 4, 5, 6, 7, 8], 40.0, 30.0);
+        let g = geometric_params(&[GeoOp::RandAugment { spec: spec.clone() }], &keys, 30, 40);
+        let g = g.unwrap();
+        assert_eq!((g.n_between, g.between.len()), (2, 16));
+        for (s, layers) in randaugment_draws(&spec, &keys).into_iter().enumerate() {
+            let mut at = (11.5, 7.5);
+            let mut seen = Vec::new();
+            for (op, arg) in layers.into_iter().rev() {
+                if let Some(op) = op.filter(|o| o.kind() == RaKind::Geo) {
+                    let m = ra_geo_matrix(op, arg, w, h);
+                    at = (
+                        m[0] * at.0 + m[1] * at.1 + m[2],
+                        m[3] * at.0 + m[4] * at.1 + m[5],
+                    );
+                    seen.push(at);
+                }
+            }
+            let near = |m: &M3, (x, y): (f64, f64)| {
+                let q = |r: &[f64; 3]| r[0] * 11.5 + r[1] * 7.5 + r[2];
+                (q(&m[0]) - x).abs() < 1e-9 && (q(&m[1]) - y).abs() < 1e-9
+            };
+            assert!(near(&g.inv[s], at));
+            seen.pop();
+            for (m, at) in g.between[s * 2..].iter().zip(seen) {
+                assert!(near(m, at));
+            }
+        }
+    }
+
+    #[test]
+    fn randaugment_takes_no_other_geometric_op() {
+        let spec = ra(&[RaOp::Rotate], 1);
+        let ops = [GeoOp::VFlip { p: 0.5 }, GeoOp::RandAugment { spec }];
+        assert!(geometric_params(&ops, &[0], 8, 8).is_err());
     }
 
     #[test]

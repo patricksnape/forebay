@@ -110,7 +110,7 @@ def declarations() -> list[Kernel]:
                 "prm": In("prm", DType.FLOAT64),
                 **_ints("n_c", "H", "W", "ch", "cw"),
                 **_i64s("s_b", "s_c", "s_h", "s_w", "d_b", "d_c", "d_h", "d_w"),
-                "FLAGS": 0,
+                **_ints("FLAGS", "n_between"),
             },
             {"BLOCK": 512},
             name=Name("geometric_warp", "src"),

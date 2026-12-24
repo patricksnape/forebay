@@ -594,6 +594,13 @@ class GeoOp:
         @property
         def p(self) -> float: ...
 
+    @final
+    class RandAugment(GeoOp):
+        __match_args__ = ("spec",)
+        def __new__(cls, spec: RaSpec) -> Self: ...
+        @property
+        def spec(self) -> RaSpec: ...
+
 # ---------------------------------------------------------------------------------------------
 # Spec structs (forebay-plan spec!): frozen, keyword-only constructor, read-only fields.
 

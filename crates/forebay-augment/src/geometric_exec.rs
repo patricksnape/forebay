@@ -12,7 +12,9 @@ use std::sync::Arc;
 
 use cudarc::driver::{CudaContext, CudaStream};
 use forebay_gpu::triton;
-use forebay_plan::augment::{GeoOp, GeoParams, M3, Role, WarpFlag, geometric_params, inv3, matmul};
+use forebay_plan::augment::{
+    GeoOp, GeoParams, M3, Role, geometric_params, matmul, warp_flags, warp_params,
+};
 use forebay_plan::kernel::{Binding, KernelSpec, Launch, OutputSpec, Tables};
 
 use crate::kernel_exec::KernelExec;
@@ -281,44 +283,8 @@ impl GeometricExec {
                     let (shape, ost) = d.output(ch, cw);
                     let out = ks.output(OutputSpec::new(src.dtype.name(), &shape, false, true));
                     let c = d.dims[1];
-                    let mut prm = vec![0f64; nu * t * 19];
-                    for i in 0..nu * t {
-                        let s = i / t;
-                        let p = &mut prm[i * 19..i * 19 + 19];
-                        let (inv, ai) = (&g.inv[s], &g.affine_inv[s]);
-                        p[..3].copy_from_slice(&inv[0]);
-                        p[3..6].copy_from_slice(&inv[1]);
-                        p[6..9].copy_from_slice(&ai[0]);
-                        p[9..12].copy_from_slice(&ai[1]);
-                        if *role == Role::VectorField {
-                            // The forward linear map: the affine's, then the drawn scale and flips
-                            // (RAFT scales flow by the draw, not the rounded size); float32 values.
-                            let a = inv3(ai);
-                            let (sx, sy) = (g.sx[s] * g.fx[s], g.sy[s] * g.fy[s]);
-                            for (k, v) in [a[0][0] * sx, a[0][1] * sy, a[1][0] * sx, a[1][1] * sy]
-                                .into_iter()
-                                .enumerate()
-                            {
-                                p[12 + k] = v as f32 as f64;
-                            }
-                        }
-                        if *role == Role::Image && c == 3 {
-                            let scale = if src.dtype == DType::U8 { 1.0 } else { 255.0 };
-                            for k in 0..3 {
-                                p[16 + k] = g.fill[k] / scale;
-                            }
-                        }
-                    }
-                    let mut flags = 0;
-                    if *role == Role::Mask {
-                        flags |= WarpFlag::Nearest as i64;
-                    }
-                    if *role == Role::VectorField {
-                        flags |= WarpFlag::Vector as i64;
-                    }
-                    if g.affine {
-                        flags |= WarpFlag::Affine as i64;
-                    }
+                    let prm = warp_params(&g, *role, c, t, src.dtype == DType::U8);
+                    let flags = warp_flags(&g, *role);
                     let name = format!("geometric_warp_{}", warp_suffix(src.dtype)?);
                     let (ss, ds) = (d.strides, ost);
                     let mut args = vec![
@@ -329,7 +295,7 @@ impl GeometricExec {
                     ];
                     args.extend([h, w, ch, cw].map(i32c));
                     args.extend(ss.into_iter().chain(ds).map(i64c));
-                    args.push(i32c(flags));
+                    args.extend([flags, g.n_between as i64].map(i32c));
                     let grid = [
                         d.dims[0] as u32,
                         ((ch * cw) as u32).div_ceil(block(&name)?),

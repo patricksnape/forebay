@@ -65,39 +65,6 @@ def _labelled(ds: forebay.Dataset) -> forebay.Pipeline:
 # Targets that a stage would leave behind
 
 
-@pytest.mark.parametrize("op", sorted(forebay.randaugment.GEOMETRIC))
-def test_randaugment_refuses_to_move_an_image_without_its_targets(
-    ds: forebay.Dataset, op: str
-) -> None:
-    pipe = forebay.Pipeline(_plan(ds), *_targets())
-    with pytest.raises(ValueError, match=rf"RandAugment's {op} .*'boxes' \(BOXES\).*COLOR"):
-        pipe.transform(forebay.RandAugment(ops=(op, "ColorIncreasing")))
-
-
-def test_randaugment_colour_ops_keep_the_targets_right(ds: forebay.Dataset) -> None:
-    pipe = forebay.Pipeline(_plan(ds), *_targets(), forebay.Image("mask", **MASK))
-    ra = forebay.RandAugment(ops=forebay.randaugment.COLOR)
-    out = pipe.transform(forebay.RandomResizedCrop(32), forebay.HFlip(), ra).to_numpy()
-    plain = pipe.transform(forebay.RandomResizedCrop(32), forebay.HFlip()).to_numpy()
-    a, b = out.batch_at(0), plain.batch_at(0)
-    assert np.array_equal(a["boxes"], b["boxes"]) and np.array_equal(a["mask"], b["mask"])
-
-
-def test_randaugment_without_targets_takes_every_op(ds: forebay.Dataset) -> None:
-    _labelled(ds).transform(forebay.Resize((32, 32)), forebay.RandAugment()).to_numpy().batch_at(0)
-
-
-def test_a_target_that_a_map_makes_after_randaugment_is_fine(ds: forebay.Dataset) -> None:
-    def add(b: dict[str, Any]) -> dict[str, Any]:
-        return {**b, "points": np.zeros((8, 4, 2), np.float32)}
-
-    target = {"points": forebay.Target(forebay.Role.POINTS, belongs_to="image")}
-    pipe = _labelled(ds).transform(forebay.Resize((32, 32)), forebay.RandAugment())
-    pipe.map(add, targets=target)
-    with pytest.raises(ValueError, match="'points'"):
-        _labelled(ds).map(add, targets=target).transform(forebay.RandAugment())
-
-
 def test_mosaic_refuses_a_mask(ds: forebay.Dataset) -> None:
     size = forebay.ResizeShortestEdge(64, max_size=64, divisibility=64)
     m = forebay.Mosaic(64)

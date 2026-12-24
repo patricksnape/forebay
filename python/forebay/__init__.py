@@ -4346,8 +4346,7 @@ class Pipeline:
         ```
 
         `pad=100` delivers up to 100 boxes per image, with `batch["boxes_len"]` real ones; leave it
-        out when every image has the same number. `RandAugment`'s rotations, shears and translations
-        move no targets, so with targets it takes only its colour ops.
+        out when every image has the same number.
 
         Read such columns before the chain that sizes the images. The
         [Transforms guide](../guides/augment.md) shows the effect of each transform and how targets
@@ -4372,21 +4371,12 @@ class Pipeline:
         from forebay.augment import Augment
         from forebay.sizing import fuse
 
-        from forebay import _declare, randaugment
+        from forebay import _declare
 
         # (the followers declared on the sources and by earlier maps move with their images)
         targets: Mapping[str, Role] | None = _declare.targets(self._declarations()) or None
         cols = tuple(columns) if columns is not None else self._default_columns()
         ecols = tuple(self._engine_key(c) for c in cols)
-        for o in ops:
-            if isinstance(o, RandAugment) and (moving := sorted(randaugment.GEOMETRIC & {*o.ops})):
-                self._refuse_unmoved(
-                    f"transform: RandAugment's {', '.join(moving)}",
-                    cols,
-                    "choose its colour ops, forebay.RandAugment("
-                    "ops=forebay.randaugment.COLOR), and move the image and its targets with "
-                    "forebay.RandomAffine in a transform chain before it",
-                )
         fused, rest = fuse(ops)
         p = replace(self, _written=(*self._written, _as_written("transform", ops)))
         from forebay._offsets import Offsets

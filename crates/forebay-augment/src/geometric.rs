@@ -5,7 +5,9 @@
 //! float32, grid_sample's unnormalisation, bilinear in PyTorch's corner order or nearest (the pixel
 //! under the sample point, as the image decoder's nearest resize), uint8 rounded half to even;
 //! points through float32 maps in torch's operation order.
-use forebay_plan::augment::{GeoOp, GeoParams, WARP_PARAMS, WarpFlag, geometric_params};
+use forebay_plan::augment::{
+    BETWEEN_PARAMS, GeoOp, GeoParams, WARP_PARAMS, WarpFlag, geometric_params,
+};
 use rayon::prelude::*;
 
 use crate::{Planes, Result, WarpElem};
@@ -43,7 +45,7 @@ impl Geometric {
     }
 }
 
-/// One image's warp: its parameters (WARP_PARAMS float64) and the sizes.
+/// The images' warp: the source, the flags and the sizes.
 struct Warp<'a, T> {
     x: Planes<'a, T>,
     flags: i64,
@@ -55,7 +57,7 @@ struct Warp<'a, T> {
 
 /// Resample `x` ([images, C, H, W], any strides) into `out` ([images, C, ch, cw] at element
 /// strides `ost`, each image a contiguous block of `ost[0]` elements) through each image's
-/// `prm` (WARP_PARAMS float64 per image, forebay_plan::augment::warp_params) with WarpFlag
+/// `prm` (float64, as many per image, forebay_plan::augment::warp_params) with WarpFlag
 /// `flags`. Runs on the calling thread's rayon pool.
 pub fn warp<T: WarpElem>(
     x: Planes<'_, T>,
@@ -66,7 +68,9 @@ pub fn warp<T: WarpElem>(
     ost: [usize; 4],
 ) -> Result<()> {
     let n = x.dims[0];
-    if prm.len() != n * WARP_PARAMS || out.len() != n * ost[0] {
+    let len = prm.len() / n.max(1);
+    let sized = len >= WARP_PARAMS && (len - WARP_PARAMS).is_multiple_of(BETWEEN_PARAMS);
+    if (n > 0 && !sized) || prm.len() != n * len || out.len() != n * ost[0] {
         return Err(format!(
             "geometric: {} parameters / {} output elements for {n} images",
             prm.len(),
@@ -84,7 +88,7 @@ pub fn warp<T: WarpElem>(
         ost: [ost[1], ost[2], ost[3]],
     };
     out.par_chunks_mut(ost[0])
-        .zip(prm.par_chunks(WARP_PARAMS))
+        .zip(prm.par_chunks(len))
         .enumerate()
         .for_each(|(i, (o, p))| warp_image(&w, i, p, o));
     Ok(())
@@ -178,6 +182,7 @@ fn warp_body<T: WarpElem>(wp: &Warp<'_, T>, img: usize, p: &[f64], out: &mut [T]
     let fill = [p[16] as f32, p[17] as f32, p[18] as f32];
     let l = [p[12] as f32, p[13] as f32, p[14] as f32, p[15] as f32];
     // (fma(p0, ox, p1 oy) with p1 = 0 is p0 ox: the column's value for every row)
+    let between = p[WARP_PARAMS..].as_chunks::<BETWEEN_PARAMS>().0;
     let aligned = p[1] == 0.0 && p[3] == 0.0 && (!affine || (p[7] == 0.0 && p[9] == 0.0));
     let cols: Vec<Axis> = if aligned {
         (0..wp.cw)
@@ -201,7 +206,13 @@ fn warp_body<T: WarpElem>(wp: &Warp<'_, T>, img: usize, p: &[f64], out: &mut [T]
             } else {
                 axes(p, oxi as f64 + 0.5, oy, affine, (w, h), (cwd, chd))
             };
-            let inside = !affine || (ax.inside && ay.inside);
+            let inside = (!affine || (ax.inside && ay.inside))
+                && between.iter().all(|m| {
+                    let (x, y) = (oxi as f64 + 0.5, oy);
+                    let qx = m[0].mul_add(x, m[1] * y) + m[2];
+                    let qy = m[3].mul_add(x, m[4] * y) + m[5];
+                    qx >= 0.0 && qx < cwd && qy >= 0.0 && qy < chd
+                });
             let o = oyi * dh + oxi * dw;
             let nok = ax.n_ok && ay.n_ok;
             let (w_nw, w_ne, w_sw, w_se) =

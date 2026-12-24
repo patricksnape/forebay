@@ -38,6 +38,7 @@ from forebay._once import once
 from forebay._typing import F64, Array, Batch, DLPack, NDArray
 from forebay._arrays import pinned_copy
 from forebay.options import Coords, Dist, Role
+from forebay.randaugment import RandAugment, _native_ra, maps_reference
 from forebay.random import batch_draws, normal, uniform
 from forebay.keys import ImageKey, Meta, meta_of
 
@@ -276,7 +277,7 @@ class RandomAffine:
             span(self.degrees, "RandomAffine(degrees=)")
 
 
-GeometricOp: TypeAlias = "RandomScaleCrop | HFlip | VFlip | RandomAffine"
+GeometricOp: TypeAlias = "RandomScaleCrop | HFlip | VFlip | RandomAffine | RandAugment"
 
 
 def _range(v: float | Sequence[float] | None, name: str) -> tuple[float, float]:
@@ -382,6 +383,8 @@ def _native_geo(ops: Sequence[GeometricOp]) -> list[_forebay.GeoOp]:
                     p=float(o.p),
                 )
             )
+        elif isinstance(o, RandAugment):
+            spec.append(GeoOp.RandAugment(spec=_native_ra(o)))
         else:
             raise TypeError(f"unknown geometric op {o!r}")
     return spec
@@ -438,7 +441,8 @@ def params_reference(
       without `RandomAffine`;
     - `inv = crop @ affine_inv`, from the output to the source, and `fwd`, from the source to the
       output;
-    - `fill`, the `(r, g, b)` fill, and `affine`, the `RandomAffine` if there is one.
+    - `between`, `[n, k, 3, 3]`, from the output to the images between `RandAugment`'s layers;
+    - `fill`, the `(r, g, b)` fill, and `affine`, whether pixels from outside the image take it.
 
     Args:
         ops: The geometric ops, in the order they apply.
@@ -450,7 +454,7 @@ def params_reference(
         The draws and maps above, by name.
 
     Raises:
-        ValueError: The crop is larger than the scaled input.
+        ValueError: The crop is larger than the scaled input, or `RandAugment` comes with other ops.
     """
     n = len(draw_keys)
     u: Callable[[_D, int], F64] = lambda op, k: uniform(draw_keys, int(op), k)  # noqa: E731
@@ -460,6 +464,7 @@ def params_reference(
     fy = np.ones(n)
     ch, cw = H, W
     aff: RandomAffine | None = None
+    ra: RandAugment | None = None
     for o in ops:
         if isinstance(o, RandomScaleCrop):
             ch, cw = o.size
@@ -477,6 +482,10 @@ def params_reference(
             fy = np.where(u(_D.VFlip, 0) < o.p, -1.0, 1.0)
         elif isinstance(o, RandomAffine):
             aff = o
+        elif isinstance(o, RandAugment):
+            if len(ops) > 1:
+                raise ValueError("RandAugment runs with no other geometric op")
+            ra = o
         else:
             raise TypeError(f"unknown geometric op {o!r}")
     sh, sw = np.round(H * sy), np.round(W * sx)
@@ -533,6 +542,10 @@ def params_reference(
         ci = np.array([[1.0, 0, -cw / 2], [0, 1.0, -ch / 2], [0, 0, 1.0]])
         ainv = c @ m @ ci
         fill = tuple(float(v) for v in aff.fill)
+    between = np.zeros((n, 0, 3, 3))
+    if ra is not None:
+        ainv, between = maps_reference(ra, draw_keys, H, W)
+        fill = tuple(float(v) for v in ra.fill)
     inv = crop @ ainv
     return dict(
         sx=sx,
@@ -550,7 +563,8 @@ def params_reference(
         inv=inv,
         fwd=np.linalg.inv(inv),
         fill=fill,
-        affine=aff is not None,
+        affine=aff is not None or ra is not None,
+        between=between,
     )
 
 
@@ -582,10 +596,13 @@ def _grid(
     grid = torch.stack([sx / W * 2 - 1, sy / H * 2 - 1], -1).float()
     if not with_mask:
         return grid
-    a = T(pr["affine_inv"])
-    qx = a[:, 0, 0, None, None] * ox + a[:, 0, 1, None, None] * oy + a[:, 0, 2, None, None]
-    qy = a[:, 1, 0, None, None] * ox + a[:, 1, 1, None, None] * oy + a[:, 1, 2, None, None]
-    return grid, (qx >= 0) & (qx < cw) & (qy >= 0) & (qy < ch)
+    inside = torch.ones_like(sx, dtype=torch.bool)
+    for m in (pr["affine_inv"], *np.moveaxis(pr["between"], 1, 0)):
+        a = T(m)
+        qx = a[:, 0, 0, None, None] * ox + a[:, 0, 1, None, None] * oy + a[:, 0, 2, None, None]
+        qy = a[:, 1, 0, None, None] * ox + a[:, 1, 1, None, None] * oy + a[:, 1, 2, None, None]
+        inside &= (qx >= 0) & (qx < cw) & (qy >= 0) & (qy < ch)
+    return grid, inside
 
 
 def _source(pr: Params, dev: torch.device) -> tuple[torch.Tensor, torch.Tensor]:

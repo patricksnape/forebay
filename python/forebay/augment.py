@@ -64,6 +64,7 @@ from forebay._once import once
 from forebay._typing import F64, Array, Batch, NDArray
 from forebay.options import DTypeArg, Dist, EraseMode, Role
 from forebay.geometric import (
+    GeometricOp,
     Geometric,
     HFlip,
     Params,
@@ -407,7 +408,7 @@ class Occlude:
         return None if f is None else _per_channel(f)
 
 
-from forebay.randaugment import RandAugment  # noqa: E402
+from forebay.randaugment import GEOMETRIC, RandAugment  # noqa: E402
 
 #: Every op `Pipeline.transform` takes.
 AugOp: TypeAlias = (
@@ -616,6 +617,7 @@ def params(
         "fwd",
         "fill",
         "affine",
+        "between",
     )
     g: Params | None
     if gops:
@@ -1162,7 +1164,13 @@ class Augment:
         _check(ops)
         self.ops, self.columns, self.dtype = tuple(ops), tuple(columns), dtype
         self.targets = targets
-        self._geo = tuple(o for o in self.ops if isinstance(o, _GEOMETRIC))
+        # (what moves the targets: RandAugment's rotations, shears and translations do too)
+        self._geo: tuple[GeometricOp, ...] = tuple(
+            o
+            for o in self.ops
+            if isinstance(o, _GEOMETRIC)
+            or (isinstance(o, RandAugment) and not GEOMETRIC.isdisjoint(o.ops))
+        )
         # (one for the stage's life: it resolves the batch's spatial targets once)
         self._geometric = Geometric(self._geo, targets)
 

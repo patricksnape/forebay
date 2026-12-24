@@ -60,8 +60,6 @@ NAMES = (
 )
 #: The ops that are PIL affine transforms (filled with `RandAugment.fill` outside the image).
 GEOMETRIC: set[str] = {"Rotate", "ShearX", "ShearY", "TranslateXRel", "TranslateYRel"}
-#: The ops that change only the colours, so the image's boxes, masks and points still fit it.
-COLOR: tuple[str, ...] = tuple(n for n in NAMES if n not in GEOMETRIC)
 from forebay._forebay import DrawOp as _D  # noqa: E402
 
 _OP = int(_D.RandAugment)
@@ -82,8 +80,8 @@ class RandAugment:
     `HFlip`, which run in the image decoder, as in
     `transform(forebay.RandomResizedCrop(224), forebay.HFlip(), forebay.RandAugment(), ...)`.
 
-    Its rotations, shears and translations move only the image. With boxes, masks or points that
-    belong to the image, choose the colour ops: `RandAugment(ops=forebay.randaugment.COLOR)`.
+    Boxes, masks, points and the image's other targets follow its rotations, shears and
+    translations by their [`Role`][forebay.Role], as they follow `RandomAffine`.
 
     Args:
         m: The mean magnitude, on a scale from 0 to `mmax`; `rand-m9` means 9.
@@ -161,6 +159,38 @@ def decisions(
         mags[:, j] = np.clip(mag, 0.0, ra.mmax)
         sign[:, j] = np.where(u(k + 4) > 0.5, -1.0, 1.0)
     return chosen, applied, mags, sign
+
+
+def maps_reference(
+    ra: RandAugment, draw_keys: Sequence[int] | NDArray, H: int, W: int
+) -> tuple[F64, F64]:
+    """Compose the layers' rotations, shears and translations in Python, for the targets.
+
+    The reference that the maps made in Rust (`forebay_plan::augment`) are tested against.
+
+    Args:
+        ra: The RandAugment spec.
+        draw_keys: Each sample's draw key (`batch["draw"]`).
+        H: The images' height, in pixels.
+        W: The images' width, in pixels.
+
+    Returns:
+        `(whole, between)`: `[n, 3, 3]`, from the output to the input, and `[n, ra.n - 1, 3, 3]`,
+        from the output to each image between two layers (the identity where there is none).
+    """
+    ops, args = draws_reference(ra, draw_keys)
+    whole = np.tile(np.eye(3), (len(ops), 1, 1))
+    between = np.tile(np.eye(3), (len(ops), ra.n - 1, 1, 1))
+    for i in range(len(ops)):
+        steps = []
+        for oi, arg in zip(ops[i, ::-1], args[i, ::-1], strict=True):
+            if oi >= 0 and ra.ops[oi] in GEOMETRIC:
+                m = _geo_matrix(ra.ops[oi], float(arg), W, H)
+                whole[i] = np.array([m[:3], m[3:], (0.0, 0.0, 1.0)]) @ whole[i]
+                steps.append(whole[i].copy())
+        for j, m3 in enumerate(steps[:-1]):
+            between[i, j] = m3
+    return whole, between
 
 
 def _native_ra(ra: RandAugment) -> _forebay.RaSpec:

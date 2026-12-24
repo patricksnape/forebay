@@ -77,9 +77,8 @@ All notable changes to forebay are recorded here. The format follows
 
 ### Changed
 
-- `RandAugment` with a rotation, shear or translation, `.mosaic` and `.mixup` raise an error for an image whose boxes, mask
-  or points they would leave behind. They changed the image alone, so the targets no longer fitted it. With targets,
-  use `RandAugment(ops=forebay.randaugment.COLOR)`.
+- `.mosaic` and `.mixup` raise an error for an image whose mask, points or other targets they would leave behind. They
+  changed the image alone, so the targets no longer fitted it.
 - A label outside `Mixup(num_classes=)` is an error. It gave targets that did not add up to 1.
 - Transforms refuse settings that cannot work, such as `Normalize(std=)` of 0, a negative `ColorJitter` or a reversed
   range. `Plan` refuses a batch that its ranks do not divide and a `where=` that does not parse as it is made.
@@ -315,6 +314,8 @@ All notable changes to forebay are recorded here. The format follows
 
 ### Fixed
 
+- Boxes, masks, points and an image's other targets follow `RandAugment`'s rotations, shears and translations. They
+  stayed where they were while the image moved.
 - Padded rows of a box column stay zero when the image is flipped or moved.
 - A `Python` function whose results differ in shape or keys raises an error that names the entry and the sample.
 - A file that is not audio no longer fills the log with a line for each packet its parser tried.

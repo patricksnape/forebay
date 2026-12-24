@@ -533,6 +533,7 @@ else:
     print(
         f"rank {rank}: resumed at batch 10, the same rows as the first run: {same}"
     )
+accelerator.end_training()
 ```
 
 </details>
