@@ -1423,40 +1423,6 @@ pub fn mosaic_boxes(
     (ob, oc)
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// Values of the keyed uniform from the definition `(mix(draw ^ mix(((op << 8) | k) * 0x632BE59BD9B4E019)) >> 11) / 2^53`,
-    /// computed with plain Python integers; forebay.random.uniform returns the same values.
-    #[test]
-    fn uniform_matches_python() {
-        assert_eq!(uniform(7, 3, 1), 0.6623042795728038);
-        assert_eq!(uniform(0, 1, 0), 0.5676123378002089);
-        assert_eq!(uniform(u64::MAX, 48, 2), 0.45747104891009926);
-    }
-
-    #[test]
-    fn uniform_depends_on_every_input() {
-        let base = uniform(7, 3, 1);
-        assert_ne!(base, uniform(8, 3, 1));
-        assert_ne!(base, uniform(7, 4, 1));
-        assert_ne!(base, uniform(7, 3, 2));
-        assert_eq!(base, uniform(7, 3, 1));
-    }
-
-    #[test]
-    fn inverse_is_inverse() {
-        let m = affine_inverse(17.0, 3.0, -2.0, 1.2, 5.0, -3.0);
-        let p = matmul(&m, &inv3(&m));
-        for (i, row) in p.iter().enumerate() {
-            for (j, v) in row.iter().enumerate() {
-                assert!((v - if i == j { 1.0 } else { 0.0 }).abs() < 1e-12);
-            }
-        }
-    }
-}
-
 /// OpenCV's 8-bit RGB -> HSV division tables (hsv_shift 12): sdiv[256], hdiv[256].
 pub fn mosaic_hsv_tables() -> Vec<i32> {
     let div = |num: f64| -> Vec<i32> {
@@ -1783,4 +1749,38 @@ pub fn intrinsics_maps(g: &GeoParams) -> Vec<f64> {
         .flat_map(|f| matmul(&matmul(&shift(-0.5), f), &shift(0.5)))
         .flatten()
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Values of the keyed uniform from the definition `(mix(draw ^ mix(((op << 8) | k) * 0x632BE59BD9B4E019)) >> 11) / 2^53`,
+    /// computed with plain Python integers; forebay.random.uniform returns the same values.
+    #[test]
+    fn uniform_matches_python() {
+        assert_eq!(uniform(7, 3, 1), 0.6623042795728038);
+        assert_eq!(uniform(0, 1, 0), 0.5676123378002089);
+        assert_eq!(uniform(u64::MAX, 48, 2), 0.45747104891009926);
+    }
+
+    #[test]
+    fn uniform_depends_on_every_input() {
+        let base = uniform(7, 3, 1);
+        assert_ne!(base, uniform(8, 3, 1));
+        assert_ne!(base, uniform(7, 4, 1));
+        assert_ne!(base, uniform(7, 3, 2));
+        assert_eq!(base, uniform(7, 3, 1));
+    }
+
+    #[test]
+    fn inverse_is_inverse() {
+        let m = affine_inverse(17.0, 3.0, -2.0, 1.2, 5.0, -3.0);
+        let p = matmul(&m, &inv3(&m));
+        for (i, row) in p.iter().enumerate() {
+            for (j, v) in row.iter().enumerate() {
+                assert!((v - if i == j { 1.0 } else { 0.0 }).abs() < 1e-12);
+            }
+        }
+    }
 }

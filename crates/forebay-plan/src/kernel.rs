@@ -225,60 +225,6 @@ impl KernelSpec {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn op(kind: ExprKind, input: u32, axis: i32, value: i64) -> ExprOp {
-        ExprOp {
-            kind,
-            input,
-            axis,
-            value,
-        }
-    }
-
-    #[test]
-    fn expressions_and_shapes() {
-        let shapes = vec![vec![32, 98, 2], vec![32, 3, 256, 256]];
-        // cdiv(dim(1, -2) // 4 * dim(1, -1) // 4, 256)
-        let e = [
-            op(ExprKind::Dim, 1, -2, 0),
-            op(ExprKind::Const, 0, 0, 4),
-            op(ExprKind::Div, 0, 0, 0),
-            op(ExprKind::Dim, 1, -1, 0),
-            op(ExprKind::Const, 0, 0, 4),
-            op(ExprKind::Div, 0, 0, 0),
-            op(ExprKind::Mul, 0, 0, 0),
-            op(ExprKind::Const, 0, 0, 256),
-            op(ExprKind::Cdiv, 0, 0, 0),
-        ];
-        assert_eq!(eval(&e, &shapes, 32), Ok(16));
-        assert_eq!(
-            eval(&[op(ExprKind::Numel, 0, 0, 0)], &shapes, 32),
-            Ok(32 * 98 * 2)
-        );
-        let items = [
-            ShapeItem {
-                expr: vec![],
-                splat: Some((0, 0, -1)),
-            },
-            ShapeItem {
-                expr: vec![op(ExprKind::Const, 0, 0, 64)],
-                splat: None,
-            },
-        ];
-        assert_eq!(shape(&items, &shapes, 32), Ok(vec![32, 98, 64]));
-        let tail = [ShapeItem {
-            expr: vec![],
-            splat: Some((1, -2, 0)),
-        }];
-        assert_eq!(shape(&tail, &shapes, 32), Ok(vec![256, 256]));
-        assert!(eval(&[op(ExprKind::Dim, 0, 5, 0)], &shapes, 1).is_err());
-        assert!(eval(&[op(ExprKind::Add, 0, 0, 0)], &shapes, 1).is_err());
-    }
-}
-
 // Builders for specs made in Rust (built-in executors build one per batch from their draws).
 
 impl ExprOp {
@@ -380,5 +326,59 @@ impl Tables {
 
     pub fn slices(&self) -> Vec<&[u8]> {
         self.0.iter().map(|v| v.as_slice()).collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn op(kind: ExprKind, input: u32, axis: i32, value: i64) -> ExprOp {
+        ExprOp {
+            kind,
+            input,
+            axis,
+            value,
+        }
+    }
+
+    #[test]
+    fn expressions_and_shapes() {
+        let shapes = vec![vec![32, 98, 2], vec![32, 3, 256, 256]];
+        // cdiv(dim(1, -2) // 4 * dim(1, -1) // 4, 256)
+        let e = [
+            op(ExprKind::Dim, 1, -2, 0),
+            op(ExprKind::Const, 0, 0, 4),
+            op(ExprKind::Div, 0, 0, 0),
+            op(ExprKind::Dim, 1, -1, 0),
+            op(ExprKind::Const, 0, 0, 4),
+            op(ExprKind::Div, 0, 0, 0),
+            op(ExprKind::Mul, 0, 0, 0),
+            op(ExprKind::Const, 0, 0, 256),
+            op(ExprKind::Cdiv, 0, 0, 0),
+        ];
+        assert_eq!(eval(&e, &shapes, 32), Ok(16));
+        assert_eq!(
+            eval(&[op(ExprKind::Numel, 0, 0, 0)], &shapes, 32),
+            Ok(32 * 98 * 2)
+        );
+        let items = [
+            ShapeItem {
+                expr: vec![],
+                splat: Some((0, 0, -1)),
+            },
+            ShapeItem {
+                expr: vec![op(ExprKind::Const, 0, 0, 64)],
+                splat: None,
+            },
+        ];
+        assert_eq!(shape(&items, &shapes, 32), Ok(vec![32, 98, 64]));
+        let tail = [ShapeItem {
+            expr: vec![],
+            splat: Some((1, -2, 0)),
+        }];
+        assert_eq!(shape(&tail, &shapes, 32), Ok(vec![256, 256]));
+        assert!(eval(&[op(ExprKind::Dim, 0, 5, 0)], &shapes, 1).is_err());
+        assert!(eval(&[op(ExprKind::Add, 0, 0, 0)], &shapes, 1).is_err());
     }
 }

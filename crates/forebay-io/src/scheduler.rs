@@ -2092,7 +2092,7 @@ mod tests {
         lim.release(10); // nothing in flight or queued: idle from now
         lim.st.lock().unwrap().idle_since = Some(Instant::now() - Duration::from_secs(5));
         let mut cx = Context::from_waker(Waker::noop());
-        let mut a = Box::pin(lim.acquire(10, None));
+        let mut a = std::pin::pin!(lim.acquire(10, None));
         assert!(a.as_mut().poll(&mut cx).is_ready());
         let s = lim.st.lock().unwrap();
         assert_eq!(s.restarts, 1);
@@ -2183,7 +2183,7 @@ mod tests {
         ));
         let mut cx = Context::from_waker(Waker::noop());
         // One admitted-but-not-yet-polled waiter at the end of an epoch.
-        let mut a = Box::pin(lim.acquire(10, None));
+        let mut a = std::pin::pin!(lim.acquire(10, None));
         let mut s = lim.st.lock().unwrap();
         s.seq += 1;
         let id = (u64::MAX, s.seq);
