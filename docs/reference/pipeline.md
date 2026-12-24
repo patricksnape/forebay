@@ -226,10 +226,6 @@ describes the objects that these methods return.
     options:
       heading_level: 3
 
-::: forebay.Pipeline.batch_schema
-    options:
-      heading_level: 3
-
 ::: forebay.Pipeline.explain
     options:
       heading_level: 3

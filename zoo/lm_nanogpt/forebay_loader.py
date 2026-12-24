@@ -4,7 +4,7 @@
 forebay reads nanoGPT's `train.bin` as it is (a raw uint16 stream; here the
 Megatron shard that `prepare.py` writes, whose `.bin` is that file). A window is
 `block_size + 1` consecutive ids, at multiples of `block_size`, every window
-once per epoch in a fresh order; `x` and `y` are views of one int32 batch.
+once per epoch in a fresh order; `x` and `y` are views of one int64 batch.
 """
 
 import forebay

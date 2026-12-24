@@ -274,6 +274,7 @@ All notable changes to forebay are recorded here. The format follows
   is intended.
 
 ### Removed
+
 - `forebay.Crop`, which no public function takes.
 - `forebay.debug(log=)`: use `forebay.log.set_level(forebay.log.Level.DEBUG)`.
 - `batch["skipped"]`: every failed sample is counted in `batch["failures"]`.

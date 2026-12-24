@@ -101,11 +101,11 @@ compiles, as "cold".
 | detection_yolo | +2.4 / +0.0 / 0.92 s | +0.1 / +0.1 / 0.09 s | +0.4 / +0.2 / 0.09 s |
 
 Where the canonical loader's workers carry heavy state, Forebay adds less RAM: about 10x less for CLIP and AVA,
-7x for image_cls, 4x for RAFT and metric learning, and 12-14x for faces and multiview. TalkVerse's workers add
-23.4 GB, Forebay 0.3 GB.
+7x for image_cls, 4x for RAFT and metric learning, 6x for faces and 16x for multiview. TalkVerse's workers add
+22.8 GB, Forebay 0.3 GB.
 
-Forebay uses more VRAM, up to +2.9 GB for decode buffers, output pools and a prefetched batch, and +8.4 GB for
-TalkVerse's 145-frame 720p clips decoded by NVDEC (+3.9 GB on the CPU path). Warm, it reaches its first batch
+Forebay uses more VRAM, up to +2.9 GB for decode buffers, output pools and a prefetched batch, and +8.0 GB for
+TalkVerse's 145-frame 720p clips decoded by NVDEC (+4.9 GB on the CPU path). Warm, it reaches its first batch
 sooner than the canonical loader on every entry except clip_wds as-is, whose 23.9 s is its tokenizer processes
 starting.
 
