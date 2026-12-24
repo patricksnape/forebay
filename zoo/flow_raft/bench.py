@@ -20,7 +20,7 @@ root, index, bake_dir = sys.argv[1:4]
 B = 6
 
 
-def canonical(workers, prefetch):
+def original(workers, prefetch):
     def gen():
         for img1, img2, flow, valid in raft(root, batch=B, workers=workers, prefetch=prefetch):
             yield (img1.cuda(non_blocking=True), img2.cuda(non_blocking=True), flow.cuda(non_blocking=True),
@@ -42,7 +42,7 @@ def forebay_run(pipe):
 
 asis = L.pipeline(index, batch=B)
 _bench.warm(os.path.join(root, "training"), bake_dir)  # (as-is reads 3.6 MB of .flo per sample)
-up, up_set = _bench.best_loader(_bench.UPSTREAM, canonical, own=(4, 2))
+up, up_set = _bench.best_loader(_bench.UPSTREAM, original, own=(4, 2))
 pairs = sintel_pairs(root)
 opt, opt_set = _bench.best_loader(_bench.OPTIMIZED, lambda w, p: O.loader(pairs, B, w, p))
 primed = _bench.primed(asis, bake_dir)

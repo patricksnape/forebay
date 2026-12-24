@@ -92,7 +92,7 @@ def entry_table(b: dict) -> list[str]:
     """One row per loader: rate, against the first loader (upstream default), memory added and the warm first batch."""
     items = list(b["samples_per_s"].items())
     base = items[0][1]
-    rows = ["| loader | rate | vs upstream | RAM added | VRAM added | first batch |", "|---|---|---|---|---|---|"]
+    rows = ["| loader | rate | vs original | RAM added | VRAM added | first batch |", "|---|---|---|---|---|---|"]
     for i, (k, v) in enumerate(items):
         m, fb = b["memory"].get(k, {}), b["first_batch"].get(k, {})
         rows.append(f"| {k} | {_rate(v)} | {'' if i == 0 else f'x{v / base:.1f}' if base > 0 else ''} | "

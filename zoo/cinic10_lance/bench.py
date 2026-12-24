@@ -22,7 +22,7 @@ uri, bake_dir = sys.argv[1:3]
 B = 64
 
 
-def canonical(workers, prefetch):
+def original(workers, prefetch):
     ds = reference.CustomImageDataset(reference.CLASSES, uri, transform=reference.transform_train)
     dl = torch.utils.data.DataLoader(ds, batch_size=B, shuffle=True, num_workers=workers,
                                      pin_memory=True, prefetch_factor=prefetch if workers else None,
@@ -51,7 +51,7 @@ if __name__ == "__main__":  # (the optimized loader's workers are spawned: Lance
     if not os.path.exists(os.path.join(uri, "_forebay")):
         forebay.index.lance(uri, uri, blobs=["image"], columns=["label", "filename"])
     asis = forebay_loader.pipeline(uri, batch=B)
-    up, up_set = _bench.best_loader(_bench.UPSTREAM, canonical, own=(0, 2))
+    up, up_set = _bench.best_loader(_bench.UPSTREAM, original, own=(0, 2))
     opt, opt_set = _bench.best_loader(_bench.OPTIMIZED, lambda w, p: O.loader(uri, B, w, p))
     primed = _bench.primed(asis, bake_dir)
     _bench.compare("cinic10_lance", {_bench.UPSTREAM: up, _bench.OPTIMIZED: opt, _bench.DEFAULT: forebay_run(asis),

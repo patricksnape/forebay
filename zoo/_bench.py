@@ -1,4 +1,4 @@
-"""Shared throughput harness for zoo entries: canonical loader vs forebay on the data as-is (indexed
+"""Shared throughput harness for zoo entries: original loader vs forebay on the data as-is (indexed
 in place, default settings) vs forebay primed for the pipeline (prime_for) + tuned for this machine
 (forebay.tune). Every loader must deliver the same batch to the GPU (same content and dtype as the
 training step would consume); rates are samples/s in steady state (after `warm` batches), median of
@@ -210,7 +210,7 @@ class Usage:
         return s
 
 
-PROFILE_ONLY = os.environ.get("ZOO_PROFILE_ONLY") == "1"  # (scripts only: skip compare + canonical sweeps)
+PROFILE_ONLY = os.environ.get("ZOO_PROFILE_ONLY") == "1"  # (scripts only: skip compare + the original loader's sweeps)
 
 
 class Memory:
@@ -317,12 +317,12 @@ def _count(b) -> int:
 
 
 def best_workers(make_for, options=(4, 8, 12), warm: int = 8):
-    """The canonical loader's best num_workers (one short run each): (workers, samples/s)."""
+    """The original loader's best num_workers (one short run each): (workers, samples/s)."""
     if PROFILE_ONLY:
         return options[0], float("nan")
     rs = {w: rate(lambda: make_for(w), warm, seconds=MEASURE_S / 2) for w in options}
     w = max(rs, key=rs.get)
-    print("  canonical num_workers sweep: " + ", ".join(f"{k}: {v:.0f}/s" for k, v in rs.items()))
+    print("  original num_workers sweep: " + ", ".join(f"{k}: {v:.0f}/s" for k, v in rs.items()))
     return w, rs[w]
 
 
@@ -556,7 +556,7 @@ def profile(entry: str, name: str, pipe, batches: int = 60, warm: int = 8, out_d
 
 def source_paths(uri, column="image"):
     """Each row's source file of a forebay.index.table dataset (manifest object keys: relative to the
-    dataset, or to the root), for canonical loaders that read the same files."""
+    dataset, or to the root), for original loaders that read the same files."""
     import numpy as np
 
     import forebay

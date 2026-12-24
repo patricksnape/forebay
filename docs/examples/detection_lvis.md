@@ -114,6 +114,9 @@ settings that [`tune`][forebay.tune] measured on this machine.
 | Forebay as-is (JPEGs in place) | 7,532/s | x8.9 | 1.0 GB | 0.8 GB | 0.38 s |
 | Forebay primed + tuned | 9,740/s | x11.4 | 1.0 GB | 0.8 GB | 0.40 s |
 
+The ratios here are too high. The original loader's rate comes from a port that is slower
+than the one in `reference.py`, which runs 1.3 times as fast on a desktop.
+
 The CPU sets the pace. Decoding the JPEGs at full size keeps all 16 cores busy, while the
 GPU is 56% busy as-is and 75% busy with the primed copy.
 

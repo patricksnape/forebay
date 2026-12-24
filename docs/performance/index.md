@@ -7,8 +7,15 @@ available.
 1. **Original** uses the upstream loader or the port identified in the recipe. For PyTorch
    DataLoader baselines, the table gives the measured worker count.
 2. **As-is** reads the source data using the preparation and decoder listed for that workload.
-3. **Primed or tuned** measures the effect of changing the stored layout, runtime settings or both.
-   The table identifies workloads that only use tuning.
+3. **Optimised** changes the stored layout, the runtime settings or the pipeline. The cell names which,
+   because it is not the same change for every workload.
+
+Every ratio compares Forebay with the loader the project ships, at the worker count the table gives.
+None of them compares it with the fastest loader you could write in PyTorch.
+
+The ratios for lerobot_pusht, av2_cbgs and detection_lvis are too high. Their original-loader rates come
+from ports that are slower than the ones in the zoo now. On a desktop, the zoo's ports run 3.3, 1.8 and 1.3
+times as fast as the ones measured here.
 
 For a comparison with the model running, see [Comparing Forebay with a PyTorch DataLoader](pytorch.md).
 It follows two workloads from the first batch through training and a mid-epoch restart.
@@ -43,7 +50,7 @@ It follows two workloads from the first batch through training and a mid-epoch r
 
 ## Throughput
 
-| entry | original | Forebay as-is | primed + tuned |
+| entry | original | Forebay as-is | Forebay optimised |
 |---|---|---|---|
 | [image_cls_timm](../examples/image_cls_timm.md) (ImageNet-500, RandAugment + erasing + mixup) | 2,069/s (timm DataLoader (workers 12)) | 15,102/s (x7.3) | 29,179/s (x14.1) (Forebay primed + tuned) |
 | [clip_wds](../examples/clip_wds.md) (COCO wds, B 256) | 1,578/s (open_clip wds (workers 12)) | 7,419/s (x4.7) | 23,300/s (x14.8) (Forebay primed + tuned) |

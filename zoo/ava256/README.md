@@ -1,27 +1,41 @@
 # Codec Avatars decoder input: AVA-256 SingleCaptureDataset
 
-Canonical: the official `SingleCaptureDataset` (facebookresearch/ava-256; reference.py builds it):
+## Original loader
+
+The official `SingleCaptureDataset` (facebookresearch/ava-256; reference.py builds it):
 per (frame, camera) the camera image and the average texture (AVIF in per-camera zips, decoded
 with pillow-avif), the registered mesh vertices (PLY), head pose and the camera's calibration in
 head coordinates; a torch DataLoader with its `none_collate_fn` (samples it cannot load are
 dropped).
 
-Data: one capture (20230405--1635--AAN112, 8 cameras), fetched from the public bucket
+## Forebay pipeline
+
+Image engines over the zip members (AVIF: libdav1d + YUV -> RGB), the texture as a second
+image column, vertices / pose / calibration as tensor columns; primed + tuned for the pipeline.
+
+## Data
+
+One capture (20230405--1635--AAN112, 8 cameras), fetched from the public bucket
 (`urls.txt`); `prepare.py` indexes the zips in place (members are read by range, nothing
 extracted). The published zips are complete; each camera simply lacks 0-7 of the 5,022 listed
 frames (5,015-5,022 members per camera), as upstream: the official loader drops those samples,
-forebay's index lists only the frames present.
+Forebay's index lists only the frames present.
 
-forebay: image engines over the zip members (AVIF: libdav1d + YUV -> RGB), the texture as a second
-image column, vertices / pose / calibration as tensor columns; primed + tuned for the pipeline.
+## Check
 
-Check (`python zoo/ava256/check.py CAPTURE_DECODER_DIR INDEX_DIR`): every (frame, camera) once per
+`python zoo/ava256/check.py CAPTURE_DECODER_DIR INDEX_DIR`: every (frame, camera) once per
 epoch; camera image vs the official loader (mean < 0.2 levels); texture (max <= 5 levels); mesh
 vertices, head pose, camera rotation / position and focal / principal point equal.
 
-Gaps:
-- OPEN: AVIF decodes on the CPU (libdav1d); an NVDEC with AV1 could decode it on the GPU.
-- YUV -> RGB in float vs libyuv's fixed point: within 1 level on all but ~0.01% of pixels (<= 4).
+## Throughput
+
+`python zoo/ava256/bench.py CAPTURE_DECODER_DIR INDEX_DIR BAKE_DIR` compares the loaders.
+[Performance](../../docs/performance/index.md) has the results.
+
+## Differences
+
+- AVIF decodes on the CPU (libdav1d), not on NVDEC.
+- Forebay converts YUV to RGB in float, libyuv in fixed point: within 1 level on all but ~0.01% of pixels (<= 4).
 
 ## Upstream
 [facebookresearch/ava-256](https://github.com/facebookresearch/ava-256/tree/a9d2fbe85c2139d1c072212287b484309f3460e7) at commit `a9d2fbe85c2139d1c072212287b484309f3460e7` (commit of 2025-06-17, the current head; no releases).

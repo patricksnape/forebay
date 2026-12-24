@@ -73,7 +73,7 @@ def source():
     return _bench.source_paths(uri), column_strings(forebay.Dataset(uri), "caption"), BucketBatches(kid, reps)
 
 
-def canonical(workers, prefetch):
+def original(workers, prefetch):
     paths, caps, batches = source()
     dl = torch.utils.data.DataLoader(KohyaDataset(paths, caps), batch_sampler=batches, num_workers=workers,
                                      pin_memory=True, collate_fn=collate, prefetch_factor=prefetch)
@@ -103,7 +103,7 @@ def forebay_run(pipe):
 
 if __name__ == "__main__":
     _bench.warm(*sorted({os.path.dirname(p) for p in _bench.source_paths(uri)}))
-    up, up_set = _bench.best_loader(_bench.UPSTREAM, canonical, warm=5, own=(8, 2))
+    up, up_set = _bench.best_loader(_bench.UPSTREAM, original, warm=5, own=(8, 2))
     opt, opt_set = _bench.best_loader(_bench.OPTIMIZED, optimized, warm=5)
     norm = forebay.Normalize((0.5, 0.5, 0.5), (0.5, 0.5, 0.5))
     pipe = L.pipeline(uri, B).transform(norm)

@@ -1,19 +1,28 @@
 # Driving: mmdet3d CBGS on Argoverse 2 (nuScenes stand-in: public, no account)
 
-Canonical (mmdet3d CBGSDataset._get_sample_indices, ported in reference.py): per class the samples
+## Original loader
+
+mmdet3d's `CBGSDataset._get_sample_indices`, ported in `reference.py`. Per class the samples
 containing it (D in total); every class draws int(D / C) samples with replacement from its own, so a
 sample counts once per class it holds.
 
-Data: 4 Argoverse 2 Sensor val logs, `prepare.py`: one row per annotated lidar sweep (628) with the
-7 ring cameras' nearest frames, its log and lidar time `timestamp_ns`, indexed in place, categories (14) as an
-annotation Tags set.
+## Forebay pipeline
 
-forebay: `Plan(weights=forebay.Balance("cats", multi=forebay.Multi.SUM), epoch_size=C x int(D / C))`, 7
+`Plan(weights=forebay.Balance("cats", multi=forebay.Multi.SUM), epoch_size=C x int(D / C))`, 7
 `forebay.Image(camera)` sources, `forebay.Fields("timestamp_ns", rows=forebay.RowOffsets(range(-5, 1),
 group="log"))` (the lidar times of the 5 previous sweeps in the log and the sweep's own).
 
-Check (`python zoo/av2_cbgs/check.py DATA`, 40 epochs vs 40 CBGS draws):
-| | CBGS | forebay |
+## Data
+
+4 Argoverse 2 Sensor val logs, `prepare.py`: one row per annotated lidar sweep (628) with the
+7 ring cameras' nearest frames, its log and lidar time `timestamp_ns`, indexed in place, categories (14) as an
+annotation Tags set.
+
+## Check
+
+`python zoo/av2_cbgs/check.py DATA`, 40 epochs vs 40 CBGS draws:
+
+| | CBGS | Forebay |
 |---|---|---|
 | epoch length | 3,332 | 3,332 |
 | uses per sample vs expected (mean abs) | 0.294 (its draws) | 0.068 |
@@ -22,14 +31,19 @@ Check (`python zoo/av2_cbgs/check.py DATA`, 40 epochs vs 40 CBGS draws):
 | 7 cameras vs the files at the row | | 0.85 uint8 levels |
 | previous sweeps within the log (their times map to the rows before, the current last) | | yes |
 
-Gaps found:
-- FIXED (gap H): Balance(multi=forebay.Multi.SUM) (CBGS: per-class shares summed over a sample's classes;
-  untagged samples 0). Tag counts per sample now count each tag once.
-- OPEN: reading and ego-motion-compensating sweep point clouds (LoadPointsFromMultiSweeps) is a
-  .python() stage; forebay gathers the sweeps' lidar times. mmdet3d uses fewer sweeps at a log start,
-  forebay repeats the first with *_is_pad.
-- Different (same expectation): CBGS draws its list once for all epochs; forebay per epoch.
-- Camera intrinsics / extrinsics with geometric augmentation (survey: 7 repos) not covered here.
+## Throughput
+
+`python zoo/av2_cbgs/bench.py DATA_DIR PRIMED_DIR` compares the loaders.
+[Performance](../../docs/performance/index.md) has the results.
+
+## Differences
+
+- mmdet3d reads the previous sweeps' point clouds and compensates them for ego motion (LoadPointsFromMultiSweeps).
+  Forebay gathers the sweeps' lidar times; reading the points is a `.python()` stage you add.
+- mmdet3d uses fewer sweeps at a log's start. Forebay repeats the first, marked by `*_is_pad`.
+- CBGS draws its list once for all epochs, Forebay once per epoch. The expectation is the same.
+- A sample without a tag has weight 0, and a tag counts once per sample.
+- The entry does not cover camera intrinsics and extrinsics under geometric augmentation.
 
 ## Upstream
 [open-mmlab/mmdetection3d](https://github.com/open-mmlab/mmdetection3d/tree/fe25f7a51d36e3702f961e198894580d83c4387b) at commit `fe25f7a51d36e3702f961e198894580d83c4387b` (v1.4.0).

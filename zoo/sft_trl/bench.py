@@ -22,7 +22,7 @@ parquet = os.path.join(tldr, "data", "train-00000-of-00001.parquet")
 B = 8
 
 
-def canonical(workers, prefetch):
+def original(workers, prefetch):
     trainer = reference.trainer(parquet, gpt2, tempfile.mkdtemp(), batch=B, workers=workers, prefetch=prefetch)
     dl = trainer.get_train_dataloader()
 
@@ -56,7 +56,7 @@ def forebay_run(blocks: bool, tune: bool = False):
     return gen
 
 
-up, up_set = _bench.best_loader(_bench.UPSTREAM, canonical, own=(0, None))
+up, up_set = _bench.best_loader(_bench.UPSTREAM, original, own=(0, None))
 _bench.compare("sft_trl", {_bench.UPSTREAM: up, _bench.OPTIMIZED: optimized, _bench.DEFAULT: forebay_run(True),
                            _bench.TUNED: forebay_run(True, tune=True),
                            "forebay default, whole-epoch packing": forebay_run(False)},

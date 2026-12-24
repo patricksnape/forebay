@@ -25,6 +25,8 @@
 | each utterance once per epoch | yes | yes |
 | delivered == plan view; 2 ranks disjoint, covering the epoch | | yes |
 
+KS and TV both measure how far apart two distributions are, and are 0 when they match. KS is the largest gap between the cumulative distributions, and TV the total variation distance.
+
 ## Throughput
 The workload is LibriSpeech 100 h at 16 kHz in 200 s budget batches. Figures are samples/s in steady state, the median of alternating runs, on an A100-SXM4-80GB with 16 CPU cores and 64 GiB of RAM (Modal) and the data in the page cache. "As-is" is Forebay on the data as it is, indexed in place with default settings. "Primed + tuned" is Forebay on data prepared with [`prime_for`][forebay.priming.prime_for], with settings from [`tune`][forebay.tune]. [Performance](../performance/index.md) describes the method. To reproduce, run `python zoo/asr_lhotse/bench.py LIBRISPEECH_LANCE LIBRISPEECH_DIR`.
 

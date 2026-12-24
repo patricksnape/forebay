@@ -395,11 +395,11 @@ def step_zoo(entries, box_s, tag="zoo", extra_env=None):
                    profiles=prof, lines=keep if prof else tail[-1500:])
 
 
-ZOO_FULL_BOX = int(os.environ.get("RUNBOOK_ZOO_FULL_BOX", "2400"))   # seconds per entry: canonical sweep + 3 forebay rows
+ZOO_FULL_BOX = int(os.environ.get("RUNBOOK_ZOO_FULL_BOX", "2400"))   # seconds per entry: original loader's sweep + 3 forebay rows
 
 
 def step_zoo_full(box_s):
-    """Every zoo entry's full bench.py: the canonical loader at its best workers, forebay as-is, primed and (where the
+    """Every zoo entry's full bench.py: the original loader at its best workers, forebay as-is, primed and (where the
     entry tunes) primed + tuned, each with the compare's runs, memory and first batch (ZOOBENCH lines). Primes that
     were uploaded are reused; the others are made on this machine (their time is in the log)."""
     link()

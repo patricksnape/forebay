@@ -1,4 +1,4 @@
-"""The canonical loader: CLIP training on Flickr8k from lance-deeplearning-recipes.
+"""The original loader: CLIP training on Flickr8k from lance-deeplearning-recipes.
 
 Its `load_image`, `load_caption`, transforms and `CLIPLanceDataset`, as written in
 https://github.com/lancedb/lance-deeplearning-recipes/blob/27ddd608177205cc6f6fc9302f38b2d9df6dd56c/examples/clip-training/clip-training.ipynb.

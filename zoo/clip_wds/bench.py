@@ -23,7 +23,7 @@ tok = open_clip.get_tokenizer("ViT-B-32")
 urls = sorted(glob.glob(os.path.join(root, "*.tar")))
 
 
-def canonical(workers, prefetch):
+def original(workers, prefetch):
     # open_clip_train/data.py get_wds_dataset (dataset_resampled): ResampledShards -> decode ->
     # rename -> transform / tokenize -> batched; WebLoader(batch_size=None).
     pre = open_clip.image_transform(224, is_train=True)
@@ -54,7 +54,7 @@ def forebay_run(pipe):
 # forebay's Rust tokenizer: the same tokens as open_clip's (check.py), no tokenizer processes.
 asis = L.pipeline(root, B, train=True, tokenizer=forebay.text.Tokenizer.clip(), tokenize_workers=0)
 _bench.warm(root, bake_dir)
-up, up_set = _bench.best_loader(_bench.UPSTREAM, canonical, batch_gb=0.16, own=(4, 2))
+up, up_set = _bench.best_loader(_bench.UPSTREAM, original, batch_gb=0.16, own=(4, 2))
 opt, opt_set = _bench.best_loader(_bench.OPTIMIZED, lambda w, p: O.loader(urls, tok, B, w, p))
 primed = _bench.primed(asis, bake_dir)
 _bench.compare("clip_wds", {_bench.UPSTREAM: up, _bench.OPTIMIZED: opt, _bench.DEFAULT: forebay_run(asis),

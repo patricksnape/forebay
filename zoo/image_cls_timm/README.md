@@ -1,18 +1,25 @@
 # Image classification: timm ImageNet recipe (RandAugment + RandomErasing + Mixup / CutMix)
 
-Canonical (timm, its own classes in reference.py): `create_transform(224, is_training=True,
-auto_augment='rand-m9-mstd0.5-inc1', re_prob=0.25, re_mode='pixel', interpolation=forebay.Interpolation.BICUBIC)`
+## Original loader
+
+timm, its own classes in `reference.py`: `create_transform(224, is_training=True,
+auto_augment='rand-m9-mstd0.5-inc1', re_prob=0.25, re_mode='pixel', interpolation='bicubic')`
 (RandomResizedCrop + flip, RandAugment, ToTensor, Normalize, RandomErasing) and
 `Mixup(mixup_alpha=0.8, cutmix_alpha=1.0, label_smoothing=0.1)`.
 
-forebay: `forebay.Pipeline(plan, forebay.Image()).transform(forebay.RandomResizedCrop(224, scale=(0.08, 1.0)), forebay.HFlip())` (crop + flip on
+## Forebay pipeline
+
+`forebay.Pipeline(plan, forebay.Image()).transform(forebay.RandomResizedCrop(224, scale=(0.08, 1.0)), forebay.HFlip())` (crop + flip on
 decode), then `.transform(forebay.RandAugment(m=9, mstd=0.5), forebay.Normalize(...), forebay.RandomErasing(0.25,
 (0.02, 1/3), (0.3, 1/0.3), mode=forebay.EraseMode.PIXEL))
 .mixup(forebay.Mixup(0.8, 1.0, label_smoothing=0.1, num_classes=C))`.
 
-Check (`python zoo/image_cls_timm/check.py IMAGE_LANCE`): every random decision against timm's own
+## Check
+
+`python zoo/image_cls_timm/check.py IMAGE_LANCE`: every random decision against timm's own
 recorded ones, and the pixels.
-| | timm | forebay |
+
+| | timm | Forebay |
 |---|---|---|
 | RandAugment op choice (15 ops) | | TV 0.009 |
 | ops applied (p 0.5) | 0.502 | 0.494 |
@@ -23,17 +30,17 @@ recorded ones, and the pixels.
 | mixup / CutMix lambdas | | KS 0.008 / 0.009 |
 | soft targets | | [B, 1000], rows sum to 1 |
 
-Gaps found and fixed (this entry): fused affine (RandomAffine; RandAugment's Rotate / Shear /
-Translate), RandAugment's 15 ops with PIL's arithmetic (Triton; Pillow's affine sampling measured:
-edge-clamped taps, fill outside [-0.5, size - 0.5), truncation), RandomErasing modes rand / pixel
-(timm's default), Mixup / CutMix (batch / pair / elem).
+## Throughput
 
-Open:
-- timm picks bilinear or bicubic per geometric RandAugment op at random; forebay bilinear.
-- RandomResizedCrop pixels: timm resizes with PIL bicubic on the decoded image; forebay's engine
-  decodes at a reduced DCT scale and resizes on the GPU (same crop distribution, not same pixels).
-- Pillow >= 10 rejects PosterizeIncreasing at magnitude 10 (0 bits): timm raises; forebay black.
-- Throughput: bench.py written; run on a quiet GPU.
+`python zoo/image_cls_timm/bench.py IMAGE_FOLDER INDEX_DIR BAKE_DIR` compares the loaders.
+[Performance](../../docs/performance/index.md) has the results.
+
+## Differences
+
+- timm picks bilinear or bicubic at random for each geometric RandAugment op; Forebay uses bilinear.
+- timm resizes with PIL's bicubic on the decoded image. Forebay decodes at a reduced DCT scale and resizes on the GPU:
+  the crop distribution is the same, the pixels are not.
+- Pillow 10 and later reject PosterizeIncreasing at magnitude 10 (0 bits), so timm raises; Forebay gives black.
 
 ## Upstream
 [huggingface/pytorch-image-models](https://github.com/huggingface/pytorch-image-models/tree/43b549bfe9d680bc94284cfd0b611152d18e97d7) at commit `43b549bfe9d680bc94284cfd0b611152d18e97d7` (v1.0.31, installed).

@@ -58,7 +58,7 @@ class LeRobotItems(torch.utils.data.Dataset):
                 "action_is_pad": torch.from_numpy(it["action_is_pad"])}
 
 
-def canonical(workers, prefetch, d):
+def original(workers, prefetch, d):
     dl = torch.utils.data.DataLoader(LeRobotItems(d), batch_size=B, shuffle=True, num_workers=workers,
                                      pin_memory=True, drop_last=True, persistent_workers=True, prefetch_factor=prefetch)
 
@@ -86,7 +86,7 @@ if __name__ == "__main__":
     d = R.load(root)
     L.index(root, index)
     _bench.warm(root, index)
-    up, up_set = _bench.best_loader(_bench.UPSTREAM, lambda w, p: canonical(w, p, d), warm=3, own=(4, 4))
+    up, up_set = _bench.best_loader(_bench.UPSTREAM, lambda w, p: original(w, p, d), warm=3, own=(4, 4))
     opt, opt_set = _bench.best_loader(_bench.OPTIMIZED, lambda w, p: O.loader(d, VIDEO, B, w, p), warm=3)
     fbp = L.pipeline(index, batch=B)
     tuned = _bench.tuned(fbp)

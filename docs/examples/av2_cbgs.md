@@ -72,6 +72,9 @@ describes the method.
 | mmdet3d path ported: CBGS + cv2 multi-view load (workers 12) | 70/s |  | 1.2 GB | 0.0 GB | 1.33 s |
 | Forebay (7 image sources, DCT-scaled decode) | 381/s | x5.5 | 0.9 GB | 0.2 GB | 0.29 s |
 
+The ratios here are too high. The original loader's rate comes from a port that is slower
+than the one in `reference.py`, which runs 1.8 times as fast on a desktop.
+
 Each sample holds seven large camera JPEGs, so the CPU sets the pace. The loader used 13
 of the 16 cores, and the GPU was 14% busy.
 

@@ -20,7 +20,7 @@ B = 256
 C = len([d for d in os.listdir(folder) if os.path.isdir(os.path.join(folder, d))])
 
 
-def canonical(workers, prefetch):
+def original(workers, prefetch):
     dl = reference.loader(folder, B, workers, prefetch, C)
 
     def gen():
@@ -46,7 +46,7 @@ if not os.path.exists(os.path.join(index_dir, "_forebay")):
 
     forebay.index.files(index_dir, os.path.join(folder, "*/*.jpg"), fields_from_path=forebay.index.PARENT)
 asis = L.pipeline(index_dir, batch=B, num_classes=C)
-up, up_set = _bench.best_loader(_bench.UPSTREAM, canonical, own=(4, 2))
+up, up_set = _bench.best_loader(_bench.UPSTREAM, original, own=(4, 2))
 opt, opt_set = _bench.best_loader(_bench.OPTIMIZED, lambda w, p: O.loader(folder, B, w, p, C))
 primed = _bench.primed(asis, bake_dir)
 _bench.compare("image_cls_timm", {_bench.UPSTREAM: up, _bench.OPTIMIZED: opt, _bench.DEFAULT: forebay_run(asis),

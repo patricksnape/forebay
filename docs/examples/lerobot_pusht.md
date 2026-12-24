@@ -78,6 +78,9 @@ describes the method.
 | Forebay (AV1 in place, CPU decode, offsets) | 20,482/s | x24.7 | 0.3 GB | 0.0 GB | 0.12 s |
 | Forebay tuned | 24,356/s | x29.4 | 0.0 GB | 0.0 GB | 0.07 s |
 
+The ratios here are too high. The original loader's rate comes from a port that is slower
+than the one in `reference.py`, which runs 3.3 times as fast on a desktop.
+
 Decoding AV1 on the CPU with libdav1d is the limit.
 
 ## Caveats

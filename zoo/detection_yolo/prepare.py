@@ -1,5 +1,5 @@
 """The LVIS images for both loaders. forebay's dataset, OUT/index: each image's file, its boxes (xyxy pixels) and their
-LVIS category ids. ultralytics' layout, for the canonical row:
+LVIS category ids. ultralytics' layout, for the original row:
 OUT/images/train/<file>.jpg (symlinks to the same JPEGs forebay reads) and OUT/labels/train/<file>.txt
 (YOLO format: class cx cy w h, normalised; LVIS category ids 1..1203 as classes 0..1202).
 python zoo/detection_yolo/prepare.py LVIS_INDEX LVIS_V1_VAL_JSON OUT"""

@@ -18,7 +18,7 @@ data_dir = sys.argv[1]
 B, T = 12, 1024
 
 
-def canonical():
+def original():
     while True:
         yield reference.get_batch(data_dir, "train", B, T, device="cuda")
 
@@ -48,7 +48,7 @@ def best_tuned():
     return gen
 
 
-_bench.compare("lm_nanogpt", {_bench.UPSTREAM: canonical, _bench.OPTIMIZED: lambda: O.loader(data_dir, B, T),
+_bench.compare("lm_nanogpt", {_bench.UPSTREAM: original, _bench.OPTIMIZED: lambda: O.loader(data_dir, B, T),
                               _bench.DEFAULT: forebay_run(False), _bench.TUNED: best_tuned(),
                               "forebay default, Blocks (1 MiB reads)": forebay_run(True)},
                missing={_bench.PRIMED: "the token file is already what training reads"})

@@ -56,7 +56,7 @@ class MultiView(torch.utils.data.Dataset):
         return torch.from_numpy(np.stack(views)).permute(0, 1, 4, 2, 3)  # [15, 16, 3, 224, 224]
 
 
-def canonical(workers, prefetch):
+def original(workers, prefetch):
     dl = torch.utils.data.DataLoader(MultiView(files), batch_size=V, shuffle=True, num_workers=workers,
                                      pin_memory=True, drop_last=True, prefetch_factor=prefetch, persistent_workers=True)
 
@@ -84,7 +84,7 @@ if __name__ == "__main__":
 
         forebay.index.files(index_dir, os.path.join(mp4s, "*.mp4"), column="media")
     _bench.warm(mp4s)
-    up, up_set = _bench.best_loader(_bench.UPSTREAM, canonical, warm=3, own=(8, 2))
+    up, up_set = _bench.best_loader(_bench.UPSTREAM, original, warm=3, own=(8, 2))
     opt, opt_set = _bench.best_loader(_bench.OPTIMIZED, lambda w, p: O.loader(files, V, w, p), warm=3)
     nvdec = forebay.VideoDecode.NVDEC
     asis, asis_nvdec, ing = L.pipeline(index_dir, V), L.pipeline(index_dir, V, decode=nvdec), L.pipeline(lance_uri, V)

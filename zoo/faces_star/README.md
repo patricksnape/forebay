@@ -1,13 +1,14 @@
 # Face alignment clips: STAR augmentation on 300VW
 
-Canonical (ZhenglinZhou/STAR, ported in reference.py): Flip p 0.5 with 300W's 68-point
+## Original loader
+
+ZhenglinZhou/STAR, ported in `reference.py`. Flip p 0.5 with 300W's 68-point
 flip_mapping, face crop matrix, GetRandomGeometryMatrix with normal draws (rotation sigma 18
 degrees, scale sigma 0.1, shift sigma 0.05 x size) about the output centre, one cv2 warp of image
 and landmarks by the composed matrix. Applied per clip.
 
-Data: 300VW, bench/loadbench convert_300vw (videos in Lance, 2 s face tracks with boxes in units.json,
-landmarks.npz); `prepare.py META` indexes the Lance datasets in place and writes the tracks as annotation sets (a
-span and box per track over the videos; a track number and box per frame over the JPEG frames). forebay:
+## Forebay pipeline
+
 `Plan(units=forebay.Clips(frames=8, stride=1, within="tracks", crop="box", jitter=(0.1, 0.05)))`,
 `forebay.Video()`, a `.map` that gathers each frame's landmarks into output pixels (declared `targets={"lmk":
 forebay.Target(forebay.Role.POINTS_INDEX, belongs_to="video")}`), then `.transform(forebay.HFlip(0.5,
@@ -17,8 +18,17 @@ columns=("video",))`.
 The JPEG-frame variant (`pipeline_frames`) is `forebay.Clips(frames=8, group="track", crop="box", jitter=(0.1,
 0.05))` with `forebay.Image()`: a clip is a run of frame rows of one track.
 
-Check (`python zoo/faces_star/check.py w7/lance w7`):
-| | STAR | forebay |
+## Data
+
+300VW, bench/loadbench convert_300vw (videos in Lance, 2 s face tracks with boxes in units.json,
+landmarks.npz); `prepare.py META` indexes the Lance datasets in place and writes the tracks as annotation sets (a
+span and box per track over the videos; a track number and box per frame over the JPEG frames).
+
+## Check
+
+`python zoo/faces_star/check.py w7/lance w7`:
+
+| | STAR | Forebay |
 |---|---|---|
 | flip rate | 0.496 | 0.502 |
 | rotation / scale / shift (KS vs STAR's draws) | | 0.014 / 0.011 / 0.006 (< 0.016) |
@@ -26,15 +36,18 @@ Check (`python zoo/faces_star/check.py w7/lance w7`):
 | landmarks vs mapped points | | 3e-5 px |
 | right eye corner left of left (upright faces) | 1.0 | 1.0 with pairs; 0.54 without |
 
-Gaps found:
-- FIXED: HFlip `pairs` (left / right landmarks swapped on flip), RandomAffine `dist=forebay.Dist.NORMAL`,
-  augment of video clips with point targets (one draw per clip; geometric.apply `size=`).
-- FIXED: landmarks were in continuous coordinates while 300VW stores pixel indices (1 px off
-  after a flip); `points_index` and `crop_points(coords=forebay.Coords.INDEX)`.
-- FIXED: STAR's texture ops exist as general ops (BoxBlur, RandomNoise, RandomGamma ranges,
-  Occlude boxes and fill; see landmarks_rwsa); this entry still benches the geometry only.
-- Landmarks are gathered by a Python .map from batch["frame"] / ["crop"]; a per-frame annotation
-  target for video clips would make this declarative.
+## Throughput
+
+`python zoo/faces_star/bench.py VIDEO_LANCE META_DIR` compares the loaders.
+[Performance](../../docs/performance/index.md) has the results.
+
+## Differences
+
+- The entry covers STAR's geometry. Its texture ops are in `zoo/landmarks_rwsa`.
+- 300VW stores landmarks as pixel indices, so they use `forebay.Role.POINTS_INDEX` and
+  `crop_points(coords=forebay.Coords.INDEX)`; as continuous points they would be 1 px off after a flip.
+- A `.map` gathers the landmarks from `batch["frame"]` and `batch["crop"]`: an annotation set cannot deliver a target per
+  frame of a video clip.
 
 ## Upstream
 [ZhenglinZhou/STAR](https://github.com/ZhenglinZhou/STAR/tree/9b125749b0d35766ed83d047036d1aa5e384984c) at commit `9b125749b0d35766ed83d047036d1aa5e384984c` (commit of 2024-06-06, the current head; no releases).

@@ -52,8 +52,7 @@ had an A100-SXM4-80GB, 16 CPU cores and 64 GiB of RAM (Modal), and the data was 
 page cache. "As-is" reads the source files in place with the default settings. "Primed"
 reads a copy of the data prepared with [`prime_for`][forebay.priming.prime_for]. "Tuned"
 uses the settings that [`tune`][forebay.tune] measured on this machine.
-[Performance](../performance/index.md) describes the method. Other work was running on the
-machine at the time, at a load average of about 6.
+[Performance](../performance/index.md) describes the method.
 
 | loader | rate | vs original | RAM added | VRAM added | first batch |
 |---|---|---|---|---|---|

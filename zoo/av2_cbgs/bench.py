@@ -50,7 +50,7 @@ class MultiView(torch.utils.data.Dataset):
         return torch.from_numpy(np.stack(ims)).permute(0, 3, 1, 2), torch.from_numpy(sweeps)
 
 
-def canonical(workers, prefetch, paths, logs, cats, C):
+def original(workers, prefetch, paths, logs, cats, C):
     idx = R.sample_indices(cats, C, np.random.RandomState(0))  # (one list for every epoch, as CBGSDataset)
     dl = torch.utils.data.DataLoader(MultiView(paths, logs, idx), batch_size=B, shuffle=True, num_workers=workers,
                                      pin_memory=True, drop_last=True, persistent_workers=True,
@@ -83,7 +83,7 @@ if __name__ == "__main__":
     logs = np.asarray(fbp.plan.attributes()["log"])
     paths = {c: _bench.source_paths(uri, column=c) for c in CAMS}
     _bench.warm(*sorted({os.path.dirname(p) for c in CAMS for p in paths[c]}))
-    up, up_set = _bench.best_loader(_bench.UPSTREAM, lambda w, p: canonical(w, p, paths, logs, cats, C), warm=4, own=(4, 2))
+    up, up_set = _bench.best_loader(_bench.UPSTREAM, lambda w, p: original(w, p, paths, logs, cats, C), warm=4, own=(4, 2))
     idx = R.sample_indices(cats, C, np.random.RandomState(0))
     opt, opt_set = _bench.best_loader(_bench.OPTIMIZED, lambda w, p: O.loader(paths, logs, idx, (H, W), B, w, p), warm=4)
     primed = _bench.primed(fbp, primed_dir, codec=forebay.Codec.JPEG)

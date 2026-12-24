@@ -250,7 +250,7 @@ def pipeline_frames(
     seed: int = 0,
     augment: bool = True,
 ) -> forebay.Pipeline:
-    """Read the canonical loader's own data: the pre-extracted JPEG frames,
+    """Read the original loader's own data: the pre-extracted JPEG frames,
     ingested in frame order.
 
     Each frame row names its face track (`prepare.py`'s annotation set), and a

@@ -3,7 +3,7 @@ clip dataset (cv2.imread per frame from the frame folders, flip with the 300W pa
 normal-drawn similarity composed into one matrix, cv2.warpAffine per frame, landmarks through the
 same matrix) in a torch DataLoader (best num_workers) vs forebay on the videos (video units with
 face boxes, NVDEC or hybrid NVDEC + CPU decode, landmark map, augment HFlip(pairs) +
-RandomAffine(normal)). (The canonical reads frames pre-extracted as JPEGs; forebay decodes the
+RandomAffine(normal)). (The original reads frames pre-extracted as JPEGs; forebay decodes the
 videos.) Both deliver float
 clips [8, 8, 3, 256, 256] and landmarks [8, 8, 68, 2] on the GPU.
 python zoo/faces_star/bench.py VIDEO_LANCE META_DIR"""
@@ -26,7 +26,7 @@ uri, meta = (sys.argv[1:3] + [None, None])[:2]
 B = 8
 
 
-def canonical(workers, prefetch):
+def original(workers, prefetch):
     dl = torch.utils.data.DataLoader(StarClips(meta), batch_size=B, shuffle=True, num_workers=workers,
                                      pin_memory=True, drop_last=True, prefetch_factor=prefetch, persistent_workers=True)
 
@@ -52,7 +52,7 @@ def forebay_run(pipe, column="video"):
 if __name__ == "__main__":
     prepare.main(meta)
     _bench.warm(os.path.join(meta, "frames"), uri)
-    up, up_set = _bench.best_loader(_bench.UPSTREAM, canonical, warm=4, own=(16, 2))
+    up, up_set = _bench.best_loader(_bench.UPSTREAM, original, warm=4, own=(16, 2))
     opt, opt_set = _bench.best_loader(_bench.OPTIMIZED, lambda w, p: O.loader(meta, B, w, p), warm=4)
     fbp = L.pipeline(uri, meta, batch=B, frames=T, size=S)
     nvd = L.pipeline(uri, meta, batch=B, frames=T, size=S, decode=forebay.VideoDecode.NVDEC)

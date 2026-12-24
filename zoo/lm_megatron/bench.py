@@ -25,7 +25,7 @@ samples = (os.path.getsize(prefix + ".bin") // 2 - 1) // SEQ
 ds = reference.dataset(prefix, SEQ, samples, cache)
 
 
-def canonical(workers, prefetch):
+def original(workers, prefetch):
     dl = torch.utils.data.DataLoader(ds, batch_size=B, num_workers=workers, pin_memory=True,
                                      prefetch_factor=prefetch, persistent_workers=True)
 
@@ -48,7 +48,7 @@ def forebay_run(pipe):
     return gen
 
 
-up, up_set = _bench.best_loader(_bench.UPSTREAM, canonical, own=(2, 2))
+up, up_set = _bench.best_loader(_bench.UPSTREAM, original, own=(2, 2))
 opt, opt_set = _bench.best_loader(_bench.OPTIMIZED, lambda w, p: O.loader(ds, B, reference.EOD, w, p))
 pipe = forebay_loader.pipeline(os.path.join(data_dir, "train"), batch=B, seq=SEQ)
 _bench.compare("lm_megatron", {_bench.UPSTREAM: up, _bench.OPTIMIZED: opt, _bench.DEFAULT: forebay_run(pipe),

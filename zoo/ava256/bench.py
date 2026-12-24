@@ -22,7 +22,7 @@ B = 16
 cams = sorted(f[3:-4] for f in os.listdir(os.path.join(cap, "image")) if f.endswith(".zip")) if cap else []
 
 
-def canonical(workers, prefetch):
+def original(workers, prefetch):
     sys.path.insert(0, R.REPO)
     from data.ava_dataset import none_collate_fn
 
@@ -62,7 +62,7 @@ if __name__ == "__main__":  # (the official module sets multiprocessing to spawn
     asis = L.pipeline(index_dir, cap, cams, batch=B)
     _bench.warm(cap, bake_dir)
     # (a batch is ~660 MB as the official loader's float32 arrays, 80 MB as uint8 images)
-    up, up_set = _bench.best_loader(_bench.UPSTREAM, canonical, prefetch=(1, 2), batch_gb=0.7, warm=4, own=(4, 2))
+    up, up_set = _bench.best_loader(_bench.UPSTREAM, original, prefetch=(1, 2), batch_gb=0.7, warm=4, own=(4, 2))
     opt, opt_set = _bench.best_loader(_bench.OPTIMIZED, optimized, batch_gb=0.1)
     # (the map stage takes torch tensors: prime and tune the pipeline as it trains, on the GPU)
     primed = _bench.primed(asis.to_torch("cuda:0"), bake_dir)

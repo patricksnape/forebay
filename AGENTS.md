@@ -115,7 +115,7 @@ forcing a port.
 | `python/tests/` | the Python suite; GPU tests run with `FOREBAY_GPU_TESTS=1` |
 | `crates/` | the Rust engine: `forebay-core`, `-plan`, `-io`, `-manifest`, `-index`, `-runtime` (the services engines reuse: row planning and reads, window reads, batch delivery on the device or host with the batch's dataset fields, the decoded pool, the cache of remote reads, the dataset handle, the engine of a CPU decoder (`ItemEngine<D>`), the debug switches), `-image` (the image engine and the `image_tiles` decoder), `-video` (the video engine), `-tensor` (the tensor engine and the `npy` decoder), `-tokens` (the token engine), `-audio` (the audio engine), `-boxes` (the box engine: boxes of volumes and windows of Zarr stores, cut from their chunks), `-pipeline` (the join of several engines over one plan, built on `forebay-source` alone: no engine depends on it; formats depend on neither it nor each other), `-gpu` (device and pinned memory, the NVIDIA decoder wrappers, the Triton kernel launcher, DLPack, NVTX: no plans, indexes or manifests), `-augment` (the built-in augment stages on the CPU and their GPU executors: no format depends on it, nor it on a format or the pipeline), `-codec` (every codec: FBZC, image, audio, JPEG packs, libavcodec decoding behind the `libav` feature), `-encode`, `-columns`; `forebay-source` (the neutral source interface: engines, feeds, joins, failed examples and the CPU decoder extension point) and `forebay-pointcloud` (a decoder built on it) |
 | `docs/` | the MkDocs site; `docs/snippets/*.py` are the code examples, run by the test suite |
-| `zoo/` | canonical loaders from other projects next to their forebay versions, each with a parity check and a benchmark |
+| `zoo/` | original loaders from other projects next to their forebay versions, each with a parity check and a benchmark |
 | `bench/` | benchmarks and experiments (`bench/train/multigpu.py`, `bench/modal/` for cloud GPU runs) |
 | `plugins/forebay/` | the Claude Code plugin (skills); `.claude-plugin/marketplace.json` at the root lists it |
 | `ci/release/` | release scripts; `build-deps.sh` builds the native libraries the wheels bundle (FFmpeg, dav1d, libjpeg-turbo) |
@@ -207,5 +207,5 @@ Numbers that reach the docs are measured, on a named machine, by a script in the
 warm-up), with repeats back to back; the optimize-loader skill's
 [benchmarking.md](plugins/forebay/skills/optimize-loader/reference/benchmarking.md) lists the traps each rule
 prevents. The benchmark datasets, and how to rebuild each from its source, are in
-[bench/datasets/README.md](bench/datasets/README.md); a cold-read measurement runs under `bench/cold.py`. A zoo entry has `reference.py` (the canonical loader), `forebay_loader.py`, `check.py` (equivalence:
+[bench/datasets/README.md](bench/datasets/README.md); a cold-read measurement runs under `bench/cold.py`. A zoo entry has `reference.py` (the original loader), `forebay_loader.py`, `check.py` (equivalence:
 exact where both are deterministic, distributions at stated tolerances otherwise) and `bench.py`.

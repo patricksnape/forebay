@@ -92,7 +92,7 @@ def sampling():
     return _bench.source_paths(uri), GroupedRFS(meta["cats"], landscape)
 
 
-def canonical(workers, prefetch):
+def original(workers, prefetch):
     paths, batches = sampling()
     dl = torch.utils.data.DataLoader(Mapper(paths), batch_sampler=batches, num_workers=workers, pin_memory=True,
                                      collate_fn=mapped, prefetch_factor=prefetch)
@@ -122,7 +122,7 @@ def forebay_run(pipe):
 
 if __name__ == "__main__":
     _bench.warm(*sorted({os.path.dirname(p) for p in _bench.source_paths(uri)}))
-    up, up_set = _bench.best_loader(_bench.UPSTREAM, canonical, warm=4, own=(4, 2))
+    up, up_set = _bench.best_loader(_bench.UPSTREAM, original, warm=4, own=(4, 2))
     opt, opt_set = _bench.best_loader(_bench.OPTIMIZED, optimized, warm=4)
     p = L.train_pipeline(uri, B)
     # Primed + tuned: images at the largest training size (short side 800, long side <= 1333) in

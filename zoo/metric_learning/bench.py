@@ -28,7 +28,7 @@ def sampler(labels):
     return MPerClassSampler(labels, m=M, batch_size=B, num_batches=10**5)
 
 
-def canonical(workers, prefetch):
+def original(workers, prefetch):
     import torchvision.transforms as T
     from torchvision.datasets import ImageFolder
 
@@ -65,7 +65,7 @@ if not os.path.exists(os.path.join(index_dir, "_forebay")):
 
     forebay.index.files(index_dir, os.path.join(folder, "*/*.jpg"), fields_from_path=forebay.index.PARENT)
 asis = pipeline(index_dir)
-up, up_set = _bench.best_loader(_bench.UPSTREAM, canonical, batch_gb=0.16)
+up, up_set = _bench.best_loader(_bench.UPSTREAM, original, batch_gb=0.16)
 opt, opt_set = _bench.best_loader(_bench.OPTIMIZED, lambda w, p: O.loader(folder, sampler, MEAN, STD, w, p))
 primed = _bench.primed(asis, bake_dir)
 _bench.compare("metric_learning", {_bench.UPSTREAM: up, _bench.OPTIMIZED: opt, _bench.DEFAULT: forebay_run(asis),

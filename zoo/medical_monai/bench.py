@@ -29,7 +29,7 @@ def files():
     return [{"image": a, "label": b} for a, b, _ in list(msd_cases(task))[:8]]
 
 
-def canonical(workers, prefetch):
+def original(workers, prefetch):
     from monai.data import CacheDataset, DataLoader
 
     ds = CacheDataset(files(), reference.transforms(), cache_rate=1.0, num_workers=4, progress=False)
@@ -65,7 +65,7 @@ def forebay_run(pipe):
 
 
 if __name__ == "__main__":
-    up, up_set = _bench.best_loader(_bench.UPSTREAM, canonical, warm=4, own=(4, 2))
+    up, up_set = _bench.best_loader(_bench.UPSTREAM, original, warm=4, own=(4, 2))
     plain, win = pipeline(False), pipeline(True)
     _bench.compare("medical_monai", {_bench.UPSTREAM: up, _bench.OPTIMIZED: lambda: O.loader(files(), B // 4),
                                      _bench.DEFAULT: forebay_run(plain), _bench.TUNED: forebay_run(_bench.tuned(plain)),

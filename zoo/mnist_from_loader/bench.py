@@ -20,7 +20,7 @@ if not os.path.exists(os.path.join(out, "_forebay")):
     forebay_loader.convert(reference.dataset(root, transform=None), out)
 
 
-def canonical(workers, prefetch):
+def original(workers, prefetch):
     dl = reference.loader(root, batch=B, workers=workers, prefetch=prefetch)
 
     def gen():
@@ -42,7 +42,7 @@ def forebay_run(pipe):
     return gen
 
 
-up, up_set = _bench.best_loader(_bench.UPSTREAM, canonical, own=(1, 2))
+up, up_set = _bench.best_loader(_bench.UPSTREAM, original, own=(1, 2))
 pipe = forebay_loader.pipeline(out, batch=B)
 _bench.compare("mnist_from_loader", {_bench.UPSTREAM: up, _bench.OPTIMIZED: lambda: O.loader(root, B),
                                      _bench.DEFAULT: forebay_run(pipe), _bench.TUNED: forebay_run(_bench.tuned(pipe))},

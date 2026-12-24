@@ -1,7 +1,7 @@
 """STAR / RwSa face alignment on WFLW (98 landmarks): the constants of its WFLW data module
 (data/data_WFLW/datamodule.py: the flip mapping and the face-part contours its edge maps trace),
 and its training dataset (data/dataset.AlignmentDataset, from a checkout of the repo) for the
-canonical rows.
+original rows.
 
 Upstream (README.md links each line, and says where this differs):
 https://github.com/ca-joe-yang/regression-without-softarg/tree/b391d21aae976fdeecbc22285aae8702faecd00e

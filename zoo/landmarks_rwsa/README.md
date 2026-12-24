@@ -1,18 +1,18 @@
 # Face alignment on WFLW: STAR / RwSa training data
 
-Canonical: RwSa's `data/dataset.AlignmentDataset` with its WFLW data module (reference.py builds
-it from a checkout of the repo): per face, cv2 reads the whole JPEG; Flip (p 0.5, WFLW's 98-point
+## Original loader
+
+RwSa's `data/dataset.AlignmentDataset` with its WFLW data module, which `reference.py` builds
+from a checkout of the repo. Per face, cv2 reads the whole JPEG; Flip (p 0.5, WFLW's 98-point
 mirror map); one `warpPerspective` by GetRandomGeometryMatrix (normal: rotation sigma 18 degrees,
 scale sigma 0.1, shift sigma 0.05) @ GetCropMatrix (the tsv's centre and scale x 200); RandomTexture
 (black occlusion 0.4, box blur 0.3, two-sided gamma 0.2, uniform-noise fusion 0.2, grayscale 0.2);
 [-1, 1] BGR normalisation; labels: 98 Gaussian heatmaps (sigma 1.5, 64^2) and 9 edge maps (its
 bit-exact fast labels, `OLPCR_FAST_LABELS=1`, one OpenCV thread per worker).
 
-Data: WFLW images ingested as is (`forebay.ingest.images`, 6,551 rows); `prepare.py`
-turns RwSa's train.tsv into 7,500 faces (image row, crop box, landmarks) and `prepare.py --faces` writes them
-as the dataset's region set `faces` (a new manifest version; the images untouched).
+## Forebay pipeline
 
-forebay (forebay_loader.py): one sample per face, `forebay.Plan(units=forebay.Rows(within="faces",
+One sample per face, `forebay.Plan(units=forebay.Rows(within="faces",
 crop="box"))` + `forebay.Image()` (only the box is decoded), a `.map` putting the
 landmarks into the crop (`forebay.geometric.crop_points(..., coords=forebay.Coords.INDEX)`), declared
 `targets={"lmk": forebay.Target(forebay.Role.POINTS_INDEX, belongs_to="image")}`, then
@@ -23,8 +23,17 @@ relative=True, aspect_jitter=0.1, centered=True, fill=0))` and
 `.heatmaps(Heatmaps(sigma=1.5, stride=4, snap=True))` (the landmarks' role gives their pixel-index coordinates). Optionally contour heatmaps
 (`Heatmaps(sigma=0.75, along=0.5, contours=CONTOURS)`) in place of edge maps.
 
-Check (`python zoo/landmarks_rwsa/check.py LANCE META RWSA_REPO TRAIN_TSV IMAGE_DIR`):
-| | RwSa | forebay |
+## Data
+
+WFLW images ingested as is (`forebay.ingest.images`, 6,551 rows); `prepare.py`
+turns RwSa's train.tsv into 7,500 faces (image row, crop box, landmarks) and `prepare.py --faces` writes them
+as the dataset's region set `faces` (a new manifest version; the images untouched).
+
+## Check
+
+`python zoo/landmarks_rwsa/check.py LANCE META RWSA_REPO TRAIN_TSV IMAGE_DIR`:
+
+| | RwSa | Forebay |
 |---|---|---|
 | flip / occlusion / grayscale rate | 0.503 / 0.405 / 0.2 | 0.502 / 0.400 / 0.200 |
 | rotation / scale (KS vs RwSa's draws) | | 0.014 / 0.011 (< 0.016) |
@@ -35,15 +44,18 @@ Check (`python zoo/landmarks_rwsa/check.py LANCE META RWSA_REPO TRAIN_TSV IMAGE_
 | heatmaps vs RwSa's encoder on the same landmarks | | 3e-8 |
 | contour heatmaps vs RwSa's edge maps (union, cosine) | | 0.80 |
 
-Gaps found:
-- FIXED: pixel-index landmarks (`points_index`: 1 px off on flips as continuous points; the faces
-  entry had it), heatmaps (`Pipeline.heatmaps`, one Triton kernel, RwSa-exact with `snap`),
-  BoxBlur, RandomNoise, RandomGamma with ranges, Occlude with fractional / centred boxes and a
-  constant fill, Normalize(bgr=), face regions deliver `batch["unit"]`.
-- NOT DONE (by choice): edge maps. Contour heatmaps stretch each landmark along its face part
-  (straight segments; RwSa fits splines): cosine 0.80 to RwSa's edge maps.
-- OPEN: texture op order (RwSa: occlusion, blur, gamma, noise, grayscale in uint8; forebay:
-  grayscale, gamma, blur, noise in float, occlusion last).
+## Throughput
+
+`python zoo/landmarks_rwsa/bench.py DATASET META_DIR RWSA_REPO TRAIN_TSV IMAGE_DIR` compares the loaders.
+[Performance](../../docs/performance/index.md) has the results.
+
+## Differences
+
+- Edge maps are not produced. Contour heatmaps stretch each landmark along its face part in straight segments, where RwSa
+  fits splines: cosine 0.80 to RwSa's edge maps.
+- The texture ops run in another order. RwSa: occlusion, blur, gamma, noise, grayscale, in uint8. Forebay: grayscale,
+  gamma, blur, noise in float, occlusion last.
+- WFLW's landmarks are pixel indices (`forebay.Role.POINTS_INDEX`); as continuous points they would be 1 px off on flips.
 
 ## Upstream
 [ca-joe-yang/regression-without-softarg](https://github.com/ca-joe-yang/regression-without-softarg/tree/b391d21aae976fdeecbc22285aae8702faecd00e) at commit `b391d21aae976fdeecbc22285aae8702faecd00e` (commit of 2025-07-31, the current head; no releases).

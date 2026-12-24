@@ -1,19 +1,29 @@
 # Medical 3D patches: MONAI RandCropByPosNegLabeld (MSD Spleen tutorial)
 
-Canonical (MONAI 1.6, its own functions in reference.py): `map_binary_to_indices` (fg = label > 0;
+## Original loader
+
+MONAI 1.6, its own functions in `reference.py`: `map_binary_to_indices` (fg = label > 0;
 bg = label 0 and image > image_threshold) and `generate_pos_neg_label_crop_centers` (class by
 pos / (pos + neg), a uniform voxel of it, centre corrected so the crop fits), as the spleen tutorial
 sets it: ScaleIntensityRanged(-57, 164, 0, 1, clip), RandCropByPosNegLabeld(96^3, pos 1, neg 1,
 num_samples 4, image_key image, image_threshold 0).
 
-Data: `python zoo/medical_monai/prepare.py Task09_Spleen OUT`: 8 cases, ingested with
-`image_threshold=-57` (stored HU, i.e. > 0 after the tutorial's scaling) and without.
-forebay: `forebay.Plan(units=forebay.Boxes(size=(96,)*3, per_row=4, center=forebay.Foreground("label",
+## Forebay pipeline
+
+`forebay.Plan(units=forebay.Boxes(size=(96,)*3, per_row=4, center=forebay.Foreground("label",
 fraction=0.5)))` with `forebay.Tensor("image", role=forebay.Role.IMAGE, intensity=(-57, 164, 0, 1))` and
 `forebay.Tensor("label", role=forebay.Role.MASK, belongs_to="image")`.
 
-Check (`python zoo/medical_monai/check.py Task09_Spleen OUT`):
-| | MONAI | forebay |
+## Data
+
+`python zoo/medical_monai/prepare.py Task09_Spleen OUT`: 8 cases, ingested with
+`image_threshold=-57` (stored HU, i.e. > 0 after the tutorial's scaling) and without.
+
+## Check
+
+`python zoo/medical_monai/check.py Task09_Spleen OUT`:
+
+| | MONAI | Forebay |
 |---|---|---|
 | drawn centres on foreground | 0.5 (pos ratio) | 0.504 |
 | background drawn centres in air | 0 | 0 (with image_threshold) |
@@ -22,14 +32,18 @@ Check (`python zoo/medical_monai/check.py Task09_Spleen OUT`):
 | centre position per axis (TV) | | <= 0.042 |
 | patch voxels vs scaled raw crop | | max 6e-8 |
 
-Gaps found:
-- FIXED: background centres ignored the image (MONAI's image_key / image_threshold keeps crops out
-  of air). `forebay.ingest.volumes(image_threshold=)` stores the valid background as runs of the linear
-  voxel index in the FBVI index (854 KB per 512x512x51 volume, vs 53 MB as a voxel list); the
-  patch sampler draws uniformly over them.
-- OPEN: MONAI pipelines usually resample first (Spacingd, Orientationd); forebay cuts from volumes
-  as ingested (resample at ingest with preprocess=). Axes shorter than the patch: MONAI
-  allow_smaller shrinks the crop, forebay pads it (pad_value).
+## Throughput
+
+`python zoo/medical_monai/bench.py TASK09_SPLEEN VOLUMES_DIR` compares the loaders.
+[Performance](../../docs/performance/index.md) has the results.
+
+## Differences
+
+- MONAI pipelines usually resample first (Spacingd, Orientationd). Forebay cuts from the volumes as ingested; resample at
+  ingest with `preprocess=`.
+- On an axis shorter than the patch, MONAI's `allow_smaller` shrinks the crop and Forebay pads it (`pad_value`).
+- `forebay.ingest.volumes(image_threshold=)` stores the valid background as runs of the linear voxel index, 854 KB per
+  512 x 512 x 51 volume (53 MB as a voxel list). The sampler draws uniformly over them.
 
 ## Upstream
 [Project-MONAI/tutorials](https://github.com/Project-MONAI/tutorials/tree/6479351b47857b95d120a6ab6f204f27b095ccf5) at commit `6479351b47857b95d120a6ab6f204f27b095ccf5` (commit of 2026-12-18, the current head; no releases. MONAI itself is the installed 1.6.2).

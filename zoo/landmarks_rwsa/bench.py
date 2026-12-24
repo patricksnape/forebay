@@ -24,7 +24,7 @@ B = 32
 R.env()
 
 
-def canonical(workers, prefetch, edge_maps=False):
+def original(workers, prefetch, edge_maps=False):
     ds = R.dataset(repo, tsv, image_dir, train=True, edge_maps=edge_maps)
     dl = torch.utils.data.DataLoader(ds, batch_size=B, shuffle=True, num_workers=workers, pin_memory=True,
                                      drop_last=True, persistent_workers=True, prefetch_factor=prefetch)
@@ -51,7 +51,7 @@ def forebay_run(pipe, extra=()):
 
 if __name__ == "__main__":
     _bench.warm(image_dir, uri)
-    up, up_set = _bench.best_loader(_bench.UPSTREAM, canonical, warm=6, own=(16, 2))
+    up, up_set = _bench.best_loader(_bench.UPSTREAM, original, warm=6, own=(16, 2))
     opt, opt_set = _bench.best_loader(_bench.OPTIMIZED, lambda w, p: O.loader(
         R.dataset(repo, tsv, image_dir, train=True), B, w, p), warm=6)
     fbp = L.pipeline(uri, meta, batch=B)
@@ -59,7 +59,7 @@ if __name__ == "__main__":
     fbt = _bench.tuned(fbp)
     _bench.compare("landmarks_rwsa", {
         _bench.UPSTREAM: up, _bench.OPTIMIZED: opt, _bench.DEFAULT: forebay_run(fbp), _bench.TUNED: forebay_run(fbt),
-        "upstream default + edge maps": lambda: canonical(up_set["num_workers"], up_set["prefetch_factor"], True),
+        "upstream default + edge maps": lambda: original(up_set["num_workers"], up_set["prefetch_factor"], True),
         "forebay default + contour heatmaps": forebay_run(fbc, ("contour",)),
     }, warm=6, settings={_bench.UPSTREAM: up_set, _bench.OPTIMIZED: opt_set},
         missing={_bench.PRIMED: "the face boxes are in source pixels, which a downscaling prime would move"})

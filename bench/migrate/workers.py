@@ -2,7 +2,7 @@
 consumer's wait at each worker count, memory across the process tree, whether the batches depend on the worker
 count, and what a mid-epoch resume costs.
 
-Two workloads, each a zoo entry's canonical loader next to its forebay version:
+Two workloads, each a zoo entry's original loader next to its forebay version:
 
   image  zoo/image_cls_timm without Mixup: ImageNet-500/100's train folder (14,959 JPEGs, at most 500 px), timm's
          training transform (RandomResizedCrop 224 bicubic, flip, RandAugment m9 mstd0.5, Normalize, RandomErasing

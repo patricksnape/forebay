@@ -42,6 +42,9 @@ to stop records from seeing each other.
 
 ## Checked against the original loader { #checked-against-the-canonical-loader }
 
+`python zoo/sft_trl/prepare.py TLDR_DIR GPT2_DIR OUT` writes the tokenized shard. `TLDR_DIR`
+holds [trl-lib/tldr](https://huggingface.co/datasets/trl-lib/tldr) and `GPT2_DIR` the
+[GPT-2 tokenizer](https://huggingface.co/openai-community/gpt2). Then
 `python zoo/sft_trl/check.py TLDR_DIR GPT2_DIR OUT` runs the check on the `train` split,
 116,722 records.
 

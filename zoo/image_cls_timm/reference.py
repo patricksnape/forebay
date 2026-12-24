@@ -18,7 +18,7 @@ from timm.data.random_erasing import RandomErasing
 def _pillow_safe_posterize():
     """timm's PosterizeIncreasing reaches 0 bits at magnitude 10 (rand-m9-mstd0.5 clips N(9, 0.5)
     there ~2% of the time); Pillow >= 10 raises for 0 bits, killing the DataLoader. Older Pillow
-    returned black: restore that (the canonical pipeline as it behaved when it was written)."""
+    returned black: restore that (the original pipeline as it behaved when it was written)."""
     from PIL import Image
 
     orig = AA.posterize

@@ -51,7 +51,7 @@ def sampler(cuts):
                                                  buffer_size=20000, duration_bins=bins)
 
 
-def canonical(workers, prefetch, sampler_for):
+def original(workers, prefetch, sampler_for):
     def gen():
         epoch = 0
         while True:
@@ -80,7 +80,7 @@ if __name__ == "__main__":
     edges = R.edges([c.duration for c in cuts], 10)
     _bench.warm(os.path.join(corpus, "LibriSpeech", "train-clean-100"), uri)
     epochs = sampler(cuts)
-    up, up_set = _bench.best_loader(_bench.UPSTREAM, lambda w, p: canonical(w, p, epochs), warm=6)
+    up, up_set = _bench.best_loader(_bench.UPSTREAM, lambda w, p: original(w, p, epochs), warm=6)
     opt, opt_set = _bench.best_loader(_bench.OPTIMIZED, lambda w, p: O.loader(epochs, w, p), warm=6)
     fbp = L.pipeline(uri, edges, MAXD)
     tuned = _bench.tuned(fbp)

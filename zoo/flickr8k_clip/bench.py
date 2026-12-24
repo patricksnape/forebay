@@ -24,7 +24,7 @@ B = reference.Config.bs
 tok = AutoTokenizer.from_pretrained(reference.Config.text_encoder_model)
 
 
-def canonical(workers, prefetch):
+def original(workers, prefetch):
     ds = reference.CLIPLanceDataset(uri, max_len=reference.Config.max_len, tokenizer=tok,
                                     transforms=reference.train_augments)
     dl = torch.utils.data.DataLoader(ds, batch_size=B, shuffle=False, num_workers=workers, pin_memory=True,
@@ -53,7 +53,7 @@ if __name__ == "__main__":  # (the optimized loader's workers are spawned: Lance
     if not os.path.exists(os.path.join(uri, "_forebay")):
         forebay.index.lance(uri, uri, blobs=["image"], columns=["image_id", "captions"])
     asis = forebay_loader.pipeline(uri, tok, batch=B)
-    up, up_set = _bench.best_loader(_bench.UPSTREAM, canonical, own=(0, 2))
+    up, up_set = _bench.best_loader(_bench.UPSTREAM, original, own=(0, 2))
     opt, opt_set = _bench.best_loader(_bench.OPTIMIZED, lambda w, p: O.loader(uri, tok, reference.Config, w, p))
     primed = _bench.primed(asis, bake_dir)
     _bench.compare("flickr8k_clip", {_bench.UPSTREAM: up, _bench.OPTIMIZED: opt, _bench.DEFAULT: forebay_run(asis),
