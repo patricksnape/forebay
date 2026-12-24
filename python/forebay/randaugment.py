@@ -1,8 +1,8 @@
 """timm RandAugment on the GPU (`rand-m9-mstd0.5-inc1` and friends).
 
 Applied to `uint8 [N, 3, H, W]` batches with PIL's arithmetic op by op (each op's result
-rounded to uint8, as timm's PIL pipeline; geometric ops within one level of PIL's), draws keyed by (the sample's draw key,
-op) like `forebay.augment`.
+rounded to uint8, as timm's PIL pipeline; geometric ops within one level of PIL's), draws keyed
+by (the sample's draw key, op) like `forebay.augment`.
 
 ```python
 pipe.transform(
