@@ -25,8 +25,9 @@ Gaps:
 - FIXED (gap A, audio): variable batch sizes by a cost budget: padded (Lhotse) or summed, per-bucket
   budgets, quadratic cost, epoch-end flush (kohya-style partial batches), per-rank batches,
   deterministic resume (budget_cursor_at). Not yet on the image / video engines (fixed B there).
-- Difference by design: Lhotse can overshoot max_duration when a batch's last cut is its longest;
-  forebay's budget is a hard ceiling (a fixed memory bound).
+- Lhotse can exceed `max_duration` when the last clip is the longest. Forebay starts a new
+  batch before adding that clip. A clip longer than the budget gets its own batch. Here every
+  clip fits within the 200-second budget.
 - Different (equal statistics): Lhotse picks a random ready bucket from a 20k-cut buffer;
   forebay emits each bucket's batch when it fills in the shuffled stream.
 

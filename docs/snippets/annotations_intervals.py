@@ -1,3 +1,4 @@
+# --8<-- [start:intervals]
 import glob
 import os
 
@@ -32,7 +33,9 @@ ann.from_table(
     },
 )
 ann.commit()
+# --8<-- [end:intervals]
 
+# --8<-- [start:sample]
 # Each interval is a unit, so an epoch holds one clip from every interval that
 # passes `where`.
 plan = forebay.Plan(
@@ -45,10 +48,10 @@ plan = forebay.Plan(
 pipe = (
     forebay.Pipeline(plan, forebay.Video("video"))
     .transform(forebay.Resize((64, 64)))
-    .to_torch("cuda:0")
+    .to_torch("cpu")
 )
 print(
-    plan.steps() * 4,
+    plan.samples(0),
     "units per epoch (8 videos x 2 intervals, half pass)",
 )
 for step, batch in pipe:
@@ -58,3 +61,4 @@ for step, batch in pipe:
         batch["start"].round(2).tolist(),
     )
     break
+# --8<-- [end:sample]

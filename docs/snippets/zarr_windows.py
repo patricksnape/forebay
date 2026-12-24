@@ -1,5 +1,4 @@
-# Windows of a Zarr v3 array: indexed in place, each window of the plan's grid a
-# sample, checked against xarray's selection.
+# --8<-- [start:store]
 import numpy as np
 import xarray as xr
 import zarr
@@ -21,18 +20,26 @@ t2m[:] = (
 )
 
 indexed = forebay.index.zarr("data/climate-index", "data/climate.zarr", "t2m")
+# --8<-- [end:store]
 
+# --8<-- [start:grid]
 # Windows of 12 steps x 16 x 16, overlapping: a new window every 6 steps and
 # every 8 cells. The sizes follow the array's axes: (time, lat, lon).
 grid = forebay.Grid("t2m", size=(12, 16, 16), stride=(6, 8, 8))
 plan = forebay.Plan(indexed.dataset, global_batch_size=8, seed=0, units=grid)
-tuning = forebay.Tuning(pools=forebay.tuning.Pools(decoded_pool_mb=256))
+print(plan.samples(0), "windows")
+# --8<-- [end:grid]
+
+# --8<-- [start:pipe]
+tuning = forebay.Tuning(pools=forebay.tuning.Pools(decoded_pool_mb=1))
 pipe = forebay.Pipeline(
     plan,
     forebay.Tensor("t2m"),
     forebay.Fields("origin_time", "origin_lat", "origin_lon"),
 ).to_numpy(tuning=tuning)
+# --8<-- [end:pipe]
 
+# --8<-- [start:check]
 climate = xr.open_zarr("data/climate.zarr", chunks={}, consolidated=False)
 reference = climate["t2m"]
 for step, batch in pipe.epoch(0):
@@ -48,4 +55,5 @@ for step, batch in pipe.epoch(0):
             lon=slice(lon, lon + 16),
         ).values
         assert np.array_equal(batch["t2m"][i], expected)
-print(plan.samples(0), "windows;", batch["t2m"].shape)
+print(batch["t2m"].shape)
+# --8<-- [end:check]

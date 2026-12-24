@@ -1,80 +1,155 @@
 # Chunked arrays
 
-Climate reanalyses, satellite stacks and imaging volumes are often one large array stored in chunks, such as a Zarr
-store. A model trains on windows of it: 24 hours of a 64 x 64 patch of the globe, say. `forebay.index.zarr` indexes
-the array in place, the plan's [`forebay.Grid`][forebay.Grid] makes each window a sample, and a
-[`forebay.Tensor`][forebay.Tensor] source of the array reads the windows. Each step reads a
-chunk once however many of its windows overlap it, and a pool of decoded chunks serves later steps.
+Suppose you have a temperature reading for every hour at each point on a
+grid. To train a model on the previous 12 hours in a small region, you
+need a slice along all three axes. Each slice is one **window** and
+becomes one sample in the batch.
 
-```python
---8<-- "snippets/zarr_windows.py"
-```
-
-```text
-112 windows; (8, 12, 16, 16)
-```
+A **chunk** is the piece of the array that the store reads at a time.
+You can change the size of your windows without rewriting the chunks.
+Forebay works out which chunks each batch needs.
 
 ## Windows
 
-`Plan(units=forebay.Grid(array, size=(...), stride=(...)))` says what a sample is: a size along each axis, in the
-order of the array's shape, and the stride between origins. `None` takes an axis whole. The default stride is the
-window's size, so windows tile the array without overlap; a smaller stride makes them overlap. Windows lie wholly
-inside the array: along an axis of `n` cells, the origins are `0, stride, 2 * stride, ...` while
-`origin + size <= n`. The windows run in C order over the origins, and each has its origin along each axis in a
-column `origin_<axis>`, named after the array's dimension names (`forebay.Fields("origin_time", "origin_lat",
-"origin_lon")` delivers them; `origin_0`, `origin_1`, ... when the array names none). The plan shuffles, shards
-across ranks, filters (`where="origin_time >= 24"`), weights and resumes windows as it does rows, and
-`plan.view()` and `plan.samples()` count them before any chunk is read. Another window size is another plan.
+### Create a small Zarr array
 
-`forebay.index.zarr(dataset, store, array)` writes the index into `dataset`: one row, the array, a column of kind
-`Kind(Codec.ZARR, dtype, shape)`. Beside the manifest it records the array's shape, dimension names, chunk grid, data
-type, fill value, codecs and each chunk's stored size. It copies nothing.
+This example runs on the CPU. You’ll need Forebay, NumPy, Zarr 3, xarray
+and Dask. Run it in a fresh directory, since it creates a store at
+`data/climate.zarr`.
+
+Start with 48 time steps on a 40 × 40 grid. Each chunk holds eight time
+steps for a 16 × 16 region. [`forebay.index.zarr`][forebay.index.zarr]
+records the array in `data/climate-index` and leaves the data in place.
+
+```python
+--8<-- "snippets/zarr_windows.py:store"
+```
+
+### Count the windows
+
+Choose the window size and stride in the same order as the array's axes.
+The stride is the distance from the start of one window to the next.
+
+```python
+--8<-- "snippets/zarr_windows.py:grid"
+```
+
+```text
+112 windows
+```
+
+Where does 112 come from? A window must fit entirely inside the array.
+The first time window covers steps 0 through 11. The next starts at 6
+and shares six steps with the first. The last starts at 36.
+
+| Axis | Length | Window size | Stride | Possible starts |
+|---|---:|---:|---:|---|
+| Time | 48 | 12 | 6 | 0, 6, 12, 18, 24, 30, 36 |
+| Latitude | 40 | 16 | 8 | 0, 8, 16, 24 |
+| Longitude | 40 | 16 | 8 | 0, 8, 16, 24 |
+
+There are 7 × 4 × 4 combinations. `plan.samples(0)` can count them
+before Forebay reads a single chunk.
+
+Omit `stride` for non-overlapping windows. Use `None` in `size` to take
+a whole axis. To try a different size or stride, build a new
+[`Grid`][forebay.Grid] using the same index.
+
+### Read a batch and check its coordinates
+
+Ask for the starting coordinates of each window alongside the temperature
+values. The column names come from the dimension names in the store.
+For unnamed axes, use `origin_0`, `origin_1` and so on.
+
+```python
+--8<-- "snippets/zarr_windows.py:pipe"
+```
+
+Use those coordinates to select the same region with xarray and compare
+the values for every window in the first epoch.
+
+```python
+--8<-- "snippets/zarr_windows.py:check"
+```
+
+```text
+(8, 12, 16, 16)
+```
+
+Each batch holds eight windows. The remaining axes are time, latitude
+and longitude. Because the coordinates travel with the samples, the
+comparison also works when the plan shuffles the windows.
+
+You can filter on the coordinates with `where="origin_time >= 24"`.
+[`plan.view()`](plan-view.md) shows which windows the plan selects.
+You can weight, distribute and resume them in the same way as rows.
 
 ## What the index reads
 
-The store is a local Zarr v3 array with a regular chunk grid. Its codecs are `bytes` (either byte order), then
-`zstd`, or `blosc` with the LZ4, LZ4HC or Zstandard compressor and byte shuffle or none. Indexing refuses other arrays
-with the reason: sharded arrays, `transpose`, `gzip`, `crc32c`, Blosc's BloscLZ, zlib and Snappy compressors, and bit
-shuffle. The data types are booleans, signed and unsigned integers of 8 to 64 bits, and floats of 16, 32 and 64 bits.
+`forebay.index.zarr` indexes one local Zarr v3 array with a regular
+chunk grid. The index stores one row for the array. It records the
+shape, dimension names, chunk grid, data type, fill value, codecs and
+stored size of each chunk.
+
+| Feature | Supported values |
+|---|---|
+| Data type | Boolean, signed or unsigned integers of 8 to 64 bits, and 16-, 32- or 64-bit floats |
+| Byte order | Either little-endian or big-endian |
+| Compression after the `bytes` codec | Zstandard, or Blosc with LZ4, LZ4HC or Zstandard |
+| Blosc shuffle | Byte shuffle or none |
+
+Indexing reports unsupported layouts and codecs, including sharded
+arrays, `transpose`, `gzip`, `crc32c`, BloscLZ, zlib, Snappy and bit shuffle.
 
 ## How windows are read
 
-For each step, `forebay.Tensor` maps the step's windows to the chunks they overlap, and reads each of those chunks
-once with one ranged read, however many windows share it. The decode threads (`forebay.tuning.Python(threads=)`)
-decode the chunks and cut every window from them. A chunk the store does not hold is the array's fill value.
+The first window needs time steps 0 through 11. One chunk covers steps
+0 through 7 and another covers steps 8 through 15. A neighbouring window
+may need both. When two windows share a chunk in the same step, Forebay
+reads it once. The threads set by `forebay.tuning.Python(threads=...)`
+decode chunks and assemble the windows.
 
-With `forebay.Tuning(pools=forebay.tuning.Pools(decoded_pool_mb=))`, decoded chunks stay in a host pool for later
-steps. A chunk in the pool is neither read nor decoded again. When the pool is full it drops the chunk the plan
-needs furthest ahead, and keeps no chunk needed later than every chunk it holds. The pool never changes the windows:
-a chunk from the pool is the chunk a read decodes.
+The example reserves 1 MiB of host memory for decoded chunks. A later
+batch can reuse any chunk still in this pool. When space runs out, Forebay
+keeps the chunks it will need soonest. To see whether the pool is helping,
+check [`pipe.explain()`](../concepts/explain.md). It reports pool hits,
+chunks read and bytes read relative to the size of the windows.
 
-A chunk that cannot be read or decoded fails every window that overlaps it. Each such window is replaced, whole, by
-another window of its batch, and `batch["failures"]` counts it. With `to_torch(on_failure=forebay.OnFailure.ZERO)`, it is
-set to zero instead, and `batch["valid"]` is False for it.
-
-`pipe.explain()` reports, per window, the chunks the windows overlap, the chunks read, the pool's hits, and the
-stored bytes read per byte of window delivered.
+A chunk absent from the store takes the array's fill value. If a stored
+chunk fails to read or decode, every window that needs it fails.
+By default, Forebay replaces each failed window with a readable one
+from the batch. If the whole batch fails, Forebay uses the nearest readable
+batch. `batch["failures"]` counts the failures. With
+`on_failure=forebay.OnFailure.ZERO` the failed windows contain zeros and
+their entries in `batch["valid"]` are false.
+See [how Forebay handles failed reads](../concepts/model.md#samples-that-cannot-be-read).
 
 ## Performance
 
-`bench/zarr/windows.py` compares Forebay's window reads with xarray and dask on the same windows in the same order: a
-synthetic store of one float32 variable, 2920 x 181 x 360 in chunks of 24 x 91 x 90, and windows of 24 x 64 x 64 at
-strides of 12 x 32 x 32, in batches of 32, delivered on the host from a warm page cache. xarray opens the store with
-dask arrays on its chunks, and each batch's windows are computed together with `dask.compute` on the threaded
-scheduler, so the batch's shared chunks are read once. On a Ryzen 5 3600 (12 threads, 32 GB):
+In this benchmark a window overlaps 3.6 chunks on average. Shuffling
+means that windows in the same batch rarely share a chunk. Reusing
+chunks across batches makes a larger difference. For Zstandard, a
+512 MB pool reduced the average reads per window from 3.40 to 0.31.
+
+<details markdown="1">
+<summary>Compare Forebay and xarray with Dask</summary>
+
+`bench/zarr/windows.py` reads the same windows in the same order on a
+Ryzen 5 3600 with 12 threads, 32 GB of RAM and a warm page cache.
+The `float32` array has shape `(2920, 181, 360)` and chunks of
+`(24, 91, 90)`. Each batch contains 32 windows of `(24, 64, 64)` at
+strides of `(12, 32, 32)`. Dask computes a whole batch together with
+the threaded scheduler so the windows can share reads.
 
 | Loader | Codec | Decoded pool | Windows/s | Chunks read per window | Stored bytes read per window byte |
 |---|---|---|---:|---:|---:|
-| xarray + dask | Zstandard | | 179 | | |
+| xarray + Dask | Zstandard | | 179 | | |
 | Forebay | Zstandard | off | 1,403 | 3.40 | 5.37 |
 | Forebay | Zstandard | 128 MB | 2,267 | 1.73 | 2.73 |
 | Forebay | Zstandard | 512 MB | 6,246 | 0.31 | 0.50 |
 | Forebay | Zstandard | 2 GB (the whole array, 761 MB decoded) | 10,699 | 0.002 | 0.002 |
-| xarray + dask | Blosc (LZ4, shuffle) | | 180 | | |
+| xarray + Dask | Blosc (LZ4, shuffle) | | 180 | | |
 | Forebay | Blosc (LZ4, shuffle) | off | 1,397 | 3.39 | 4.08 |
 | Forebay | Blosc (LZ4, shuffle) | 2 GB | 11,884 | 0.001 | 0.002 |
 
-Each window overlaps 3.6 chunks. In a shuffled plan the windows of one batch rarely share a chunk, so reading each
-chunk once per step saves about 6% of the reads; the pool, which reuses chunks across steps, saves the rest. With no
-pool every window reads more than five times its own bytes, because a chunk of 24 x 91 x 90 holds more than a window
-of 24 x 64 x 64 takes from it.
+</details>

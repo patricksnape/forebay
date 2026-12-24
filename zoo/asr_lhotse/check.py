@@ -115,8 +115,8 @@ if len(sys.argv) > 2:
         same &= got_len.tolist() == want_len.tolist() and got.shape == want.shape
         worst = max(worst, float((got.float() / 32768 - want).abs().max()))
     r.check("optimized torch: audio and lengths == Lhotse's collate_audio", same and worst < 1e-6, max_abs=worst, clips=168)
-r.gap("Lhotse's stopping rule lets a batch overshoot max_duration when its last cut is the longest (up to "
-      "~1.1-1.6x here); forebay's budget is a hard ceiling (same size distribution)")
+r.gap("Lhotse can exceed max_duration when the last clip is the longest. Forebay starts a new batch "
+      "before adding that clip. Here every individual clip fits within the budget.")
 r.gap("Lhotse picks a random ready bucket from a 20k-cut buffer; forebay emits a bucket's batch when it fills "
       "in the global shuffled stream (both deterministic per seed; equal statistics, not equal batches)")
 r.done()

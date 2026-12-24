@@ -1,103 +1,163 @@
 # Clips
 
-A clip does not have to come from a video file. When a video's frames are stored as image rows, such as
-JPEG files with one row per frame in order, a plan of clips over runs of rows reads `T` consecutive rows as a
-clip: `Plan(units=forebay.Clips(frames=T, group="episode"))` with a [`forebay.Image`](images.md) source
-delivers `uint8 [B, T, 3, H, W]`, as a [`forebay.Video`](video.md) source does, with its own crops, jitter and
-extra columns. Use it for datasets that ship as frames, such as 300VW, Sintel and most tracking and flow sets,
-or when you need region decode.
+Suppose you have a directory of JPEGs for each episode of a recording.
+To read eight frames at a time, index the frames in order and give each
+row an episode ID. [`forebay.Clips`][forebay.Clips] picks the rows and
+[`forebay.Image`](images.md) reads them. A clip stays within one episode.
 
-```python
---8<-- "snippets/clips_basic.py"
-```
-
-```text
-random     image (4, 8, 3, 32, 32) units [0, 1, 2, 3] first/last row [[24, 31], [69, 76], [168, 175], [208, 215]]
-windowed   image (4, 8, 3, 32, 32) units [0, 1, 2, 3] first/last row [[0, 7], [8, 15], [16, 23], [24, 31]]
-pairs      image (4, 2, 3, 32, 32) units [0, 1, 2, 3] first/last row [[0, 1], [1, 2], [2, 3], [3, 4]]
-pairs per epoch: 252
-extra      image (4, 2, 3, 32, 32) units [0, 1, 2, 3] first/last row [[27, 28], [70, 71], [172, 173], [209, 210]]
-flow (4, 2, 16, 16) from the clip's first row: [0.422, 1.094, 2.688, 3.266]
-box        image (4, 4, 3, 32, 32) units [0, 1, 2, 3] first/last row [[26, 29], [69, 72], [171, 174], [209, 212]]
-crop of frame 0 [34.6, 35.7, 51.7, 51.7] frame 3 [34.6, 35.7, 51.7, 51.7]
-```
-
-The data are the toy episode frames from `make_toy_video.py` (see [Video](video.md)): 256 JPEG rows
-indexed with `forebay.index.table`, holding the frames of four 64-frame episodes back to back.
+For a collection of MP4 files, see [Video](video.md). The examples below
+use the JPEGs from the [video setup](video.md#the-smallest-pipeline).
+Run the setup first. It creates `data/clipds` with four episodes of 64
+frames each. The examples use PyTorch on the CPU.
 
 ## Runs of rows
 
-`Clips(group=)` names the column that says which video or track each row belongs to. Each run of consecutive
-rows with one value is a unit that clips are drawn from: the plan's samples are then units, not rows, and
-`batch["unit"]` names them. Each unit becomes one clip of `frames` consecutive rows from a random start inside
-it. In `random` above, unit 0 covers rows 0-63 and its clip is rows 24-31.
+A **run** is a group of consecutive rows with the same value in a column.
+Here `group="episode"` gives four runs. If an episode ID occurs again
+after a different ID, it starts a new run. Sort by episode and frame
+number before indexing.
 
-- **Crop** (`crop="box"`) crops every frame of the clip to a box, read from four numeric columns `box_x0`,
-  `box_y0`, `box_x1`, `box_y1` (source pixels) on the unit's first row. Only the box is decoded.
-- **Jitter** (`jitter=(scale, shift)`) moves the box per clip, as a video clip's crop jitter does. All
-  frames of a clip share one crop, so `batch["crop"]` is `[B, T, 4]` with the box repeated over `T`.
-- **Windows** (`cover=True`) cut every unit into back-to-back clips of `frames` rows, each a sample with a fixed
-  start, as in `windowed` above. A remainder of at least half a clip gets a last clip that ends at the unit's
-  end, and a unit shorter than a clip is one clip. A long unit therefore contributes `rows / frames` clips per
-  epoch, and the plan reads only the frames its clips show.
-- **Overlapping windows** (`tile=forebay.Tile(frames=n, stride=k)`) cut every unit into windows of `n` rows that
-  start every `k` rows, and each window is a unit that a clip is drawn from. With `frames=2`,
-  `Tile(frames=2, stride=1)` gives every pair of consecutive rows once per epoch, as in `pairs` above: four
-  episodes of 64 rows hold 252 pairs. Without `stride=` the windows are back to back. A remainder of at least
-  `min_tail` rows, half a window by default, gets a last window that ends at the unit's end, and a unit shorter
-  than a window is one window.
-- **Extras**: a [`forebay.Tensor`][forebay.Tensor] source beside the `Image` delivers another column per
-  clip, from each clip's first row. Above, `batch["flow"]` is `float32 [B, 2, 16, 16]`. For optical flow
-  with `frames=2` it is the flow of the first frame pair. The column is stored raw, shuffled and
-  zstd-compressed, or FBZC; give `dtype=` and `shape=` when it records no `Kind`.
-- **Extras at another row**: `forebay.Tensor("flow", rows=forebay.RowAt("flow_row"))` reads the column at the
-  row that `flow_row` names on the clip's first row ([`forebay.RowAt`][forebay.RowAt]). Sintel's flow, for
-  example, is stored once per pair, while its clean and final passes are both frame rows: each final-pass row
-  names the clean-pass row that holds its pair's flow. Which clips exist does not change.
+### Take one clip per episode
 
-The rows of a unit must be consecutive in the dataset, so ingest or index frames in frame order, as the
-glob in `make_toy_video.py` does. Per-frame labels are your own `.map` stage. `batch["row"]` is `[B, T]`
-and `batch["crop"]` is `[B, T, 4]`, which give the source row and crop of each output frame. That is all a
-stage needs to put landmarks or boxes in output pixels, with `forebay.geometric.crop_points`.
+The helper below reads the first batch and prints its shape and the first
+and last row numbers of each clip. Turning off shuffling keeps the episodes
+in order. The plan still chooses a random starting frame within each episode.
+
+```python
+--8<-- "snippets/clips_basic.py:random"
+```
+
+```text
+random (4, 8, 3, 32, 32) [[24, 31], [69, 76], [168, 175], [208, 215]]
+```
+
+The first episode occupies rows 0 through 63. Its clip starts at row 24
+and ends at row 31. The shape tells you that the batch holds four clips,
+each with eight RGB frames of 32 × 32 pixels.
+
+### Read successive clips
+
+Set `cover=True` to split each episode into eight-frame clips. Compare
+the first batch with the one above.
+
+```python
+--8<-- "snippets/clips_basic.py:windows"
+```
+
+```text
+windowed (4, 8, 3, 32, 32) [[0, 7], [8, 15], [16, 23], [24, 31]]
+```
+
+All four clips now come from the first episode. Each episode contributes
+eight clips per epoch. If at least half a clip remains at the end of a
+run, Forebay takes a final clip ending on the last row. It can overlap
+the previous clip. A run shorter than one clip contributes one clip.
+
+### Read every adjacent pair
+
+For optical flow you often need frames 0 and 1, then 1 and 2, and so on.
+Use a two-frame window and move its start by one row each time.
+
+```python
+--8<-- "snippets/clips_basic.py:pairs"
+```
+
+```text
+pairs (4, 2, 3, 32, 32) [[0, 1], [1, 2], [2, 3], [3, 4]]
+pairs per epoch: 252
+```
+
+Each of the four episodes has 63 pairs. Rows 63 and 64 belong to
+different episodes, so they never form a pair.
+
+[`Tile`][forebay.Tile] controls the distance between window starts.
+By default windows are back to back. Set `min_tail` to control how
+many leftover rows qualify for a final window. The default is half
+a window. If the window is longer than the clip, the plan chooses a
+start within it.
+
+### Read the flow for a pair
+
+The example index stores a small array called `flow` on each frame row.
+For a pair starting on row 27, you need the array on row 27. Add a
+[`Tensor`](tensors.md) source to read the first row of each clip.
+Here the plan picks one pair per episode.
+
+```python
+--8<-- "snippets/clips_basic.py:extras"
+```
+
+```text
+extra (4, 2, 3, 32, 32) [[27, 28], [70, 71], [172, 173], [209, 210]]
+flow (4, 2, 16, 16) from the clip's first row: [0.422, 1.094, 2.688, 3.266]
+```
+
+The flow array has two components per pixel and one entry per clip.
+To share the same flow between different renderings of a sequence, store
+the row number that holds the flow in a column called `flow_row`. Use
+`forebay.Tensor("flow", rows=forebay.RowAt("flow_row"))` to follow it.
+For pairs stored in two image columns, see the [RAFT example](../examples/flow_raft.md).
+
+### Keep the crop steady
+
+Use `crop="centre"` to select a rectangle in source pixels. The index
+records its corners in `centre_x0`, `centre_y0`, `centre_x1` and
+`centre_y1`. The earlier examples used `crop="frame"` for the whole image.
+
+```python
+--8<-- "snippets/clips_basic.py:crop"
+```
+
+```text
+box (4, 4, 3, 32, 32) [[26, 29], [69, 72], [171, 174], [209, 212]]
+crop of frame 0 [34.6, 35.7, 51.7, 51.7] frame 3 [34.6, 35.7, 51.7, 51.7]
+```
+
+`jitter=(scale, shift)` varies the crop once per clip. The first and last
+frames use the same rectangle, so the crop stays steady as the subject
+moves. To align landmarks with the output, use `batch["row"]` to look up
+each frame's points and `batch["crop"]` with `forebay.geometric.crop_points`
+to transform them.
 
 ## Clips or video?
 
-| | video (`forebay.Video`) | clips of image rows (`forebay.Image` under `Clips(group=)`) |
+| What matters for your data | Image rows with `forebay.Image` | Video files with `forebay.Video` |
 |---|---|---|
-| storage | one compressed file per video (H.264, HEVC, AV1, ...), small | one image per frame, several times larger (intra-only) |
-| random access | decodes from the keyframe before the start, so the lead-in depends on the GOP | any row, with no lead-in and one ranged read per frame |
-| crop | whole frames decoded, cropped at colour conversion | only the box decoded (libjpeg-turbo region decode, DCT scaling) |
-| decode engine | NVDEC, CPU or hybrid | JPEG on CPU threads, or `forebay.Image`'s GPU JPEG paths |
-| without a GPU | CPU decode, conversion and resize | the decode threads crop, resize and lay out each clip (a box past the frame repeats its edge), and the extras follow the images in host memory |
-| per-frame times, fps, offsets | `fps=`, `offsets=`, `tile=` | rows only: no timestamps; windows of rows with `tile=forebay.Tile(frames=, stride=)` |
-| use when | the data is video, or storage matters | the data is already frames, the crops are small parts of large frames, or random access dominates |
+| Storage | One image per frame | Video compression usually saves space. |
+| Random access | Start at any row. JPEG region decoding can read a small crop. | Decoding may have to start at an earlier keyframe. |
+| Timing | Frame order comes from the rows. | Select frames by time, frame rate or offset. |
+| Decoding | CPU or GPU JPEG decoding | CPU, NVDEC or a combination of the two |
 
-All the numbers below come from the zoo, on the same 300VW face clips (`zoo/faces_star`: 8 clips of 8
-frames of 256², batch 8, RTX 2060 SUPER, 12 threads; [zoo/README.md](../examples/faces_star.md)):
+The [face tracking example](../examples/faces_star.md) crops
+a small face out of a large frame. JPEGs let the decoder skip much of
+the background. If you can prepare the data in advance, another option
+is to [prime](../concepts/priming.md) a cropped video for each track.
 
-| path | clips/s |
-|---|---|
-| STAR's own loader (frame JPEGs, 12 workers) | 116 |
-| Forebay, original videos, NVDEC | 146 |
-| Forebay, original videos, hybrid NVDEC + CPU | 334 |
-| Forebay, JPEG frames as clips (box decoded only) | 1,256 |
-| Forebay, per-track cropped videos, primed | 1,674 |
+<details markdown="1">
+<summary>Compare read speeds on 300VW</summary>
 
-Frames read as clips are far faster than decoding the original large frames, because each clip decodes
-only the face box and has no lead-in. A video cut into small cropped files per track, each holding the
-face box x 1.2 and about 13% of the source pixels, is faster still, at the price of a preprocessing step.
+These measurements used an RTX 2060 SUPER with 12 CPU threads. Each
+batch contained eight clips of eight frames at 256 × 256 pixels.
 
-`zoo/landmarks_rwsa` uses `Plan(units=forebay.Rows(crop="box"))` to crop a face from a large still image: each
-sample is one row, decoded inside its box, as `[B, 3, H, W]`. It reaches 10,362 samples/s (WFLW, 256² output with
-98 heatmaps, batch 32, RTX 2060 SUPER). `zoo/flow_raft` does not use
-clips, because its Sintel pairs are two image columns and a flow tensor column. When pairs are
-consecutive rows of one sequence, `Clips(frames=2, group="sequence", tile=forebay.Tile(frames=2, stride=1))`
-with `forebay.Image()` and `forebay.Tensor("flow")` is the equivalent, with every pair once per epoch.
+| Input and decoder | Clips/s |
+|---|---:|
+| STAR loader, JPEG frames, 12 workers | 116 |
+| Original videos, NVDEC | 146 |
+| Original videos, NVDEC and CPU | 334 |
+| JPEG frames, face region only | 1,256 |
+| Primed videos cropped to each track | 1,674 |
+
+</details>
+
+For a single face in a still image, use `forebay.Rows(crop="box")`
+as in the [facial landmarks example](../examples/landmarks_rwsa.md).
 
 ## Limits
 
-- A clip is `frames` consecutive rows, from a random start, back to back (`cover=True`) or in windows (`tile=`).
-  There is no stride between a clip's frames, and no fps or offsets, because image rows have no times. Clips
-  never cross a unit's rows.
-- The batch keys of clips of image rows differ from a video's. The clip is `image`, not `video`, and there is
-  no `start` or `frame`. `label` has `B * T` entries, the dataset's per-row label of every frame.
+Frames within a clip are consecutive. The stride in `Tile` moves the whole
+window. For a time interval between individual frames, use [video files](video.md).
+
+Image clips arrive in `batch["image"]`. For a batch of `B` clips of `T`
+frames, `batch["row"]` has shape `(B, T)` and `batch["crop"]` has shape
+`(B, T, 4)`. Use `batch["unit"]` to identify the run or window. There
+are no video timestamps or `frame` entries in this batch.

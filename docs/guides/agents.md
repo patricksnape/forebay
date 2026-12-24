@@ -1,163 +1,156 @@
 # Coding agents
 
-A coding agent can do the two jobs that most Forebay adoptions start with: moving an existing loader to
-Forebay, and making a Forebay loader faster. Forebay ships both as written procedures, called skills, that the
-agent follows step by step. Each skill ends with evidence you can check: a script that compares the old loader
-with the new one, or a table of measured speed-ups with what each one changes about the data.
+The Forebay plugin gives a coding agent three sets of instructions,
+called skills. Choose one based on what already works in your project.
 
-The skills are a Claude Code plugin. Other agents can read the same files.
+| What you want to do | Skill | What to check afterwards |
+|---|---|---|
+| Replace an existing data loader | `/forebay:convert-loader` | The new pipeline delivers the same samples, labels and transforms. |
+| Use a Forebay pipeline in your training loop | `/forebay:integrate-trainer` | Each rank gets its share of the batch and a restart picks up at the next step. |
+| Find out why training waits for data | `/forebay:optimize-loader` | Training gets faster on your machine and the data still meets your requirements. |
 
 ## Install the plugin
 
-In Claude Code, run:
+Run this command in Claude Code.
 
 ```text
 /plugin install forebay --marketplace patricksnape/forebay
 ```
 
-This adds two skills:
-
-| Skill | What it does |
-|---|---|
-| `/forebay:convert-loader` | Turns an existing loader into a Forebay pipeline and proves that both deliver the same data. |
-| `/forebay:optimize-loader` | Makes a Forebay pipeline faster by measurement, and shows you what each speed-up changes about the data. |
-
-You do not have to name a skill. Claude Code picks the right one when your request matches it, for example
-"port the loader in `train.py` to Forebay". Type the name when you want to be sure.
-
-The agent needs Forebay installed in the environment it works in. If Forebay is missing, the convert skill
-installs it with pip.
-
-For other coding agents, point the agent at [`AGENTS.md`](https://github.com/patricksnape/forebay/blob/main/AGENTS.md)
-in the Forebay repository. It summarises the model and the rules that prevent most mistakes, and links to both
-skills' instructions.
+You can name a skill or describe the task in your own words. If you use a
+different agent, point it to [`AGENTS.md`](https://github.com/patricksnape/forebay/blob/main/AGENTS.md).
+It links to the instructions for all three skills. Check that the agent can
+[import Forebay](../getting-started/install.md#check-the-install) in the
+environment where your training job runs.
 
 ## Convert an existing loader
 
-The convert skill works from any loader you can show it: a torch `Dataset` and `DataLoader`, torchvision, timm,
-albumentations, WebDataset, Hugging Face, FFCV, DALI, Lhotse, detectron2, ultralytics or your own code.
-
 ### What to ask for
 
-Name the loader and say how the job runs. For example:
+Name the loader, the training script and the size of each process's batch.
 
 ```text
-Convert the training and evaluation loaders in train.py to forebay.
+Convert the training and evaluation loaders in train.py to Forebay.
 The job runs on 8 GPUs with a batch size of 128 per GPU.
 ```
 
-The number of GPUs matters because Forebay's `Plan(global_batch_size=)` is the batch over all GPUs, while torch's
-`batch_size` is per GPU. The agent reads this from the code when it can, but the code does not always say.
+In this example, the global batch contains 1,024 samples. A PyTorch
+`DataLoader` on each GPU reads 128. The Forebay plan needs
+`global_batch_size=1024` to give each GPU 128 samples per step.
 
 ### What the agent does
 
-1. It reads your loader and writes down everything it does: where the data comes from, how labels are numbered,
-   the sampler, the batch, and every transform with all its parameters, each with the file and line it came
-   from.
-2. It indexes your data where it is. Indexing copies nothing and takes seconds.
-3. It writes the Forebay plan and pipeline.
-4. It writes a check script, `check_forebay.py`, that runs both loaders on the same data and compares them.
-5. It measures both loaders the same way, giving your original loader its best number of workers.
+1. Reads your loader, including its data sources, class numbering, splits,
+   sampler and transforms.
+2. Chooses how to [index or write the dataset](ingest.md) and builds a plan
+   and pipeline.
+3. Writes `check_forebay.py` to compare the two loaders on the same data.
+4. Measures their speeds under the same conditions.
 
 ### What you get back
 
-- The new loader code.
-- `check_forebay.py`, which you can run yourself at any time.
-- A report: the inventory of your original loader, each check with its numbers, both loaders' speeds on your
-  machine, and anything that was not converted, with the reason.
+Alongside the loader and check script, the agent reports the results and
+any differences it could not resolve. Check how the comparison was made.
 
-The check script tests what can be tested exactly, and tests the rest against stated tolerances:
-
-| What | How it is compared |
+| What to compare | What to look for |
 |---|---|
-| Rows, labels, class names and splits | Exactly. |
-| Pixels, with random augmentation off | Image by image. Expect about one level of difference (on a 0 to 255 scale), because resize filters differ. |
-| Random augmentation | By distribution, over thousands of samples. Forebay draws its randomness differently from torch, so the two loaders never draw the same crop for the same sample. |
-| Shapes, data types, devices and batch keys | Exactly. |
-| Failed or skipped samples | Must be zero. |
-
-Read any difference the report lists. Two are expected and harmless. A centre crop can sit up to half a pixel
-away from torchvision's, which rounds to whole pixels. `ColorJitter` matches torchvision's v2 transforms on
-tensors, but sits about one level from v1 on PIL images. Any other difference is a finding to resolve, not a
-tolerance to widen.
+| Rows, labels, class names and splits | Exact agreement on membership. Compare order with shuffling disabled. |
+| Pixels with random augmentation off | Differences per image, with a stated tolerance for decoding and resize filters. |
+| Random transforms | Similar distributions over many samples. Two libraries can choose different crops for one image. |
+| Shapes, data types, devices and batch keys | Agreement with the training code. |
+| Failed or skipped samples | Investigate any nonzero counts before trusting the comparison. |
 
 ### When Forebay does not fit
 
-The agent says so rather than forcing a port. The usual reasons are a stream of unknown length with no index,
-a sampler that changes within an epoch based on the model's loss, and a few augmentations Forebay has no
-built-in op for. [Coming from torch DataLoader](migrate-pytorch.md#what-has-no-forebay-equivalent) lists the
-details.
+An unindexed stream of unknown length or a sampler that changes with
+the model's loss during an epoch may need a different approach. See
+[what has no Forebay equivalent](migrate-pytorch.md#what-has-no-forebay-equivalent)
+and [Bring your own loader](custom-loaders.md).
+
+## Connect a pipeline to a trainer
+
+If you already have a Forebay pipeline, tell the agent which trainer
+runs it and how to restart the job.
+
+```text
+Use the pipeline in data.py with the Lightning trainer in train.py.
+Check validation on one and two ranks and resume from a mid-epoch checkpoint.
+```
+
+The integration skill follows the [training framework examples](trainers.md).
+It passes the rank, world size and device to Forebay and checks that the
+trainer does not split the data a second time. It also saves the pipeline's
+position with the model and optimiser.
+
+Look for the following checks in the report.
+
+- **Training.** The rows from both ranks together match the single-rank
+  batch. The number of samples per optimiser step agrees with the old
+  loader. Each process gets its tensors on the intended device.
+- **Resume.** After starting a new process from the checkpoint, the next
+  row IDs agree with the uninterrupted run.
+- **Validation.** Every item contributes once, including the last partial
+  batch. The combined metric agrees with a single-rank pass.
+
+You can check the [division of rows](multi-gpu.md#see-which-images-each-rank-gets)
+on two CPU processes. To check device placement and training speed, use
+the hardware that runs the job.
 
 ## Make a loader faster
 
 ### What to ask for
 
-Say what you want to improve and how much the data may change. For example:
+Say which results need to stay the same.
 
 ```text
-Training on this machine seems slow. Make the forebay loader in train.py faster,
-without changing what the model trains on.
+Find out whether training in train.py waits for data. Try faster settings
+that reproduce every batch exactly, including the pixels.
 ```
 
-### First, whether the loader is the limit
+### Is the loader limiting training? { #first-whether-the-loader-is-the-limit }
 
-A faster loader only helps if training waits for data. The agent measures that first, with your real training
-step: it runs a few hundred steps, then reads [`explain()`](../concepts/explain.md), which reports how long the
-loop waited for data, and `ceiling()`, which reports how fast your step runs when data is free. If the loader
-already keeps up, the agent stops and tells you so, with the numbers.
+The agent measures the training step with data already available using
+[`pipe.ceiling(step)`](../concepts/explain.md#the-ceiling). It then runs the
+training loop and checks [`pipe.explain()`](../concepts/explain.md#explain)
+on the same pipeline. If the loader keeps up, the report shows how close
+the training rate is to that ceiling.
 
-### How far the data may change
+### How much can the data change? { #how-far-the-data-may-change }
 
-Speed-ups come in four tiers. Each one changes the data a little more than the one before:
+The skill groups changes into four tiers. The request above allows only
+tier 0. If a different sample order is acceptable, say so.
 
-| Tier | What stays the same | What can change | Examples |
+| Tier | What can change | Examples | What to check |
 |---|---|---|---|
-| 0 | Every batch, bit for bit | Nothing | Thread counts and other runtime settings ([Tuning](../concepts/tuning.md)), CPU cores per GPU |
-| 1 | The samples, labels and random draws | Pixel values, by about one level | Where JPEG decoding and resizing run |
-| 2 | The dataset and its distributions | The order of samples and which samples share a batch | [Priming](../concepts/priming.md), reading neighbouring rows together ([Shuffling and IO cost](../concepts/shuffle.md)) |
-| 3 | Nothing | What the model learns from | Lower resolution, weaker augmentation, a subset of the data |
-
-Tell the agent which tiers it may use. "Without changing what the model trains on" allows tiers 0 to 2. "It
-must reproduce my last run exactly" allows tier 0 only. If you do not say, the agent asks. Tier 3 changes your
-training recipe, not the loader, so the agent never applies it unless you decide to.
-
-For each change it tries, the agent runs a check that proves the change stayed within its tier. The checks
-cover identical batches for tier 0, pixel differences per image for tier 1, and coverage and the mix of labels
-per batch for tier 2.
+| 0 | Runtime settings | [Thread counts](../concepts/tuning.md) and CPU placement | Identical batches |
+| 1 | Pixel values within a tolerance | JPEG decoding or resize device | Same samples, labels and random draws, with pixel differences measured per image |
+| 2 | Sample order, batch composition and sometimes pixels | [Priming](../concepts/priming.md) or [grouping nearby reads](../concepts/shuffle.md) | Coverage, label mix and, for primed images, pixel differences |
+| 3 | The training recipe | Lower resolution, weaker augmentation or fewer samples | Decide explicitly whether to change the experiment |
 
 ### What you get back
 
-The main result is a table with one row per change tried. Each row gives the change's tier, its measured speed
-with your training step, its memory cost, what it changes about the data, and its check result. The agent ends
-with the fastest setting in each tier, so you can choose how far to go.
+The report lists the training rate, memory use and data checks for each
+change. Choose the fastest setting that passes the checks you need.
+The agent can save a tuning file, prepare a primed dataset or update the
+plan. [Choosing settings](../concepts/performance.md) shows how to interpret
+the measurements.
 
-The settings you keep go where your training job loads them:
+### Compare speeds on a quiet machine { #measurements-take-time-and-a-quiet-machine }
 
-- a saved tuning file, passed to `to_torch(..., tuning=)`;
-- a primed copy of your data, if priming paid off;
-- changes to the plan or pipeline, behind a clear switch for any tier you have not chosen yet.
-
-### Measurements take time and a quiet machine
-
-The agent measures each change for at least 20 seconds after a warm-up, repeats it, and compares changes in
-interleaved rounds. Other heavy jobs on the machine make these numbers unreliable, so avoid running any while
-the agent measures. Some steps take minutes:
-
-- `forebay.tune` takes about 4 minutes on a desktop.
-- Priming took about 5 minutes per 50,000 ImageNet images on a 12-core desktop.
-- Comparing read layouts over an object store takes about an hour.
-
-[Choosing settings](../concepts/performance.md) explains the same levers, for when you tune by hand.
+Other jobs can change the result. The agent warms up the pipeline and
+alternates repeated measurements of the configurations being compared.
+Allow at least 20 seconds per measurement after warm-up, plus time to
+prepare any primed copies.
 
 ## Check the results yourself
 
-The skills produce evidence so that you do not have to trust the agent's summary:
-
-- Run `check_forebay.py` yourself, and read its numbers as well as its pass or fail.
-- Re-run one measurement from the report on your machine, with nothing else running.
-- For a primed dataset, check its size and the pixel comparison in the report before you train on it.
+Run `check_forebay.py` after a conversion. For a trainer integration,
+compare the row IDs immediately before and after a restart with the
+same steps in an uninterrupted run. If you changed settings for speed,
+repeat one measurement with the real training step. For a primed
+dataset, also check its size and the pixel comparison.
 
 ## Working on Forebay itself
 
-`AGENTS.md` also has a second part for agents that change the Forebay repository: its layout, how to build and
-test it, what CI checks, and the design rules a change must follow.
+The second part of [`AGENTS.md`](https://github.com/patricksnape/forebay/blob/main/AGENTS.md)
+covers the repository layout, builds, tests and design rules for contributors.
