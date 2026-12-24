@@ -1,4 +1,4 @@
-"""Mixup / CutMix (declared in forebay.mixup as forebay.Kernel declarations, launched from Rust)."""
+"""Mixup / CutMix (declared in forebay.mixup as `Kernel`s, launched from Rust)."""
 
 import triton
 import triton.language as tl

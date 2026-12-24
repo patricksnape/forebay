@@ -36,7 +36,7 @@ check the [troubleshooting guide](../help/faq.md#install).
 
 Use `forebay.gpu_available()` to check whether Forebay can use a GPU.
 [`forebay.capabilities()`][forebay.capabilities.capabilities] returns a report
-with an entry for each [GPU][forebay.Gpu]. Check its `problems` field for missing
+with an entry for each [GPU][forebay.types.Gpu]. Check its `problems` field for missing
 libraries and installation instructions. You can also run `forebay info` in a
 terminal. Include the report when filing a bug.
 

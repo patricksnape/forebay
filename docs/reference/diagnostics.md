@@ -111,7 +111,7 @@ of a run.
     options:
       heading_level: 3
 
-::: forebay.PipelineStats
+::: forebay.types.PipelineStats
     options:
       heading_level: 3
 
@@ -185,11 +185,11 @@ These functions tell you what Forebay can use on this machine.
     options:
       heading_level: 3
 
-::: forebay.Capabilities
+::: forebay.types.Capabilities
     options:
       heading_level: 3
 
-::: forebay.Gpu
+::: forebay.types.Gpu
     options:
       heading_level: 3
 

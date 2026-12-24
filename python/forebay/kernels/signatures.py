@@ -2,7 +2,7 @@
 
 The kernels: augment,
 RandAugment, geometric targets, the image engine, blobs, patches, video colour conversion; declared
-in the user kernel format (forebay.Kernel) so that one set of declarations feeds the prebuilt
+in the user kernel format (forebay.kernel.Kernel) so that one set of declarations feeds the prebuilt
 table (forebay.kernels.aot). grid=() marks a kernel Rust launches: the declaration states its
 signature (each pointer's dtype or variant, the scalar types, constexprs, warps), not its launch.
 The stages forebay runs from declarations (forebay.heatmap, forebay.mixup, forebay.mosaic) declare

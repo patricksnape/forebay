@@ -41,9 +41,31 @@ def test_import_forebay_reaches_every_submodule():
 
 def test_dir_lists_the_submodules_and_the_public_names():
     listed = [n for n in dir(forebay) if n not in forebay.__all__]
-    assert "check" in listed and "random" in listed
-    unlisted = {"heatmap", "host", "mixup", "mosaic", "python_stage", "randaugment"}
+    assert "types" in listed and "random" in listed
+    unlisted = {
+        "check",
+        "heatmap",
+        "host",
+        "mixup",
+        "mosaic",
+        "python_stage",
+        "randaugment",
+        "sources",
+    }
     assert not unlisted & set(listed)
+
+
+def test_specialist_names_have_one_home():
+    """The top level holds datasets, plans, pipelines and what they take, and no more."""
+    homes = {
+        "kernel": ("Kernel", "In", "Out"),
+        "options": ("Placement", "CacheStore", "BlobFilter"),
+        "types": ("Capabilities", "Gpu", "PipelineStats", "ResumeState", "Rule"),
+    }
+    for module, names in homes.items():
+        for name in names:
+            assert hasattr(getattr(forebay, module), name), name
+            assert not hasattr(forebay, name) and name not in forebay.__all__, name
 
 
 def test_every_option_is_in_options_all():

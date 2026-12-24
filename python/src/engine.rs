@@ -5162,7 +5162,7 @@ impl GeometricExec {
 }
 
 // ---------------------------------------------------------------------------------------------
-// Declarative Triton launches run from Rust (forebay_augment::kernel_exec; forebay.Kernel).
+// Declarative Triton launches run from Rust (forebay_augment::kernel_exec; forebay.kernel.Kernel).
 
 /// A KernelSpec's launches in one call per batch, the GIL released.
 #[pyclass(module = "forebay._forebay")]

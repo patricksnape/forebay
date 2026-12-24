@@ -43,7 +43,7 @@ def test_threads_run_beside_the_loop(tmp_path: Path, monkeypatch: pytest.MonkeyP
     pipe = _pipe(tmp_path / "ds")
     want = {step: b["x"].copy() for step, b in pipe.to_numpy().epoch(0)}
     before = _threads()
-    near_loop = forebay.Tuning(loader=tuning.Loader(placement=forebay.Placement.LOOP_CACHE))
+    near_loop = forebay.Tuning(loader=tuning.Loader(placement=forebay.options.Placement.LOOP_CACHE))
     got = {}
     it = pipe.to_numpy(tuning=near_loop).steps()
     for step, b in it:
@@ -59,7 +59,7 @@ def test_threads_run_beside_the_loop(tmp_path: Path, monkeypatch: pytest.MonkeyP
 
 
 def test_placement_is_saved(tmp_path: Path) -> None:
-    t = forebay.Tuning(loader=tuning.Loader(placement=forebay.Placement.LOOP_CACHE))
+    t = forebay.Tuning(loader=tuning.Loader(placement=forebay.options.Placement.LOOP_CACHE))
     assert forebay.Tuning.load(t.save(str(tmp_path / "t.json"))) == t
 
 

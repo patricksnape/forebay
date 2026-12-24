@@ -25,8 +25,8 @@ def jitter_gain(x, out, draws, per_sample, BLOCK: tl.constexpr):  # type: ignore
 def jitter() -> Any:
     """A keyed per-sample gain of `image` into a new float32 column, `bright`."""
     per_sample = K.numel("image") // K.samples()
-    return forebay.Kernel(jitter_gain,
-                          args={"x": forebay.In("image"),
-                                "out": forebay.Out("bright", forebay.DType.FLOAT32, K.like("image")),
+    return forebay.kernel.Kernel(jitter_gain,
+                          args={"x": forebay.kernel.In("image"),
+                                "out": forebay.kernel.Out("bright", forebay.DType.FLOAT32, K.like("image")),
                                 "draws": K.DRAWS, "per_sample": per_sample},
                           grid=(K.samples(), K.cdiv(per_sample, 1024)), constexprs={"BLOCK": 1024})

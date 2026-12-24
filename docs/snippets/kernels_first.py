@@ -20,12 +20,14 @@ def jitter_gain(x, out, draws, per_sample, BLOCK: tl.constexpr):
 
 # expressions are evaluated per batch, in Rust
 per_sample = K.numel("image") // K.samples()
-kern = forebay.Kernel(
+kern = forebay.kernel.Kernel(
     jitter_gain,
     args={
-        "x": forebay.In("image"),  # a batch column, as a pointer
+        "x": forebay.kernel.In("image"),  # a batch column, as a pointer
         # a new column, shaped like "image"
-        "out": forebay.Out("bright", forebay.DType.FLOAT32, K.like("image")),
+        "out": forebay.kernel.Out(
+            "bright", forebay.DType.FLOAT32, K.like("image")
+        ),
         # each sample's draw key (the plan seed and the sample's use)
         "draws": K.DRAWS,
         "per_sample": per_sample,  # an int32 per batch

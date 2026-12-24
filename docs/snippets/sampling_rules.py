@@ -9,7 +9,10 @@ window = forebay.StorageWindow(reuse=4, pool_mb=4, block_mb=1)
 
 
 def batches(
-    rule: forebay.Rule | None, batch: int = 16, steps: int = 3, **options: Any
+    rule: forebay.types.Rule | None,
+    batch: int = 16,
+    steps: int = 3,
+    **options: Any,
 ) -> None:
     """Print the groups, origins and kinds in each of the first `steps` batches
     under `rule`."""

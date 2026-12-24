@@ -175,7 +175,7 @@ def test_a_cache_in_ram_serves_later_epochs(remote, tmp_path):
     plain, _ = _epochs(uri, forebay.Tuning(), lane="tensor")
     ram = forebay.Tuning(
         io=forebay.tuning.IO(
-            cache_mb=64, cache_store=forebay.CacheStore.RAM, cache_dir=str(tmp_path)
+            cache_mb=64, cache_store=forebay.options.CacheStore.RAM, cache_dir=str(tmp_path)
         )
     )
     cached, fetched = _epochs(uri, ram, lane="tensor")
@@ -212,7 +212,7 @@ def test_gpu_direct_reads_cached_tensors_into_the_batch_on_the_gpu(remote, tmp_p
     gds = forebay.Tuning(
         io=forebay.tuning.IO(
             cache_mb=64,
-            cache_store=forebay.CacheStore.GPU_DIRECT,
+            cache_store=forebay.options.CacheStore.GPU_DIRECT,
             cache_dir=str(tmp_path),
             cache_prefetch=False,
         )
@@ -348,7 +348,7 @@ def test_resources_model_the_cache(remote, tmp_path):
     assert rep.remote and rep.epoch_bytes == 120 * 256
     assert rep.cache is not None and rep.cache.suggested and rep.cache.share == 1.0
     # A tensor lane on the CPU: files.
-    assert rep.cache.store is forebay.CacheStore.DISK
+    assert rep.cache.store is forebay.options.CacheStore.DISK
     assert "cache_mb=" in str(rep)
     half = rep.epoch_bytes / 2 / 2**20
     rep = pipe(

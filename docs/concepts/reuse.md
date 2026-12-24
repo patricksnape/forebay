@@ -120,9 +120,9 @@ from there instead. `cache_store` says where:
 
 | `cache_store` | where the items are | later runs | reads |
 |---|---|---|---|
-| `forebay.CacheStore.DISK` (default) | files under `cache_dir` (default `~/.cache/forebay/data`) | find them again | into host memory, as from the store |
-| `forebay.CacheStore.RAM` | the host memory of the process, until it ends | start empty | into host memory, with no file system in between |
-| `forebay.CacheStore.GPU_DIRECT` | files under `cache_dir` | find them again | the tensor source on a GPU reads them straight into the batch, with no host copy |
+| `forebay.options.CacheStore.DISK` (default) | files under `cache_dir` (default `~/.cache/forebay/data`) | find them again | into host memory, as from the store |
+| `forebay.options.CacheStore.RAM` | the host memory of the process, until it ends | start empty | into host memory, with no file system in between |
+| `forebay.options.CacheStore.GPU_DIRECT` | files under `cache_dir` | find them again | the tensor source on a GPU reads them straight into the batch, with no host copy |
 
 Each dataset gets its own directory under `cache_dir`, and the processes of one machine can share it; each
 process counts its own entries against `cache_mb`. A new version of the dataset's manifest starts a new

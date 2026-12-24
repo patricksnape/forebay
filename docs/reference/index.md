@@ -11,21 +11,23 @@ Everything here is available after `import forebay`. Most programs need three cl
 | [`Plan`][forebay.Plan] | Which samples each step gets |
 | [`Pipeline`][forebay.Pipeline] | How to decode, transform and deliver them |
 
-## Find a page
+These classes, and what you pass to them, are directly under `forebay`. Names for more special jobs are in a
+module of their own, such as `forebay.writer` or `forebay.kernel`.
 
-| Page | Look here for |
-|---|---|
-| [Pipeline](pipeline.md) | sources that read columns, adding transforms, choosing an output, iterating and resuming |
-| [Data](data.md) | indexing existing files, ingesting them as new datasets, writing new data, annotations |
-| [Plan and sampling](plan.md) | units (what one sample is), buckets and budgets, shuffling, weights and batch rules |
-| [Transforms](augment.md) | resizing, augmentation, Mixup, Mosaic and heatmaps |
-| [Text](text.md) | the tokenizer, and changes to captions |
-| [Priming and tuning](priming.md) | rewriting a dataset for speed, and settings for threads, memory and IO |
-| [SQL](sql.md) | queries over a dataset's columns or a plan |
-| [Diagnostics](diagnostics.md) | reports on batches, memory, plans and speed |
-| [Options](options.md) | every enum, such as `forebay.Jpeg` |
-| [Kernels](kernels.md) | your own Triton kernels, and reproducible random numbers |
-| [Native types](native.md) | the tensors that `to_dlpack` delivers |
-| [Command line](cli.md) | the `forebay` command |
+## Find what you need
+
+| To | Use | Page |
+|---|---|---|
+| **Read** images, video, audio, text, tokens or tensors | [`Image`][forebay.Image], [`Video`][forebay.Video], [`Audio`][forebay.Audio], [`Text`][forebay.Text], [`Tokens`][forebay.Tokens], [`Tensor`][forebay.Tensor], [`Fields`][forebay.Fields] | [Pipeline](pipeline.md) |
+| **Sample** clips, crops, documents or weighted mixtures | [`Clips`][forebay.Clips], [`TokenWindows`][forebay.TokenWindows], [`Shuffle`][forebay.options.Shuffle], [`Balance`][forebay.Balance], [`Mixture`][forebay.Mixture] | [Plan and sampling](plan.md) |
+| **Transform** images and their targets | [`RandomResizedCrop`][forebay.RandomResizedCrop], [`HFlip`][forebay.HFlip], [`ColorJitter`][forebay.ColorJitter], [`Normalize`][forebay.Normalize], [`Mixup`][forebay.Mixup] | [Transforms](augment.md) |
+| **Change text** and tokenize it | [`Tokenizer`][forebay.text.Tokenizer] | [Text](text.md) |
+| **Train** and resume | [`epoch`][forebay.Pipeline.epoch], [`steps`][forebay.Pipeline.steps], [`Epochs`][forebay.Epochs], [`state_dict`][forebay.Pipeline.state_dict] | [Pipeline](pipeline.md#iterate-and-resume) |
+| **Speed up** a pipeline | [`tune`][forebay.tune], [`Tuning`][forebay.Tuning], [`prime`][forebay.prime] | [Priming and tuning](priming.md) |
+| **Find a problem** | [`check`][forebay.Pipeline.check], [`explain`][forebay.Pipeline.explain], [`trace`][forebay.trace], `forebay.errors` | [Diagnostics](diagnostics.md), [Logging](log.md) |
+| **Index or write** a dataset | `forebay.index`, `forebay.ingest`, `forebay.writer`, `forebay.annotations` | [Data](data.md), [Command line](cli.md) |
+| **Query** a dataset or a plan | `forebay.sql` | [SQL](sql.md) |
+| **Extend** Forebay | [`Python`][forebay.Python], [`Pipeline.map`][forebay.Pipeline.map], [`forebay.kernel.Kernel`][forebay.kernel.Kernel] | [Kernels](kernels.md) |
+| **Look up** an option or a type | `forebay.options`, `forebay.types` | [Options](options.md), [Native types](native.md) |
 
 You can read the same text in Python, for example with `help(forebay.Image)`.

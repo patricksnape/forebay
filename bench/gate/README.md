@@ -245,7 +245,7 @@ indexes a capture came from survive a new index of the data.
 | `image-rule` | `image-window` over the labelled table with `forebay.PerBatch("label", k=16)` |
 | `image-augment` | `image` with `ColorJitter`, `GaussianBlur`, `Normalize` and `RandomErasing` |
 | `image-geometric` | `Resize`, then `RandomScaleCrop` and `HFlip` moving the image and a `forebay.Role.POINTS` tensor |
-| `image-kernel` | `Resize` and `CenterCrop`, then a user `forebay.Kernel` (`gate_kernels.py`) |
+| `image-kernel` | `Resize` and `CenterCrop`, then a user `forebay.kernel.Kernel` (`gate_kernels.py`) |
 | `image-pack` | `image` from a local `forebay.Pack` |
 | `image-cpu` | `image` on a CPU pipeline (`to_numpy()`) |
 | `image-replace` | `image` over the labelled table with every 100th JPEG corrupt (the failed ones replaced whole); not in the default list (`NEW` in `paired.py`: the baseline build fails it or never returns: measure it on the candidate alone with `one`) |
@@ -294,7 +294,7 @@ starts with `image`, and so on.
 | `forebay.augment.Augment`, `fused`; `forebay-augment` `augment_exec.rs` (GPU) | `image`, `image-fields`, `image-window`, `image-rule`, `image-augment`, `image-pack`, `image-replace` |
 | `forebay.augment` `CpuAugmentExec`; `forebay-augment` `augment.rs` | `image-cpu` |
 | `forebay.geometric.Geometric`; `forebay-augment` `geometric_exec.rs` | `image-geometric` |
-| `forebay.Kernel`, `Pipeline.kernel`; `forebay-augment` `kernel_exec.rs` | `image-kernel` |
+| `forebay.kernel.Kernel`, `Pipeline.kernel`; `forebay-augment` `kernel_exec.rs` | `image-kernel` |
 | `forebay-augment` `exec_buf.rs` (the stage executors' streams and uploads) | every workload of the three rows above but `image-cpu` |
 | `forebay.offsets`, `forebay.RowOffsets`; `forebay-augment` `offsets.rs` | `tensor-offsets` |
 | `Pipeline._iter_audio`; `AudioLane`; `forebay-audio` `audio.rs`; `forebay_codec::audio`; plan `budget.rs`, `bucket.rs` | `audio-*` |
@@ -312,7 +312,7 @@ starts with `image`, and so on.
 | `forebay-tensor` `npy.rs` / `forebay-image` `decode/tiles.rs` / `forebay-pointcloud` | `npy*` / `vlm` / `pointcloud` |
 | `forebay.windows` (`window_lane`) | `zarr` |
 | `forebay-runtime` `window_io.rs`; plan `window.rs` (window and rule plans) | `image-window`, `image-rule` |
-| plan rules (`forebay.PerBatch` and the other `forebay.Rule`s) | `image-rule` |
+| plan rules (`forebay.PerBatch` and the other `forebay.types.Rule`s) | `image-rule` |
 | `forebay-runtime` `decoded_pool.rs` | `zarr`, `image-window`, `image-rule` |
 | `forebay-source` `example.rs` (whole-example replacement), called per batch by every lane but tokens and the row source | every workload but `tokens*` and `fields*` |
 | replacement of failed examples (`forebay-source` `example.rs` policy applied) | `*-replace` |

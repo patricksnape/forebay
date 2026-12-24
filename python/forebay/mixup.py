@@ -270,7 +270,7 @@ MIX_BLOCK, TARGET_BLOCK = 512, 256
 
 
 def kernels(mx: Mixup, x: str = "x", labels: str = "labels") -> list[K.Kernel]:
-    """Build Mixup / CutMix on the user kernel interface (`forebay.Kernel`), prebuilt in the wheel.
+    """Build Mixup / CutMix on the user kernel interface (`forebay.kernel`), prebuilt in the wheel.
 
     The mix of column `x` into `mx.column` and the soft targets of `labels` into `mx.key`, from
     the per-batch draw tables `_lam` (float32 `[B]`), `_cut` (int32 `[B]`) and `_box` (int64

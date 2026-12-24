@@ -181,7 +181,7 @@ Pass one of these as `Plan(rule=)` to control which rows may share a batch. Rule
       heading_level: 3
       members: false
 
-::: forebay.Rule
+::: forebay.types.Rule
     options:
       heading_level: 3
       members: false

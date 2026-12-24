@@ -25,7 +25,7 @@ def test_strings_are_rejected_with_the_member_to_pass():
     _rejects(lambda: fb.Plan(_UNREAD, shuffle="global"), "forebay.Shuffle.GLOBAL")
     _rejects(lambda: fb.Plan(_UNREAD, shuffle="runs:64"), "forebay.Runs(64)")
     _rejects(lambda: fb.Plan(_UNREAD, shuffle="block:8,64"), "forebay.Blocks(8, 64)")
-    _rejects(lambda: fb.Plan(_UNREAD, rule="distinct"), "forebay.Rule")
+    _rejects(lambda: fb.Plan(_UNREAD, rule="distinct"), "forebay.Distinct")
     _rejects(
         lambda: fb.Pipeline(plan, fb.Image()).transform(fb.Resize((224, 224), fit="contain")),
         "forebay.Fit.CONTAIN",
@@ -88,11 +88,11 @@ def test_strings_are_rejected_with_the_member_to_pass():
     _rejects(lambda: fb.writer.Image("png"), "forebay.Codec.PNG")
     _rejects(lambda: fb.writer.Video(encoder="nvenc"), "forebay.options.Encoder.NVENC")
     _rejects(lambda: fb.writer.Video(gop="per-video"), "forebay.options.Gop.PER_VIDEO")
-    _rejects(lambda: fb.Out("y", "float32", (1,)), "forebay.DType.FLOAT32")
+    _rejects(lambda: fb.kernel.Out("y", "float32", (1,)), "forebay.DType.FLOAT32")
     _rejects(lambda: fb.Dataset("/d", kind="folder"), "forebay.SourceKind.FOLDER")
     _rejects(
         lambda: fb.writer.encode_blob(np.zeros(4, np.uint8), filter="none"),
-        "forebay.BlobFilter.NONE",
+        "forebay.options.BlobFilter.NONE",
     )
     _rejects(
         lambda: fb.geometric.crop_points(np.zeros((1, 2)), np.zeros(4), 8, "index"),
@@ -128,10 +128,10 @@ def test_wire_names_round_trip():
 
 
 def test_dtypes_from_libraries():
-    assert fb.Out("y", np.float32, (1,)).dtype is fb.DType.FLOAT32
-    assert fb.In("x", np.dtype("int64")).dtype is fb.DType.INT64
+    assert fb.kernel.Out("y", np.float32, (1,)).dtype is fb.DType.FLOAT32
+    assert fb.kernel.In("x", np.dtype("int64")).dtype is fb.DType.INT64
     torch = pytest.importorskip("torch")
-    assert fb.Out("y", torch.bfloat16, (1,)).dtype is fb.DType.BFLOAT16
+    assert fb.kernel.Out("y", torch.bfloat16, (1,)).dtype is fb.DType.BFLOAT16
     assert fb.Tensor("x", dtype=torch.float16).dtype is fb.DType.FLOAT16
 
 

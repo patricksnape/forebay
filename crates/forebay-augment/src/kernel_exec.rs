@@ -1,4 +1,4 @@
-//! Declarative Triton launches run from Rust (forebay_plan::kernel::KernelSpec; forebay.Kernel):
+//! Declarative Triton launches run from Rust (forebay_plan::kernel::KernelSpec; forebay.kernel.Kernel):
 //! per batch the inputs (DLPack imports: GPU arrays made contiguous when needed, host arrays
 //! uploaded), the spec's expressions evaluated over their shapes, the outputs allocated, one packed
 //! upload (host inputs, tables, draws) and the launches in order on the executor's stream;

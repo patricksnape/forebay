@@ -115,7 +115,7 @@ One change at a time, re-measured, checked for its tier.
   check against the old stage).
 - **A remote dataset: a local cache.** Over S3 or HTTP every epoch fetches the dataset again.
   `forebay.tuning.IO(cache_mb=, cache_store=)` keeps the fetched items on disk, in RAM, or in files `forebay.Tensor`
-  reads straight into GPU memory (`forebay.CacheStore`); the plan decides what stays and fetches ahead into it, and
+  reads straight into GPU memory (`forebay.options.CacheStore`); the plan decides what stays and fetches ahead into it, and
   the batches never change. `pipe.resources()` (before a run), `explain()` and `forebay.tune`'s report suggest a
   size and store; `tune` does not measure it, since it pays off from the second epoch. Ask before turning it on:
   it takes disk or RAM. Compare epochs after the first.

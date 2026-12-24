@@ -32,12 +32,12 @@ def subtract(x, mean, out, n, per_sample, BLOCK: tl.constexpr):
 
 n, per_sample = K.numel("image"), K.numel("image") // K.samples()
 center = [
-    forebay.Kernel(
+    forebay.kernel.Kernel(
         row_mean,
         args={
-            "x": forebay.In("image"),
+            "x": forebay.kernel.In("image"),
             # scratch, dropped from the batch
-            "mean": forebay.Out(
+            "mean": forebay.kernel.Out(
                 "mean", forebay.DType.FLOAT32, (K.samples(),), keep=False
             ),
             "per_sample": per_sample,
@@ -45,12 +45,12 @@ center = [
         grid=(K.samples(),),
         constexprs={"BLOCK": 512},
     ),
-    forebay.Kernel(
+    forebay.kernel.Kernel(
         subtract,
         args={
-            "x": forebay.In("image"),
-            "mean": forebay.In("mean"),  # reads the scratch
-            "out": forebay.Out(
+            "x": forebay.kernel.In("image"),
+            "mean": forebay.kernel.In("mean"),  # reads the scratch
+            "out": forebay.kernel.Out(
                 "centred", forebay.DType.FLOAT32, K.like("image")
             ),
             "n": n,

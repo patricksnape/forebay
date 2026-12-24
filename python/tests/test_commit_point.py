@@ -71,7 +71,7 @@ def _raise_on_step_1(batch: dict[str, Any]) -> dict[str, Any]:
     return batch
 
 
-def _fail_on_step_1(pipe: forebay.Pipeline, mode: str, match: str) -> forebay.ResumeState:
+def _fail_on_step_1(pipe: forebay.Pipeline, mode: str, match: str) -> forebay.types.ResumeState:
     """Take step 0, check the checkpoint names step 1, fail on step 1; the state saved after the
     failure."""
     it = pipe.steps() if mode == "steps" else pipe.epoch(0)
@@ -86,7 +86,7 @@ def _fail_on_step_1(pipe: forebay.Pipeline, mode: str, match: str) -> forebay.Re
 
 
 def _first(
-    pipe: forebay.Pipeline, state: forebay.ResumeState | None = None
+    pipe: forebay.Pipeline, state: forebay.types.ResumeState | None = None
 ) -> tuple[int, dict[str, Any]]:
     if state is not None:
         pipe.load_state_dict(state)
@@ -101,7 +101,7 @@ def _first(
 
 
 def _check_resume(
-    fresh: forebay.Pipeline, straight: forebay.Pipeline, state: forebay.ResumeState
+    fresh: forebay.Pipeline, straight: forebay.Pipeline, state: forebay.types.ResumeState
 ) -> None:
     step, b = _first(fresh, state)
     want_step, want = _first(straight)

@@ -1,6 +1,6 @@
 """YOLO Mosaic + RandomPerspective + RandomHSV + RandomFlip in one pass.
 
-Declared in forebay.mosaic as a forebay.Kernel, launched from Rust. Per output pixel: the flipped
+Declared in forebay.mosaic as a `Kernel`, launched from Rust. Per output pixel: the flipped
 column's source point on the 2s x 2s canvas through M^-1 (cv2.warpAffine's inverse map; float32),
 grid_sample's bilinear in PyTorch's corner order over the canvas (each texel read from whichever of
 the 4 patches covers it, else the fill; zero padding of canvas - fill), rounded half to even; then

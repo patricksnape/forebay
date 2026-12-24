@@ -387,7 +387,7 @@ BLOCK = 256
 
 
 def kernels(m: Mosaic, x: str = "x", key: str = "image") -> list[K.Kernel]:
-    """Build the Mosaic composition as a `forebay.Kernel` declaration (user kernel API; prebuilt).
+    """Build the Mosaic composition as a `forebay.kernel.Kernel` declaration (prebuilt).
 
     Composes the `uint8 [B, 3, s, s]` column `x` into `key`, from the per-batch tables `_prm`,
     `_rect`, `_lut`, `_tabs`, `_flip` that `forebay_plan::augment::mosaic_tables` makes.

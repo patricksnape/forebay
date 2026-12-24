@@ -68,7 +68,7 @@ All notable changes to forebay are recorded here. The format follows
 - `forebay.index.table(classes={"species": names})` and `forebay.writer.Category(classes=names)` fix the codes of a column of
   names. Pass a validation split the training split's (`forebay.attributes(train).names["species"]`): the codes followed the
   names present in each split, so a split without a class numbered the others differently.
-- `forebay.tuning.Loader(placement=forebay.Placement.LOOP_CACHE)` keeps a pipeline's threads on the CPU cores that share a
+- `forebay.tuning.Loader(placement=forebay.options.Placement.LOOP_CACHE)` keeps a pipeline's threads on the CPU cores that share a
   last-level cache with the training loop. `forebay.tune` tries it for pipelines of tensors and tokens, which it speeds up
   on processors with several such groups of cores.
 - `forebay.attributes` of a folder of videos (`SourceKind.FOLDER`) has each video's `label`, its first sub-directory, and
@@ -88,6 +88,9 @@ All notable changes to forebay are recorded here. The format follows
   may stay unnamed, and so may the mean and standard deviation of `Normalize` and the four strengths of `ColorJitter`.
   `Mixup(num_classes=)` has no default: it was 1000.
 - The modules `forebay.arrays`, `clips`, `offsets` and `windows` are private.
+- Names for special jobs moved from the top level to their module: `Kernel`, `In` and `Out` to `forebay.kernel`;
+  `Placement`, `CacheStore` and `BlobFilter` to `forebay.options`; and `PipelineStats`, `ResumeState`, `Capabilities`,
+  `Gpu` and `Rule`, for annotations, to the new `forebay.types`.
 - `forebay.tune` stops a trial after about a second unless the value is ahead, and repeats only values that stay ahead.
   Before it keeps a value, it measures the settings it would replace once more.
 - The example pages, the guides to custom loaders, formats, kernels, raw pointers and logging, the introductions of the API

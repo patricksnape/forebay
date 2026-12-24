@@ -1,4 +1,4 @@
-"""forebay.Kernel: user Triton kernels declared as data and launched from Rust (any DLPack input,
+"""forebay.kernel.Kernel: user Triton kernels declared as data, launched from Rust (DLPack input,
 outputs allocated by forebay); several launches with scratch outputs; constant tables; keyed
 randomness equal to the built-in draws; the disk cache, offline bundles and the load-only mode;
 built-ins on the same path (Heatmaps)."""
@@ -47,8 +47,8 @@ def rows(column="x", block=128, variants=()):
     return K.Kernel(
         row_sum,
         args={
-            "x": fb.In(column),
-            "out": fb.Out("s", fb.DType.FLOAT32, (K.dim(column, 0),)),
+            "x": fb.kernel.In(column),
+            "out": fb.kernel.Out("s", fb.DType.FLOAT32, (K.dim(column, 0),)),
             "cols": K.numel(column) // K.dim(column, 0),
         },
         grid=(K.dim(column, 0),),
@@ -63,9 +63,9 @@ def test_user_kernel_chain_tables_and_dtypes():
         K.Kernel(
             scale_add,
             args={
-                "x": fb.In("img"),
+                "x": fb.kernel.In("img"),
                 "t": table,
-                "out": fb.Out("y", fb.DType.FLOAT32, K.like("img"), keep=False),
+                "out": fb.kernel.Out("y", fb.DType.FLOAT32, K.like("img"), keep=False),
                 "n": K.numel("img"),
                 "gain": 2.0,
             },
@@ -75,8 +75,8 @@ def test_user_kernel_chain_tables_and_dtypes():
         K.Kernel(
             row_sum,
             args={
-                "x": fb.In("y"),
-                "out": fb.Out("s", fb.DType.FLOAT32, (K.dim("img", 0),)),
+                "x": fb.kernel.In("y"),
+                "out": fb.kernel.Out("s", fb.DType.FLOAT32, (K.dim("img", 0),)),
                 "cols": K.numel("img") // K.dim("img", 0),
             },
             grid=(K.dim("img", 0),),
@@ -104,7 +104,7 @@ def test_keyed_draws_equal_the_built_in_ones():
     keys = np.array([0, 5, 1 << 40, 123456789, -1, -(1 << 62)], np.int64)
     k = K.Kernel(
         draws,
-        args={"keys": K.DRAWS, "out": fb.Out("u", fb.DType.FLOAT64, (K.samples(),))},
+        args={"keys": K.DRAWS, "out": fb.kernel.Out("u", fb.DType.FLOAT64, (K.samples(),))},
         grid=(K.samples(),),
         constexprs={"OP": 300},
     )
@@ -116,7 +116,7 @@ def test_keyed_draws_equal_the_built_in_ones():
 def test_bindings_are_checked():
     k = K.Kernel(
         row_sum,
-        args={"x": fb.In("x"), "out": fb.Out("s", fb.DType.FLOAT32, (4,))},
+        args={"x": fb.kernel.In("x"), "out": fb.kernel.Out("s", fb.DType.FLOAT32, (4,))},
         grid=(4,),
         constexprs={"BLOCK": 32},
     )

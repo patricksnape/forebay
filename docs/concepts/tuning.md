@@ -128,7 +128,7 @@ on the pipeline's sources and where the dataset is stored:
   decode on a GPU;
 - pipelines of tensors and tokens alone, on a processor with several last-level caches: `loader.placement`, which
   keeps the pipeline's threads on the cores that share a cache with the loop
-  ([`forebay.Placement.LOOP_CACHE`][forebay.options.Placement]);
+  ([`forebay.options.Placement.LOOP_CACHE`][forebay.options.Placement]);
 - each tokenizing `forebay.Text` source: `text.<key>.workers`, by the key of its tokens;
 - always `loader.lookahead`, `io.io_threads` and `io.part_mb`, with `io.io_limit` added for remote sources.
 

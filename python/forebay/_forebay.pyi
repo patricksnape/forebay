@@ -854,7 +854,7 @@ class MosaicSpec:
     @property
     def fliplr(self) -> float: ...
 
-# Declarative kernel launches (forebay-plan kernel.rs; forebay.Kernel).
+# Declarative kernel launches (forebay-plan kernel.rs; forebay.kernel.Kernel).
 
 @final
 class ExprOp:

@@ -1,5 +1,5 @@
 """forebay.mosaic: the Rust draws equal params_reference; forebay.mosaic.apply (images in one kernel
-through forebay.Kernel, boxes on the host) equals apply_reference (torch canvases, grid_sample,
+through forebay.kernel, boxes on the host) equals apply_reference (torch canvases, grid_sample,
 OpenCV's HSV tables)."""
 
 import numpy as np

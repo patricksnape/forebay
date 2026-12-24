@@ -19,7 +19,7 @@ Suppose you want to brighten or darken each image by a random amount. A kernel s
 this has two parts:
 
 - a function marked `@triton.jit`, which runs on the GPU;
-- a [`forebay.Kernel`][forebay.kernel.Kernel] declaration, which says what to pass for
+- a [`forebay.kernel.Kernel`][forebay.kernel.Kernel] declaration, which says what to pass for
   each parameter of the function.
 
 ```python
@@ -78,14 +78,14 @@ Otherwise Python makes one call per batch to launch it. That is also the case af
 ## The declaration
 
 A declaration is
-[`forebay.Kernel`][forebay.kernel.Kernel]`(fn, args, grid, constexprs=None, num_warps=4)`.
+[`forebay.kernel.Kernel`][forebay.kernel.Kernel]`(fn, args, grid, constexprs=None, num_warps=4)`.
 In `args`, give one binding for each parameter of `fn` that is not a `constexpr`, by name.
 A missing or unknown name raises `ValueError`.
 
 | Binding | What the parameter gets |
 |---|---|
-| [`forebay.In("col")`][forebay.kernel.In] | A pointer to a column of the batch, or to the output of an earlier kernel. With `dtype=`, Forebay checks the dtype of every batch. |
-| [`forebay.Out("col", dtype, shape)`][forebay.kernel.Out] | A pointer to a new column that Forebay allocates. `zero=True` fills it with zeros. `keep=False` makes it scratch memory, which is not delivered. |
+| [`forebay.kernel.In("col")`][forebay.kernel.In] | A pointer to a column of the batch, or to the output of an earlier kernel. With `dtype=`, Forebay checks the dtype of every batch. |
+| [`forebay.kernel.Out("col", dtype, shape)`][forebay.kernel.Out] | A pointer to a new column that Forebay allocates. `zero=True` fills it with zeros. `keep=False` makes it scratch memory, which is not delivered. |
 | An `int` or a `forebay.kernel` expression | An `int32`. `forebay.kernel.i64(...)` gives an `int64`. |
 | A `float` | A `float32` |
 | A NumPy array | A pointer to a constant table, uploaded once |
@@ -118,7 +118,7 @@ declaration therefore works for `uint8` and `float32` images.
 ## Several kernels, scratch columns, testing
 
 What if one kernel needs the result of another? Pass both to `.kernel`. They run in order,
-and the second can read an output of the first by naming it in a `forebay.In`.
+and the second can read an output of the first by naming it in a `forebay.kernel.In`.
 
 This example makes the mean of each image zero. The first kernel writes the means to a
 scratch column, and the second subtracts them.
@@ -273,5 +273,5 @@ Each has a cost.
 - **`forebay.Python`** costs a Python call per sample on its threads. It holds the GIL
   unless the library you call releases it.
 
-Your kernels are not second-class. Forebay's own heatmap stage is a `forebay.Kernel`,
+Your kernels are not second-class. Forebay's own heatmap stage is a `forebay.kernel.Kernel`,
 compiled in advance for the wheel. Yours use the same launcher and the same random draws.

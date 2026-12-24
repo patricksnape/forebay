@@ -77,14 +77,12 @@ from forebay.keys import (
 from forebay.options import (
     frozen,
     Align,
-    BlobFilter,
     Blobs,
     Blocks,
     Documents,
     DocumentOrder,
     DocumentPacking,
     FIM,
-    CacheStore,
     Codec,
     Coords,
     Crop as _Crop,
@@ -106,7 +104,6 @@ from forebay.options import (
     Multi,
     OnError,
     OnFailure,
-    Placement,
     Reads,
     Spread,
     ResizeOn,
@@ -125,7 +122,7 @@ from forebay.options import (
 )
 from forebay.options import VideoCrop as _VideoCrop
 from forebay.errors import FailedSample, ReadFailed, Stage, StepFailed, TooManyFailures, listing
-from forebay.capabilities import Capabilities, Gpu, capabilities, gpu_available
+from forebay.capabilities import capabilities, gpu_available
 from forebay._clips import FrameClips
 from forebay import units as _units_mod
 from forebay.units import (
@@ -188,7 +185,9 @@ if TYPE_CHECKING:
     from forebay.quality import PlanQuality
     from forebay.python_stage import Sample, Worker, _Python
     from forebay.sources import Source
-    from forebay.spec import UnitAttributes
+    from forebay.kernel import Kernel
+    from forebay.spec import Rule, UnitAttributes
+    from forebay.types import PipelineStats, ResumeState
     from forebay.quality import Across
     from forebay.tradeoffs import Candidate, Tradeoffs, TradeoffRow
     from forebay._windows import Windowed
@@ -251,7 +250,6 @@ from forebay import index  # noqa: E402
 from forebay import log  # noqa: E402
 from forebay import writer  # noqa: E402
 from forebay import gop, kinds, priming, sizing, text  # noqa: E402
-from forebay._resume import ResumeState  # noqa: E402
 from forebay.priming import prime
 from forebay.tuning import Tuning, tune
 from forebay.geometric import HFlip, RandomAffine, RandomScaleCrop, VFlip
@@ -276,7 +274,6 @@ if hasattr(_forebay, "quiesce"):
 
     # (executors release their last inputs while Python can still run deleters: see quiesce)
     _atexit.register(_forebay.quiesce)
-from forebay.kernel import In, Kernel, Out
 from forebay.mixup import Mixup
 from forebay.mosaic import Mosaic
 
@@ -309,7 +306,6 @@ from forebay.spec import (
     Mixture,
     PerBatch,
     RepeatFactor,
-    Rule,
     Schedule,
     Term,
     Weight,
@@ -335,7 +331,6 @@ __all__ = [
     "keys",
     "Batch",
     "Epochs",
-    "ResumeState",
     "trace",
     "add_to_torch_trace",
     "debug",
@@ -371,10 +366,7 @@ __all__ = [
     "StorageWindow",
     "capabilities",
     "gpu_available",
-    "Capabilities",
-    "Gpu",
     "Pipeline",
-    "Placement",
     "source_rows",
     "row_keys",
     "attributes",
@@ -416,7 +408,6 @@ __all__ = [
     "Python",
     "Tiles",
     "data_parallel",
-    "Rule",
     "Shuffle",
     "Last",
     "Runs",
@@ -434,7 +425,6 @@ __all__ = [
     "Jpeg",
     "Jpeg2000",
     "Tiff",
-    "CacheStore",
     "Draws",
     "EpochLength",
     "Interpolation",
@@ -453,13 +443,8 @@ __all__ = [
     "Coords",
     "Codec",
     "Role",
-    "BlobFilter",
     "Reads",
-    "Kernel",
-    "In",
-    "Out",
     "Heatmaps",
-    "PipelineStats",
     "VideoDecoder",
     "Decoder",
 ]
@@ -469,9 +454,7 @@ __all__ = [
 _SUBMODULES = (
     "annotations",
     "augment",
-    "check",
     "errors",
-    "explain",
     "geometric",
     "gop",
     "index",
@@ -481,24 +464,31 @@ _SUBMODULES = (
     "kinds",
     "log",
     "options",
-    "plan_view",
     "priming",
     "quality",
     "random",
     "resources",
-    "schema",
     "sizing",
-    "sources",
     "sql",
     "text",
-    "token_budget",
-    "tradeoffs",
     "tuning",
+    "types",
     "units",
     "writer",
 )
-#: Submodules that the documentation names for a type or a function; `dir(forebay)` leaves them out.
-_UNLISTED = ("host", "python_stage")
+#: Submodules that hold what other calls return (reports, schemas) or names that are at the top
+#: level too; `dir(forebay)` leaves them out.
+_UNLISTED = (
+    "check",
+    "explain",
+    "host",
+    "plan_view",
+    "python_stage",
+    "schema",
+    "sources",
+    "token_budget",
+    "tradeoffs",
+)
 
 
 def __dir__() -> list[str]:
@@ -519,6 +509,7 @@ if TYPE_CHECKING:
         sql,
         token_budget,
         tradeoffs,
+        types,
     )
 else:
     # (hidden from type checkers, which would take any `forebay.X` for a name that exists)
@@ -727,33 +718,6 @@ def _draws_of(draws: Draws, seed: int, units: Any, epochs: Any, positions: Any) 
 def _draw_keys(draws: Draws, seed: int, b: Batch) -> I64:
     """`_draws_of` for a batch: its units (else rows), epochs and positions."""
     return _draws_of(draws, seed, b["unit"] if "unit" in b else b["row"], b["epoch"], b["position"])
-
-
-class PipelineStats(TypedDict, total=False):
-    """What the iteration delivered so far, as `Pipeline.stats()` returns (empty before a batch).
-
-    Attributes:
-        steps: Steps delivered.
-        samples: Samples delivered.
-        samples_per_s: Delivery rate.
-        wait_ms_mean: Mean time the consumer waited for a batch over the run, in ms.
-        wait_ms_p50: Median of that wait after the first batch, in ms, to within 5%.
-        wait_ms_p95: Its 95th percentile.
-        wait_ms_p99: Its 99th percentile.
-        step_ms_p50: Median time from one batch to the next, in ms, to within 5%.
-        step_ms_p95: Its 95th percentile.
-        io: Per engine, the IO scheduler summary."""
-
-    steps: int
-    samples: int
-    samples_per_s: float
-    wait_ms_mean: float
-    wait_ms_p50: float
-    wait_ms_p95: float
-    wait_ms_p99: float
-    step_ms_p50: float
-    step_ms_p95: float
-    io: list[str]
 
 
 #: List fields that look like coordinates in an image.
@@ -1780,11 +1744,10 @@ class Plan:
     draws: Draws = Draws.PER_USE
 
     def __post_init__(self) -> None:
-        from forebay.spec import Rule
 
         _check_source(self.dataset)
         shuffle_of(self.shuffle)
-        check_option(self.rule, (Rule, type(None)), "Plan(rule=)")
+        check_option(self.rule, (Distinct, Homogeneous, PerBatch, type(None)), "Plan(rule=)")
         check_option(self.last, (Last, type(None)), "Plan(last=)")
         check_option(self.draws, (Draws,), "Plan(draws=)")
         check_option(self.units, _units_mod.UNITS, "Plan(units=)")
@@ -5230,8 +5193,8 @@ class Pipeline:
         [`load_state_dict`][forebay.Pipeline.load_state_dict] explains when a state can be loaded.
 
         Returns:
-            The state, as a [`ResumeState`][forebay.ResumeState]. It has no fingerprint when the
-            plan's order is a Python function."""
+            The state, as a [`ResumeState`][forebay.types.ResumeState]. It has no fingerprint when
+            the plan's order is a Python function."""
         from forebay import _resume
 
         d: ResumeState = {"step": self._state.get("step", self._start_step)}
@@ -6418,7 +6381,10 @@ class Pipeline:
     def _run(self) -> _Gen:
         """Yield the steps from the loaded one, or 0, without end."""
         g = self._iterate()
-        if self._tuning is not None and self._tuning.loader.placement is Placement.LOOP_CACHE:
+        if (
+            self._tuning is not None
+            and self._tuning.loader.placement is _options.Placement.LOOP_CACHE
+        ):
             g = self._placed(g)
         # Closed at exit: see _close_live_iterators.
         _LIVE_ITERATORS.add(g)

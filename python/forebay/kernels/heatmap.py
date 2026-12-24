@@ -1,4 +1,4 @@
-"""Landmark heatmaps (declared in forebay.heatmap as a forebay.Kernel, launched from Rust).
+"""Landmark heatmaps (declared in forebay.heatmap as a forebay.kernel.Kernel, launched from Rust).
 
 Per point a Gaussian
 exp(-q / 2), q = d^T S^-1 d, drawn on the full-resolution grid inside the point's window, then

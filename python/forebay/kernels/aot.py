@@ -31,7 +31,7 @@ BASELINE_ARCH = 75
 
 
 def _declared() -> dict[str, tuple[Kernel, dict[str, str]]]:
-    """Every built-in kernel, declared as forebay.Kernel (the user kernel interface).
+    """Every built-in kernel, declared as forebay.kernel.Kernel (the user kernel interface).
 
     {variant name: (Kernel, dtypes)}."""
     from forebay.heatmap import declarations as heatmap
@@ -287,7 +287,7 @@ def bundle(
     """Build a kernel directory offline for forebay.kernels.cache(bundle_dir, compile=False).
 
     `kernels`
-    (forebay.Kernel declarations with `variants`) and, with builtins=True, forebay's own (they
+    (`Kernel` declarations with `variants`) and, with builtins=True, forebay's own (they
     also ship as PTX in the wheel), for each of `archs` (10 x compute capability). ptx=True: PTX
     only, by default for the oldest architecture (sm_75): one portable bundle the driver compiles
     for any newer GPU (slower code than native cubins); else cubins for `archs` (default: this

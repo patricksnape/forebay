@@ -2,7 +2,7 @@
 
 The stage scales each sample to `[0, 1]` by its dtype's maximum (255 for uint8, 65535 for uint16;
 float32 samples are not scaled) and normalises each channel as `(x - mean) / std`, giving float32
-`[B, C, H, W]`. On CUDA it is a `forebay.Kernel` launched from Rust; for host arrays
+`[B, C, H, W]`. On CUDA it is a `forebay.kernel.Kernel` launched from Rust; for host arrays
 `forebay._forebay.CpuPixelNormalize` does the same arithmetic.
 """
 
@@ -28,7 +28,7 @@ SCALE = {DType.UINT8: 1.0 / 255.0, DType.UINT16: 1.0 / 65535.0, DType.FLOAT32: 1
 
 
 def kernels(column: str, scale: float, key: str = "y") -> list[K.Kernel]:
-    """Build `column`'s normalisation as a `forebay.Kernel` declaration, prebuilt into the wheel.
+    """Build `column`'s normalisation as a prebuilt `forebay.kernel.Kernel` declaration.
 
     Args:
         column: The image column, `[B, C, H, W]` uint8 / uint16 / float32.

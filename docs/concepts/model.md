@@ -481,7 +481,7 @@ how many finished batches it keeps.
 | `loader.lookahead` | 4 | how many batches ahead to start reading |
 | `loader.max_batches_out` | 4 | how many finished batches a source may hold |
 | `loader.prefetch` | 2, or 0 with Python stages that hold the GIL | how many batches to collect and pass through `.map` ahead of the loop |
-| `loader.placement` | `forebay.Placement.ANYWHERE` | the CPU cores the pipeline's threads run on |
+| `loader.placement` | `forebay.options.Placement.ANYWHERE` | the CPU cores the pipeline's threads run on |
 | `io.io_limit` | 16 | how many reads run at once to begin with; the engine adapts the number |
 
 They are part of [`forebay.Tuning`][forebay.Tuning]. Set them yourself, or let [`forebay.tune`][forebay.tune] measure them

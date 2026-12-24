@@ -12,11 +12,11 @@ def brighten(x, out, n, gain, BLOCK: tl.constexpr):
 
 
 pixels = forebay.kernel.numel("image")
-brighten_images = forebay.Kernel(
+brighten_images = forebay.kernel.Kernel(
     brighten,
     args={
-        "x": forebay.In("image"),
-        "out": forebay.Out(
+        "x": forebay.kernel.In("image"),
+        "out": forebay.kernel.Out(
             "bright", forebay.DType.FLOAT32, forebay.kernel.like("image")
         ),
         "n": pixels,
@@ -37,8 +37,8 @@ Bind every parameter that is not a `tl.constexpr`:
 
 | binding | the kernel receives |
 |---|---|
-| [`forebay.In(column)`][forebay.kernel.In] | a pointer to a batch column, or an earlier output |
-| [`forebay.Out(...)`][forebay.kernel.Out] | a pointer to a new column, which forebay allocates |
+| [`forebay.kernel.In(column)`][forebay.kernel.In] | a batch column, or an earlier output |
+| [`forebay.kernel.Out(...)`][forebay.kernel.Out] | a new column, which forebay allocates |
 | a NumPy array | a pointer to a constant table, uploaded once |
 | an `int`, or an expression such as [`numel`][forebay.kernel.numel] or `dim` | an `int32` |
 | [`forebay.kernel.i64(...)`][forebay.kernel.i64] | an `int64` |
@@ -328,7 +328,7 @@ class In:
         object.__setattr__(
             self,
             "dtype",
-            None if dtype is None else dtype_of(dtype, f"forebay.In({column!r}, dtype=)"),
+            None if dtype is None else dtype_of(dtype, f"forebay.kernel.In({column!r}, dtype=)"),
         )
 
 
@@ -337,8 +337,8 @@ class Out:
     """A custom kernel's output column: allocated on the executor's stream, passed as a pointer.
 
     ```python
-    forebay.Out("bright", forebay.DType.FLOAT32, forebay.kernel.like("image"))
-    forebay.Out("sums", "float32", (forebay.kernel.samples(), 4), zero=True)
+    forebay.kernel.Out("bright", forebay.DType.FLOAT32, forebay.kernel.like("image"))
+    forebay.kernel.Out("sums", "float32", (forebay.kernel.samples(), 4), zero=True)
     ```
 
     Args:
@@ -373,7 +373,7 @@ class Out:
             "dtype",
             dtype
             if isinstance(dtype, DTypeLike)
-            else dtype_of(dtype, f"forebay.Out({column!r}, dtype=)"),
+            else dtype_of(dtype, f"forebay.kernel.Out({column!r}, dtype=)"),
         )
         object.__setattr__(self, "shape", shape)
         object.__setattr__(self, "zero", zero)

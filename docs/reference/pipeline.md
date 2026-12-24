@@ -256,7 +256,7 @@ it returns.
 
 ::: forebay.Batch
 
-::: forebay.ResumeState
+::: forebay.types.ResumeState
 
 ::: forebay.Epochs
 

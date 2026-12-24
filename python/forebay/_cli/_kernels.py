@@ -67,7 +67,7 @@ def add(commands: Command) -> None:
         python="forebay.kernels.bundle",
     )
     p.positional("bundle_dir", "where to write the kernels")
-    p.several("kernels", "MODULE:NAME", "a forebay.Kernel, or a list of them, in a module")
+    p.several("kernels", "MODULE:NAME", "a forebay.kernel.Kernel, or a list of them, in a module")
     p.flag("builtins", "compile forebay's own kernels too")
     p.several("archs", "ARCH", "the GPUs to compile for, as 10 x the compute capability, such as "
               "80 90 (default: this GPU)", type=int)  # fmt: skip

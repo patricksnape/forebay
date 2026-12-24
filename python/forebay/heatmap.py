@@ -115,7 +115,7 @@ def kernel(
     key: str = "heatmap",
     coords: Coords = Coords.INDEX,
 ) -> K.Kernel:
-    """Build the heatmaps of `column` as a `forebay.Kernel` declaration.
+    """Build the heatmaps of `column` as a `forebay.kernel.Kernel` declaration.
 
     Same interface as user kernels; prebuilt into the wheel.
 

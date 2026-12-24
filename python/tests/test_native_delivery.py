@@ -82,25 +82,25 @@ def kernels():
     from forebay import kernel as K
 
     n, per = K.numel("image"), K.numel("image") // K.samples()
-    first = forebay.Kernel(
+    first = forebay.kernel.Kernel(
         gain,
         args={
-            "x": forebay.In("image"),
-            "label": forebay.In("label"),
+            "x": forebay.kernel.In("image"),
+            "label": forebay.kernel.In("label"),
             "table": np.array([1.0, 2.0, 3.0, 4.0], np.float32),
             "draws": K.DRAWS,
-            "out": forebay.Out("scaled", forebay.DType.FLOAT32, K.like("image")),
-            "seen": forebay.Out("seen", forebay.DType.INT64, (K.samples(),), keep=False),
+            "out": forebay.kernel.Out("scaled", forebay.DType.FLOAT32, K.like("image")),
+            "seen": forebay.kernel.Out("seen", forebay.DType.INT64, (K.samples(),), keep=False),
             "per": per,
         },
         grid=(K.samples(), K.cdiv(per, 1024)),
         constexprs={"BLOCK": 1024},
     )
-    second = forebay.Kernel(
+    second = forebay.kernel.Kernel(
         block_sum,
         args={
-            "x": forebay.In("scaled"),
-            "out": forebay.Out("total", forebay.DType.FLOAT32, (1,)),
+            "x": forebay.kernel.In("scaled"),
+            "out": forebay.kernel.Out("total", forebay.DType.FLOAT32, (1,)),
             "n": n,
         },
         grid=(1,),
