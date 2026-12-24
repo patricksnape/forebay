@@ -4,7 +4,7 @@ What if no Forebay source reads your format? If you already have a loader that d
 it once and store what it returns. MNIST is a small example. Its images come in a binary
 format called IDX, which torchvision can read and Forebay cannot.
 
-## What the canonical loader does
+## What the original loader does { #what-the-canonical-loader-does }
 
 `reference.py` is the loader of [PyTorch's MNIST
 example](https://github.com/pytorch/examples/tree/acc295dc7b90714f1bf47f06004fc19a7fe235c4/mnist).
@@ -32,7 +32,7 @@ so they can stay in GPU memory if you set `forebay.tuning.Pools(gpu_pool_mb=)`.
 You can convert any loader in the same way. See [Bring your own
 loader](../guides/custom-loaders.md).
 
-## Checked against the canonical loader
+## Checked against the original loader { #checked-against-the-canonical-loader }
 
 `python zoo/mnist_from_loader/check.py MNIST_ROOT OUT` converts the 60,000 training
 images, which takes 2.5 s on a Ryzen 5 3600. It then compares every sample with

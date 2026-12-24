@@ -5,7 +5,7 @@ collections often come as WebDataset shards, tar files that hold an image and it
 next to each other. This example reads such shards in place and matches OpenCLIP's
 training input.
 
-## What the canonical loader does
+## What the original loader does { #what-the-canonical-loader-does }
 
 The original loader is `get_wds_dataset` in OpenCLIP's `open_clip_train/data.py`. It reads
 the tar shards, decodes the images, and renames the fields so that `image` is the `jpg`
@@ -69,7 +69,7 @@ Your captions may live somewhere other than next to the images.
 
 See [`forebay.index.table`][forebay.index.table] for the details.
 
-## Checked against the canonical loader
+## Checked against the original loader { #checked-against-the-canonical-loader }
 
 `python zoo/clip_wds/check.py OUT` compares the two loaders key by key.
 
@@ -94,7 +94,7 @@ prepared with [`prime_for`][forebay.priming.prime_for]. "Tuned" uses the setting
 [`tune`][forebay.tune] measured on this machine. [Performance](../performance/index.md)
 describes the method.
 
-| loader | rate | vs canonical | RAM added | VRAM added | first batch |
+| loader | rate | vs original | RAM added | VRAM added | first batch |
 |---|---|---|---|---|---|
 | open_clip wds (workers 12) | 1,578/s |  | 10.1 GB | 0.3 GB | 3.09 s |
 | Forebay as-is (tars) | 7,419/s | x4.7 | 3.6 GB | 0.8 GB | 23.85 s |

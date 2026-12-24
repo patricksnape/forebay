@@ -5,7 +5,7 @@ If you have tokenized a corpus for Megatron-LM, you have a `.bin` file of token 
 files and gives the batch that Megatron's `GPTDataset` gives, with positions and a loss
 mask that respect the document boundaries.
 
-## What the canonical loader does
+## What the original loader does { #what-the-canonical-loader-does }
 
 `reference.py` builds Megatron-Core's `GPTDataset` as Megatron-LM's `pretrain_gpt.py`
 does. For each epoch it
@@ -36,7 +36,7 @@ ID, 50256 for GPT-2.
 and `position_ids`. The inputs and labels are two views of the same tensor, shifted by one
 ID.
 
-## Checked against the canonical loader
+## Checked against the original loader { #checked-against-the-canonical-loader }
 
 `python zoo/lm_megatron/check.py OUT` runs the check on TinyStories, in the files that
 `zoo/lm_nanogpt/prepare.py` writes.

@@ -5,7 +5,7 @@ sd-scripts sort them into *buckets* of similar aspect ratio, so that each batch 
 single size and little is cropped away. They also repeat chosen images and vary the
 captions. This example does all three.
 
-## What the canonical loader does
+## What the original loader does { #what-the-canonical-loader-does }
 
 The original is kohya-ss/sd-scripts at commit 88ff6b5. Its modules import diffusers and
 transformers, so `reference.py` copies the functions it needs word for word.
@@ -51,7 +51,7 @@ at random.
 and [`TagDropout`][forebay.text.TagDropout] in kohya's order. `keep=1` leaves the first
 tag, `zoo_style`, in place. The draws depend on the plan's seed.
 
-## Checked against the canonical loader
+## Checked against the original loader { #checked-against-the-canonical-loader }
 
 `python zoo/sd_kohya/check.py DATA` runs the check.
 
@@ -81,7 +81,7 @@ copy of the data prepared with [`prime_for`][forebay.priming.prime_for]. "Tuned"
 settings that [`tune`][forebay.tune] measured on this machine.
 [Performance](../performance/index.md) describes the method.
 
-| loader | rate | vs canonical | RAM added | VRAM added | first batch |
+| loader | rate | vs original | RAM added | VRAM added | first batch |
 |---|---|---|---|---|---|
 | kohya dataset (workers 12) | 606/s |  | 1.5 GB | 0.0 GB | 1.05 s |
 | Forebay as-is (JPEGs in place) | 5,635/s | x9.3 | 1.2 GB | 0.2 GB | 0.34 s |

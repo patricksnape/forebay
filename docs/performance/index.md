@@ -4,7 +4,7 @@ The [loader zoo](../examples/index.md) measures how quickly each loader supplies
 particular training workload. The table distinguishes three configurations where measurements are
 available.
 
-1. **Canonical** uses the upstream loader or the port identified in the recipe. For PyTorch
+1. **Original** uses the upstream loader or the port identified in the recipe. For PyTorch
    DataLoader baselines, the table gives the measured worker count.
 2. **As-is** reads the source data using the preparation and decoder listed for that workload.
 3. **Primed or tuned** measures the effect of changing the stored layout, runtime settings or both.
@@ -43,7 +43,7 @@ It follows two workloads from the first batch through training and a mid-epoch r
 
 ## Throughput
 
-| entry | canonical | Forebay as-is | primed + tuned |
+| entry | original | Forebay as-is | primed + tuned |
 |---|---|---|---|
 | [image_cls_timm](../examples/image_cls_timm.md) (ImageNet-500, RandAugment + erasing + mixup) | 2,069/s (timm DataLoader (workers 12)) | 15,102/s (x7.3) | 29,179/s (x14.1) (Forebay primed + tuned) |
 | [clip_wds](../examples/clip_wds.md) (COCO wds, B 256) | 1,578/s (open_clip wds (workers 12)) | 7,419/s (x4.7) | 23,300/s (x14.8) (Forebay primed + tuned) |
@@ -79,7 +79,7 @@ loader. VRAM is the peak of the GPU's used memory, also as added; the bench is t
 as a median. The bench reports the first run in a process, which includes worker start-up and kernel
 compiles, as "cold".
 
-| entry | canonical: RAM / VRAM / first batch | Forebay as-is | Forebay, the last row of the throughput table |
+| entry | original: RAM / VRAM / first batch | Forebay as-is | Forebay, the last row of the throughput table |
 |---|---|---|---|
 | image_cls_timm | +6.2 / +0.4 / 2.34 s | +0.6 / +1.1 / 0.40 s | +0.9 / +0.6 / 0.89 s |
 | clip_wds | +10.1 / +0.3 / 3.09 s | +3.6 / +0.8 / 23.85 s | +1.0 / +1.5 / 1.83 s |
@@ -100,13 +100,13 @@ compiles, as "cold".
 | ava256 | +8.8 / +0.6 / 16.97 s | +0.9 / +2.0 / 0.23 s | +0.9 / +2.9 / 0.22 s |
 | detection_yolo | +2.4 / +0.0 / 0.92 s | +0.1 / +0.1 / 0.09 s | +0.4 / +0.2 / 0.09 s |
 
-Where the canonical loader's workers carry heavy state, Forebay adds less RAM: about 10x less for CLIP and AVA,
+Where the original loader's workers carry heavy state, Forebay adds less RAM: about 10x less for CLIP and AVA,
 7x for image_cls, 4x for RAFT and metric learning, 6x for faces and 16x for multiview. TalkVerse's workers add
 22.8 GB, Forebay 0.3 GB.
 
 Forebay uses more VRAM, up to +2.9 GB for decode buffers, output pools and a prefetched batch, and +8.0 GB for
 TalkVerse's 145-frame 720p clips decoded by NVDEC (+4.9 GB on the CPU path). Warm, it reaches its first batch
-sooner than the canonical loader on every entry except clip_wds as-is, whose 23.9 s is its tokenizer processes
+sooner than the original loader on every entry except clip_wds as-is, whose 23.9 s is its tokenizer processes
 starting.
 
 ## Bottlenecks

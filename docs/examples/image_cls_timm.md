@@ -4,7 +4,7 @@ Many ImageNet recipes use the same strong augmentation from timm: random crops,
 RandAugment, random erasing, then Mixup or CutMix over the batch. It costs a lot of CPU
 time in a `DataLoader`. This example runs the same policy in Forebay's kernels.
 
-## What the canonical loader does
+## What the original loader does { #what-the-canonical-loader-does }
 
 `reference.py` uses timm's own classes. The transform for each image is
 
@@ -43,7 +43,7 @@ Follow an image through the pipeline.
    soft targets. [`forebay.Mixup`][forebay.Mixup] covers Mixup and CutMix in timm's batch,
    pair and element modes.
 
-## Checked against the canonical loader
+## Checked against the original loader { #checked-against-the-canonical-loader }
 
 `python zoo/image_cls_timm/check.py IMAGE_LANCE` compares every random decision with the
 ones timm recorded, and then the pixels.
@@ -73,7 +73,7 @@ was in the page cache. "As-is" reads the source files in place with the default 
 "Tuned" uses the settings that [`tune`][forebay.tune] measured on this machine.
 [Performance](../performance/index.md) describes the method.
 
-| loader | rate | vs canonical | RAM added | VRAM added | first batch |
+| loader | rate | vs original | RAM added | VRAM added | first batch |
 |---|---|---|---|---|---|
 | timm DataLoader (workers 12) | 2,069/s |  | 6.2 GB | 0.4 GB | 2.34 s |
 | Forebay as-is (JPEG folder) | 15,102/s | x7.3 | 0.6 GB | 1.1 GB | 0.40 s |

@@ -5,7 +5,7 @@ several clips across the video, crop each in several places and average the scor
 example makes the 5 clips x 3 crops of mmaction2 and VideoMAE, and shows how to avoid
 decoding each clip three times.
 
-## What the canonical loader does
+## What the original loader does { #what-the-canonical-loader-does }
 
 `reference.py` ports mmaction2.
 
@@ -39,7 +39,7 @@ both together.
 The three crops of a clip show the same frames. `gpu_pool_mb` keeps decoded frames in GPU
 memory, so Forebay decodes them once and crops them three times.
 
-## Checked against the canonical loader
+## Checked against the original loader { #checked-against-the-canonical-loader }
 
 `python zoo/video_multiview/check.py K400_INDEX` runs the check on 20 videos, or 300
 views. `K400_INDEX` is a dataset of the MP4 files, made with `forebay.index.files`.
@@ -62,7 +62,7 @@ cache. "As-is" reads the MP4 files in place with the default settings, and "inge
 reads a Forebay dataset written from them. [Performance](../performance/index.md)
 describes the method.
 
-| loader | rate | vs canonical | RAM added | VRAM added | first batch |
+| loader | rate | vs original | RAM added | VRAM added | first batch |
 |---|---|---|---|---|---|
 | mmaction-style decord (workers 12) | 552/s |  | 4.8 GB | 0.0 GB | 2.14 s |
 | Forebay as-is (mp4 files) | 290/s | x0.5 | 0.3 GB | 1.0 GB | 0.55 s |

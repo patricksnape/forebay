@@ -5,7 +5,7 @@ own, most of the batch would be padding. *Packing* puts several records in one s
 a mask limits the loss to the answers. This example packs records as TRL's `SFTTrainer`
 does.
 
-## What the canonical loader does
+## What the original loader does { #what-the-canonical-loader-does }
 
 `reference.py` runs `SFTTrainer` from [TRL](https://github.com/huggingface/trl) with
 `packing=True`, `padding_free=True` and `completion_only_loss=True`. The data is the
@@ -40,7 +40,7 @@ as in TRL. With `Shuffle.GLOBAL`, the whole epoch is one pool.
 record starts and the position of each ID in its record. An attention layer can use them
 to stop records from seeing each other.
 
-## Checked against the canonical loader
+## Checked against the original loader { #checked-against-the-canonical-loader }
 
 `python zoo/sft_trl/check.py TLDR_DIR GPT2_DIR OUT` runs the check on the `train` split,
 116,722 records.

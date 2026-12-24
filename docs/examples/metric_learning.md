@@ -5,7 +5,7 @@ compares images within a batch, so each batch needs several classes and several 
 each. This is often called *P x K* sampling. This example builds such batches as
 `MPerClassSampler` does.
 
-## What the canonical loader does
+## What the original loader does { #what-the-canonical-loader-does }
 
 The original is `MPerClassSampler(labels, m, batch_size)` from pytorch-metric-learning v3
 ([source](https://github.com/KevinMusgrave/pytorch-metric-learning/blob/0e0a963a047c4c3e92c262d49f6ae41553338f8b/src/pytorch_metric_learning/samplers/m_per_class_sampler.py)).
@@ -35,7 +35,7 @@ Four arguments of the plan replace the sampler.
 [`forebay.Image`][forebay.Image] then decodes the images, crops them at random and flips
 them.
 
-## Checked against the canonical loader
+## Checked against the original loader { #checked-against-the-canonical-loader }
 
 `python zoo/metric_learning/check.py IMAGE_LANCE` runs the check on a Lance dataset of
 images with a `label` column. These results are for the ImageNet validation set with
@@ -61,7 +61,7 @@ was in the page cache. "As-is" reads the source files in place with the default 
 "Tuned" uses the settings that [`tune`][forebay.tune] measured on this machine.
 [Performance](../performance/index.md) describes the method.
 
-| loader | rate | vs canonical | RAM added | VRAM added | first batch |
+| loader | rate | vs original | RAM added | VRAM added | first batch |
 |---|---|---|---|---|---|
 | PML + ImageFolder (workers 12) | 2,615/s |  | 5.8 GB | 0.3 GB | 1.97 s |
 | Forebay as-is (JPEG folder) | 28,986/s | x11.1 | 1.6 GB | 0.7 GB | 1.51 s |

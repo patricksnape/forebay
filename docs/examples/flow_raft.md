@@ -4,7 +4,7 @@ An optical flow model takes two frames and predicts how far each pixel moves bet
 When you crop, scale or flip the frames, the flow has to change with them. This example
 applies RAFT's augmentation to pairs of frames from Sintel.
 
-## What the canonical loader does
+## What the original loader does { #what-the-canonical-loader-does }
 
 The original is `core/utils/augmentor.py` from princeton-vl/RAFT. `reference.py` ports its
 random draws.
@@ -40,7 +40,7 @@ only has to name the two images.
 | `color_transform` | [`ColorJitter`][forebay.ColorJitter] with `asymmetric=0.2`, which gives the second image its own draw with probability 0.2 |
 | `eraser_transform` | [`Occlude`][forebay.Occlude] with `columns=("img2",)`, which restricts the boxes to the second image |
 
-## Checked against the canonical loader
+## Checked against the original loader { #checked-against-the-canonical-loader }
 
 `python zoo/flow_raft/check.py SINTEL_VIEW SINTEL_ROOT` compares the random decisions of
 both, then checks batches of Sintel.
@@ -63,7 +63,7 @@ copy of the data prepared with [`prime_for`][forebay.priming.prime_for]. "Tuned"
 settings that [`tune`][forebay.tune] measured on this machine.
 [Performance](../performance/index.md) describes the method.
 
-| loader | rate | vs canonical | RAM added | VRAM added | first batch |
+| loader | rate | vs original | RAM added | VRAM added | first batch |
 |---|---|---|---|---|---|
 | RAFT FlowDataset (workers 12) | 108/s |  | 2.1 GB | 0.1 GB | 1.29 s |
 | Forebay as-is (PNG + .flo) | 1,200/s | x11.1 | 0.5 GB | 0.3 GB | 0.33 s |

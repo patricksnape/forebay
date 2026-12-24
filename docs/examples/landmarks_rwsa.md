@@ -5,7 +5,7 @@ training data needs more than images: the landmarks must follow every crop, flip
 rotation, and many models learn from a heatmap for each point. This example builds that
 input for the WFLW dataset, as RwSa's training code for the STAR detector does.
 
-## What the canonical loader does
+## What the original loader does { #what-the-canonical-loader-does }
 
 The original is RwSa's `AlignmentDataset`, in `data/dataset`, with its WFLW data module.
 `reference.py` builds it from a checkout of the repository. For each face, it takes these
@@ -88,7 +88,7 @@ heatmaps*, with a sigma of 0.75 and stretched by 0.5 along each contour of the f
 
 </details>
 
-## Checked against the canonical loader
+## Checked against the original loader { #checked-against-the-canonical-loader }
 
 `python zoo/landmarks_rwsa/check.py DATASET META RWSA_REPO TRAIN_TSV IMAGE_DIR` runs the
 check.
@@ -116,7 +116,7 @@ an A100-SXM4-80GB, 16 CPU cores and 64 GiB of RAM (Modal), and the data was in t
 cache. "Tuned" uses the settings that [`tune`][forebay.tune] measured on this machine.
 [Performance](../performance/index.md) describes the method.
 
-| loader | rate | vs canonical | RAM added | VRAM added | first batch |
+| loader | rate | vs original | RAM added | VRAM added | first batch |
 |---|---|---|---|---|---|
 | RwSa AlignmentDataset, heatmaps + edge maps (workers 12) | 988/s |  | 3.9 GB | 0.2 GB | 1.24 s |
 | RwSa AlignmentDataset, heatmaps only (workers 12) | 993/s | x1.0 | 4.3 GB | 0.2 GB | 1.29 s |

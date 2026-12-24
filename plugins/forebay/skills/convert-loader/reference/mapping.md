@@ -124,7 +124,7 @@ RNG. The parameters are in the [API reference](https://forebay.readthedocs.io/en
 Ops apply in one fixed order: geometric, `RandAugment`, colour, blur, noise, `Normalize`, erasing and
 occlusion. Listing them out of order is an error. A `Compose` that puts a colour op before a flip or an
 affine cannot be written that way, because the geometric op runs first. The [zoo](https://forebay.readthedocs.io/en/latest/examples/)
-pipelines are checked to deliver the same batches as their canonical loaders.
+pipelines are checked to deliver the same batches as their original loaders.
 
 ## What has no Forebay equivalent
 

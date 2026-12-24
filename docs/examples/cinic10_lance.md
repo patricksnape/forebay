@@ -4,7 +4,7 @@ If your images are already in a Lance dataset, you may be able to train from it 
 converting anything. This example reads the published Lance release of CINIC-10, a set of
 32 x 32 images in ten classes, and gives the same inputs as the recipe it comes with.
 
-## What the canonical loader does
+## What the original loader does { #what-the-canonical-loader-does }
 
 The original loader is the image classification example of
 [lance-deeplearning-recipes](https://github.com/lancedb/lance-deeplearning-recipes/tree/27ddd608177205cc6f6fc9302f38b2d9df6dd56c/examples/image-classification).
@@ -32,7 +32,7 @@ GPU.
 [`forebay.Fields`][forebay.Fields] delivers them as integers that number the sorted names.
 The recipe's `CLASSES` list is in the same order, so the integers match its class indices.
 
-## Checked against the canonical loader
+## Checked against the original loader { #checked-against-the-canonical-loader }
 
 `python zoo/cinic10_lance/check.py cinic_test.lance` runs the check. For every row Forebay
 delivers, the recipe's own dataset class provides the label and the pixels to compare
@@ -55,7 +55,7 @@ uses the settings that [`tune`][forebay.tune] measured on this machine.
 [Performance](../performance/index.md) describes the method. Other work was running on the
 machine at the time, at a load average of about 6.
 
-| loader | rate | vs canonical | RAM added | VRAM added | first batch |
+| loader | rate | vs original | RAM added | VRAM added | first batch |
 |---|---|---|---|---|---|
 | recipe (Lance take + PIL, workers 12) | 14,671/s |  | 0.8 GB | 0.0 GB | 0.53 s |
 | Forebay as-is (Lance, in place) | 59,696/s | x4.1 | 0.0 GB | 0.0 GB | 0.06 s |

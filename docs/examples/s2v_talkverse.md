@@ -5,7 +5,7 @@ needs a long clip, the matching piece of audio and an embedding of the caption, 
 sound must line up with the lips. This example prepares that input as TalkVerse does for a
 model in the style of Wan2.2-S2V.
 
-## What the canonical loader does
+## What the original loader does { #what-the-canonical-loader-does }
 
 `reference.py` imports the dataset class `VideoDatasetWithContextDynamicReso` from a clone
 of the TalkVerse repository. For each item, it takes these steps.
@@ -63,7 +63,7 @@ it on the GPU.
 
 </details>
 
-## Checked against the canonical loader
+## Checked against the original loader { #checked-against-the-canonical-loader }
 
 `python zoo/s2v_talkverse/check.py DATASET_DIR TALKVERSE_REPO` calls TalkVerse's
 `__getitem__` for each clip that Forebay delivers, with the random start set to Forebay's.
@@ -94,7 +94,7 @@ in steady state, each the median of alternating runs. The machine had an A100-SX
 16 CPU cores and 64 GiB of RAM (Modal), and the data was in the page cache.
 [Performance](../performance/index.md) describes the method.
 
-| loader | rate | vs canonical | RAM added | VRAM added | first batch |
+| loader | rate | vs original | RAM added | VRAM added | first batch |
 |---|---|---|---|---|---|
 | TalkVerse dataset (3 workers) | 0.60/s |  | 22.8 GB | 2.9 GB | 6.86 s |
 | Forebay (NVDEC) | 7.33/s | x12.1 | 0.3 GB | 8.0 GB | 0.38 s |

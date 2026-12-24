@@ -5,7 +5,7 @@ second or so of movement. One training sample then needs video frames, states an
 from different moments of the same episode. This example assembles them from a LeRobot v3
 dataset, `pusht`, with the time offsets that diffusion policy uses.
 
-## What the canonical loader does
+## What the original loader does { #what-the-canonical-loader-does }
 
 `reference.py` ports the datasets of `huggingface/lerobot`. You list the moments you want
 in `delta_timestamps`, in seconds from an *anchor* frame.
@@ -50,7 +50,7 @@ repeated.
 samples at the same times with the same random draws. Each arrives under its own name,
 such as `batch["cam_a"]`.
 
-## Checked against the canonical loader
+## Checked against the original loader { #checked-against-the-canonical-loader }
 
 `python zoo/lerobot_pusht/check.py PUSHT INDEX_DIR` runs the check on 25,650 frames.
 
@@ -72,7 +72,7 @@ alternating runs. The machine had an A100-SXM4-80GB, 16 CPU cores and 64 GiB of 
 [`tune`][forebay.tune] measured on this machine. [Performance](../performance/index.md)
 describes the method.
 
-| loader | rate | vs canonical | RAM added | VRAM added | first batch |
+| loader | rate | vs original | RAM added | VRAM added | first batch |
 |---|---|---|---|---|---|
 | LeRobot __getitem__ path, ported (workers 8) | 828/s |  | 1.2 GB | 0.0 GB | 1.15 s |
 | Forebay (AV1 in place, CPU decode, offsets) | 20,482/s | x24.7 | 0.3 GB | 0.0 GB | 0.12 s |

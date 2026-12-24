@@ -4,7 +4,7 @@ Flickr8k has five captions for each image. This example trains a CLIP-style mode
 longest one. It reads the dataset's Lance release in place, and matches the pixels and
 tokens of the recipe it comes with.
 
-## What the canonical loader does
+## What the original loader does { #what-the-canonical-loader-does }
 
 The original loader is the CLIP training example of
 [lance-deeplearning-recipes](https://github.com/lancedb/lance-deeplearning-recipes/tree/27ddd608177205cc6f6fc9302f38b2d9df6dd56c/examples/clip-training).
@@ -37,7 +37,7 @@ resizes it on the CPU threads, whose filter is torchvision's antialiased bilinea
 bert-base-cased vocabulary. A map stage, `BertInputs`, adds the attention mask and token
 types that BERT expects.
 
-## Checked against the canonical loader
+## Checked against the original loader { #checked-against-the-canonical-loader }
 
 `python zoo/flickr8k_clip/check.py flickr8k.lance` reads the rows in order with both
 loaders. The recipe's own dataset class provides the tokens and pixels to compare with.
@@ -62,7 +62,7 @@ uses the settings that [`tune`][forebay.tune] measured on this machine.
 [Performance](../performance/index.md) describes the method. Other work was running on the
 machine at the time, at a load average of about 5.
 
-| loader | rate | vs canonical | RAM added | VRAM added | first batch |
+| loader | rate | vs original | RAM added | VRAM added | first batch |
 |---|---|---|---|---|---|
 | recipe (Lance take + OpenCV, workers 12) | 1,216/s |  | 1.2 GB | 0.0 GB | 0.93 s |
 | Forebay as-is (Lance, in place) | 8,972/s | x7.4 | 0.1 GB | 0.1 GB | 0.06 s |

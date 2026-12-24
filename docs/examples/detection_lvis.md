@@ -5,7 +5,7 @@ detectron2 trains on it by repeating images with rare categories and by batching
 the same orientation to reduce padding. This example does both, and moves the boxes and
 polygons with each image.
 
-## What the canonical loader does
+## What the original loader does { #what-the-canonical-loader-does }
 
 detectron2 needs a compiled install, so `reference.py` ports the parts that decide what is
 loaded. They come from `data/samplers/distributed_sampler.py`, `data/common.py` and
@@ -77,7 +77,7 @@ belong to each row.
 
 </details>
 
-## Checked against the canonical loader
+## Checked against the original loader { #checked-against-the-canonical-loader }
 
 `python zoo/detection_lvis/check.py OUT` runs both over 4 epochs in batches of 16.
 
@@ -108,7 +108,7 @@ copy of the data prepared with [`prime_for`][forebay.priming.prime_for]. "Tuned"
 settings that [`tune`][forebay.tune] measured on this machine.
 [Performance](../performance/index.md) describes the method.
 
-| loader | rate | vs canonical | RAM added | VRAM added | first batch |
+| loader | rate | vs original | RAM added | VRAM added | first batch |
 |---|---|---|---|---|---|
 | detectron2 mapper (workers 12) | 851/s |  | 1.9 GB | 0.1 GB | 0.97 s |
 | Forebay as-is (JPEGs in place) | 7,532/s | x8.9 | 1.0 GB | 0.8 GB | 0.38 s |

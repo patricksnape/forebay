@@ -4,7 +4,7 @@ A mosaic joins four training images into one, so the model sees more objects at 
 scales in every sample. The boxes have to move with their images, and some fall outside
 the result. This example reproduces the Ultralytics YOLO version on the GPU.
 
-## What the canonical loader does
+## What the original loader does { #what-the-canonical-loader-does }
 
 The original is `data/augment.py` from ultralytics 8.x. `check.py` runs its own classes.
 
@@ -52,7 +52,7 @@ rules for the boxes. RandomHSV uses a port of OpenCV's 8-bit HSV conversion, wit
 table for each image as in ultralytics. The random draws depend on the seed and the
 position of the sample. The other three images of a mosaic come from the same batch.
 
-## Checked against the canonical loader
+## Checked against the original loader { #checked-against-the-canonical-loader }
 
 `python zoo/detection_yolo/check.py YOLO_DIR` uses the COCO val2017 images with LVIS
 boxes. It replays Forebay's random draws through the ultralytics classes and compares the
@@ -78,7 +78,7 @@ settings that [`tune`][forebay.tune] measured on this machine.
 The Forebay rows were measured with a loader that attached the boxes in a `Pipeline.map`,
 not with the one above.
 
-| loader | rate | vs canonical | RAM added | VRAM added | first batch |
+| loader | rate | vs original | RAM added | VRAM added | first batch |
 |---|---|---|---|---|---|
 | ultralytics YOLODataset (workers 12) | 1,167/s |  | 2.4 GB | 0.0 GB | 0.92 s |
 | Forebay (`forebay.Image` + mosaic kernel) | 2,363/s | x2.0 | 0.1 GB | 0.1 GB | 0.09 s |

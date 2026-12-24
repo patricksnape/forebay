@@ -4,7 +4,7 @@ To train a facial landmark model on video, you need short clips that follow one 
 the landmarks in the right place in every frame. This example cuts such clips from the
 300VW videos and applies the geometric augmentation of STAR, a landmark detector.
 
-## What the canonical loader does
+## What the original loader does { #what-the-canonical-loader-does }
 
 `reference.py` ports the augmentation from ZhenglinZhou/STAR and applies it to a whole
 clip at a time.
@@ -66,7 +66,7 @@ Most of each video frame is not the face. The loader has two variants that read 
 
 </details>
 
-## Checked against the canonical loader
+## Checked against the original loader { #checked-against-the-canonical-loader }
 
 `python zoo/faces_star/check.py w7/lance w7` runs the check.
 
@@ -92,7 +92,7 @@ cache. "Primed" reads a copy of the data prepared with
 [`prime_for`][forebay.priming.prime_for]. [Performance](../performance/index.md) describes
 the method.
 
-| loader | rate | vs canonical | RAM added | VRAM added | first batch |
+| loader | rate | vs original | RAM added | VRAM added | first batch |
 |---|---|---|---|---|---|
 | STAR clip loader (workers 12) | 195/s |  | 2.5 GB | 0.1 GB | 1.23 s |
 | Forebay (videos, NVDEC) | 411/s | x2.1 | 0.3 GB | 0.7 GB | 0.44 s |

@@ -5,7 +5,7 @@ small part of it. A common answer is to cut small boxes, half of them centred on
 organ. This example does this for the spleen, on the Medical Segmentation Decathlon, with
 the sampling rule of MONAI's `RandCropByPosNegLabeld`.
 
-## What the canonical loader does
+## What the original loader does { #what-the-canonical-loader-does }
 
 `reference.py` calls the functions of MONAI 1.6.
 
@@ -48,7 +48,7 @@ foreground, like MONAI's `pos=1, neg=1`.
 Two [`forebay.Tensor`][forebay.Tensor] sources read the image and its label map, and the
 same box cuts both. `intensity=(-57, 164, 0, 1)` scales and clips the image on the GPU.
 
-## Checked against the canonical loader
+## Checked against the original loader { #checked-against-the-canonical-loader }
 
 `python zoo/medical_monai/check.py Task09_Spleen OUT` runs the check.
 
@@ -72,7 +72,7 @@ Rates are samples per second in steady state, each the median of alternating run
 machine had an A100-SXM4-80GB, 16 CPU cores and 64 GiB of RAM (Modal), and the data was in
 the page cache. [Performance](../performance/index.md) describes the method.
 
-| loader | rate | vs canonical | RAM added | VRAM added | first batch |
+| loader | rate | vs original | RAM added | VRAM added | first batch |
 |---|---|---|---|---|---|
 | MONAI CacheDataset (workers 8) | 29/s |  | 3.2 GB | 0.1 GB | 2.70 s |
 | Forebay (ingested volumes) | 2,163/s | x74.3 | 1.9 GB | 0.8 GB | 0.70 s |

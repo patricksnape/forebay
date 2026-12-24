@@ -5,7 +5,7 @@ is a clip of one frame, and videos come in many lengths and shapes. Only samples
 same size can share a batch. This example plans both kinds with the rules of musubi-tuner,
 by kohya-ss, and reads either the pixels or cached latents.
 
-## What the canonical loader does
+## What the original loader does { #what-the-canonical-loader-does }
 
 `reference.py` imports the rules from a clone of musubi-tuner. They are in
 `src/musubi_tuner/dataset/`, in `bucket.py`, `media_utils.py` and
@@ -81,7 +81,7 @@ runs on a GPU or the CPU.
 --8<-- "docs/snippets/trainer_wan.py"
 ```
 
-## Checked against the canonical loader
+## Checked against the original loader { #checked-against-the-canonical-loader }
 
 `python zoo/t2v_wan/check.py OUT_DIR MUSUBI_REPO` runs the check, here against
 musubi-tuner f8a1b03. The data is 120 clips of OpenVid-1M and 600 images of PD12M.

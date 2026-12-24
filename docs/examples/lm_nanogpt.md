@@ -4,7 +4,7 @@ nanoGPT stores its training text as one long file of token IDs, `train.bin`. Eac
 is a slice of that file, and the target is the same slice moved along by one ID. This
 example reads the same file and gives the same `x` and `y`.
 
-## What the canonical loader does
+## What the original loader does { #what-the-canonical-loader-does }
 
 `reference.py` is the `get_batch` function of
 [nanoGPT](https://github.com/karpathy/nanoGPT). `train.bin` holds GPT-2 IDs as `uint16` in
@@ -35,7 +35,7 @@ can choose how they are shuffled.
 | `Shuffle.GLOBAL` | Shuffles all windows afresh each epoch. |
 | [`Blocks`][forebay.Blocks], with `blocks=True` | Reads 1 MiB at a time and shuffles the windows of 64 such blocks together. The reads are larger. |
 
-## Checked against the canonical loader
+## Checked against the original loader { #checked-against-the-canonical-loader }
 
 `python zoo/lm_nanogpt/check.py OUT` runs the check on TinyStories.
 `zoo/lm_nanogpt/prepare.py` tokenizes it with GPT-2 into 541,469,600 IDs.

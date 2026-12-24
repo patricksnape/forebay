@@ -7,7 +7,7 @@ example reproduces it on Argoverse 2 and reads seven camera images for each samp
 CBGS is usually run on nuScenes. Argoverse 2 takes its place here because it is public and
 needs no account.
 
-## What the canonical loader does
+## What the original loader does { #what-the-canonical-loader-does }
 
 `reference.py` ports `CBGSDataset._get_sample_indices` from mmdet3d.
 
@@ -42,7 +42,7 @@ Three parts of this loader do the work.
   the start of a log some of those sweeps do not exist.
   `batch[forebay.keys.is_pad_of("timestamp_ns")]` marks them.
 
-## Checked against the canonical loader
+## Checked against the original loader { #checked-against-the-canonical-loader }
 
 `python zoo/av2_cbgs/check.py DATA` compares 40 Forebay epochs with 40 CBGS draws.
 
@@ -67,7 +67,7 @@ of alternating runs. The machine had an A100-SXM4-80GB, 16 CPU cores and 64 GiB 
 (Modal), and the data was in the page cache. [Performance](../performance/index.md)
 describes the method.
 
-| loader | rate | vs canonical | RAM added | VRAM added | first batch |
+| loader | rate | vs original | RAM added | VRAM added | first batch |
 |---|---|---|---|---|---|
 | mmdet3d path ported: CBGS + cv2 multi-view load (workers 12) | 70/s |  | 1.2 GB | 0.0 GB | 1.33 s |
 | Forebay (7 image sources, DCT-scaled decode) | 381/s | x5.5 | 0.9 GB | 0.2 GB | 0.29 s |
