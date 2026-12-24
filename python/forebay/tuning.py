@@ -24,7 +24,7 @@ import threading
 import time
 from collections.abc import Mapping, Sequence
 from dataclasses import asdict, dataclass, field, fields, replace
-from typing import TYPE_CHECKING, Any, cast
+from typing import TYPE_CHECKING, Any, NamedTuple, cast
 
 from forebay._checks import (
     fields as check_fields,
@@ -669,7 +669,8 @@ class Trial:
     Args:
         knob: The knob varied, by dotted name (`"loader.threads"`).
         value: The value tried.
-        rate: Median rate over the runs (samples/s).
+        rate: Median rate over the runs (samples/s). For a run that stopped after its first second,
+            an estimate from that second.
         runs: The rate of each run.
         kept: Whether the value became the current tuning (it beat the best by `min_gain`).
         ram_gb: Host RAM the trial added at peak, in GB, over the moment it started.
@@ -913,6 +914,10 @@ class _RamWatch:
         return self.peak / 1e9
 
 
+#: `measure` takes a run's early rate after this many seconds and batches.
+_EARLY_S, _EARLY_BATCHES = 1.0, 10
+
+
 def measure(
     pipe: "Pipeline",
     tuning: Tuning | None,
@@ -921,6 +926,7 @@ def measure(
     min_seconds: float = 3.0,
     ram_limit: int | None = None,
     usage: dict[str, float] | None = None,
+    early_to_beat: float | None = None,
 ) -> tuple[float, float]:
     """Measure `pipe` with `tuning`.
 
@@ -934,7 +940,11 @@ def measure(
         warmup: Batches run before the clock starts.
         min_seconds: Measure for at least this long.
         ram_limit: Host RAM in bytes the run may add; past it the run stops with `OverBudget`.
-        usage: If given, `usage["ram_gb"]` is set to the RAM the run added at peak.
+        usage: If given, `usage["ram_gb"]` is set to the RAM the run added at peak,
+            `usage["early"]` to its rate over the first second, and `usage["stopped"]` to 1 if it
+            stopped there.
+        early_to_beat: The run stops after its first second if its rate is below this. Compare with
+            another run's `usage["early"]`: a run is slower while it starts than as a whole.
 
     Returns:
         `(samples/s, delivered GB/s)`.
@@ -946,6 +956,8 @@ def measure(
     lib = p._lib
     t0: float | None = None
     n, nb = 0, 0
+    early: float | None = None
+    stopped = False
     watch = _RamWatch(ram_limit)
     it = iter(p)
     try:
@@ -957,6 +969,13 @@ def measure(
             if i == warmup:
                 lib.synchronize()
                 t0, n, nb = time.perf_counter(), 0, 0
+            elif early is None and t0 is not None and i >= warmup + _EARLY_BATCHES:
+                dt = time.perf_counter() - t0
+                if dt >= _EARLY_S:
+                    early = n / dt
+                    if early_to_beat is not None and early < early_to_beat:
+                        stopped = True
+                        break
             n += pipe.plan.local_batch_size
             nb += _nbytes(b, lib)
             if (
@@ -978,11 +997,23 @@ def measure(
         lib.release_cache()
         ram = watch.stop()
         if usage is not None:
-            usage["ram_gb"] = ram
+            usage["ram_gb"], usage["stopped"] = ram, float(stopped)
+            if early is not None:
+                usage["early"] = early
     # A short run can finish between samples.
     if ram_limit is not None and ram * 1e9 > ram_limit:
         raise errors.OverBudget(f"added {ram:.2f} GB of host RAM (budget {ram_limit / 1e9:.1f} GB)")
     return n / dt, nb / dt / 1e9
+
+
+class _Run(NamedTuple):
+    """One run of `tune`; `early` is the rate of its first second, where it may have stopped."""
+
+    rate: float
+    gbps: float
+    ram_gb: float
+    early: float | None
+    stopped: bool
 
 
 def _out_of_memory(e: BaseException) -> bool:
@@ -1010,6 +1041,7 @@ def tune(
 
     It changes one setting at a time and runs the pipeline with each value. A value is kept only if
     it is clearly faster. A value that uses too much memory is rejected, along with the larger ones.
+    Most values make no difference. Their run stops after about a second and is not repeated.
 
     Tune the pipeline as it will run, with its output method, because the best settings for a GPU
     and a CPU differ. If training reads from the page cache, warm the cache first. See
@@ -1022,9 +1054,9 @@ def tune(
         start: The settings to start from. `None` uses the pipeline's own.
         batches: The fewest batches per run.
         warmup: The batches before the clock starts.
-        repeats: The runs per value. The median counts.
+        repeats: The runs per value that looks faster. The median counts.
         min_gain: How much faster a value must be to be kept, as a fraction.
-        min_seconds: The shortest run, in seconds.
+        min_seconds: The shortest run, in seconds, unless it stops early.
         ram_budget_gb: The most host memory that a trial may add, in GB. `None` allows a quarter of
             what is free.
 
@@ -1053,22 +1085,17 @@ def tune(
     cur = start or (pipe._tuning if pipe._tuning is not None else Tuning())
     budget = int((ram_budget_gb * 1e9) if ram_budget_gb is not None else available_ram_bytes() / 4)
 
-    def med(t: Tuning, limit: int | None) -> tuple[float, list[float], float, float]:
-        runs: list[tuple[float, float]] = []
-        ram = 0.0
-        for _ in range(repeats):
-            u: dict[str, float] = {}
-            runs.append(measure(pipe, t, batches, warmup, min_seconds, ram_limit=limit, usage=u))
-            ram = max(ram, u["ram_gb"])
-        return (
-            statistics.median(r[0] for r in runs),
-            [r[0] for r in runs],
-            statistics.median(r[1] for r in runs),
-            ram,
+    def run(t: Tuning, limit: int | None, early: float | None = None) -> _Run:
+        u: dict[str, float] = {}
+        rate, gbps = measure(
+            pipe, t, batches, warmup, min_seconds, ram_limit=limit, usage=u, early_to_beat=early
         )
+        return _Run(rate, gbps, u["ram_gb"], u.get("early"), bool(u.get("stopped")))
 
     # The budget is for the trials: the loop already runs with `cur`.
-    base, _, gb, _ = med(cur, None)
+    best_runs = [run(cur, None) for _ in range(repeats)]
+    base = statistics.median(r.rate for r in best_runs)
+    gb = statistics.median(r.gbps for r in best_runs)
     rep = TuneReport(cur, base, base, "samples/s", gbps={str(cur): gb}, ram_budget_gb=budget / 1e9)
     best = base
     for knob, values in grid.items():
@@ -1077,7 +1104,12 @@ def tune(
                 continue
             t = cur.with_knob(knob, v)
             try:
-                m, runs, gb, ram = med(t, budget)
+                # A value must be faster than the best by half of `min_gain` to go on.
+                hopeful = 1 + min_gain / 2
+                early = [r.early for r in best_runs if r.early is not None]
+                runs = [run(t, budget, min(early) * hopeful if early else None)]
+                if not runs[0].stopped and runs[0].rate > best * hopeful:
+                    runs += [run(t, budget) for _ in range(repeats - 1)]
             except errors.OverBudget as e:
                 gc.collect()
                 rep.trials.append(Trial(knob, v, 0.0, (), False, budget / 1e9, f"stopped: {e}"))
@@ -1090,11 +1122,21 @@ def tune(
                 gc.collect()
                 rep.trials.append(Trial(knob, v, 0.0, (), False, 0.0, "out of GPU memory"))
                 continue
-            rep.gbps[str(t)] = gb
+            m = statistics.median(r.rate for r in runs)
+            if runs[0].stopped and runs[0].early is not None:
+                # Compare first seconds: every run starts slower than it goes on.
+                m = best * runs[0].early / statistics.median(early)
+            rep.gbps[str(t)] = statistics.median(r.gbps for r in runs)
             kept = m > best * (1 + min_gain)
-            rep.trials.append(Trial(knob, v, m, tuple(runs), kept, ram))
+            if kept and repeats > 1:
+                # The machine may have sped up since `cur` was measured: compare them again.
+                best = max(best, run(cur, None).rate)
+                kept = m > best * (1 + min_gain)
+            rep.trials.append(
+                Trial(knob, v, m, tuple(r.rate for r in runs), kept, max(r.ram_gb for r in runs))
+            )
             if kept:
-                cur, best = t, m
+                cur, best, best_runs = t, m, runs
     rep.tuning, rep.best = cur, best
     rep.notes += _cache_notes(pipe, cur)
     return rep

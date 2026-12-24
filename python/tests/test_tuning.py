@@ -295,3 +295,77 @@ def test_tune_warns_on_a_device_less_pipeline_where_a_gpu_is(monkeypatch):
     with warnings.catch_warnings():
         warnings.simplefilter("error")
         tune(FakePipe(_device=0), **kw)
+
+
+def _fake_rates(monkeypatch, rates):
+    """`tune` over a pipeline whose rate depends on `loader.lookahead` alone; returns the calls.
+
+    The first second of a run is 10% slower than the whole."""
+    from forebay import tuning
+
+    calls = []
+
+    def measure(pipe, t, batches, warmup, min_seconds, ram_limit, usage, early_to_beat):
+        v = t.loader.lookahead
+        r = rates[v].pop(0) if isinstance(rates[v], list) else rates[v]
+        early = 0.9 * r
+        stopped = early_to_beat is not None and early < early_to_beat
+        calls.append((v, stopped))
+        usage |= dict(ram_gb=0.0, early=early, stopped=float(stopped))
+        return (early if stopped else r), 0.0
+
+    monkeypatch.setattr(tuning, "measure", measure)
+    monkeypatch.setattr(tuning, "_cache_notes", lambda pipe, t: [])
+    return types.SimpleNamespace(_device=0, _tuning=None, tuned=lambda t: None), calls
+
+
+def test_tune_stops_values_that_are_not_ahead_and_repeats_the_others(monkeypatch):
+    from forebay.tuning import tune
+
+    pipe, calls = _fake_rates(monkeypatch, {None: 100.0, 2: 90.0, 3: 101.0, 4: 120.0, 8: 122.5})
+    rep = tune(pipe, grid={"loader.lookahead": [2, 3, 4, 8]})
+    whole = [v for v, stopped in calls if not stopped]
+    # The start twice, the faster value twice, then the start once more. 8 is 2% faster than 4: it
+    # runs twice, and is not kept.
+    assert [v for v, stopped in calls if stopped] == [2, 3]
+    assert whole == [None, None, 4, 4, None, 8, 8]
+    assert rep.tuning.loader.lookahead == 4
+    # A stopped trial's rate is not the rate of its slow first second.
+    assert [t.rate for t in rep.trials] == pytest.approx([90, 101, 120, 122.5])
+
+
+def test_tune_compares_again_before_it_keeps_a_value(monkeypatch):
+    """The machine sped up after the start was measured: the value is no faster than it."""
+    from forebay.tuning import tune
+
+    pipe, _ = _fake_rates(monkeypatch, {None: [100.0, 100.0, 120.0], 4: 120.0})
+    rep = tune(pipe, grid={"loader.lookahead": [4]})
+    assert rep.tuning.loader.lookahead is None and not rep.trials[0].kept
+    assert rep.best == 120.0
+
+
+def test_a_run_stops_after_its_first_second():
+    import time
+
+    from forebay.tuning import measure
+
+    lib = types.SimpleNamespace(
+        synchronize=lambda: None, release_cache=lambda: None, is_array=lambda b: False
+    )
+
+    class Pipe:
+        _lib = lib
+        plan = types.SimpleNamespace(local_batch_size=1)
+
+        def __iter__(self):
+            for i in range(10_000):
+                time.sleep(0.005)
+                yield i, {}
+
+    slow: dict = {}
+    t = time.perf_counter()
+    measure(Pipe(), None, batches=5, warmup=1, usage=slow, early_to_beat=1e6)
+    assert slow["stopped"] == 1 and time.perf_counter() - t < 2.5
+    ahead: dict = {}
+    measure(Pipe(), None, batches=5, warmup=1, min_seconds=1.2, usage=ahead, early_to_beat=1.0)
+    assert ahead["stopped"] == 0 and ahead["early"] > 1

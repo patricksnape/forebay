@@ -99,16 +99,18 @@ place, its first finding is to run `forebay.tune` ([Explain and check](explain.m
 ## What forebay.tune does
 
 `forebay.tune` sweeps the knobs one at a time, in grid order. For each value it runs the
-pipeline for at least `batches` batches and `min_seconds` seconds, `repeats` times, and takes the median
-samples per second. A value replaces the current best only if it is at least `min_gain` (3 per cent)
-faster, and the next knob starts from the values kept so far. The result is a
+pipeline for at least `batches` batches and `min_seconds` seconds. Most values make no difference, so
+a value's first run stops after about a second unless it is ahead of the first second of the current best. Only a
+value that stays ahead runs again, `repeats` times in all, and its median counts. A value replaces the current best if
+it is at least `min_gain` (3 per cent) faster, also after `forebay.tune` has measured the current best once more. The next knob starts from the values
+kept so far. The result is a
 [`TuneReport`][forebay.tuning.TuneReport]:
 
 | Field | Meaning |
 |---|---|
 | `tuning` | the best `Tuning` found |
 | `baseline`, `best` | samples per second with the starting tuning and with `tuning` |
-| `trials` | one `Trial` per value, with `knob`, `value`, `rate`, `runs`, `kept`, `ram_gb`, and `rejected` (why it was not measured) |
+| `trials` | one `Trial` per value, with `knob`, `value`, `rate` (an estimate if the run stopped early), `runs`, `kept`, `ram_gb`, and `rejected` (why it was not measured) |
 | `gbps` | delivered device GB/s for each tuning tried |
 | `ram_budget_gb` | the RAM budget used |
 
@@ -149,8 +151,9 @@ moves on to the next value. Each trial's RAM is in `report.trials`. On a shared 
 pipeline holds large pools, run the sweep in its own memory-capped unit (`systemd-run --user
 -p MemoryMax=...`), so one overrun cannot take the session with it.
 
-**Time.** One run takes at least `min_seconds`, 3 s by default, so a grid of N values costs about
-`N x repeats x min_seconds` plus a baseline. The toy sweep above is 4 values at 0.3 s and takes a few
+**Time.** A run that stops early measures for about a second, and a whole one for at least `min_seconds`, 3 s by
+default. Starting and stopping the pipeline comes on top. A grid costs at most `N x repeats x min_seconds` plus a
+baseline and one more run per value kept, and usually well under half of that. The toy sweep above is 4 values at 0.3 s and takes a few
 seconds. The default grid for an image pipeline is some 25 values. The sweep measures what it reads, so warm
 the page cache the way the real run will have it.
 
