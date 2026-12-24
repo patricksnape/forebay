@@ -562,52 +562,61 @@ fn convert(n: Native, px: Pixels, out: &mut [u8]) -> Result<(u32, u32)> {
     }
     let map = channel_map(&n.info, px.channels)?;
     let c = channels as usize;
-    let alpha_max = |d: Depth| match d {
-        Depth::U8 => 255.0f32,
-        Depth::U16 => 65535.0,
-        Depth::F32 => 1.0,
-    };
-    // Every stored sample as f32 in its own range, then the output depth's conversion.
-    let get = |i: usize| -> f32 {
-        match &n.samples {
-            Samples::U8(v) => v[i] as f32,
-            Samples::U16(v) => v[i] as f32,
-            Samples::F32(v) => v[i],
+    let out = &mut out[..px_n * px.bytes()];
+    match (n.samples, px.depth) {
+        (Samples::U8(v), Depth::U8) => put(&v, c, &map, out, [255], |x| [x]),
+        (Samples::U8(v), Depth::U16) => {
+            let k = if px.values { 1 } else { 257 };
+            let widen = |x: u8| (x as u16 * k).to_ne_bytes();
+            put(&v, c, &map, out, u16::MAX.to_ne_bytes(), widen)
         }
-    };
-    let put = |o: &mut [u8], k: usize, v: f32, src: Depth| {
-        let at = k * px.depth.bytes();
-        match px.depth {
-            Depth::U8 => {
-                o[at] = match src {
-                    Depth::U16 => (v as u32 >> 8) as u8,
-                    _ => v.round().clamp(0.0, 255.0) as u8,
-                }
-            }
-            Depth::U16 => {
-                let x = match src {
-                    Depth::U8 if !px.values => v as u16 * 257,
-                    _ => v.round().clamp(0.0, 65535.0) as u16,
-                };
-                o[at..at + 2].copy_from_slice(&x.to_ne_bytes());
-            }
-            Depth::F32 => o[at..at + 4].copy_from_slice(&v.to_ne_bytes()),
+        (Samples::U8(v), Depth::F32) => put(&v, c, &map, out, 255f32.to_ne_bytes(), |x| {
+            (x as f32).to_ne_bytes()
+        }),
+        (Samples::U16(v), Depth::U8) => put(&v, c, &map, out, [255], |x| [(x >> 8) as u8]),
+        (Samples::U16(v), Depth::U16) => {
+            put(&v, c, &map, out, u16::MAX.to_ne_bytes(), u16::to_ne_bytes)
         }
-    };
-    let opaque = alpha_max(match px.depth {
-        Depth::F32 => depth,
-        d => d,
-    });
-    let stride = px.bytes();
-    for (p, o) in out[..px_n * stride].chunks_exact_mut(stride).enumerate() {
-        for (k, m) in map.iter().enumerate() {
-            match m {
-                Some(s) => put(o, k, get(p * c + s), depth),
-                None => put(o, k, opaque, px.depth),
-            }
+        (Samples::U16(v), Depth::F32) => put(&v, c, &map, out, 65535f32.to_ne_bytes(), |x| {
+            (x as f32).to_ne_bytes()
+        }),
+        (Samples::F32(v), Depth::U8) => put(&v, c, &map, out, [255], |x| {
+            [x.round().clamp(0.0, 255.0) as u8]
+        }),
+        (Samples::F32(v), Depth::U16) => put(&v, c, &map, out, u16::MAX.to_ne_bytes(), |x| {
+            (x.round().clamp(0.0, 65535.0) as u16).to_ne_bytes()
+        }),
+        (Samples::F32(v), Depth::F32) => {
+            put(&v, c, &map, out, 1f32.to_ne_bytes(), f32::to_ne_bytes)
         }
     }
     Ok((w, h))
+}
+
+/// Write the pixels of `v` (`c` samples each) to `out` (`map.len()` samples of `B` bytes each): each output channel
+/// is `f` of the stored channel `map` names, or `opaque`.
+fn put<S: Copy, const B: usize>(
+    v: &[S],
+    c: usize,
+    map: &[Option<usize>],
+    out: &mut [u8],
+    opaque: [u8; B],
+    f: impl Fn(S) -> [u8; B],
+) {
+    let out = out.as_chunks_mut::<B>().0;
+    let v = &v[..out.len() / map.len() * c];
+    if map.len() == c && map.iter().enumerate().all(|(k, &m)| m == Some(k)) {
+        // (the stored channels in order: one loop over the samples, which vectorises)
+        for (o, &x) in out.iter_mut().zip(v) {
+            *o = f(x);
+        }
+        return;
+    }
+    for (o, p) in out.chunks_exact_mut(map.len()).zip(v.chunks_exact(c)) {
+        for (o, m) in o.iter_mut().zip(map) {
+            *o = m.map_or(opaque, |k| f(p[k]));
+        }
+    }
 }
 
 #[cfg(test)]
