@@ -6,8 +6,10 @@ alternating runs (drift hits all alike), data warm in the page cache."""
 from __future__ import annotations
 
 import gc
+import hashlib
 import json
 import os
+import sys
 import time
 
 import threading
@@ -241,13 +243,20 @@ class Memory:
         self._t.join()
 
 
+#: ZOO_QUICK=1 (zoo/run.py --quick): shorter runs, for machines paid by the hour. It also leaves out the "forebay tuned"
+#: row of an entry that has a primed row, which is tuned too.
+QUICK = os.environ.get("ZOO_QUICK") == "1"
+
 #: A run measures for this many seconds and at least MIN_BATCHES batches, whichever ends later. A count of batches
 #: alone is not a steady state: 100 batches of 64 are 0.1 s of a loader at 60k samples/s, less than what the loaders
 #: hold ready when the clock starts.
-MEASURE_S = 20.0
+MEASURE_S = 8.0 if QUICK else 20.0
 #: The warm-up lasts at least `warm` batches and MIN_WARM_S seconds, or WARM_S seconds.
-WARM_S = 10.0
-MIN_WARM_S = 3.0
+WARM_S = 5.0 if QUICK else 10.0
+MIN_WARM_S = 1.5 if QUICK else 3.0
+#: `best_loader`: seconds per setting, then how many of the best are timed again, and for how long.
+SWEEP_S = 2.5 if QUICK else 10.0
+FINALISTS, FINAL_S = (2, 5.0) if QUICK else (3, 20.0)
 MIN_BATCHES = 10
 
 
@@ -358,6 +367,65 @@ def _loader_room() -> tuple[float, float]:
     return 0.85 * avail / 2**30, 0.8 * shm.f_bavail * shm.f_frsize / 2**30
 
 
+def _machine() -> str:
+    """What a torch loader's best settings depend on: the processor, the cores this process may use, and torch."""
+    import torch
+
+    cpu = "unknown processor"
+    with open("/proc/cpuinfo") as f:
+        for line in f:
+            if line.startswith("model name"):
+                cpu = line.split(":", 1)[1].strip()
+                break
+    return f"{cpu}, {cores()} cores, torch {torch.__version__}"
+
+
+#: The file beside each bench.py with the workers and prefetch `best_loader` found, by machine. It is committed.
+WORKERS = "workers.json"
+
+
+def _workers() -> tuple[dict, str, str]:
+    """(the running entry's WORKERS file, this machine's name in it, a digest of the code of its torch loaders)."""
+    entry = os.path.dirname(os.path.abspath(sys.argv[0]))
+    h = hashlib.sha256()
+    for name in sorted(os.listdir(entry)):
+        if name == "bench.py" or (name.startswith("reference") and name.endswith(".py")):
+            with open(os.path.join(entry, name), "rb") as f:
+                h.update(name.encode() + b"\0" + f.read())
+    machine = _machine()
+    for path in (_workers_out(), os.path.join(entry, WORKERS)):
+        if os.path.exists(path):
+            with open(path) as f:
+                return json.load(f), machine, h.hexdigest()[:16]
+    return {}, machine, h.hexdigest()[:16]
+
+
+def _workers_out() -> str:
+    """Where to write the running entry's WORKERS: beside it, or in ZOO_WORKERS_OUT (Modal, whose copy is thrown away)."""
+    entry = os.path.dirname(os.path.abspath(sys.argv[0]))
+    out = os.environ.get("ZOO_WORKERS_OUT")
+    return os.path.join(out, f"{os.path.basename(entry)}.{WORKERS}") if out else os.path.join(entry, WORKERS)
+
+
+def _saved_workers(name: str) -> tuple[int, int] | None:
+    """The (workers, prefetch) found for row `name` on this machine with the same code (ZOO_RESWEEP=1: none)."""
+    if os.environ.get("ZOO_RESWEEP") == "1":
+        return None
+    found, machine, code = _workers()
+    row = found.get(machine, {}).get(name)
+    return (row["num_workers"], row["prefetch_factor"]) if row and row["code"] == code else None
+
+
+def _save_workers(name: str, workers: int, prefetch: int) -> None:
+    found, machine, code = _workers()
+    found.setdefault(machine, {})[name] = dict(num_workers=workers, prefetch_factor=prefetch, code=code)
+    path = _workers_out()
+    with open(path + ".tmp", "w") as f:
+        json.dump(found, f, indent=2, sort_keys=True)
+        f.write("\n")
+    os.replace(path + ".tmp", path)
+
+
 def best_loader(name: str, make_for, prefetch=(2, 4), batch_gb: float = 0.0, warm: int = 8,
                 own: tuple | None = None):
     """Tune a torch loader's machine settings: (make, settings) of the fastest `make_for(workers, prefetch)`.
@@ -365,7 +433,13 @@ def best_loader(name: str, make_for, prefetch=(2, 4), batch_gb: float = 0.0, war
     Workers: a third, two thirds and all of the cores, then on past whichever end is best (at most twice the
     cores); then the other `prefetch` factors at that count. `batch_gb`: the size of one batch, for loaders whose
     batches are large: settings that would not fit in memory are not tried. `own`: the project's own (workers,
-    prefetch), always tried, so that the row is not slower than the project's defaults."""
+    prefetch), always tried, so that the row is not slower than the project's defaults.
+
+    The result is kept in the entry's WORKERS and used again on the same kind of machine until the entry's code changes."""
+    saved = None if PROFILE_ONLY else _saved_workers(name)
+    if saved:
+        print(f"  {name}: workers, prefetch {saved}, found earlier on this kind of machine")
+        return lambda: make_for(*saved), dict(num_workers=saved[0], prefetch_factor=saved[1])
     n, (ram, shm) = cores(), _loader_room()
     rates: dict[tuple[int, int], float] = {}
 
@@ -376,7 +450,7 @@ def best_loader(name: str, make_for, prefetch=(2, 4), batch_gb: float = 0.0, war
 
     def run(w, p):
         if (w, p) not in rates and ((w, p) == own or fits(w, p)):
-            rates[w, p] = rate(lambda: make_for(w, p), warm, seconds=MEASURE_S / 2)
+            rates[w, p] = rate(lambda: make_for(w, p), warm, seconds=SWEEP_S)
 
     p0 = prefetch[0]
     start = sorted({max(1, round(n * k / 3)) for k in (1, 2, 3)})
@@ -397,12 +471,21 @@ def best_loader(name: str, make_for, prefetch=(2, 4), batch_gb: float = 0.0, war
             break
     for p in prefetch[1:]:
         run(best, p)
-    # (short runs are noisy, most of all with more workers than cores: the best three are timed again, for longer)
-    finals = {k: rate(lambda: make_for(*k), warm) for k in sorted(rates, key=rates.get, reverse=True)[:3]}
+    # (short runs are noisy, most of all with more workers than cores: the best few are timed again, for longer)
+    finals = {k: rate(lambda: make_for(*k), warm, seconds=FINAL_S)
+              for k in sorted(rates, key=rates.get, reverse=True)[:FINALISTS]}
     w, p = max(finals, key=finals.get)
+    _save_workers(name, w, p)
     print(f"  {name}: sweep (workers, prefetch): " + ", ".join(f"{k}: {v:.1f}/s" for k, v in rates.items()))
     print("    the best again: " + ", ".join(f"{k}: {v:.1f}/s" for k, v in finals.items()))
     return lambda: make_for(w, p), dict(num_workers=w, prefetch_factor=p)
+
+
+class Later:
+    """A row of `compare` that is made only if it runs: `make()` returns the loader's make function."""
+
+    def __init__(self, make):
+        self.make = make
 
 
 def compare(entry: str, loaders: dict, repeats: int = 3, warm: int = 10, settings: dict | None = None,
@@ -411,6 +494,10 @@ def compare(entry: str, loaders: dict, repeats: int = 3, warm: int = 10, setting
     chosen settings per row; `missing`: why a row of TIERS does not apply to the entry."""
     if PROFILE_ONLY:
         return {}
+    if QUICK and TUNED in loaders and PRIMED in loaders:
+        del loaders[TUNED]
+        missing = {**(missing or {}), TUNED: "left out of a quick run: the primed row is tuned too"}
+    loaders = {k: make.make() if isinstance(make, Later) else make for k, make in loaders.items()}
     cold, mems = {}, {}
     # Warm caches / compile once (its first batch: the cold start). Memory is sampled in this pass alone: reading the
     # maps of a loader's worker processes slows them (by a third where each maps a large file).

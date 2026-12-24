@@ -403,7 +403,8 @@ def step_zoo_full(box_s):
     entry tunes) primed + tuned, each with the compare's runs, memory and first batch (ZOOBENCH lines). Primes that
     were uploaded are reused; the others are made on this machine (their time is in the log)."""
     link()
-    env = {"TRITON_CACHE_DIR": ROOT + "/vol/triton-cache"}
+    env = {"TRITON_CACHE_DIR": ROOT + "/vol/triton-cache", "ZOO_WORKERS_OUT": str(OUT),
+           "ZOO_QUICK": os.environ.get("RUNBOOK_QUICK", "0")}
     for rep_ in range(REPEATS):
         for name, args in ZOO_ALL.items():
             if ("full", name, rep_) in DONE_ZOO:

@@ -88,7 +88,7 @@ if __name__ == "__main__":
     opt, opt_set = _bench.best_loader(_bench.OPTIMIZED, lambda w, p: O.loader(paths, logs, idx, (H, W), B, w, p), warm=4)
     primed = _bench.primed(fbp, primed_dir, codec=forebay.Codec.JPEG)
     _bench.compare("av2_cbgs", {_bench.UPSTREAM: up, _bench.OPTIMIZED: opt, _bench.DEFAULT: forebay_run(fbp),
-                                _bench.TUNED: forebay_run(_bench.tuned(fbp)), _bench.PRIMED: forebay_run(primed)},
+                                _bench.TUNED: _bench.Later(lambda: forebay_run(_bench.tuned(fbp))), _bench.PRIMED: forebay_run(primed)},
                    warm=6, settings={_bench.UPSTREAM: up_set, _bench.OPTIMIZED: opt_set})
     _bench.profile("av2_cbgs", "forebay default", fbp)
     _bench.profile("av2_cbgs", "forebay primed", primed)

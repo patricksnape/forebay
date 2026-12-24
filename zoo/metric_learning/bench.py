@@ -69,7 +69,7 @@ up, up_set = _bench.best_loader(_bench.UPSTREAM, original, batch_gb=0.16)
 opt, opt_set = _bench.best_loader(_bench.OPTIMIZED, lambda w, p: O.loader(folder, sampler, MEAN, STD, w, p))
 primed = _bench.primed(asis, bake_dir)
 _bench.compare("metric_learning", {_bench.UPSTREAM: up, _bench.OPTIMIZED: opt, _bench.DEFAULT: forebay_run(asis),
-                                   _bench.TUNED: forebay_run(_bench.tuned(asis)), _bench.PRIMED: forebay_run(primed)},
+                                   _bench.TUNED: _bench.Later(lambda: forebay_run(_bench.tuned(asis))), _bench.PRIMED: forebay_run(primed)},
                settings={_bench.UPSTREAM: up_set, _bench.OPTIMIZED: opt_set})
 _bench.profile("metric_learning", "forebay default", asis)
 _bench.profile("metric_learning", "forebay primed", primed)

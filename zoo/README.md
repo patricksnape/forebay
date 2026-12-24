@@ -15,7 +15,8 @@ Each entry `<entry>/` has:
 - `forebay_loader.py`: the Forebay pipeline;
 - `check.py`: equivalence. Exact batches where both are deterministic; otherwise distribution tests (per-class rates,
   bucket histograms, crop statistics) at stated tolerances;
-- `bench.py`: the throughput, memory and first-batch comparison.
+- `bench.py`: the throughput, memory and first-batch comparison;
+- `workers.json`: the best worker and prefetch counts of the two torch loaders on each machine the bench ran on.
 
 Run a check with `python zoo/<entry>/check.py <dataset> [...]` (each README gives the data). The language-model entries
 need the packages in `requirements-llm.txt`, in an environment of their own.
@@ -66,7 +67,12 @@ listed with the reason. `check.py` compares rows 2 and 3 with row 1. The project
 choices and every difference of our copy are in `upstream.py`; `python zoo/upstream.py --verify` compares the links with
 GitHub.
 
-`python zoo/run.py [entry ...]` runs the benches here, one after another. `bench/modal/runbook.py --steps zoo` runs them
+`best_loader` keeps what it finds in the entry's `workers.json`, by machine, and uses it again until the processor, cores,
+torch version or the entry's loader code change. Commit the file after a run on a new machine.
+`ZOO_RESWEEP=1` sweeps again.
+
+`python zoo/run.py [entry ...]` runs the benches here, one after another. `--quick` takes shorter runs and leaves out
+the tuned row of an entry that has a primed one. `bench/modal/runbook.py --steps zoo` runs them
 on a Modal GPU, and `python bench/modal/zoo_tables.py RUN_DIR` prints a run's results as tables.
 
 ## Results

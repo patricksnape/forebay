@@ -30,13 +30,14 @@ def main(argv: list[str]) -> int:
     ap.add_argument("--out", default=os.path.join("zoo-runs", time.strftime("%Y%m%d-%H%M%S")))
     ap.add_argument("--timeout", type=int, default=5400, help="seconds per entry")
     ap.add_argument("--env", action="append", default=[], metavar="K=V", help="extra environment for the benches")
+    ap.add_argument("--quick", action="store_true", help="shorter runs, and no tuned row beside a primed one")
     a = ap.parse_args(argv)
     names = a.names or list(entries.ENTRIES)
     unknown = [n for n in names if n not in entries.ENTRIES]
     if unknown:
         ap.error(f"unknown entries {unknown}; known: {', '.join(entries.ENTRIES)}")
     os.makedirs(a.out, exist_ok=True)
-    env = dict(os.environ, **dict(kv.split("=", 1) for kv in a.env))
+    env = dict(os.environ, **dict(kv.split("=", 1) for kv in a.env), **({"ZOO_QUICK": "1"} if a.quick else {}))
     failed = []
     for name in names:
         args = entries.args(name, a.root)

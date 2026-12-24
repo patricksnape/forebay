@@ -129,7 +129,7 @@ if __name__ == "__main__":
     # read order; the LVIS annotation sets come along (re-joined by source key).
     bk = _bench.primed(p, os.path.join(os.path.dirname(os.path.abspath(uri)), "lvis-val2017-baked"))
     _bench.compare("detection_lvis", {_bench.UPSTREAM: up, _bench.OPTIMIZED: opt, _bench.DEFAULT: forebay_run(p),
-                                      _bench.TUNED: forebay_run(_bench.tuned(p)), _bench.PRIMED: forebay_run(bk)},
+                                      _bench.TUNED: _bench.Later(lambda: forebay_run(_bench.tuned(p))), _bench.PRIMED: forebay_run(bk)},
                    warm=6, settings={_bench.UPSTREAM: up_set, _bench.OPTIMIZED: opt_set})
     _bench.profile("detection_lvis", "forebay default", p)
     _bench.profile("detection_lvis", "forebay primed", bk)

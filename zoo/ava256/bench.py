@@ -67,7 +67,7 @@ if __name__ == "__main__":  # (the official module sets multiprocessing to spawn
     # (the map stage takes torch tensors: prime and tune the pipeline as it trains, on the GPU)
     primed = _bench.primed(asis.to_torch("cuda:0"), bake_dir)
     _bench.compare("ava256", {_bench.UPSTREAM: up, _bench.OPTIMIZED: opt, _bench.DEFAULT: forebay_run(asis),
-                              _bench.TUNED: forebay_run(_bench.tuned(asis)), _bench.PRIMED: forebay_run(primed)},
+                              _bench.TUNED: _bench.Later(lambda: forebay_run(_bench.tuned(asis))), _bench.PRIMED: forebay_run(primed)},
                    warm=8, settings={_bench.UPSTREAM: up_set, _bench.OPTIMIZED: opt_set})
     _bench.profile("ava256", "forebay default", asis)
     _bench.profile("ava256", "forebay primed", primed)

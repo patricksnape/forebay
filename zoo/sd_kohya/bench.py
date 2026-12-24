@@ -112,7 +112,7 @@ if __name__ == "__main__":
     bk = _bench.primed(L.pipeline(uri, B), os.path.join(os.path.dirname(os.path.abspath(uri)), "kohya-lvis-baked"))
     bk = bk.transform(norm)
     _bench.compare("sd_kohya", {_bench.UPSTREAM: up, _bench.OPTIMIZED: opt, _bench.DEFAULT: forebay_run(pipe),
-                                _bench.TUNED: forebay_run(_bench.tuned(pipe)), _bench.PRIMED: forebay_run(bk)},
+                                _bench.TUNED: _bench.Later(lambda: forebay_run(_bench.tuned(pipe))), _bench.PRIMED: forebay_run(bk)},
                    warm=8, settings={_bench.UPSTREAM: up_set, _bench.OPTIMIZED: opt_set})
     _bench.profile("sd_kohya", "forebay default", pipe)
     _bench.profile("sd_kohya", "forebay primed", bk)

@@ -45,7 +45,7 @@ if __name__ == "__main__":
     bake_dir = os.path.join(ydir, "primed")
     bk = _bench.primed(fbp, bake_dir)
     _bench.compare("detection_yolo", {_bench.UPSTREAM: up, _bench.OPTIMIZED: opt, _bench.DEFAULT: forebay_run(fbp),
-                                      _bench.TUNED: forebay_run(_bench.tuned(fbp)), _bench.PRIMED: forebay_run(bk)},
+                                      _bench.TUNED: _bench.Later(lambda: forebay_run(_bench.tuned(fbp))), _bench.PRIMED: forebay_run(bk)},
                    warm=6, settings={_bench.UPSTREAM: up_set, _bench.OPTIMIZED: {**opt_set, "cache": "ram"}})
     _bench.profile("detection_yolo", "forebay", fbp)
     _bench.profile("detection_yolo", "forebay primed", bk)

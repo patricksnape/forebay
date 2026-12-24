@@ -59,7 +59,7 @@ if __name__ == "__main__":
     pre = L.pipeline_precrop(os.path.join(meta, "lance-precrop"), meta, batch=B, frames=T, size=S)
     jpg = L.pipeline_frames(os.path.join(meta, "lance-jpeg"), meta, batch=B, frames=T, size=S)
     _bench.compare("faces_star", {_bench.UPSTREAM: up, _bench.OPTIMIZED: opt, _bench.DEFAULT: forebay_run(fbp),
-                                  _bench.TUNED: forebay_run(_bench.tuned(fbp)),
+                                  _bench.TUNED: _bench.Later(lambda: forebay_run(_bench.tuned(fbp))),
                                   # (primed: per-track cropped videos, tuned)
                                   _bench.PRIMED: forebay_run(_bench.tuned(pre)),
                                   "forebay default, NVDEC only": forebay_run(nvd),

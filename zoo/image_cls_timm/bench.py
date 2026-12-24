@@ -50,7 +50,7 @@ up, up_set = _bench.best_loader(_bench.UPSTREAM, original, own=(4, 2))
 opt, opt_set = _bench.best_loader(_bench.OPTIMIZED, lambda w, p: O.loader(folder, B, w, p, C))
 primed = _bench.primed(asis, bake_dir)
 _bench.compare("image_cls_timm", {_bench.UPSTREAM: up, _bench.OPTIMIZED: opt, _bench.DEFAULT: forebay_run(asis),
-                                  _bench.TUNED: forebay_run(_bench.tuned(asis)), _bench.PRIMED: forebay_run(primed)},
+                                  _bench.TUNED: _bench.Later(lambda: forebay_run(_bench.tuned(asis))), _bench.PRIMED: forebay_run(primed)},
                settings={_bench.UPSTREAM: up_set, _bench.OPTIMIZED: opt_set})
 _bench.profile("image_cls_timm", "forebay default", asis)
 _bench.profile("image_cls_timm", "forebay primed", primed)
