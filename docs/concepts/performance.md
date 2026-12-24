@@ -13,6 +13,7 @@ to the first batch from the time spent waiting during training.
 |---|---|
 | `training-bound` | Profile the training step. Check for host synchronisation or many small GPU operations. |
 | `loader-bound` | Read the first finding. It names a likely cause of the wait and suggests a change. |
+| `undetermined` | The GPU was still busy while the loop waited. Measure the step with [`pipe.ceiling(train_step)`](explain.md#the-ceiling). |
 | Only the first batch is slow | Check the time spent opening sources and building indexes. For video folders, [save an index](../guides/video.md#save-an-index-for-later-runs). |
 
 Forebay reports `loader-bound` when the loop spends more than 10% of its time

@@ -75,6 +75,41 @@ def not_negative(v: float, where: str) -> None:
         raise ValueError(f"{where}: 0 or more, not {v}")
 
 
+def _span(v: object, where: str) -> tuple[float, float]:
+    """`v` as `(lo, hi)`: two finite numbers in order.
+
+    Raises:
+        TypeError: `v` is not a pair, or holds something other than numbers.
+        ValueError: A number is not finite, or `lo` is above `hi`."""
+    if not isinstance(v, (tuple, list, np.ndarray)) or len(v) != 2:
+        raise TypeError(f"{where}: a pair (lo, hi), not {v!r}")
+    for x in v:
+        number(x, where)
+    lo, hi = float(v[0]), float(v[1])
+    if not (np.isfinite(lo) and np.isfinite(hi)):
+        raise ValueError(f"{where}: finite numbers, not {tuple(v)}")
+    if lo > hi:
+        raise ValueError(f"{where}: (lo, hi) with lo <= hi, not {tuple(v)}")
+    return lo, hi
+
+
+def span(v: object, where: str) -> None:
+    """Check a range of any numbers: `(lo, hi)`, finite and in order."""
+    _span(v, where)
+
+
+def span_from_zero(v: object, where: str) -> None:
+    """Check a range whose numbers cannot be negative."""
+    if _span(v, where)[0] < 0:
+        raise ValueError(f"{where}: 0 or more, not {v}")
+
+
+def positive_span(v: object, where: str) -> None:
+    """Check a range whose numbers have to be more than 0."""
+    if _span(v, where)[0] <= 0:
+        raise ValueError(f"{where}: more than 0, not {v}")
+
+
 def fields(check: Callable[[Any, str], None], spec: object, names: str, where: str = "") -> None:
     """Check fields of a declaration, in its `__post_init__`. A field left at `None` is skipped.
 

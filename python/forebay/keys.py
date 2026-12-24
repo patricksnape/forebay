@@ -101,6 +101,8 @@ class VideoKey(StrEnum):
     """Each clip's frame indices (-1 for padding)."""
     CROP = "crop"
     """Each clip's crop box."""
+    FLIP = "flip"
+    """Whether each clip was mirrored (with an `HFlip` transform)."""
     START = "start"
     """Each clip's start, in seconds."""
     SHORT = "short"

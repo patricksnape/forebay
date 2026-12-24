@@ -9,6 +9,7 @@ All notable changes to forebay are recorded here. The format follows
 
 ### Added
 
+- `batch["flip"]` of a video pipeline with `HFlip` says which clips were mirrored.
 - `classes=` of `forebay.ingest.images` and `forebay.ingest.video`, and `--classes` of the commands, give the class names in
   label order: pass a validation split `train.dataset.classes`. A class folder that is not in the list raises an error.
 - `forebay.ingest.video` finds `.avi`, `.3gp`, `.3g2`, `.f4v`, `.mka`, `.m4b` and `.oga` files in a directory too, and warns
@@ -76,6 +77,18 @@ All notable changes to forebay are recorded here. The format follows
 
 ### Changed
 
+- `RandAugment` with a rotation, shear or translation, `.mosaic` and `.mixup` raise an error for an image whose boxes, mask
+  or points they would leave behind. They changed the image alone, so the targets no longer fitted it. With targets,
+  use `RandAugment(ops=forebay.randaugment.COLOR)`.
+- A label outside `Mixup(num_classes=)` is an error. It gave targets that did not add up to 1.
+- Transforms refuse settings that cannot work, such as `Normalize(std=)` of 0, a negative `ColorJitter` or a reversed
+  range. `Plan` refuses a batch that its ranks do not divide and a `where=` that does not parse as it is made.
+- `pipe.check()` reports fields and texts that the dataset does not have, and buffers that do not fit in the free memory.
+  A loop raises a `MemoryError` before it allocates page-locked memory that is not there, where the kernel ended the
+  process. An error of a full GPU says what the pipeline holds on it and which settings size it.
+- `pipe.explain()` no longer calls a run loader-bound when the GPU was still busy with earlier steps while the loop
+  waited, or after a handful of batches: `loader_bound` is `None`. A measured `ceiling` decides the verdict.
+- `load_state_dict` warns when the transforms differ from the saved ones, and when a state has no plan to compare.
 - `Plan(last=)` defaults to `Last.PARTIAL` with `shuffle=forebay.Shuffle.NONE`: an evaluation in order counts every sample
   once. It filled the last batch from the next epoch. Other plans still default to `Last.WRAP`, and
   `forebay.Epochs(advance=False)` warns when that makes samples count twice.
@@ -302,6 +315,9 @@ All notable changes to forebay are recorded here. The format follows
 
 ### Fixed
 
+- Padded rows of a box column stay zero when the image is flipped or moved.
+- A `Python` function whose results differ in shape or keys raises an error that names the entry and the sample.
+- A file that is not audio no longer fills the log with a line for each packet its parser tried.
 - `where=` takes a column named like a Python keyword, such as the `class` column of a folder dataset: `where="class == 'cat'"`.
 - A second pass over one pipeline with `weights=`, a batch rule or a window runs as fast as the first. It composed the
   epoch's plan again for every batch: 6 batches/s instead of 46 with `Balance` and `PerBatch` on 500 classes.

@@ -30,7 +30,7 @@ from typing import TYPE_CHECKING
 
 import numpy as np
 
-from forebay._checks import fields, fraction, one_or_more
+from forebay._checks import fields, fraction, not_negative, one_or_more, positive
 from forebay._typing import F64, I64, NDArray
 from forebay.random import uniform
 
@@ -60,6 +60,8 @@ NAMES = (
 )
 #: The ops that are PIL affine transforms (filled with `RandAugment.fill` outside the image).
 GEOMETRIC: set[str] = {"Rotate", "ShearX", "ShearY", "TranslateXRel", "TranslateYRel"}
+#: The ops that change only the colours, so the image's boxes, masks and points still fit it.
+COLOR: tuple[str, ...] = tuple(n for n in NAMES if n not in GEOMETRIC)
 from forebay._forebay import DrawOp as _D  # noqa: E402
 
 _OP = int(_D.RandAugment)
@@ -80,6 +82,9 @@ class RandAugment:
     `HFlip`, which run in the image decoder, as in
     `transform(forebay.RandomResizedCrop(224), forebay.HFlip(), forebay.RandAugment(), ...)`.
 
+    Its rotations, shears and translations move only the image. With boxes, masks or points that
+    belong to the image, choose the colour ops: `RandAugment(ops=forebay.randaugment.COLOR)`.
+
     Args:
         m: The mean magnitude, on a scale from 0 to `mmax`; `rand-m9` means 9.
         n: The number of ops (layers) applied to each image.
@@ -96,7 +101,7 @@ class RandAugment:
 
     Raises:
         ValueError: `ops` is empty or holds a name that is not in `NAMES`, `p` is not from 0 to 1,
-            or `n` is below 1.
+            `n` is below 1, or a magnitude is negative.
     """
 
     m: float = 9.0
@@ -111,6 +116,11 @@ class RandAugment:
     def __post_init__(self) -> None:
         fields(fraction, self, "p")
         fields(one_or_more, self, "n")
+        fields(not_negative, self, "m translate_pct")
+        fields(positive, self, "mmax")
+        # (inf: a uniform magnitude)
+        if not self.mstd >= 0:
+            raise ValueError(f"RandAugment(mstd=): 0 or more, not {self.mstd}")
         unknown = [op for op in self.ops if op not in NAMES]
         if unknown or not self.ops:
             raise ValueError(f"RandAugment(ops=): {unknown or 'empty'}: choose from {NAMES}")

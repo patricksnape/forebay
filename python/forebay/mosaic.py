@@ -27,7 +27,7 @@ from typing import TYPE_CHECKING, Any
 import numpy as np
 import numpy.typing as npt
 
-from forebay._checks import fields, fraction, one_or_more
+from forebay._checks import fields, fraction, not_negative, one_or_more
 from forebay._once import once
 from forebay._typing import F64, Array, Batch, NDArray
 from forebay.geometric import Params
@@ -74,6 +74,10 @@ class Mosaic:
 
     `Pipeline.mosaic` finds the boxes and classes by role: the image's `BOXES` follower and its
     first companion.
+
+    Raises:
+        ValueError: `p`, `fliplr` or `scale` is not from 0 to 1, `degrees`, `translate` or `shear`
+            is negative, or `imgsz` is below 1.
     """
 
     imgsz: int = 640
@@ -88,7 +92,8 @@ class Mosaic:
     fliplr: float = 0.5
 
     def __post_init__(self) -> None:
-        fields(fraction, self, "p fliplr")
+        fields(fraction, self, "p fliplr scale")
+        fields(not_negative, self, "degrees translate shear")
         fields(one_or_more, self, "imgsz")
 
 

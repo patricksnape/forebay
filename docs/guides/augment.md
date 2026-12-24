@@ -225,6 +225,11 @@ pipeline does. It cannot be combined with the batch geometric ops (`RandomScaleC
 which run in the decoder, as timm does: `transform(forebay.RandomResizedCrop(224), forebay.HFlip(),
 forebay.RandAugment(), ...)`.
 
+Its rotations, shears and translations move the image but no boxes, masks or points. When the image has
+such targets, choose the ops that change only colours, `forebay.RandAugment(ops=forebay.randaugment.COLOR)`, and
+move the image and its targets together with [`RandomAffine`](#geometric-transforms-and-targets) in a chain
+before it. Any other choice of ops raises an error.
+
 ```python
 pipe = (
     forebay.Pipeline(plan, forebay.Image(), forebay.Fields("label"))
@@ -282,6 +287,10 @@ cutmix, one box per pair
 Sample 0, of class 0, is mixed with its partner, of class 3. With label smoothing 0.1, the two other
 classes keep `0.1 / 4 = 0.025`, so the first row reads `0.777 + 0.173 + 2 x 0.025 = 1`.
 
+The labels must run from 0 to `num_classes - 1`. The loop raises an error for a dataset whose labels do not, and
+[`pipe.check()`](../concepts/explain.md#check) finds it before training. An image with boxes, a mask or other targets
+raises an error too, since mixing two images leaves no single target that fits.
+
 ## Mosaic
 
 [`Pipeline.mosaic`][forebay.Pipeline.mosaic] is ultralytics' training composition. Each output places its
@@ -311,6 +320,9 @@ the classes. Further companions, such as areas or track ids, move with the boxes
 a source, `forebay.Tensor("boxes", role=forebay.Role.BOXES, belongs_to="image", pad=n)` with
 `forebay.Tensor("cls", belongs_to="boxes", pad=n)`; read them padded, since the sizing transforms move followers of
 shape `(B, n, ...)`.
+
+A mosaic moves boxes only. An image that also has a mask, points or another target raises an error, because
+that target would no longer fit the image.
 
 `SHORT_EDGE` needs `width` and `height` columns in the dataset, which the toy data has. The last row of the
 picture above is `Mosaic(imgsz=128)`.

@@ -74,7 +74,8 @@ class ResumeState(TypedDict):
     checkpoint data loaders keep it as is. Keys: `step` (the next step), `ranks` and `rank` (the
     data-parallel layout it was saved under), `format` (the version of the plan fingerprint), `plan`
     (the plan's fingerprint), `plan_fields` (a short form of each field, to name what changed when
-    the fingerprint differs) and `data` (for a forebay manifest: the manifest version's rows and
+    the fingerprint differs), `stages` (the transforms and other stages as written, to warn when
+    they differ) and `data` (for a forebay manifest: the manifest version's rows and
     locations, as the iterator that saved the state read them)."""
 
     step: int
@@ -83,6 +84,7 @@ class ResumeState(TypedDict):
     rank: NotRequired[int]
     plan: NotRequired[str]
     plan_fields: NotRequired[dict[str, str]]
+    stages: NotRequired[list[str]]
     data: NotRequired[str]
 
 

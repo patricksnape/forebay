@@ -191,8 +191,8 @@ def geometric_points(src, dst, fwd, flip, perm, per_sample, K, D, n_rows, BLOCK:
 def geometric_boxes(src, dst, fwd, per_sample, D, n_rows, BLOCK: tl.constexpr):
     """Box targets: rows [n_rows, D] float32 (x0, y0, x1, y1, then copied extras).
 
-    Each output is the box enclosing
-    the four mapped corners."""
+    Each output is the box enclosing the four mapped corners; padding (a box of zeros) stays
+    zeros."""
     r = (tl.program_id(0) * BLOCK + tl.arange(0, BLOCK)).to(tl.int64)
     live = r < n_rows
     # Dead lanes read sample 0's map: _fwd_rows loads unmasked.
@@ -206,11 +206,17 @@ def geometric_boxes(src, dst, fwd, per_sample, D, n_rows, BLOCK: tl.constexpr):
     bx, by = _fwd_rows(f, x1, y0)
     cx, cy = _fwd_rows(f, x0, y1)
     dx, dy = _fwd_rows(f, x1, y1)
+    # Padding (a box of zeros) stays zeros.
+    pad = (x0 == 0.0) & (y0 == 0.0) & (x1 == 0.0) & (y1 == 0.0)
+    left = tl.minimum(tl.minimum(ax, bx), tl.minimum(cx, dx))
+    top = tl.minimum(tl.minimum(ay, by), tl.minimum(cy, dy))
+    right = tl.maximum(tl.maximum(ax, bx), tl.maximum(cx, dx))
+    bottom = tl.maximum(tl.maximum(ay, by), tl.maximum(cy, dy))
     o = dst + r * D
-    tl.store(o, tl.minimum(tl.minimum(ax, bx), tl.minimum(cx, dx)), mask=live)
-    tl.store(o + 1, tl.minimum(tl.minimum(ay, by), tl.minimum(cy, dy)), mask=live)
-    tl.store(o + 2, tl.maximum(tl.maximum(ax, bx), tl.maximum(cx, dx)), mask=live)
-    tl.store(o + 3, tl.maximum(tl.maximum(ay, by), tl.maximum(cy, dy)), mask=live)
+    tl.store(o, tl.where(pad, 0.0, left), mask=live)
+    tl.store(o + 1, tl.where(pad, 0.0, top), mask=live)
+    tl.store(o + 2, tl.where(pad, 0.0, right), mask=live)
+    tl.store(o + 3, tl.where(pad, 0.0, bottom), mask=live)
     for c in range(4, D):
         tl.store(o + c, tl.load(q + c, mask=live, other=0.0), mask=live)
 

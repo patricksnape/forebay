@@ -39,6 +39,12 @@ threads were 97% busy, so the first suggestion is to reduce the work of
 decoding images. The loop only computes a mean. Run the same check with
 your model to see how much of that wait remains during training.
 
+A CUDA step returns before the GPU has finished it, so a loop can wait for a batch while the
+GPU is still busy with earlier steps. The loader is then not what holds up training. For a PyTorch
+pipeline on one GPU, Forebay checks for this while the loop runs. If it explains the waiting, or if
+fewer than ten batches came after the first, the verdict is `undetermined` and `loader_bound` is
+`None`. [`pipe.ceiling(train_step)`](#the-ceiling) then settles it.
+
 The wait percentage covers the time from the first batch to the latest.
 The report lists the time to the first batch separately.
 
@@ -46,7 +52,7 @@ The report lists the time to the first batch separately.
 |---|---|
 | `summary` | lines of text: the delivered rate, decode work and thread utilisation, where the wait went, the tuning in effect, and the time to the first batch |
 | `findings` | a list of [`Finding`][forebay.explain.Finding]s, in order of estimated gain (below) |
-| `loader_bound` | `True` when the loop waited on the loader more than a tenth of the time, `False` when it did not, `None` when this could not be determined; the summary's verdict line says the same |
+| `loader_bound` | `True` when the loop waited on the loader more than a tenth of the time, `False` when it did not, `None` when the run does not tell (below); the summary's verdict line says the same |
 | `hw_jpeg` | batched nvJPEG facts, for image pipelines that use it |
 | `as_dict()` | the same as JSON-ready data, with enums as their wire names, for logging |
 
@@ -105,7 +111,7 @@ is unchanged.
 
 Once the ceiling is measured, `explain()` says how close the loader is to it and caps every finding's
 `gain` there. When the loader is within 10% of the ceiling, it reports that "the loader is not what limits
-training". [`pipe.view()`][forebay.Pipeline.view] carries the ceiling into its `estimate()`. With `step=None`, `ceiling` measures
+training", and the verdict is `training-bound`. [`pipe.view()`][forebay.Pipeline.view] carries the ceiling into its `estimate()`. With `step=None`, `ceiling` measures
 the delivery rate of cached batches.
 
 Call it with the real training step, because a cheaper stand-in measures a ceiling you will not reach.
@@ -149,7 +155,9 @@ The spec asks for 64 distinct labels per batch from a dataset that has 4, which 
 plan check finds this by planning 300 steps (`steps=`), without IO. `check(plan=False)` runs only the
 instant spec checks. The checks cover:
 
-- a batch that is not divisible by the data-parallel ranks;
+- fields and texts that the dataset does not have, and labels outside `Mixup(num_classes=)`;
+- buffers that do not fit in the memory that is free: an error when the pipeline could not start, a warning
+  when it could run short later;
 - rules the data cannot meet: `Distinct` with more uses than steps, `Homogeneous` groups smaller than a
   batch, and `PerBatch` groups below `k` or a `k` that does not divide the batch;
 - a `where=` filter that keeps almost nothing, oversampling without a window (each use is another read),

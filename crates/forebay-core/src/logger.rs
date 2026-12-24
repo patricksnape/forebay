@@ -115,8 +115,10 @@ struct Logger;
 
 impl log::Log for Logger {
     fn enabled(&self, m: &log::Metadata) -> bool {
-        // Other crates' chatter is not forebay's.
-        m.level() <= Level::Warn || m.target().starts_with("forebay")
+        // Other crates' chatter is not forebay's. Symphonia logs an error for every packet or page it cannot
+        // parse, and forebay reports the sample that failed.
+        m.target().starts_with("forebay")
+            || (m.level() <= Level::Warn && !m.target().starts_with("symphonia"))
     }
 
     fn log(&self, r: &log::Record) {

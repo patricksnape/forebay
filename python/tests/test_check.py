@@ -75,9 +75,6 @@ def test_spec_checks():
     assert "window holds few blocks" in titles(
         _spec_checks(_Pipe(_Plan(window=StorageWindow(pool_mb=32, block_mb=32))))
     )
-    assert "batch not divisible" in titles(
-        _spec_checks(_Pipe(_Plan(global_batch_size=10, world_size=4, rank=0)))
-    )
 
 
 def test_few_rows_are_reported_only_with_a_filter():
@@ -122,11 +119,11 @@ def test_check_raises_on_errors_unless_told_not_to():
     from forebay.errors import CheckFailed
     from forebay.options import Severity
 
-    # Batch not divisible: an error.
-    bad = _Pipe(_Plan(global_batch_size=10, world_size=4, rank=0))
+    # A batch that k does not divide: an error.
+    bad = _Pipe(_Plan(global_batch_size=6, rule=PerBatch("g", k=4)), [1.0] * 400, [0, 1] * 200)
     with pytest.raises(CheckFailed) as e:
         check(bad, plan=False)
-    assert "batch not divisible" in str(e.value) and e.value.report.errors
+    assert "PerBatch k does not divide" in str(e.value) and e.value.report.errors
     assert check(bad, plan=False, raise_on=None).errors
     # Oversampling without a window: a warning.
     warn = _Pipe(_Plan(), [1.0] * 399 + [8.0])

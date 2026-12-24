@@ -282,11 +282,16 @@ pub fn points(
 }
 
 /// Box targets: `src` rows [n_rows, d] float32 (x0, y0, x1, y1, then copied extras), each output
-/// the box enclosing its four mapped corners.
+/// the box enclosing its four mapped corners; padding (a box of zeros) stays zeros.
 pub fn boxes(src: &[f32], maps: &[f32], per_sample: usize, d: usize, out: &mut [f32]) {
     out.par_chunks_mut(d).enumerate().for_each(|(r, o)| {
         let f = &maps[(r / per_sample) * 9..(r / per_sample) * 9 + 9];
         let s = &src[r * d..(r + 1) * d];
+        o[4..].copy_from_slice(&s[4..]);
+        if s[..4] == [0.0; 4] {
+            o[..4].fill(0.0);
+            return;
+        }
         let (ax, ay) = fwd(f, s[0], s[1]);
         let (bx, by) = fwd(f, s[2], s[1]);
         let (cx, cy) = fwd(f, s[0], s[3]);
@@ -295,7 +300,6 @@ pub fn boxes(src: &[f32], maps: &[f32], per_sample: usize, d: usize, out: &mut [
         o[1] = ay.min(by).min(cy.min(dy));
         o[2] = ax.max(bx).max(cx.max(dx));
         o[3] = ay.max(by).max(cy.max(dy));
-        o[4..].copy_from_slice(&s[4..]);
     });
 }
 

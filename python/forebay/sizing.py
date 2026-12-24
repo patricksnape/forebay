@@ -28,6 +28,7 @@ from dataclasses import KW_ONLY, dataclass, field, replace
 
 from numpy.typing import ArrayLike
 
+from forebay._checks import fields, positive_span
 from forebay._typing import I64
 from forebay.options import Crop, Fit, Interpolation
 
@@ -105,6 +106,9 @@ class RandomResizedCrop:
         scale: The range of the crop's area, as a fraction of the image's.
         ratio: The range of the crop's aspect ratio (width / height).
         interpolation: The resampling filter.
+
+    Raises:
+        ValueError: `scale` or `ratio` is not positive, or is reversed.
     """
 
     size: int | tuple[int, int] | None
@@ -115,6 +119,7 @@ class RandomResizedCrop:
 
     def __post_init__(self) -> None:
         Interpolation.of(self.interpolation, "forebay.RandomResizedCrop(interpolation=)")
+        fields(positive_span, self, "scale ratio", "forebay.")
 
 
 @dataclass(frozen=True)

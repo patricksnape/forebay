@@ -1,11 +1,13 @@
 """`Pipeline.check()`: problems with a pipeline's spec and plan, found before reading a byte.
 
-Two levels:
+Three levels:
 - spec checks (instant; attributes and the compiled spec only): rules that cannot be met by the
   data (groups too small for PerBatch k, Homogeneous groups smaller than a batch, Distinct groups
   with more uses than there are steps), weights that need more reuse than the window allows,
   `where` keeping almost nothing, window settings that defeat themselves. These also run (as
   Python warnings, errors included) when iteration starts, and do not stop it.
+- column and memory checks (`check()` only): fields and texts the dataset does not have, labels
+  outside `Mixup(num_classes=)`, and buffers larger than the memory that is free.
 - plan checks (`plan=True`; plan_view over `steps`, no IO): the share of batches that meet the rule
   as planned (an error below the rule's `min_share`), GETs per sample on remote sources, over-reads,
   and patch padding. For packed documents with a loss mask they also count the documents packing
@@ -22,7 +24,7 @@ from __future__ import annotations
 import math
 import os
 import sys
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
@@ -162,6 +164,77 @@ def _rank_issues(plan: Plan) -> list[Issue]:
             "samples",
         )
     ]
+
+
+def _column_issues(pipe: Pipeline) -> list[Issue]:
+    """Fields and texts whose column the dataset does not have, and labels a Mixup cannot take."""
+    from forebay import _resolve_fields
+    from forebay.text import Text, column_array
+
+    out: list[Issue] = []
+
+    def attempt(title: str, fix: str, read: Callable[[], object]) -> None:
+        try:
+            read()
+        except ValueError as e:
+            out.append(Issue(Severity.ERROR, title, str(e), fix))
+
+    if pipe._fields:
+        attempt(
+            "a field cannot be read",
+            "correct the name in forebay.Fields(...)",
+            lambda: _resolve_fields(pipe),
+        )
+    for m in pipe._maps:
+        if isinstance(m, Text):
+            source, column = m.source or pipe.plan.dataset, m.column
+            attempt(
+                "a text cannot be read",
+                "correct the name in forebay.Text(...)",
+                lambda: column_array(source, column),
+            )
+    if not out:
+        attempt(
+            "labels do not fit Mixup's num_classes",
+            "set Mixup(num_classes=) to the number of classes",
+            pipe._check_mixup_labels,
+        )
+    return out
+
+
+def _memory_issues(pipe: Pipeline) -> list[Issue]:
+    """Buffers that do not fit in the memory that is free now."""
+    from forebay.resources import Place, resources, size_of
+
+    rep = resources(pipe)
+    out: list[Issue] = []
+    for name, places in (("host", (Place.HOST, Place.PINNED)), ("GPU", (Place.GPU,))):
+        free = rep.available[places[0]]
+        if free is None:
+            continue
+        uses = [u for u in rep.uses if u.place in places]
+        first, most = sum(u.bytes for u in uses if u.up_front), sum(u.bytes for u in uses)
+        if most <= free:
+            continue
+        big = max(uses, key=lambda u: u.bytes)
+        never = first > free
+        out.append(
+            Issue(
+                Severity.ERROR if never else Severity.WARNING,
+                f"not enough {name} memory",
+                "the pipeline "
+                + (
+                    f"needs {size_of(first)} to start"
+                    if never
+                    else f"holds up to {size_of(most)} while it runs"
+                )
+                + f", and {size_of(free)} is free. The largest part is the {big.engine} "
+                f"{big.what}, {size_of(big.bytes)}",
+                f"a smaller batch or image, or a lower {big.knob}; print(pipe.resources()) "
+                "lists every buffer",
+            )
+        )
+    return out
 
 
 def _file_issues(plan: Plan) -> list[Issue]:
@@ -311,17 +384,6 @@ def _spec_checks(pipe: Pipeline) -> list[Issue]:
     p = pipe.plan
     out += _rank_issues(p)
     out += _file_issues(p)
-    size = p.world_size
-    if p.global_batch_size % size:
-        out.append(
-            Issue(
-                Severity.ERROR,
-                "batch not divisible",
-                f"global batch {p.global_batch_size} over {size} data-parallel ranks",
-                f"Plan(global_batch_size=...) a multiple of {size}",
-            )
-        )
-        return out
     w, rule, groups = _units_and_groups(pipe)
     win = p.window
     if w is not None:
@@ -626,8 +688,9 @@ def check(
 ) -> CheckReport:
     """Check a pipeline's spec, and optionally its plan, before reading a byte.
 
-    Spec checks are instant (attributes and the compiled spec only). Plan checks run `plan_view`
-    over `steps` planned steps (no IO). Plan checks are skipped when a spec check found an error.
+    Spec, column and memory checks read the attributes and the compiled spec only. Plan checks run
+    `plan_view` over `steps` planned steps (no IO). They are skipped when another check found an
+    error.
 
     Args:
         pipe: The pipeline to check.
@@ -643,6 +706,9 @@ def check(
         CheckFailed: An issue reached `raise_on`.
     """
     issues = _spec_checks(pipe)
+    # (Plan.check passes a stand-in without sources)
+    if hasattr(pipe, "_text_outputs"):
+        issues += _column_issues(pipe) + _memory_issues(pipe)
     if plan and not any(i.severity is Severity.ERROR for i in issues):
         issues += _plan_checks(pipe, steps)
         issues += _order_issues(pipe) + _missing_label_issues(pipe)

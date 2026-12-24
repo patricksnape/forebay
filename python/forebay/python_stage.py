@@ -114,8 +114,30 @@ class _Python:
     worker_init: Callable[[Worker], Any] | None = None
 
 
+def _odd_shape(items: Sequence[Any]) -> str:
+    """Where `items` first differ in shape: "(3,) for sample 0, (2,) for sample 1"."""
+    first = tuple(items[0].shape)
+    for i, x in enumerate(items):
+        if (shape := getattr(x, "shape", None)) is None:
+            return f"an array for sample 0, {type(x).__name__} for sample {i}"
+        if tuple(shape) != first:
+            return f"{first} for sample 0, {tuple(shape)} for sample {i}"
+    return ""
+
+
+def _stacked(items: Sequence[Any], key: str, stack: Callable[[], Any]) -> Any:
+    """`stack()`, or a ValueError that names the entry and the samples whose shapes differ."""
+    if odd := _odd_shape(items):
+        raise ValueError(
+            f"Python: the function's results{key and ' under ' + key} have different shapes in one "
+            f"batch: {odd} of the step. Return one shape (pad or crop), or pass "
+            "Python(collate=) to batch them yourself"
+        )
+    return stack()
+
+
 # Returns the collated structure of fn's returns.
-def default_collate(items: Sequence[Any], pinned: bool = False) -> Any:
+def default_collate(items: Sequence[Any], pinned: bool = False, key: str = "") -> Any:
     """Collate the results of `fn` into a batch.
 
     Numpy arrays and torch tensors are stacked, numbers become a numpy array, dicts and tuples
@@ -125,24 +147,37 @@ def default_collate(items: Sequence[Any], pinned: bool = False) -> Any:
         items: One result of `fn` per sample, in plan order.
         pinned: Stack arrays and CPU tensors into torch tensors in pinned host memory, which a GPU
             copies from directly (the stage on a GPU sets it; needs torch with CUDA).
+        key: Where `items` are in the function's result, for error messages, such as `['points']`.
 
     Returns:
         The collated structure, shaped like one item.
+
+    Raises:
+        ValueError: The arrays of an entry differ in shape, or a result lacks a key of the first.
     """
     x = items[0]
     if isinstance(x, dict):
-        return {k: default_collate([it[k] for it in items], pinned) for k in x}
+        for i, it in enumerate(items):
+            if lost := [k for k in x if not isinstance(it, dict) or k not in it]:
+                raise ValueError(
+                    f"Python: the function's result for sample {i} of the step has no "
+                    f"{key}[{lost[0]!r}], which sample 0's has: return the same keys for every "
+                    "sample"
+                )
+        return {k: default_collate([it[k] for it in items], pinned, f"{key}[{k!r}]") for k in x}
     if isinstance(x, tuple):
-        return tuple(default_collate(list(z), pinned) for z in zip(*items))
+        return tuple(
+            default_collate(list(z), pinned, f"{key}[{i}]") for i, z in enumerate(zip(*items))
+        )
     if isinstance(x, np.ndarray):
         dt = _torch_dtype(x.dtype) if pinned else None
         if dt is not None:
             import torch
 
             out = torch.empty((len(items), *x.shape), dtype=dt, pin_memory=True)
-            np.stack(items, out=out.numpy())
+            _stacked(items, key, lambda: np.stack(items, out=out.numpy()))
             return out
-        return np.stack(items)
+        return _stacked(items, key, lambda: np.stack(items))
     if not isinstance(x, bool) and isinstance(x, numbers.Number):
         return np.asarray(items)
     try:
@@ -150,11 +185,9 @@ def default_collate(items: Sequence[Any], pinned: bool = False) -> Any:
 
         if isinstance(x, torch.Tensor):
             if pinned and x.device.type == "cpu":
-                return torch.stack(
-                    list(items),
-                    out=torch.empty((len(items), *x.shape), dtype=x.dtype, pin_memory=True),
-                )
-            return torch.stack(list(items))
+                out = torch.empty((len(items), *x.shape), dtype=x.dtype, pin_memory=True)
+                return _stacked(items, key, lambda: torch.stack(list(items), out=out))
+            return _stacked(items, key, lambda: torch.stack(list(items)))
     except ImportError:
         pass
     return list(items)

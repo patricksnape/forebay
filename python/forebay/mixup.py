@@ -33,7 +33,7 @@ from typing import TYPE_CHECKING
 
 import numpy as np
 
-from forebay._checks import fields, fraction, one_or_more
+from forebay._checks import fields, fraction, not_negative, one_or_more, span_from_zero
 from forebay._once import once
 from forebay._typing import Array, Batch, NDArray
 from forebay.geometric import Params
@@ -81,7 +81,7 @@ class Mixup:
     Raises:
         TypeError: `mode` is a string rather than a `forebay.MixupMode`.
         ValueError: `prob`, `switch_prob` or `label_smoothing` is not from 0 to 1, or
-            `num_classes` is below 1.
+            `num_classes` is below 1, an alpha is negative, or Mixup and CutMix are both off.
     """
 
     _: KW_ONLY
@@ -101,6 +101,13 @@ class Mixup:
     def __post_init__(self) -> None:
         fields(fraction, self, "prob switch_prob label_smoothing")
         fields(one_or_more, self, "num_classes")
+        fields(not_negative, self, "mixup_alpha cutmix_alpha")
+        fields(span_from_zero, self, "cutmix_minmax")
+        if not (self.mixup_alpha or self.cutmix_alpha or self.cutmix_minmax):
+            raise ValueError(
+                "Mixup: mixup_alpha and cutmix_alpha are both 0, which turns both off: leave the "
+                "stage out, or give one of them a value"
+            )
         object.__setattr__(self, "mode", MixupMode.of(self.mode, "Mixup(mode=)"))
 
 

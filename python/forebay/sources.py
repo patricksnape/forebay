@@ -404,9 +404,10 @@ class Tensor:
     chunked arrays). A column whose rows differ in length (`Kind` shape `(None, ...)`) arrives as
     values plus offsets: `batch[column]` holds every sample's rows end to end and
     `batch[forebay.keys.offsets_of(column)]` where each starts; `pad=n` delivers `(B, n, ...)`
-    padded with zeros instead, with `batch[forebay.keys.length_of(column)]`. Under `Boxes` every
-    tensor of a volume is cut by the plan's box; under `Clips` a tensor with a `rate` is cut to the
-    clip's span. A list column of the table, such as each row's boxes given to
+    padded with zeros instead, with `batch[forebay.keys.length_of(column)]`. Padded boxes stay zero
+    through the transforms; padded points move like the others, so use the lengths. Under `Boxes`
+    every tensor of a volume is cut by the plan's box; under `Clips` a tensor with a `rate` is cut
+    to the clip's span. A list column of the table, such as each row's boxes given to
     `forebay.index.table`, is read the same way.
 
     Args:

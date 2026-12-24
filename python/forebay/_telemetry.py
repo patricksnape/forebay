@@ -39,13 +39,20 @@ def _ms(counts: Sequence[int]) -> str:
     return f"p50 {ms(counts, 0.5):.3g} ms, p95 {ms(counts, 0.95):.3g} ms"
 
 
+def _gpu_busy(st: _Stats) -> str:
+    """Says so when the GPU was busy with earlier steps for most of the waiting."""
+    busy = st.get("busy_s", 0.0) > 0.5 * max(st.get("checked_s", 0.0), 1e-9)
+    return " with the GPU still busy" if busy else ""
+
+
 def progress(step: int, st: _Stats, mark: Mark) -> str:
     """The loop since `mark`, in one line."""
     wall = max(st["last"] - mark.at, 1e-9)
     waits = [n - before for n, before in zip(st["times"].counts()[0], mark.waits)]
     return (
         f"step {step:,}: {(st['samples'] - mark.samples) / wall:,.0f} samples/s in the last "
-        f"{wall:.0f} s, {100 * (st['wait_s'] - mark.wait_s) / wall:.0f}% of it waiting for data "
+        f"{wall:.0f} s, {100 * (st['wait_s'] - mark.wait_s) / wall:.0f}% of it waiting for data"
+        f"{_gpu_busy(st)} "
         f"({_ms(waits)})"
     )
 
@@ -66,7 +73,7 @@ def summary(what: str, st: _Stats) -> str:
         head += (
             f"; {(st['samples'] - st.get('first_samples', 0)) / wall:,.0f} samples/s, "
             f"step {_ms(steps)}, "
-            f"{100 * waited / wall:.0f}% waiting for data ({_ms(waits)})"
+            f"{100 * waited / wall:.0f}% waiting for data{_gpu_busy(st)} ({_ms(waits)})"
         )
     failed = st.get("failures", 0)
     return head + (f"; {failed:,} samples failed" if failed else "")

@@ -209,8 +209,9 @@ The original loader is the one each project ships, not the fastest you could wri
 | Speech recognition with Lhotse (budget batches) | 1,030/s | 2,613/s | **×2.5** |
 
 These measurements used an RTX 2060 SUPER (8 GB) and a Ryzen 5 3600 (6 cores, 12 threads)
-with the data in the page cache. The effect on training time depends on
-[how long your model waits for data](https://forebay.readthedocs.io/en/latest/concepts/explain/).
+with the data in the page cache. They measure loading alone. Training gets faster only by the time your
+loop now spends [waiting for data](https://forebay.readthedocs.io/en/latest/concepts/explain/): a model that
+already keeps the GPU busy trains at the same speed.
 
 ## Where to go next
 

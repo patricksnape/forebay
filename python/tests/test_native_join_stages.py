@@ -99,8 +99,9 @@ def test_two_images_share_their_draws(dataset_dir: str) -> None:
 
 
 def test_mixup_after_a_join(dataset_dir: str) -> None:
-    p = pipe(dataset_dir, DEPTH).mixup(forebay.Mixup(num_classes=4, cutmix_alpha=1.0))
-    assert both(p, stages=3)[0]["target"].shape == (6, 4)
+    depth = forebay.Tensor("depth", dtype=forebay.DType.FLOAT32, shape=(SIDE, SIDE))
+    p = pipe(dataset_dir, depth).mixup(forebay.Mixup(num_classes=4, cutmix_alpha=1.0))
+    assert both(p, stages=len(p._maps))[0]["target"].shape == (6, 4)
 
 
 AFFINE = forebay.RandomAffine(20, translate=(0.1, 0.1))

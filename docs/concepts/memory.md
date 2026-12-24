@@ -175,6 +175,9 @@ A smaller arena would deadlock, so you cannot tune the bound below this. To use 
 
 ## Before training: what a pipeline will hold
 
+`pipe.check()` reports a pipeline that does not fit in the free memory, and a loop whose page-locked buffers do not
+fit raises a `MemoryError` before it allocates them.
+
 `pipe.resources()` lists every allocation the pipeline's sources will make, before it reads anything but the
 manifest. Each source reports the sizes it allocates, worked out by the same code that allocates them, so the
 list is what the sources take. Each line gives where the allocation lives (pageable host memory, pinned host

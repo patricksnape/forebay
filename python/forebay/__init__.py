@@ -557,6 +557,38 @@ _FIELD_DTYPES = frozenset(
 _WIDER = {"int8": "int16", "uint32": "int64", "uint64": "int64"}
 
 
+def _as_written(name: str, args: Sequence[object]) -> str:
+    """A stage as the caller wrote it: its name and settings."""
+    return f"{name}({', '.join(map(repr, args))})"
+
+
+def _built_in(stage: object) -> bool:
+    """Whether a map stage is forebay's own, rather than a `.map` function."""
+    from forebay._offsets import Offsets
+    from forebay.augment import Augment
+    from forebay.geometric import FollowCrops, Geometric
+    from forebay.heatmap import HeatmapStage
+    from forebay.kernel import KernelStage
+    from forebay.mixup import MixupStage
+    from forebay.mosaic import MosaicStage
+    from forebay.pixels import PixelNormalize
+
+    return isinstance(
+        stage,
+        (
+            Geometric,
+            FollowCrops,
+            Augment,
+            Offsets,
+            MosaicStage,
+            KernelStage,
+            HeatmapStage,
+            MixupStage,
+            PixelNormalize,
+        ),
+    )
+
+
 def _resolve_fields(pipe: Pipeline) -> dict[str, NDArray]:
     """{name: per-row values} of the pipeline's fields, in the delivered dtypes.
 
@@ -785,6 +817,10 @@ class _Stats(TypedDict):
     times: _forebay.LoopTimes
     #: Seconds the consumer waited for batches, in total.
     wait_s: float
+    #: Of the waits after which the training step's GPU work was checked (`_timed_loop`), the
+    #: seconds in total, and of those during which that work never ran out.
+    checked_s: NotRequired[float]
+    busy_s: NotRequired[float]
     lanes: list[_Lane]
     t0: float
     last: float
@@ -1766,6 +1802,14 @@ class Plan:
             raise ValueError(
                 f"Plan(world_size={size}, rank={r}): rank must satisfy 0 <= rank < world_size"
             )
+        if self.global_batch_size % size:
+            raise ValueError(
+                f"global_batch_size {self.global_batch_size} is not divisible by world_size {size}"
+            )
+        if self.where is not None:
+            from forebay.spec import check_where
+
+            check_where(self.where)
         if self.epoch_size is not None and not self.epoch_size > 0:
             raise ValueError(f"Plan(epoch_size={self.epoch_size}): must be positive")
         check_option(self.order, (Order, type(None)), "Plan(order=)")
@@ -1851,16 +1895,7 @@ class Plan:
 
     @property
     def local_batch_size(self) -> int:
-        """This rank's batch: `global_batch_size // world_size`.
-
-        Raises:
-            ValueError: `global_batch_size` is not divisible by `world_size`.
-        """
-        if self.global_batch_size % self.world_size:
-            raise ValueError(
-                f"global_batch_size {self.global_batch_size} is not divisible by world_size "
-                f"{self.world_size}"
-            )
+        """This rank's batch: `global_batch_size // world_size`."""
         return self.global_batch_size // self.world_size
 
     def samples(self, epoch: int = 0) -> int:
@@ -2537,6 +2572,8 @@ class Pipeline:
     _names: tuple[tuple[str, str], ...] = ()
     #: What the keys `.map` stages add are (`map(targets=)`), by key: `forebay._declare.Source`.
     _declared: tuple[Any, ...] = ()
+    #: Each stage as the caller wrote it, for a checkpoint to compare.
+    _written: tuple[str, ...] = ()
 
     def __init__(self, plan: Plan, *sources: Source, **fields: Any) -> None:
         for f in dataclasses.fields(self):
@@ -4302,11 +4339,15 @@ class Pipeline:
             forebay.Pipeline(
                 plan,
                 forebay.Image(),
-                forebay.Tensor("boxes", role=forebay.Role.BOXES, belongs_to="image"),
+                forebay.Tensor("boxes", role=forebay.Role.BOXES, belongs_to="image", pad=100),
             )
             .transform(forebay.RandomResizedCrop(224), forebay.HFlip())
         )
         ```
+
+        `pad=100` delivers up to 100 boxes per image, with `batch["boxes_len"]` real ones; leave it
+        out when every image has the same number. `RandAugment`'s rotations, shears and translations
+        move no targets, so with targets it takes only its colour ops.
 
         Read such columns before the chain that sizes the images. The
         [Transforms guide](../guides/augment.md) shows the effect of each transform and how targets
@@ -4326,20 +4367,28 @@ class Pipeline:
         Raises:
             TypeError: An argument is not a transform.
             ValueError: The transforms are out of order or repeated, an image column is sized twice,
-                a transform's options are invalid, or a target cannot follow the sizing
-                transforms."""
+                a transform's options are invalid, or a target cannot follow the transforms."""
         ops = tuple(frozen(o) for o in ops)
         from forebay.augment import Augment
         from forebay.sizing import fuse
 
-        from forebay import _declare
+        from forebay import _declare, randaugment
 
         # (the followers declared on the sources and by earlier maps move with their images)
         targets: Mapping[str, Role] | None = _declare.targets(self._declarations()) or None
         cols = tuple(columns) if columns is not None else self._default_columns()
         ecols = tuple(self._engine_key(c) for c in cols)
+        for o in ops:
+            if isinstance(o, RandAugment) and (moving := sorted(randaugment.GEOMETRIC & {*o.ops})):
+                self._refuse_unmoved(
+                    f"transform: RandAugment's {', '.join(moving)}",
+                    cols,
+                    "choose its colour ops, forebay.RandAugment("
+                    "ops=forebay.randaugment.COLOR), and move the image and its targets with "
+                    "forebay.RandomAffine in a transform chain before it",
+                )
         fused, rest = fuse(ops)
-        p = self
+        p = replace(self, _written=(*self._written, _as_written("transform", ops)))
         from forebay._offsets import Offsets
         from forebay.text import Text as _TextStage
 
@@ -4493,14 +4542,24 @@ class Pipeline:
             A pipeline with the stage.
 
         Raises:
-            ValueError: The image has no boxes follower, or several, or the boxes have no companion
-                (the classes)."""
+            ValueError: The image has no boxes follower, or several, the boxes have no companion
+                (the classes), or the image has a mask, points or another target, which a mosaic
+                does not move."""
         mosaic = frozen(mosaic)
         from forebay import _declare
 
         image = self._default_columns()[0]
+        stage = _declare.mosaic(mosaic, self._declarations(), image)
+        self._refuse_unmoved(
+            "mosaic",
+            (image,),
+            "leave them out, or combine the images and their targets yourself in a .map",
+            moved=(stage.boxes,),
+        )
         return replace(
-            self, _maps=self._maps + (_declare.mosaic(mosaic, self._declarations(), image),)
+            self,
+            _maps=self._maps + (stage,),
+            _written=(*self._written, _as_written("mosaic", (mosaic,))),
         )
 
     def kernel(self, *kernels: Kernel) -> Pipeline:
@@ -4521,7 +4580,13 @@ class Pipeline:
             A pipeline with the stage."""
         from forebay.kernel import KernelStage
 
-        return replace(self, _maps=self._maps + (KernelStage(kernels, self.plan.seed),))
+        stage = KernelStage(kernels, self.plan.seed)
+        names = ", ".join(getattr(k.fn, "__qualname__", str(k.fn)) for k in kernels)
+        return replace(
+            self,
+            _maps=self._maps + (stage,),
+            _written=(*self._written, f"kernel({names})"),
+        )
 
     def heatmaps(self, heatmaps: Heatmaps) -> Pipeline:
         """Draw landmark points as Gaussian heatmaps, the targets of many landmark detectors.
@@ -4556,7 +4621,9 @@ class Pipeline:
         from forebay import _declare
 
         return replace(
-            self, _maps=self._maps + (_declare.heatmaps(heatmaps, self._declarations()),)
+            self,
+            _maps=self._maps + (_declare.heatmaps(heatmaps, self._declarations()),),
+            _written=(*self._written, _as_written("heatmaps", (heatmaps,))),
         )
 
     def mixup(self, mixup: Mixup) -> Pipeline:
@@ -4580,11 +4647,76 @@ class Pipeline:
             mixup: The Mixup settings.
 
         Returns:
-            A pipeline with the stage."""
+            A pipeline with the stage.
+
+        Raises:
+            ValueError: The image has boxes, a mask or another target, which this does not mix. The
+                loop raises it too when a label is not from 0 to `num_classes - 1`."""
         mixup = frozen(mixup)
         from forebay.mixup import MixupStage
 
-        return replace(self, _maps=self._maps + (MixupStage(mixup),))
+        self._refuse_unmoved(
+            "mixup",
+            (mixup.column,),
+            "leave them out, or mix the images and their targets yourself in a .map",
+        )
+        return replace(
+            self,
+            _maps=self._maps + (MixupStage(mixup),),
+            _written=(*self._written, _as_written("mixup", (mixup,))),
+        )
+
+    def _check_mixup_labels(self) -> None:
+        """Check the labels each Mixup turns into targets, where they are a dataset's own.
+
+        Labels that a `.map` may have made or changed are not known here.
+
+        Raises:
+            ValueError: A label the plan delivers is not a class of `num_classes`."""
+        from forebay.mixup import MixupStage
+
+        for at, m in enumerate(self._maps):
+            if not isinstance(m, MixupStage) or not all(map(_built_in, self._maps[:at])):
+                continue
+            name = self._engine_key(m.mx.label)
+            if name not in self._fields:
+                continue
+            labels = _resolve_fields(self).get(name)
+            if labels is None or labels.ndim != 1 or labels.dtype.kind not in "biu":
+                continue
+            weights = self._spec()[0]
+            if weights is not None and len(weights) == len(labels):
+                labels = labels[np.asarray(weights) > 0]
+            if not len(labels):
+                continue
+            lo, hi, n = int(labels.min()), int(labels.max()), m.mx.num_classes
+            if lo < 0 or hi >= n:
+                bad = hi if hi >= n else lo
+                raise ValueError(
+                    f"Mixup(num_classes={n}): the labels in {m.mx.label!r} run from {lo} to "
+                    f"{hi}, and {bad} is not a class from 0 to {n - 1}"
+                    + ("" if lo >= 0 else ": leave out rows without a label with Plan(where=)")
+                )
+
+    def _refuse_unmoved(
+        self, what: str, columns: Sequence[str], instead: str, moved: Sequence[str] = ()
+    ) -> None:
+        """Raise for targets of `columns` that `what` would leave behind as it moves the images.
+
+        Raises:
+            ValueError: There is one, other than those in `moved`."""
+        from forebay import _declare
+
+        left = [
+            f"{c!r} ({s.role.name})"
+            for c, s in _declare.by_column(self._declarations()).items()
+            if s.role in _declare.FOLLOWING and s.belongs_to in columns and c not in moved
+        ]
+        if left:
+            raise ValueError(
+                f"{what} would change {', '.join(map(repr, columns))} and leave {', '.join(left)} "
+                f"as they were, so they would no longer fit the image: {instead}"
+            )
 
     def _text_outputs(self) -> list[str]:
         """The token keys of this pipeline's tokenizing `Text` sources (keys in `Tuning.text`)."""
@@ -4672,7 +4804,14 @@ class Pipeline:
         for k, t in (targets or {}).items():
             check_option(t, (Target,), f"map(targets={{{k!r}: ...}})")
             declared.append(_declare.Source(k, t.role, t.belongs_to))
-        p = replace(self, _maps=self._maps + (fn,), _map_overlap=overlap, _declared=tuple(declared))
+        name = getattr(fn, "__qualname__", type(fn).__qualname__)
+        p = replace(
+            self,
+            _maps=self._maps + (fn,),
+            _map_overlap=overlap,
+            _declared=tuple(declared),
+            _written=(*self._written, f"map({name})"),
+        )
         # Checked together: each belongs to a declared image or follower.
         _declare.by_column(p._declarations())
         return p
@@ -4707,27 +4846,7 @@ class Pipeline:
             return 2
         # Only forebay's stages (GIL-free): 2 ahead, 12.0k -> 15.0k/s (RTX 2060 SUPER).
         # A user .map runs inline: it holds the GIL.
-        from forebay.augment import Augment
-        from forebay.geometric import FollowCrops, Geometric
-        from forebay.heatmap import HeatmapStage
-        from forebay.kernel import KernelStage
-        from forebay.mixup import MixupStage
-        from forebay.mosaic import MosaicStage
-        from forebay._offsets import Offsets
-        from forebay.pixels import PixelNormalize
-
-        builtin = (
-            Geometric,
-            FollowCrops,
-            Augment,
-            Offsets,
-            MosaicStage,
-            KernelStage,
-            HeatmapStage,
-            MixupStage,
-            PixelNormalize,
-        )
-        if all(isinstance(f, builtin) for f in self._maps):
+        if all(map(_built_in, self._maps)):
             return 2
         return 0
 
@@ -5202,6 +5321,7 @@ class Pipeline:
         if not (self.plan.order is not None and callable(self.plan.order.source)):
             d["format"] = _resume.FORMAT
             d["plan"], d["plan_fields"] = self._plan_fingerprint()
+        d["stages"] = list(self._written)
         data = self._state["_data"] if "_data" in self._state else self._data_identity()
         if data is not None:
             d["data"] = data
@@ -5228,6 +5348,10 @@ class Pipeline:
         [`Tuning`][forebay.Tuning], and after the dataset was copied or moved. The plan, the
         dataset's rows and the settings that decide which samples share a batch must be the same.
         See [Exact resume](../concepts/model.md#exact-resume).
+
+        Other transforms, or a state without its plan's fingerprint, load with a warning: the
+        samples still come in order, but the batches may not be the ones the first run would have
+        had.
 
         Args:
             state: A state from [`state_dict`][forebay.Pipeline.state_dict].
@@ -5284,6 +5408,23 @@ class Pipeline:
                     "from, or pass the state without its 'data' key to resume at the step "
                     "regardless"
                 )
+        if "plan" not in state and not (
+            self.plan.order is not None and callable(self.plan.order.source)
+        ):
+            warnings.warn(
+                f"load_state_dict: the state has no 'plan', so this resumes at step "
+                f"{state['step']} without checking that the plan is the same",
+                stacklevel=2,
+            )
+        before, now_ = state.get("stages"), list(self._written)
+        if before is not None and list(before) != now_:
+            was = "; ".join(s for s in before if s not in now_) or "the same, in another order"
+            new = "; ".join(s for s in now_ if s not in before) or "the same, in another order"
+            warnings.warn(
+                "load_state_dict: the state was saved with other transforms, so the samples "
+                f"resume in order but are prepared differently (saved: {was}; now: {new})",
+                stacklevel=2,
+            )
         self._check_resume_layout(
             int(state["step"]), None if state.get("ranks") is None else int(state["ranks"])
         )
@@ -5821,8 +5962,13 @@ class Pipeline:
         quiet = "_part" in self._state
         mark = _telemetry.Mark(st)
         times = st["times"]
+        work = self._gpu_work()
 
         while True:
+            # Every wait at first, then one in eight: recording takes some microseconds.
+            probe = work if 1 <= st["steps"] < 32 or st["steps"] % 8 == 1 else None
+            if probe is not None:
+                probe.record()
             t = time.perf_counter()
             if _trace.RECORDING[0] or nsys or _trace.torch_profiler() is not None:
                 w0 = time.monotonic_ns()
@@ -5836,6 +5982,7 @@ class Pipeline:
                 rec("python.wait", w0, st["step_ns"])
             else:
                 item = self._next(gen)
+            busy = probe is not None and not probe.query()  # type: ignore[no-untyped-call]
             t0 = _trace.start()
             # to_numpy: the host copies count as loader time.
             item = lib.finish(item)
@@ -5852,6 +5999,9 @@ class Pipeline:
             # The commit point: progress and delivery counters change together.
             wait = now - t
             st["wait_s"] += wait
+            if probe is not None:
+                st["checked_s"] = st.get("checked_s", 0.0) + wait
+                st["busy_s"] = st.get("busy_s", 0.0) + wait * busy
             st["steps"] += 1
             st["samples"] += n
             previous, st["last"] = st["last"], now
@@ -5870,6 +6020,17 @@ class Pipeline:
                 st["target_slots"] = st["target_slots"] + slots if "target_slots" in st else slots
             self._commit()
             yield item
+
+    def _gpu_work(self) -> torch.cuda.Event | None:
+        """An event to record on the training loop's stream, for a torch pipeline on one GPU.
+
+        Still pending once the next batch has arrived, the loop's earlier steps kept the GPU busy
+        for the whole wait."""
+        if self._library != "torch" or self._device is None or len(self._devices) > 1:
+            return None
+        import torch
+
+        return _cuda_event() if torch.cuda.current_device() == self._device else None
 
     def _epoch_post(self) -> Callable[[_Step], _Step] | None:
         """What every delivered batch gets from the plan.
@@ -5928,6 +6089,7 @@ class Pipeline:
         deliver = self._on_failure is not OnFailure.REPLACE
         # Meta.VALID goes to the output device: the loss is masked there.
         lib = self._lib if deliver else None
+        mirrored = self._video_flips()
 
         def post(item: _Step) -> _Step:
             if errors:
@@ -5951,6 +6113,8 @@ class Pipeline:
                 )
             if Meta.DRAW not in b and Meta.POSITION in b:
                 b[Meta.DRAW.value] = _draw_keys(p.draws, p.seed, b)
+            if mirrored is not None and Meta.DRAW in b:
+                b[VideoKey.FLIP.value] = mirrored(b[Meta.DRAW])
             if order is not None and b.get("epoch") is not None and len(b["epoch"]):
                 e = int(b["epoch"][-1])
                 if e != seen_epoch[0]:
@@ -5971,6 +6135,31 @@ class Pipeline:
             return step, b
 
         return post
+
+    def _video_flips(self) -> Callable[[NDArray], NDArray] | None:
+        """Which clips the pipeline's HFlip mirrors, from their draw keys (None: it has none).
+
+        The decoder does not flip video, so no engine reports it as it does for images."""
+        from forebay import geometric
+        from forebay.augment import Augment
+
+        # (beside images, `flip` is the images')
+        if self._video is None or self._image is not None:
+            return None
+        flip = next(
+            (
+                o
+                for m in self._maps
+                if isinstance(m, (geometric.Geometric, Augment))
+                for o in m.ops
+                if isinstance(o, geometric.HFlip)
+            ),
+            None,
+        )
+        if flip is None:
+            return None
+        # (a flip's draw does not depend on the size)
+        return lambda draws: np.asarray(geometric.params((flip,), draws, 8, 8)["fx"]) < 0
 
     def _ragged_keys(self) -> dict[str, str]:
         """{offsets key: values key} of the outputs whose padding items hold empty lists.
@@ -6405,6 +6594,17 @@ class Pipeline:
         )
 
     def _iterate(self) -> _Gen:
+        """The steps; an allocation that fails on the GPU says what the pipeline holds there."""
+        try:
+            yield from self._iterate_lanes()
+        except RuntimeError as e:
+            if "CUDA_ERROR_OUT_OF_MEMORY" in str(e) and "_part" not in self._state:
+                from forebay.resources import gpu_note
+
+                raise RuntimeError(f"{gpu_note(self)} ({e})") from e
+            raise
+
+    def _iterate_lanes(self) -> _Gen:
         # This iteration starts at the resume point itself.
         object.__setattr__(self, "_resume_step", None)
         # A proposal of an earlier iteration is not this one's progress.
@@ -6427,6 +6627,7 @@ class Pipeline:
             from forebay._arrays import BFLOAT16_NUMPY
 
             raise TypeError(BFLOAT16_NUMPY)
+        self._check_mixup_labels()
         if len(self._devices) <= 1:
             # Built before the lanes open, so every lane reads it.
             self._shared_window_plan()
@@ -6441,6 +6642,10 @@ class Pipeline:
             for d in devices:
                 ensure_compiled(d)
         log._emit(log.Level.INFO, "pipeline", self._summary(), once=True)
+        if self._device is not None and len(self._devices) <= 1:
+            from forebay.resources import refuse_short
+
+            refuse_short(self)
         lanes: list[_Lane] = []
         if self._devices and len(self._devices) > 1:
             # One lane per device in this process: device i is data-parallel rank r * n + i.

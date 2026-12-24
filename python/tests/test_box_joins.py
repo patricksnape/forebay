@@ -326,6 +326,11 @@ def test_windows_come_with_their_origins(grid: tuple[str, np.ndarray], device: s
     assert seen == {(t, y, x) for t in (0, 2, 4) for y in (0, 3, 6) for x in (0, 5)}
 
 
+def test_resources_of_a_grid_say_what_they_leave_out(grid: tuple[str, np.ndarray]) -> None:
+    report = _windows(grid[0]).resources()
+    assert any("Zarr array's windows are not counted" in n for n in report.notes)
+
+
 @gpu
 def test_chunks_kept_on_the_gpu_do_not_change_the_batches(vols: str) -> None:
     plain = _steps(_out(_patches(vols, decompress=forebay.Decompress.GPU), "cuda"))

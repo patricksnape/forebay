@@ -129,29 +129,29 @@ class Resources:
         for u in self.uses:
             when = "up front" if u.up_front else "grows to"
             lines.append(
-                f"  {f'{u.engine} {u.what}':<{w}}  {u.place.value:<6} {_size(u.bytes):>9}  "
+                f"  {f'{u.engine} {u.what}':<{w}}  {u.place.value:<6} {size_of(u.bytes):>9}  "
                 f"{when:<8}  ({u.knob})"
             )
         lines.append("totals:")
         host = self.host_total()
         lines.append(
-            f"  host   {_size(host):>9} (of which pinned {_size(self.total(Place.PINNED))})"
+            f"  host   {size_of(host):>9} (of which pinned {size_of(self.total(Place.PINNED))})"
             + _of(self.available.get(Place.HOST), "available")
         )
         if self.total(Place.GPU):
             lines.append(
-                f"  gpu    {_size(self.total(Place.GPU)):>9}"
+                f"  gpu    {size_of(self.total(Place.GPU)):>9}"
                 + _of(self.available.get(Place.GPU), "on the GPU")
                 + " (the model's own memory comes on top)"
             )
         if self.total(Place.DISK):
             lines.append(
-                f"  disk   {_size(self.total(Place.DISK)):>9}"
+                f"  disk   {size_of(self.total(Place.DISK)):>9}"
                 + _of(self.available.get(Place.DISK), "free")
             )
         if self.epoch_bytes is not None:
             lines.append(
-                f"reads per epoch: {_size(self.epoch_bytes)}"
+                f"reads per epoch: {size_of(self.epoch_bytes)}"
                 + (" from a remote store" if self.remote else "")
             )
         lines += [f"- {n}" for n in self.notes]
@@ -171,25 +171,27 @@ class Resources:
         }
 
 
-def _size(b: float) -> str:
+def size_of(b: float) -> str:
+    """`b` bytes, in MB or GB."""
     return f"{b / 1e9:.2f} GB" if b >= 1e9 else f"{b / 1e6:.0f} MB"
 
 
 def _of(avail: int | None, what: str) -> str:
-    return "" if avail is None else f" of {_size(avail)} {what}"
+    return "" if avail is None else f" of {size_of(avail)} {what}"
 
 
 def _lane_planners(pipe: Pipeline) -> list[tuple[str, Any]]:
     """Each engine of `pipe` with its planner (built as `Pipeline._planner` does, no reads)."""
     from dataclasses import replace
 
-    from forebay import _forebay
+    from forebay import _forebay, _routing
 
     out: list[tuple[str, Any]] = []
     if pipe._python is not None:
         from forebay.python_stage import row_source
 
-        out.append(("python", row_source(pipe)))
+        # (a Zarr array's windows are rows without files)
+        out.append(("python", row_source(pipe, read_blobs=pipe._windowed() is None)))
     for d in pipe._decoders:
         from forebay.python_stage import row_source
 
@@ -202,8 +204,13 @@ def _lane_planners(pipe: Pipeline) -> list[tuple[str, Any]]:
     if pipe._patches is not None:
         pa, pkw = pipe._patch_args()
         out.append(("patches", _forebay.PatchPlanner(*pa, **pkw)))
-    if pipe._tensors:
-        ta, tkw = pipe._tensor_args()
+    # (the box engine cuts the chunked arrays)
+    rows = {
+        c for s in _routing.sources(pipe) if s.content is _routing.Content.TENSOR for c in s.columns
+    }
+    if rows:
+        sub = replace(pipe, _tensors=tuple(t for t in pipe._tensors if t[0] in rows))
+        ta, tkw = sub._tensor_args()
         out.append(("tensor", _forebay.TensorPlanner(*ta, **tkw)))
     if pipe._video is not None:
         va, vkw = pipe._video_args()
@@ -374,29 +381,31 @@ def resources(pipe: Pipeline) -> Resources:
     rep = Resources(tuple(uses), available, per_epoch, remote, None)
     host, host_avail = rep.host_total(), available[Place.HOST]
     notes: list[str] = []
+    if pipe._windowed() is not None:
+        notes.append("the buffers that read the Zarr array's windows are not counted")
 
     def biggest(places: tuple[Place, ...]) -> str:
         top = sorted((u for u in uses if u.place in places), key=lambda u: -u.bytes)[:3]
-        return "; ".join(f"{u.engine} {u.what} {_size(u.bytes)} ({u.knob})" for u in top)
+        return "; ".join(f"{u.engine} {u.what} {size_of(u.bytes)} ({u.knob})" for u in top)
 
     if host_avail is not None and host > 0.9 * host_avail:
         notes.append(
-            f"host memory is short: the pipeline holds up to {_size(host)} of the "
-            f"{_size(host_avail)} the process may still use, before the model and the interpreter. "
-            "The largest: "
+            f"host memory is short: the pipeline holds up to {size_of(host)} of the "
+            f"{size_of(host_avail)} the process may still use, before the model and the "
+            "interpreter. The largest: "
             f"{biggest((Place.HOST, Place.PINNED))}. Lower those settings, or loader.lookahead and "
             "loader.max_batches_out"
         )
     pinned = rep.total(Place.PINNED)
     if pinned > 0 and host_avail is not None and pinned > 0.25 * host_avail:
         notes.append(
-            f"{_size(pinned)} is pinned: it cannot be swapped and counts in full against a "
+            f"{size_of(pinned)} is pinned: it cannot be swapped and counts in full against a "
             "container's limit; image.staging_buffers and the tensor arena_mb size most of it"
         )
     gpu, gpu_avail = rep.total(Place.GPU), available[Place.GPU]
     if gpu_avail is not None and gpu > 0.5 * gpu_avail:
         notes.append(
-            f"GPU memory: the pipeline holds up to {_size(gpu)} of {_size(gpu_avail)}, "
+            f"GPU memory: the pipeline holds up to {size_of(gpu)} of {size_of(gpu_avail)}, "
             "before the model. "
             f"The largest: {biggest((Place.GPU,))}. Decoded pools are optional speed; "
             "output batches scale with loader.max_batches_out"
@@ -416,7 +425,7 @@ def resources(pipe: Pipeline) -> Resources:
         free = available[Place.DISK]
         if store is not CacheStore.RAM and free is not None and cache_mb * _MB > free:
             notes.append(
-                f"the cache's {cache_mb:,.0f} MiB is more than the {_size(free)} free in "
+                f"the cache's {cache_mb:,.0f} MiB is more than the {size_of(free)} free in "
                 f"{cache_dir(pipe)}"
             )
     elif remote and reads:
@@ -428,13 +437,61 @@ def resources(pipe: Pipeline) -> Resources:
         left = host_avail - host
         if per_epoch <= 0.8 * left:
             notes.append(
-                f"the epoch's {_size(per_epoch)} fits in the page cache beside the pipeline: "
+                f"the epoch's {size_of(per_epoch)} fits in the page cache beside the pipeline: "
                 "epochs after the first read from memory"
             )
         else:
             notes.append(
-                f"the epoch's {_size(per_epoch)} does not fit in the {_size(max(left, 0))} "
+                f"the epoch's {size_of(per_epoch)} does not fit in the {size_of(max(left, 0))} "
                 "of RAM left beside the pipeline: every epoch reads from the disk. "
                 "A primed copy at the training size (forebay.priming) is often small enough to fit"
             )
     return Resources(tuple(uses), available, per_epoch, remote, cache, tuple(notes))
+
+
+def _up_front(pipe: Pipeline) -> list[Use]:
+    """The page-locked buffers `pipe`'s engines allocate as they start."""
+    from dataclasses import replace
+
+    pipe = replace(pipe, _max_batches_out=pipe._lanes_max_batches_out())
+    return [
+        Use(lane, u["what"], Place.PINNED, int(u["bytes"]), True, u["knob"])
+        for lane, planner in _lane_planners(pipe)
+        for u in planner.footprint()
+        if u["up_front"] and Place(u["place"]) is Place.PINNED
+    ]
+
+
+def refuse_short(pipe: Pipeline) -> None:
+    """Refuse to start `pipe` when its page-locked buffers are larger than the free host memory.
+
+    They cannot be swapped out: allocating them would have the kernel kill the process.
+
+    Raises:
+        MemoryError: They do not fit."""
+    uses = _up_front(pipe)
+    need = sum(u.bytes for u in uses)
+    if not need or need <= (free := available_ram_bytes()):
+        return
+    big = max(uses, key=lambda u: u.bytes)
+    raise MemoryError(
+        f"forebay: this pipeline needs {size_of(need)} of page-locked host memory to start, and "
+        f"{size_of(free)} is free. The largest part is the {big.engine} {big.what}, "
+        f"{size_of(big.bytes)} ({big.knob}). Use a smaller batch or image, or lower that setting; "
+        "print(pipe.resources()) lists every buffer"
+    )
+
+
+def gpu_note(pipe: Pipeline) -> str:
+    """What `pipe` holds on the GPU, for the error of an allocation that failed there."""
+    rep = resources(pipe)
+    uses = sorted((u for u in rep.uses if u.place is Place.GPU), key=lambda u: -u.bytes)
+    free = rep.available[Place.GPU]
+    parts = "; ".join(f"{u.engine} {u.what} {size_of(u.bytes)} ({u.knob})" for u in uses[:3])
+    return (
+        f"forebay: the GPU is out of memory. This pipeline holds up to "
+        f"{size_of(rep.total(Place.GPU))} there, beside the model"
+        + ("" if free is None else f", and {size_of(free)} is free now")
+        + (f". The largest parts: {parts}" if parts else "")
+        + ". Use a smaller batch or image, or lower those settings"
+    )

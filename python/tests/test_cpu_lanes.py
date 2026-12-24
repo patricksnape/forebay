@@ -164,6 +164,22 @@ def test_video_on_cpu_every_codec(vds):
 
 
 @media
+@pytest.mark.parametrize("ops", [(fb.HFlip(),), (fb.HFlip(), fb.Normalize())])
+def test_video_says_which_clips_were_mirrored(vds, ops):
+    size = fb.Resize((48, 64))
+    rest = ops[1:]
+    flips = []
+    plain = _video(vds, ops=(size, *rest)).to_numpy()
+    mirrored = _video(vds, ops=(size, *ops)).to_numpy()
+    assert "flip" not in plain.batch_at(0)
+    for step in range(4):
+        a, b = plain.batch_at(step), mirrored.batch_at(step)
+        for x, y, flip in zip(a["video"], b["video"], b["flip"], strict=True):
+            np.testing.assert_allclose(y, x[..., ::-1] if flip else x, atol=1e-5)
+        flips += b["flip"].tolist()
+    assert len(set(flips)) == 2
+
+
 def test_video_features_on_cpu(vds):
     # Two video columns, segment units, offsets, padded crops, fit=CONTAIN, aspect buckets, audio.
     plan = fb.Plan(fb.Dataset(vds), global_batch_size=4, seed=1, units=fb.Clips(frames=4))

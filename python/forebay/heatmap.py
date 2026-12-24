@@ -31,6 +31,7 @@ from typing import TYPE_CHECKING
 
 import numpy as np
 
+from forebay._checks import fields, not_negative, one_or_more, positive
 from forebay._once import once
 from forebay._typing import Array, Batch, I32
 from forebay.options import Coords, DType
@@ -68,6 +69,10 @@ class Heatmaps:
         image: The image whose points are drawn, and whose last two dimensions give the image's
             `(H, W)`.
         key: The batch key the heatmaps are written to.
+
+    Raises:
+        ValueError: `sigma` or `radius` is not positive, `stride` is below 1, or `along` is
+            negative.
     """
 
     sigma: float = 1.5
@@ -80,6 +85,9 @@ class Heatmaps:
     key: str = "heatmap"
 
     def __post_init__(self) -> None:
+        fields(positive, self, "sigma radius")
+        fields(one_or_more, self, "stride")
+        fields(not_negative, self, "along")
         object.__setattr__(
             self, "contours", tuple((bool(c), tuple(int(i) for i in ix)) for c, ix in self.contours)
         )

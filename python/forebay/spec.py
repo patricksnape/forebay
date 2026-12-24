@@ -188,6 +188,34 @@ def _ident(name: str) -> str:
     return '"' + name.replace('"', '""') + '"'
 
 
+def check_where(expr: str) -> ast.AST:
+    """Parse a `where` expression, whatever attributes the dataset has.
+
+    Args:
+        expr: The expression.
+
+    Returns:
+        Its syntax tree.
+
+    Raises:
+        ValueError: The expression does not parse, or uses a disallowed construct."""
+    try:
+        tree = _parse_where(expr)
+    except SyntaxError as e:
+        raise ValueError(
+            f"where: {expr!r} is not a Python expression: write `and`, `or`, `==` and `in [...]`, "
+            "and `x != None` for the rows where x is not missing"
+        ) from e
+    for node in ast.walk(tree):
+        if not isinstance(node, _ALLOWED):
+            raise ValueError(f"where: {type(node).__name__} is not allowed in {expr!r}")
+        if isinstance(node, ast.Call) and not (
+            isinstance(node.func, ast.Name) and node.func.id in _FUNCS
+        ):
+            raise ValueError(f"where: only {sorted(_FUNCS)} may be called")
+    return tree
+
+
 def where_sql(expr: str, attrs: AttrsLike) -> tuple[str, list[str]]:
     """Compile a `where` expression (`where_mask`) to a SQL condition over the attributes' columns.
 
@@ -205,20 +233,7 @@ def where_sql(expr: str, attrs: AttrsLike) -> tuple[str, list[str]]:
     """
     from forebay.sql import literal
 
-    try:
-        tree = _parse_where(expr)
-    except SyntaxError as e:
-        raise ValueError(
-            f"where: {expr!r} is not a Python expression: write `and`, `or`, `==` and `in [...]`, "
-            "and `x != None` for the rows where x is not missing"
-        ) from e
-    for node in ast.walk(tree):
-        if not isinstance(node, _ALLOWED):
-            raise ValueError(f"where: {type(node).__name__} is not allowed in {expr!r}")
-        if isinstance(node, ast.Call) and not (
-            isinstance(node.func, ast.Name) and node.func.id in _FUNCS
-        ):
-            raise ValueError(f"where: only {sorted(_FUNCS)} may be called")
+    tree = check_where(expr)
     used: list[str] = []
 
     # A category name or code, or a list of them.

@@ -1,5 +1,6 @@
 """explain() reads the stats from the first batch on (start-up excluded from rates and waits)."""
 
+import re
 import types
 
 import numpy as np
@@ -163,3 +164,41 @@ def test_the_wait_share_is_over_the_whole_run_past_the_recent_window(token_pipe,
     assert report.as_dict()["loader_bound"] is True
     stats = token_pipe.stats()
     assert abs(stats["wait_ms_mean"] - 5.0) < 0.01
+
+
+def _run(**kw):
+    """100 steps of 10 ms each, half of them waiting."""
+    return dict(steps=100, samples=6400, t0=0.0, last=1.0, wait_s=0.5, lanes=[]) | kw
+
+
+def _ceiling(rate, with_step=True):
+    return {"samples_per_s": rate, "with_step": with_step}
+
+
+@pytest.mark.parametrize(
+    ("st", "ceiling", "bound", "says"),
+    [
+        (_run(), None, True, "loader-bound"),
+        (_run(wait_s=0.05), None, False, "training-bound"),
+        # The GPU was idle for all of the waiting, then for none of it.
+        (_run(checked_s=0.3, busy_s=0.0), None, True, "loader-bound"),
+        (_run(checked_s=0.3, busy_s=0.3), None, None, "GPU was still busy .* 100%"),
+        # A ceiling measured with the step decides; one of bare delivery does not.
+        (_run(checked_s=0.3, busy_s=0.3), _ceiling(6500), False, "measured ceiling"),
+        (_run(checked_s=0.3, busy_s=0.3), _ceiling(20000), True, "loader-bound"),
+        (_run(checked_s=0.3, busy_s=0.3), _ceiling(6500, False), None, "undetermined"),
+        (_run(), _ceiling(6500), False, "training-bound"),
+        (_run(steps=3), None, None, "only 3 batches"),
+    ],
+)
+def test_verdict(st, ceiling, bound, says):
+    v = _Verdict.of(st, ceiling)
+    assert v.loader_bound is bound
+    assert re.search(says, v.line())
+
+
+def test_an_undetermined_report_recommends_nothing():
+    from forebay.explain import Report
+
+    text = str(Report(loader_bound=None))
+    assert "does not show what limits training" in text and "Nothing to change" not in text

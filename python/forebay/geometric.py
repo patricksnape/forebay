@@ -32,7 +32,7 @@ from typing import TYPE_CHECKING, Any, Literal, TypeAlias, overload
 import numpy as np
 import numpy.typing as npt
 
-from forebay._checks import fields, fraction
+from forebay._checks import fields, fraction, not_negative, positive_span, span, zero_or_more
 from forebay._forebay import DrawOp as _D
 from forebay._once import once
 from forebay._typing import F64, Array, Batch, DLPack, NDArray
@@ -152,7 +152,8 @@ class RandomScaleCrop:
         margin: The pixels by which the scaled size must exceed `size`, so that a crop always fits.
 
     Raises:
-        ValueError: `p` or `stretch_p` is not from 0 to 1.
+        ValueError: `p` or `stretch_p` is not from 0 to 1, `scale` is reversed, or `stretch` or
+            `margin` is negative.
     """
 
     size: tuple[int, int]
@@ -165,6 +166,9 @@ class RandomScaleCrop:
 
     def __post_init__(self) -> None:
         fields(fraction, self, "p stretch_p")
+        fields(span, self, "scale")
+        fields(not_negative, self, "stretch")
+        fields(zero_or_more, self, "margin")
 
 
 @dataclass(frozen=True)
@@ -247,7 +251,8 @@ class RandomAffine:
 
     Raises:
         TypeError: `dist` is a string, or `scale` is a number without `Dist.NORMAL`.
-        ValueError: `p` is not from 0 to 1.
+        ValueError: `p` is not from 0 to 1, a translation is negative, `scale` is not positive, or a
+            range is reversed.
     """
 
     degrees: float | tuple[float, float] = 0.0
@@ -262,6 +267,13 @@ class RandomAffine:
     def __post_init__(self) -> None:
         fields(fraction, self, "p")
         object.__setattr__(self, "dist", Dist.of(self.dist, "RandomAffine(dist=)"))
+        if self.translate is not None:
+            for t in self.translate:
+                not_negative(t, "RandomAffine(translate=)")
+        if self.dist is Dist.UNIFORM and isinstance(self.scale, (tuple, list)):
+            positive_span(self.scale, "RandomAffine(scale=)")
+        if isinstance(self.degrees, (tuple, list)):
+            span(self.degrees, "RandomAffine(degrees=)")
 
 
 GeometricOp: TypeAlias = "RandomScaleCrop | HFlip | VFlip | RandomAffine"
@@ -896,6 +908,8 @@ def apply_reference(
                 Y = torch.stack([q[1] for q in xs], -1)
                 p[..., 0], p[..., 2] = X.min(-1).values, X.max(-1).values
                 p[..., 1], p[..., 3] = Y.min(-1).values, Y.max(-1).values
+                # Padding (a box of zeros) stays zeros.
+                p[..., :4] = torch.where((x[..., :4] == 0).all(-1, keepdim=True), 0.0, p[..., :4])
             out[c] = p
         elif role is Role.INTRINSICS:
             # Camera matrices [B, 3, 3] (OpenCV: pixel centres at integer coordinates) follow the

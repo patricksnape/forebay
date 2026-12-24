@@ -48,6 +48,7 @@ frames to your annotations.
 | `start` | the clip's start in seconds: the presentation time of its first frame (with `offsets`, the anchor) |
 | `frame` | `int64 [B, T]`: the source frame number of each output frame, `-1` for a padded one |
 | `crop` | `[B, 4]` `(x, y, w, h)`: the region, in source pixels, that became the frame; NaN for a whole-frame clip |
+| `flip` | with [`HFlip`][forebay.HFlip], whether each clip was mirrored: swap labels such as "left" and "right" where it is true |
 | `bucket`, `short` | the size bucket of the batch, and the number of padded short videos in it |
 
 Use `frame` to look up a per-frame label and `crop` to map its coordinates into the resized

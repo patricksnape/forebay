@@ -241,6 +241,8 @@ the saved step, iteration resumes at that step.
   and settings that determine which samples share a batch. Forebay records a
   fingerprint of the plan. If the fingerprint differs or has an incompatible
   format version, `load_state_dict` raises a `ValueError`.
+- **Keep the transforms too.** With other transforms the same samples come in
+  the same order, prepared differently. `load_state_dict` warns and lists what changed.
 - **You can change the machine.** You can move the dataset, add annotations
   or change [`Tuning`][forebay.Tuning]. Most plans also let you change the number
   of GPUs. Audio batches sized by [`Budget`][forebay.Budget] depend on the

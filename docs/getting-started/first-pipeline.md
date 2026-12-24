@@ -109,7 +109,7 @@ to stop at the first failure.
 ## Use the batch in training
 
 Remove the `break` to read all four batches in `pipe.epoch(0)`. To keep reading
-across epochs, iterate over `pipe` until you reach the step you want.
+across epochs, iterate over `pipe.steps()` until you reach the step you want.
 
 With PyTorch and an NVIDIA GPU, you can change the output of the same pipeline.
 

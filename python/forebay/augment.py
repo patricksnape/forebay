@@ -50,7 +50,16 @@ from typing import TYPE_CHECKING, TypeAlias, TypeVar, cast
 import numpy as np
 import numpy.typing as npt
 
-from forebay._checks import fields, fraction, one_or_more
+from forebay._checks import (
+    fields,
+    fraction,
+    not_negative,
+    number,
+    one_or_more,
+    positive,
+    positive_span,
+    span_from_zero,
+)
 from forebay._once import once
 from forebay._typing import F64, Array, Batch, NDArray
 from forebay.options import DTypeArg, Dist, EraseMode, Role
@@ -99,7 +108,8 @@ class ColorJitter:
             0.2.
 
     Raises:
-        ValueError: `hue` is not from 0 to 0.5, or `p` or `asymmetric` not from 0 to 1.
+        ValueError: A jitter is negative, `hue` is not from 0 to 0.5, or `p` or `asymmetric` not
+            from 0 to 1.
     """
 
     brightness: float = 0.0
@@ -113,6 +123,7 @@ class ColorJitter:
 
     def __post_init__(self) -> None:
         fields(fraction, self, "p asymmetric")
+        fields(not_negative, self, "brightness contrast saturation")
         if not 0 <= self.hue <= 0.5:
             raise ValueError(f"ColorJitter(hue=): from 0 to 0.5, not {self.hue}")
 
@@ -145,7 +156,7 @@ class RandomGamma:
         p: The probability of correcting a sample.
 
     Raises:
-        ValueError: `p` is not from 0 to 1.
+        ValueError: `p` is not from 0 to 1, or a range is negative or reversed.
 
     Attributes:
         ranges: `gamma` as a list of `(lo, hi)` ranges.
@@ -157,6 +168,8 @@ class RandomGamma:
 
     def __post_init__(self) -> None:
         fields(fraction, self, "p")
+        for r in self.ranges:
+            span_from_zero(r, "RandomGamma(gamma=)")
 
     @property
     def ranges(self) -> list[tuple[float, float]]:
@@ -180,7 +193,8 @@ class GaussianBlur:
         p: The probability of blurring a sample.
 
     Raises:
-        ValueError: `kernel_size` is even, or `p` is not from 0 to 1.
+        ValueError: `kernel_size` is even, `p` is not from 0 to 1, or `sigma` is not positive or is
+            reversed.
     """
 
     kernel_size: int = 23
@@ -190,6 +204,7 @@ class GaussianBlur:
 
     def __post_init__(self) -> None:
         fields(fraction, self, "p")
+        fields(positive_span, self, "sigma")
         fields(one_or_more, self, "kernel_size")
         if self.kernel_size % 2 == 0:
             raise ValueError(f"GaussianBlur(kernel_size=): an odd number, not {self.kernel_size}")
@@ -207,7 +222,7 @@ class BoxBlur:
         p: The probability of blurring a sample.
 
     Raises:
-        ValueError: `p` is not from 0 to 1.
+        ValueError: `p` is not from 0 to 1, or `size` is negative or reversed.
     """
 
     size: tuple[float, float] = (0.0, 12.8)
@@ -216,6 +231,7 @@ class BoxBlur:
 
     def __post_init__(self) -> None:
         fields(fraction, self, "p")
+        fields(span_from_zero, self, "size")
 
 
 @dataclass(frozen=True)
@@ -235,7 +251,7 @@ class RandomNoise:
 
     Raises:
         TypeError: `dist` is a string rather than a `forebay.Dist`.
-        ValueError: `p` is not from 0 to 1.
+        ValueError: `p` is not from 0 to 1, or `alpha` is negative or reversed.
     """
 
     alpha: tuple[float, float] = (0.0, 0.5)
@@ -245,6 +261,7 @@ class RandomNoise:
 
     def __post_init__(self) -> None:
         fields(fraction, self, "p")
+        fields(span_from_zero, self, "alpha")
         object.__setattr__(self, "dist", Dist.of(self.dist, "RandomNoise(dist=)"))
 
 
@@ -257,12 +274,29 @@ class Normalize:
             or one per channel for images read with `forebay.Pixels`.
         std: The standard deviation of each channel, in the same order.
         bgr: Write the channels in BGR order, for models trained on images loaded with OpenCV.
+
+    Raises:
+        ValueError: A `std` is 0, negative or not finite, a `mean` is not finite, or the two differ
+            in length.
     """
 
     mean: tuple[float, ...] = (0.485, 0.456, 0.406)
     std: tuple[float, ...] = (0.229, 0.224, 0.225)
     _: KW_ONLY
     bgr: bool = False
+
+    def __post_init__(self) -> None:
+        for v in self.std:
+            positive(v, "Normalize(std=)")
+        for v in self.mean:
+            number(v, "Normalize(mean=)")
+            if not np.isfinite(v):
+                raise ValueError(f"Normalize(mean=): finite numbers, not {self.mean}")
+        if len(self.mean) != len(self.std):
+            raise ValueError(
+                f"Normalize: one mean and one std per channel, not {len(self.mean)} and "
+                f"{len(self.std)}"
+            )
 
 
 @dataclass(frozen=True)
@@ -292,7 +326,7 @@ class RandomErasing:
 
     Raises:
         TypeError: `mode` is a string rather than a `forebay.EraseMode`.
-        ValueError: `p` is not from 0 to 1.
+        ValueError: `p` is not from 0 to 1, or `scale` or `ratio` is negative or reversed.
     """
 
     p: float = 0.5
@@ -304,6 +338,8 @@ class RandomErasing:
 
     def __post_init__(self) -> None:
         fields(fraction, self, "p")
+        fields(span_from_zero, self, "scale")
+        fields(positive_span, self, "ratio")
         object.__setattr__(self, "mode", EraseMode.of(self.mode, "RandomErasing(mode=)"))
 
 
@@ -362,6 +398,7 @@ class Occlude:
 
     def __post_init__(self) -> None:
         fields(fraction, self, "p")
+        fields(span_from_zero, self, "count size")
 
     @property
     def fill3(self) -> list[float] | None:
