@@ -197,7 +197,7 @@ class MediaPlan:
             seed=plan.seed,
             shuffle=shuffle_of(plan.shuffle).value,
             draws=plan.draws.value,
-            last=plan.last.value,
+            last=plan._last.value,
             **({} if assigned is None else {"assigned": assigned}),
         )
 

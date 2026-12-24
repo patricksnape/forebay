@@ -26,7 +26,7 @@ the resize, before the crop). Layouts: image engines give `[B, C, H, W]`; raw te
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import KW_ONLY, dataclass
 from typing import TYPE_CHECKING, Any, Literal, TypeAlias, overload
 
 import numpy as np
@@ -36,7 +36,7 @@ from forebay._checks import fields, fraction
 from forebay._forebay import DrawOp as _D
 from forebay._once import once
 from forebay._typing import F64, Array, Batch, DLPack, NDArray
-from forebay.arrays import pinned_copy
+from forebay._arrays import pinned_copy
 from forebay.options import Coords, Dist, Role
 from forebay.random import batch_draws, normal, uniform
 from forebay.keys import ImageKey, Meta, meta_of
@@ -156,6 +156,7 @@ class RandomScaleCrop:
     """
 
     size: tuple[int, int]
+    _: KW_ONLY
     scale: tuple[float, float] = (-0.2, 0.6)
     stretch: float = 0.2
     stretch_p: float = 0.8
@@ -185,6 +186,7 @@ class HFlip:
     """
 
     p: float = 0.5
+    _: KW_ONLY
     pairs: tuple[tuple[int, int], ...] = ()
 
     def __post_init__(self) -> None:
@@ -249,6 +251,7 @@ class RandomAffine:
     """
 
     degrees: float | tuple[float, float] = 0.0
+    _: KW_ONLY
     translate: tuple[float, float] | None = None
     scale: float | tuple[float, float] | None = None
     shear: float | tuple[float, float] | tuple[float, float, float, float] | None = None
@@ -736,7 +739,7 @@ def apply(
         ValueError: There is no dense target and no `size`, or the dense targets have different
             sizes.
     """
-    from forebay.arrays import cuda_device, host_input, is_host, wrap_like
+    from forebay._arrays import cuda_device, host_input, is_host, wrap_like
     from forebay.host import stage_pool
 
     pos = np.asarray(batch_draws(batch) if draw_keys is None else draw_keys, np.int64)
@@ -1139,7 +1142,7 @@ class FollowCrops:
                 image column drew other crops than the images (the two are stored at different
                 sizes).
         """
-        from forebay.arrays import cuda_device, host_input, is_host, wrap_like
+        from forebay._arrays import cuda_device, host_input, is_host, wrap_like
         from forebay.host import stage_pool
 
         prefix = self.crop_key[: -len("crop")]

@@ -12,7 +12,7 @@ from forebay import augment as A
 
 img_uri, sintel, k400 = sys.argv[1:4]
 SIMCLR = (fb.RandomScaleCrop((160, 160), scale=(0.0, 0.4)), fb.HFlip(0.5), fb.ColorJitter(0.8, 0.8, 0.8, 0.2, p=0.8),
-          fb.RandomGrayscale(0.2), fb.GaussianBlur(23, (0.1, 2.0), p=0.5), fb.Normalize(), fb.RandomErasing(0.25))
+          fb.RandomGrayscale(0.2), fb.GaussianBlur(23, sigma=(0.1, 2.0), p=0.5), fb.Normalize(), fb.RandomErasing(0.25))
 
 
 def take(p, n, start=None):

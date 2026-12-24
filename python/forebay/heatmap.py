@@ -199,7 +199,7 @@ def apply(points: Array, hm: Heatmaps, h: int, w: int, coords: Coords = Coords.I
             multiple of `stride`.
     """
     from forebay import _forebay
-    from forebay.arrays import cuda_device, dtype_name, host_input, is_host, wrap_like
+    from forebay._arrays import cuda_device, dtype_name, host_input, is_host, wrap_like
     from forebay.host import stage_pool
 
     host = cuda_device(points) is None

@@ -199,7 +199,7 @@ def sources(pipe: Pipeline) -> list[Source]:
     columns read the plan's unit, and the table says whether they can. Each decoded and each raw
     byte column is a source of its own: one decode engine each."""
     from forebay.python_stage import FieldsOf
-    from forebay.windows import Windowed
+    from forebay._windows import Windowed
 
     images = ([pipe._image] if pipe._image is not None else []) + list(pipe._more_images)
     fn = pipe._python.fn if pipe._python is not None else None
@@ -273,7 +273,7 @@ def _chunked(pipe: Pipeline, unit: Unit, fn: object) -> dict[str, Content]:
     Raises:
         ValueError: A chunked column on a grid is not the array the grid cuts."""
     from forebay.kinds import _kinds_of
-    from forebay.windows import Windowed
+    from forebay._windows import Windowed
 
     if unit not in (Unit.BOXES, Unit.GRID):
         return {}

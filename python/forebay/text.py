@@ -633,7 +633,7 @@ class Text:
             )
             # As an array of the batch's library.
             if isinstance(toks, np.ndarray) and like is not None:
-                from forebay.arrays import wrap_like
+                from forebay._arrays import wrap_like
 
                 toks = wrap_like(np.ascontiguousarray(toks), like)
             out[self.out] = toks

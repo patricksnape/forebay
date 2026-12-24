@@ -103,7 +103,7 @@ def test_mixup_after_a_join(dataset_dir: str) -> None:
     assert both(p, stages=3)[0]["target"].shape == (6, 4)
 
 
-AFFINE = forebay.RandomAffine(20, (0.1, 0.1))
+AFFINE = forebay.RandomAffine(20, translate=(0.1, 0.1))
 CROP = forebay.RandomScaleCrop((32, 32))
 
 

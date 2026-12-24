@@ -59,9 +59,9 @@ def test_rust_mixup_draws_equal_reference(mode):
     """forebay_plan::augment::mixup_params == params_reference (the same keyed draws)."""
     for mx in (
         fb.Mixup(mode=mode, num_classes=7),
-        fb.Mixup(mode=mode, mixup_alpha=0.2, cutmix_alpha=0.0),
-        fb.Mixup(mode=mode, mixup_alpha=0.0, cutmix_minmax=(0.2, 0.8)),
-        fb.Mixup(mode=mode, prob=0.5),
+        fb.Mixup(num_classes=1000, mode=mode, mixup_alpha=0.2, cutmix_alpha=0.0),
+        fb.Mixup(num_classes=1000, mode=mode, mixup_alpha=0.0, cutmix_minmax=(0.2, 0.8)),
+        fb.Mixup(num_classes=1000, mode=mode, prob=0.5),
     ):
         for start in range(0, 2000, 16):
             pos = np.arange(start, start + 16)

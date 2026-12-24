@@ -58,9 +58,9 @@ def _first(p, n=2):
 
 
 def test_libraries_registered():
-    from forebay.arrays import adapter
+    from forebay._arrays import adapter
 
-    assert {"dlpack", "numpy"} <= set(fb.arrays._LIBRARIES)
+    assert {"dlpack", "numpy"} <= set(fb._arrays._LIBRARIES)
     with pytest.raises(ValueError, match="dlpack"):
         adapter("tensorflow", 0)
 

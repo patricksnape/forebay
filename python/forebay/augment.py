@@ -9,7 +9,7 @@ pipe = (
         forebay.HFlip(0.5),
         forebay.ColorJitter(0.4, 0.4, 0.4, 0.1, p=0.8),
         forebay.RandomGrayscale(0.2),
-        forebay.GaussianBlur(23, (0.1, 2.0), p=0.5),
+        forebay.GaussianBlur(23, sigma=(0.1, 2.0), p=0.5),
         forebay.Normalize((0.485, 0.456, 0.406), (0.229, 0.224, 0.225)),
         forebay.RandomErasing(0.25),
     )
@@ -44,7 +44,7 @@ from __future__ import annotations
 
 import math
 from collections.abc import Callable, Iterable, Mapping, Sequence, Set
-from dataclasses import dataclass
+from dataclasses import KW_ONLY, dataclass
 from typing import TYPE_CHECKING, TypeAlias, TypeVar, cast
 
 import numpy as np
@@ -106,6 +106,7 @@ class ColorJitter:
     contrast: float = 0.0
     saturation: float = 0.0
     hue: float = 0.0
+    _: KW_ONLY
     p: float = 1.0
     random_order: bool = True
     asymmetric: float = 0.0
@@ -151,6 +152,7 @@ class RandomGamma:
     """
 
     gamma: tuple[float, float] | tuple[tuple[float, float], ...] = (0.8, 1.25)
+    _: KW_ONLY
     p: float = 1.0
 
     def __post_init__(self) -> None:
@@ -182,6 +184,7 @@ class GaussianBlur:
     """
 
     kernel_size: int = 23
+    _: KW_ONLY
     sigma: tuple[float, float] = (0.1, 2.0)
     p: float = 0.5
 
@@ -208,6 +211,7 @@ class BoxBlur:
     """
 
     size: tuple[float, float] = (0.0, 12.8)
+    _: KW_ONLY
     p: float = 0.3
 
     def __post_init__(self) -> None:
@@ -235,6 +239,7 @@ class RandomNoise:
     """
 
     alpha: tuple[float, float] = (0.0, 0.5)
+    _: KW_ONLY
     p: float = 0.2
     dist: Dist = Dist.UNIFORM
 
@@ -256,6 +261,7 @@ class Normalize:
 
     mean: tuple[float, ...] = (0.485, 0.456, 0.406)
     std: tuple[float, ...] = (0.229, 0.224, 0.225)
+    _: KW_ONLY
     bgr: bool = False
 
 
@@ -290,6 +296,7 @@ class RandomErasing:
     """
 
     p: float = 0.5
+    _: KW_ONLY
     scale: tuple[float, float] = (0.02, 0.33)
     ratio: tuple[float, float] = (0.3, 3.3)
     value: float | tuple[float, ...] = 0.0
@@ -344,6 +351,7 @@ class Occlude:
     """
 
     p: float = 0.5
+    _: KW_ONLY
     count: tuple[int, int] = (1, 2)
     size: tuple[float, float] = (50, 100)
     columns: tuple[str, ...] | None = None
@@ -972,7 +980,7 @@ def _exec(ops: Sequence[AugOp], dtype: DTypeArg | None, device: int) -> _forebay
 
     if not hasattr(_forebay, "AugmentExec"):
         return None
-    from forebay.arrays import dtype_name
+    from forebay._arrays import dtype_name
 
     dt = dtype_name(dtype)
     key = (tuple(ops), dt, int(device))
@@ -1008,7 +1016,7 @@ def _cpu_exec(ops: Sequence[AugOp], dtype: DTypeArg | None) -> _forebay.CpuAugme
 
     if not hasattr(_forebay, "CpuAugmentExec"):
         return None
-    from forebay.arrays import dtype_name
+    from forebay._arrays import dtype_name
 
     dt = dtype_name(dtype)
     key = (tuple(ops), dt)
@@ -1059,7 +1067,7 @@ def fused(
     Returns:
         The augmented batch, `[N, 3, ch, cw]` or `[B, T, 3, ch, cw]`, as the same array type as `x`.
     """
-    from forebay.arrays import cuda_device, host_input, is_host, wrap_like
+    from forebay._arrays import cuda_device, host_input, is_host, wrap_like
     from forebay.host import stage_pool
 
     pos = np.asarray(draw_keys, np.int64).reshape(-1)

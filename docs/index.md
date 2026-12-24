@@ -131,7 +131,8 @@ training, consider priming before a long run. The [Priming guide](concepts/primi
 The [examples](examples/index.md) compare Forebay with the original data loader
 for each workload. Each example explains how to check that the loaders agree.
 The table shows samples per second on an A100-SXM4-80GB with 16 CPU cores and
-64 GiB of RAM.
+64 GiB of RAM. The original loader is the one each project ships, not the fastest
+you could write in PyTorch.
 
 | Workload | Original loader | Forebay | Forebay after optimisation |
 |---|---|---|---|
@@ -139,7 +140,6 @@ The table shows samples per second on an A100-SXM4-80GB with 16 CPU cores and
 | CLIP pretraining (open_clip webdataset) | 1,578/s | 7,419/s (×4.7) | 23,300/s (×14.8), primed and tuned |
 | YOLO detection (ultralytics Mosaic + perspective + HSV) | 1,167/s | 2,363/s (×2.0) | 6,266/s (×5.4), primed and tuned |
 | Optical flow (RAFT, Sintel) | 108/s | 1,200/s (×11.1) | 1,612/s (×14.9), primed and tuned |
-| Robot learning (LeRobot pusht, AV1 video) | 828/s | 20,482/s (×24.7) | 24,356/s (×29.4), tuned |
 | Face landmarks (WFLW + 98 heatmaps) | 988/s | 19,107/s (×19.3) | 20,933/s (×21.2), tuned |
 
 See [Performance](performance/index.md) for the full results and benchmark method.

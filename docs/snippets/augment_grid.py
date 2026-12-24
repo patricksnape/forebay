@@ -77,12 +77,12 @@ ROWS = {
         forebay.RandAugment(m=9, n=2, mstd=0.5, p=1.0)
     ),
     "Blur\nNoise": plain.transform(
-        forebay.GaussianBlur(9, (1.0, 3.0), p=0.5),
+        forebay.GaussianBlur(9, sigma=(1.0, 3.0), p=0.5),
         forebay.RandomNoise((0.2, 0.5), p=0.5),
     ),
     "RandomErasing\nOcclude": plain.transform(
         forebay.RandomErasing(0.5, mode=forebay.EraseMode.RAND),
-        forebay.Occlude(0.5, (1, 1), (20, 40)),
+        forebay.Occlude(0.5, count=(1, 1), size=(20, 40)),
     ),
     "Mixup /\nCutMix": plain.transform(dtype=torch.float32).mixup(
         forebay.Mixup(

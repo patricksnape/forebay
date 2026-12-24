@@ -653,7 +653,7 @@ def _image_augment(name: str, data: Path, tokens: Path, tokens_small: Path) -> A
     plan = forebay.Plan(forebay.Dataset(str(data / "image")), global_batch_size=128, seed=0)
     return (forebay.Pipeline(plan, forebay.Image())
             .transform(forebay.RandomResizedCrop(224), forebay.HFlip(), forebay.ColorJitter(0.4, 0.4, 0.4, 0.1),
-                       forebay.GaussianBlur(23, (0.1, 2.0), 0.5), forebay.Normalize(MEAN, STD),
+                       forebay.GaussianBlur(23, sigma=(0.1, 2.0), p=0.5), forebay.Normalize(MEAN, STD),
                        forebay.RandomErasing(0.25))
             .to_torch("cuda:0"))
 

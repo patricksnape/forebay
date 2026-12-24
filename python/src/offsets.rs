@@ -1,4 +1,4 @@
-//! `Pipeline.offsets` (forebay.offsets.Offsets): the gather of the rows around each anchor in Rust, on the
+//! `Pipeline.offsets` (forebay._offsets.Offsets): the gather of the rows around each anchor in Rust, on the
 //! values array in place, and for GPU batches one pinned upload on the stage's own stream.
 
 use std::collections::HashMap;

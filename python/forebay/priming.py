@@ -80,7 +80,7 @@ from forebay.options import (
 )
 from forebay import _shards, _table, errors, writer
 from forebay.keys import Meta
-from forebay.offsets import Offsets
+from forebay._offsets import Offsets
 from forebay import _manifest as M
 from forebay._paths import location, path_str
 

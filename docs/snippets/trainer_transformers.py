@@ -225,3 +225,7 @@ else:
     print(
         f"rank {rank}: resumed after batch {done}, the same rows as the first run: {same}"
     )
+
+# (PyTorch asks for this before exit: its gloo threads can abort a process that ends without it)
+if torch.distributed.is_initialized():
+    torch.distributed.destroy_process_group()

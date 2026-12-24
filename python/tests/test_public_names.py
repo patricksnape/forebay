@@ -46,6 +46,28 @@ def test_dir_lists_the_submodules_and_the_public_names():
     assert not unlisted & set(listed)
 
 
+def test_every_option_is_in_options_all():
+    from forebay import options
+
+    here = {
+        n
+        for n, v in vars(options).items()
+        if inspect.isclass(v) and v.__module__ == options.__name__ and not n.startswith("_")
+    }
+    # (Crop is no argument of any API)
+    assert here - {"Crop"} == set(options.__all__)
+
+
+def test_transforms_take_one_unnamed_argument():
+    """`RandomResizedCrop(64, 64)` is a mistake, not a scale; `Normalize(mean, std)` is clear."""
+    with pytest.raises(TypeError):
+        forebay.RandomResizedCrop(64, 64)
+    with pytest.raises(TypeError, match="num_classes"):
+        forebay.Mixup()
+    assert forebay.Normalize((0.5,) * 3, (0.2,) * 3).std == (0.2,) * 3
+    assert forebay.ColorJitter(0.4, 0.3, 0.2, 0.1).hue == 0.1
+
+
 def test_pipeline_signature_and_repr(tmp_path):
     assert list(inspect.signature(forebay.Pipeline).parameters) == ["plan", "sources"]
     ds = forebay.index.table(str(tmp_path), {"x": [1, 2]}).dataset

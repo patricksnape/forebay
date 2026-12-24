@@ -15,7 +15,9 @@ if not torch.cuda.is_available():
 import forebay as fb  # noqa: E402
 from forebay import augment as A  # noqa: E402
 
-RWSA = fb.Occlude(0.4, (1, 1), (0.1, 0.4), relative=True, aspect_jitter=0.1, centered=True, fill=0)
+RWSA = fb.Occlude(
+    0.4, count=(1, 1), size=(0.1, 0.4), relative=True, aspect_jitter=0.1, centered=True, fill=0
+)
 CASES = {
     "box_blur": [fb.BoxBlur((0.0, 9.0), p=0.8)],
     "noise_uniform": [fb.RandomNoise((0.0, 0.5), p=0.7)],
@@ -23,18 +25,20 @@ CASES = {
     "gamma_ranges": [fb.RandomGamma(((0.25, 1.0), (1.0, 4.0)), p=0.8)],
     "bgr": [fb.Normalize((0.5, 0.5, 0.5), (0.5, 0.5, 0.5), bgr=True)],
     "occlude_rwsa": [fb.Normalize((0.5, 0.5, 0.5), (0.5, 0.5, 0.5)), RWSA],
-    "occlude_px_jitter": [fb.Occlude(1.0, (1, 3), (5, 20), aspect_jitter=3, fill=(255, 0, 0))],
+    "occlude_px_jitter": [
+        fb.Occlude(1.0, count=(1, 3), size=(5, 20), aspect_jitter=3, fill=(255, 0, 0))
+    ],
     "rwsa_texture": [
         fb.RandomScaleCrop((48, 64)),
         fb.RandomGrayscale(0.2),
-        fb.RandomGamma(((0.25, 1.0), (1.0, 4.0)), 0.2),
-        fb.BoxBlur((0.0, 3.2), 0.3),
-        fb.RandomNoise((0.0, 0.5), 0.2),
+        fb.RandomGamma(((0.25, 1.0), (1.0, 4.0)), p=0.2),
+        fb.BoxBlur((0.0, 3.2), p=0.3),
+        fb.RandomNoise((0.0, 0.5), p=0.2),
         fb.Normalize((0.5, 0.5, 0.5), (0.5, 0.5, 0.5), bgr=True),
         RWSA,
     ],
     "noise_no_blur_bgr": [
-        fb.RandomNoise((0.1, 0.5), 1.0),
+        fb.RandomNoise((0.1, 0.5), p=1.0),
         fb.Normalize(bgr=True),
         fb.RandomErasing(0.5, mode=fb.EraseMode.PIXEL),
     ],
@@ -97,8 +101,8 @@ def test_distributions():
     pr = A.params(
         [
             fb.RandomGamma(((0.25, 1.0), (1.0, 4.0)), p=0.2),
-            fb.BoxBlur((0.0, 12.8), 0.3),
-            fb.RandomNoise((0.0, 0.5), 0.2),
+            fb.BoxBlur((0.0, 12.8), p=0.3),
+            fb.RandomNoise((0.0, 0.5), p=0.2),
             RWSA,
         ],
         pos,

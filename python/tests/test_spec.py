@@ -254,9 +254,9 @@ def test_unit_attributes():
 
 
 def test_clip_windows():
-    """The image engine's frame clips (`forebay.clips`, compiled from `Clips(group=)`) split into
+    """The image engine's frame clips (`forebay._clips`, compiled from `Clips(group=)`) split into
     fixed windows."""
-    from forebay.clips import ClipExtra, ClipUnits, FrameClips
+    from forebay._clips import ClipExtra, ClipUnits, FrameClips
 
     box = (0.0, 0.0, 10.0, 10.0)
     u = ClipUnits(first=[0, 100, 200], rows=[50, 5, 20], box=[box] * 3, extra_row=[7, 8, 9])

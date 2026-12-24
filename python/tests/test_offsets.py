@@ -1,6 +1,6 @@
 import numpy as np
 
-from forebay.offsets import bounds, gather
+from forebay._offsets import bounds, gather
 
 
 def test_gather_clamps_to_the_episode_and_marks_padding():
@@ -24,7 +24,7 @@ def test_stage_host_and_gpu_agree():
     import pytest
 
     from forebay import _forebay
-    from forebay.offsets import Offsets
+    from forebay._offsets import Offsets
 
     groups = np.repeat(np.arange(20), 7)
     vals = np.random.default_rng(0).standard_normal((len(groups), 3, 2)).astype(np.float32)

@@ -75,7 +75,7 @@ def test_the_gpu_moves_lists_as_the_cpu_does(ds: forebay.Dataset, crop: bool) ->
     sizing = (forebay.RandomResizedCrop(96), forebay.HFlip()) if crop else ()
     pipe = forebay.Pipeline(
         forebay.Plan(ds, global_batch_size=4, seed=3), forebay.Image(), BOXES, POINTS
-    ).transform(*sizing, forebay.RandomAffine(20, (0.1, 0.1)), forebay.Normalize())
+    ).transform(*sizing, forebay.RandomAffine(20, translate=(0.1, 0.1)), forebay.Normalize())
     cpu, gpu = pipe.to_numpy(), pipe.to_torch("cuda:0")
     for (_, want), (_, got) in zip(cpu.epoch(0), gpu.epoch(0), strict=True):
         for k in ("boxes", "points"):

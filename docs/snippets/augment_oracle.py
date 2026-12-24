@@ -9,7 +9,7 @@ ops = (
     forebay.HFlip(0.5),
     forebay.ColorJitter(0.4, 0.4, 0.4, 0.1),
     forebay.RandomGrayscale(0.2),
-    forebay.GaussianBlur(7, (0.5, 2.0), p=0.5),
+    forebay.GaussianBlur(7, sigma=(0.5, 2.0), p=0.5),
     forebay.Normalize((0.485, 0.456, 0.406), (0.229, 0.224, 0.225)),
     forebay.RandomErasing(0.5),
 )

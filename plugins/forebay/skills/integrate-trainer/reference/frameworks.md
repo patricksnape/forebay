@@ -36,7 +36,7 @@ shows how to verify the split on a CPU.
 | Accelerate | `accelerator.process_index`, `accelerator.num_processes` | `accelerator.device` | Leave the pipeline out of `accelerator.prepare`. |
 | Transformers | `args.process_index`, `args.world_size` | `args.device` | Override `get_train_dataloader`. |
 
-For validation, set `last=forebay.Last.PARTIAL` to count every sample once.
+For validation, set `shuffle=forebay.Shuffle.NONE`. The last batch is then a short one, and every sample counts once.
 Use `forebay.Epochs(val_pipe, advance=False)` to repeat the same validation
 pass after each training epoch.
 
@@ -804,6 +804,10 @@ else:
     print(
         f"rank {rank}: resumed after batch {done}, the same rows as the first run: {same}"
     )
+
+# (PyTorch asks for this before exit: its gloo threads can abort a process that ends without it)
+if torch.distributed.is_initialized():
+    torch.distributed.destroy_process_group()
 ```
 
 </details>

@@ -151,7 +151,9 @@ def test_a_missing_and_a_damaged_file_cost_their_own_rows_only(messy):
 
 
 @pytest.mark.parametrize(
-    "op", [forebay.RandomResizedCrop(16), forebay.ResizeShortestEdge([16], 32)], ids=["rrc", "se"]
+    "op",
+    [forebay.RandomResizedCrop(16), forebay.ResizeShortestEdge([16], max_size=32)],
+    ids=["rrc", "se"],
 )
 def test_rows_without_a_file_fail_and_name_the_reason(messy, op):
     plan = forebay.Plan(messy, global_batch_size=12, seed=0)

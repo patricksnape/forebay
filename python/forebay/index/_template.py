@@ -22,7 +22,7 @@ class Template:
 
     The pattern is matched against each file's path below `relative_to_dir`. Each named field
     becomes a column of the row, so the plan can filter, weight and group by it
-    (`Plan(where="session = 's1'")`, `Balance("session")`).
+    (`Plan(where="session == 's1'")`, `Balance("session")`).
 
     | in the pattern | matches |
     |---|---|

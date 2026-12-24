@@ -39,7 +39,7 @@ images each need `global_batch_size=128`.
 | `batch_size` | Set `global_batch_size` to a multiple of `world_size`. |
 | `shuffle` | Use `forebay.Shuffle.GLOBAL` (the default) or `forebay.Shuffle.NONE` for storage order. See [Shuffling and IO cost](https://forebay.readthedocs.io/en/latest/concepts/shuffle/). |
 | `sampler`, `batch_sampler` | Set [sampling options](https://forebay.readthedocs.io/en/latest/concepts/sampling/) such as `where`, `weights`, `rule`, `window`, `units` and `epoch_size`. |
-| `drop_last` | Use `forebay.Last.DROP` for `True` or `forebay.Last.PARTIAL` for `False`. The default, `forebay.Last.WRAP`, fills the [last batch](https://forebay.readthedocs.io/en/latest/guides/migrate-pytorch/#samplers-shuffling-epochs) from the next epoch. |
+| `drop_last` | Use `forebay.Last.DROP` for `True` or `forebay.Last.PARTIAL` for `False`. The default of a shuffled plan, `forebay.Last.WRAP`, fills the [last batch](https://forebay.readthedocs.io/en/latest/guides/migrate-pytorch/#samplers-shuffling-epochs) from the next epoch. |
 | `collate_fn` | Choose the [batch layout](https://forebay.readthedocs.io/en/latest/guides/migrate-pytorch/#batches-and-collate) with the sources, pass `collate=` to `forebay.Python` or use `.map` on the batch. |
 | `generator` | Set `seed` on the plan. |
 | `num_workers` | Set `threads` on `forebay.tuning.Loader`. The default uses the CPU cores available to the process. |
@@ -97,7 +97,7 @@ RNG. The parameters are in the [API reference](https://forebay.readthedocs.io/en
 
 | from | Forebay | exactness |
 |---|---|---|
-| torchvision `RandomResizedCrop(size, scale, ratio)` | `forebay.RandomResizedCrop(size, scale, ratio)` | same distribution of boxes; Forebay's footprint-averaged bilinear resample (or `interpolation=forebay.Interpolation.BICUBIC`, PIL's antialiased bicubic) |
+| torchvision `RandomResizedCrop(size, scale, ratio)` | `forebay.RandomResizedCrop(size, scale=, ratio=)` | same distribution of boxes; Forebay's footprint-averaged bilinear resample (or `interpolation=forebay.Interpolation.BICUBIC`, PIL's antialiased bicubic) |
 | `Resize(n)` + `CenterCrop(m)` | `forebay.Resize(n)`, `forebay.CenterCrop(m)` | same region, up to rounding: Forebay centres the crop exactly, while torchvision rounds the resized size and the crop offset to whole pixels, so the two crops can sit up to half an output pixel apart |
 | `Resize((h, w))` | `forebay.Resize((h, w))` | squashes; `fit=forebay.Fit.CONTAIN` keeps the aspect with black bars |
 | `RandomHorizontalFlip`, `RandomVerticalFlip` | `forebay.HFlip`, `forebay.VFlip` (an `HFlip` right after a `RandomResizedCrop` runs in the decoder) | same |
@@ -142,7 +142,7 @@ pipelines are checked to deliver the same batches as their original loaders.
   cannot steer it within an epoch. Between epochs it can: build each epoch's `Plan` with weights from what
   the epoch before measured ([Sampling steered by training](https://forebay.readthedocs.io/en/latest/concepts/sampling/#sampling-steered-by-training)
   has a working example), or update a filter or weights over [annotations](https://forebay.readthedocs.io/en/latest/guides/annotations/) between runs.
-- **`drop_last`.** Use `Plan(last=forebay.Last.DROP)` or `forebay.Last.PARTIAL`. The default carries the
+- **`drop_last`.** Use `Plan(last=forebay.Last.DROP)` or `forebay.Last.PARTIAL`. A shuffled plan carries the
   last step into the next epoch ([above](https://forebay.readthedocs.io/en/latest/guides/migrate-pytorch/#samplers-shuffling-epochs)).
 - **Per-batch collate functions for built-in sources**, `worker_init_fn`, `get_worker_info`, `timeout` and
   `multiprocessing_context`. There are no worker processes.

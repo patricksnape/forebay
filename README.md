@@ -195,13 +195,14 @@ batches against the original loader for that recipe. The table shows samples per
 second. For the original loader, it shows the best result across worker counts.
 For Forebay, it shows the best result with either the original data or a copy
 [prepared for the pipeline](https://forebay.readthedocs.io/en/latest/concepts/priming/).
+The original loader is the one each project ships, not the fastest you could write in PyTorch.
 
 | Recipe | Original loader | Forebay | Speed-up |
 |---|---|---|---|
 | ImageNet classification with timm (RandAugment, erasing, Mixup) | 1,358/s | 17,772/s | **×13.1** |
 | Optical flow with RAFT (Sintel pairs + flow) | 58/s | 1,110/s | **×19.2** |
 | Medical segmentation with MONAI (3D patches) | 33/s | 1,227/s | **×37** |
-| Robot policies with LeRobot (video frames + actions) | 950/s | 29,092/s | **×30.6** |
+| Robot policies with LeRobot (video frames + actions) | 15,155/s | 29,051/s | **×1.9** |
 | Multi-camera capture (8 views, AVIF) | 16/s | 1,162/s | **×73** |
 | Speech-to-video with TalkVerse (145 frames + audio) | 0.46/s | 5.47/s | **×11.8** |
 | Detection with ultralytics YOLO (Mosaic, perspective, HSV) | 416/s | 4,179/s | **×10.1** |

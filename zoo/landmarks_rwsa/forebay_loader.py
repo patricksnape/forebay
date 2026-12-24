@@ -42,8 +42,8 @@ TEXTURE = (
     forebay.Normalize((0.5, 0.5, 0.5), (0.5, 0.5, 0.5), bgr=True),
     forebay.Occlude(
         0.4,
-        (1, 1),
-        (0.1, 0.4),
+        count=(1, 1),
+        size=(0.1, 0.4),
         relative=True,
         aspect_jitter=0.1,
         centered=True,

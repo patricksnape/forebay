@@ -2,6 +2,9 @@
 left after a resume, the epoch and position as checkpoint state, set_epoch, and evaluation passes
 that stay on one epoch."""
 
+import dataclasses
+import warnings
+
 import numpy as np
 import pytest
 from PIL import Image
@@ -81,3 +84,72 @@ def test_set_epoch_and_evaluation_passes(pipe):
     assert three == _rows(forebay.Epochs(pipe, epoch=3))
     ev = forebay.Epochs(pipe, advance=False)
     assert _rows(ev) == _rows(ev) and ev.epoch == 0
+
+
+def _plan(pipe, **kw):
+    return forebay.Plan(pipe.plan.dataset, global_batch_size=8, seed=0, **kw)
+
+
+def _epoch_rows(plan, epoch=0):
+    p = forebay.Pipeline(plan, forebay.Image()).transform(forebay.CenterCrop(8)).to_numpy()
+    return [np.asarray(b["row"]).tolist() for _, b in p.epoch(epoch)]
+
+
+def test_a_plan_in_order_counts_every_sample_once(pipe):
+    """20 rows in batches of 8: without shuffling, the last batch is the 4 that are left."""
+    rows = _epoch_rows(_plan(pipe, shuffle=forebay.Shuffle.NONE))
+    assert [len(b) for b in rows] == [8, 8, 4]
+    assert sum(rows, []) == list(range(20))
+    # A shuffled plan fills the batch from the next epoch, and so does last=WRAP.
+    assert [len(b) for b in _epoch_rows(_plan(pipe))] == [8, 8, 8]
+    wrap = _plan(pipe, shuffle=forebay.Shuffle.NONE, last=forebay.Last.WRAP)
+    assert [len(b) for b in _epoch_rows(wrap)] == [8, 8, 8]
+
+
+def test_the_default_last_follows_a_replaced_shuffle(pipe):
+    """An evaluation plan made from the training plan ends as an evaluation."""
+    train = _plan(pipe)
+    val = dataclasses.replace(train, shuffle=forebay.Shuffle.NONE)
+    assert sum(len(b) for b in _epoch_rows(val)) == 20
+
+
+def test_an_evaluation_that_repeats_samples_warns_once(pipe):
+    def loader(advance=False, **kw):
+        p = forebay.Pipeline(_plan(pipe, **kw), forebay.Image())
+        return forebay.Epochs(p.transform(forebay.CenterCrop(8)).to_numpy(), advance=advance)
+
+    ep = loader()
+    with pytest.warns(UserWarning, match="20 samples.*last batch of 8.*count twice"):
+        next(iter(ep))
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        next(iter(ep))
+        next(iter(loader(shuffle=forebay.Shuffle.NONE)))
+        next(iter(loader(last=forebay.Last.WRAP)))
+        next(iter(loader(advance=True)))
+
+
+def test_where_takes_the_class_column(tmp_path):
+    """`class` is a Python keyword, and the column that folder templates write."""
+    for c in ("cat", "dog"):
+        (tmp_path / "img" / c).mkdir(parents=True)
+        for i in range(3):
+            a = np.zeros((8, 8, 3), np.uint8)
+            Image.fromarray(a).save(tmp_path / "img" / c / f"{i}.png")
+    forebay.index.files(
+        tmp_path / "ds",
+        str(tmp_path / "img" / "*" / "*.png"),
+        fields_from_path=forebay.index.PARENT,
+    )
+    ds = forebay.Dataset(tmp_path / "ds")
+
+    def rows(where):
+        plan = forebay.Plan(ds, global_batch_size=2, shuffle=forebay.Shuffle.NONE, where=where)
+        p = forebay.Pipeline(plan, forebay.Fields("label")).to_numpy()
+        return sorted(r for _, b in p.epoch(0) for r in np.asarray(b["row"]).tolist())
+
+    assert rows("class == 'dog'") == [3, 4, 5]
+    assert rows("class in ['cat'] and label == 0") == [0, 1, 2]
+    assert rows("not class == 'dog'") == [0, 1, 2]
+    with pytest.raises(ValueError, match="is not a Python expression"):
+        rows("class = 'dog'")

@@ -1,4 +1,4 @@
-"""`forebay.index.zarr`: index a Zarr v3 array in place. `forebay.windows` reads the index."""
+"""`forebay.index.zarr`: index a Zarr v3 array in place. `forebay._windows` reads the index."""
 
 from __future__ import annotations
 
@@ -14,7 +14,7 @@ from forebay import _manifest as M
 from forebay._indexed import Indexed
 from forebay._output import Reindex
 from forebay._paths import location, path_str
-from forebay.windows import CHUNKS, SIDECAR
+from forebay._windows import CHUNKS, SIDECAR
 
 #: The Zarr data types a window lane delivers, by name.
 _DTYPES = {

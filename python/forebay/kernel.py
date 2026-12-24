@@ -674,7 +674,7 @@ def _out_dtype(o: Out, dtypes: Mapping[str, str]) -> str:
 
 
 def _dtype_name(x: Array) -> str:
-    from forebay.arrays import dtype_name
+    from forebay._arrays import dtype_name
 
     return dtype_name(getattr(x, "dtype", None))
 
@@ -905,7 +905,7 @@ class KernelStage:
         Raises:
             ValueError: The batch holds no GPU array to run on.
         """
-        from forebay.arrays import cuda_device, wrap_like
+        from forebay._arrays import cuda_device, wrap_like
 
         xs: list[Array] = []
         dev: int | None = None

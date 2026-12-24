@@ -172,7 +172,7 @@ def token_budget(pipe: Pipeline, tokens: int, epochs: int | None = None) -> Toke
     planner = _forebay.TokenPlanner(*args, **kw, plan=pipe._shared_token_plan())
     # (at least `tokens`: the samples that hold them, then the steps that deliver those samples)
     steps = _steps_for(
-        planner, math.ceil(int(tokens) / tk.seq_len), p.global_batch_size, p.last is Last.PARTIAL
+        planner, math.ceil(int(tokens) / tk.seq_len), p.global_batch_size, p._last is Last.PARTIAL
     )
     shortfall = 0
     if epochs is not None and steps > int(planner.epoch_first_step(int(epochs))):

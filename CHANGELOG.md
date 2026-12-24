@@ -76,6 +76,13 @@ All notable changes to forebay are recorded here. The format follows
 
 ### Changed
 
+- `Plan(last=)` defaults to `Last.PARTIAL` with `shuffle=forebay.Shuffle.NONE`: an evaluation in order counts every sample
+  once. It filled the last batch from the next epoch. Other plans still default to `Last.WRAP`, and
+  `forebay.Epochs(advance=False)` warns when that makes samples count twice.
+- Transforms, `Mosaic` and `Mixup` take their options by name: `RandomResizedCrop(224, scale=(0.2, 1.0))`. The first argument
+  may stay unnamed, and so may the mean and standard deviation of `Normalize` and the four strengths of `ColorJitter`.
+  `Mixup(num_classes=)` has no default: it was 1000.
+- The modules `forebay.arrays`, `clips`, `offsets` and `windows` are private.
 - `forebay.tune` stops a trial after about a second unless the value is ahead, and repeats only values that stay ahead.
   Before it keeps a value, it measures the settings it would replace once more.
 - The example pages, the guides to custom loaders, formats, kernels, raw pointers and logging, the introductions of the API
@@ -287,6 +294,7 @@ All notable changes to forebay are recorded here. The format follows
 
 ### Fixed
 
+- `where=` takes a column named like a Python keyword, such as the `class` column of a folder dataset: `where="class == 'cat'"`.
 - A second pass over one pipeline with `weights=`, a batch rule or a window runs as fast as the first. It composed the
   epoch's plan again for every batch: 6 batches/s instead of 46 with `Balance` and `PerBatch` on 500 classes.
 - `forebay.index.lance` reads blob columns with nulls, as empty values, and names a blob column of an older kind that it

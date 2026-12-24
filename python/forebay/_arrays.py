@@ -136,7 +136,7 @@ class Library:
     `Pipeline.to_torch` and `to_jax` use them.
 
     An adapter wraps Forebay's tensors without copying them, and turns the small per-batch metadata
-    into host or device arrays. Get one with [`adapter`][forebay.arrays.adapter].
+    into host or device arrays. Get one with [`adapter`][forebay._arrays.adapter].
 
     Args:
         device: The CUDA device index. `None` means the CPU, with batches in host memory and no CUDA
@@ -257,7 +257,7 @@ class TorchLibrary(Library):
         self._handles: dict[tuple[int, ...], int] = {}
 
     def wrap(self, t: DLPack) -> Array:
-        """As [`Library.wrap`][forebay.arrays.Library.wrap]."""
+        """As [`Library.wrap`][forebay._arrays.Library.wrap]."""
         if self.index is None:
             return self.torch.utils.dlpack.from_dlpack(t)
         # (what from_dlpack does with a CUDA tensor, without parsing its device for every column)
@@ -277,7 +277,7 @@ class TorchLibrary(Library):
         return handle
 
     def host(self, a: npt.ArrayLike, dtype: str | None = None) -> Array:
-        """As [`Library.host`][forebay.arrays.Library.host]."""
+        """As [`Library.host`][forebay._arrays.Library.host]."""
         import numpy as np
 
         return self.torch.as_tensor(np.asarray(a, dtype))
@@ -285,7 +285,7 @@ class TorchLibrary(Library):
     def device(self, a: npt.ArrayLike, dtype: str | None = None) -> Array:
         """A host array copied to the GPU from pinned memory.
 
-        The array is staged in pinned memory by [`pinned_copy`][forebay.arrays.pinned_copy]. The
+        The array is staged in pinned memory by [`pinned_copy`][forebay._arrays.pinned_copy]. The
         copy to the GPU runs on this library's own stream, never on the default stream: a copy
         queued there (pageable, synchronous) made the training loop's stream wait behind forebay's
         batch uploads. The current stream only waits for this copy (an event), and the result is
@@ -310,28 +310,28 @@ class TorchLibrary(Library):
         return d
 
     def bytes_as(self, x: Array, dtype: str, shape: Sequence[int]) -> Array:
-        """As [`Library.bytes_as`][forebay.arrays.Library.bytes_as]."""
+        """As [`Library.bytes_as`][forebay._arrays.Library.bytes_as]."""
         return x.view(getattr(self.torch, dtype)).view(-1, *shape)
 
     def is_array(self, x: object) -> bool:
-        """As [`Library.is_array`][forebay.arrays.Library.is_array]."""
+        """As [`Library.is_array`][forebay._arrays.Library.is_array]."""
         return isinstance(x, self.torch.Tensor)
 
     def copy(self, x: Array) -> Array:
-        """As [`Library.copy`][forebay.arrays.Library.copy]."""
+        """As [`Library.copy`][forebay._arrays.Library.copy]."""
         return x.clone()
 
     def synchronize(self) -> None:
-        """As [`Library.synchronize`][forebay.arrays.Library.synchronize]."""
+        """As [`Library.synchronize`][forebay._arrays.Library.synchronize]."""
         if self.index is not None:
             self.torch.cuda.synchronize(self.index)
 
     def device_nbytes(self, x: Array) -> int:
-        """As [`Library.device_nbytes`][forebay.arrays.Library.device_nbytes]."""
+        """As [`Library.device_nbytes`][forebay._arrays.Library.device_nbytes]."""
         return x.numel() * x.element_size() if x.is_cuda else 0
 
     def release_cache(self) -> None:
-        """As [`Library.release_cache`][forebay.arrays.Library.release_cache]."""
+        """As [`Library.release_cache`][forebay._arrays.Library.release_cache]."""
         # (the batches sit in torch's caching allocator; the next lanes allocate through the driver)
         if self.index is not None:
             self.torch.cuda.empty_cache()
@@ -363,23 +363,23 @@ class JaxLibrary(Library):
         self.dev = jax.devices("gpu")[device]
 
     def wrap(self, t: DLPack) -> Array:
-        """As [`Library.wrap`][forebay.arrays.Library.wrap]."""
+        """As [`Library.wrap`][forebay._arrays.Library.wrap]."""
         return self.jax.dlpack.from_dlpack(t)
 
     def host(self, a: npt.ArrayLike, dtype: str | None = None) -> Array:
-        """As [`Library.host`][forebay.arrays.Library.host]."""
+        """As [`Library.host`][forebay._arrays.Library.host]."""
         import numpy as np
 
         return np.asarray(a, dtype)
 
     def device(self, a: npt.ArrayLike, dtype: str | None = None) -> Array:
-        """As [`Library.device`][forebay.arrays.Library.device]."""
+        """As [`Library.device`][forebay._arrays.Library.device]."""
         import numpy as np
 
         return self.jax.device_put(np.asarray(a, dtype), self.dev)
 
     def bytes_as(self, x: Array, dtype: str, shape: Sequence[int]) -> Array:
-        """As [`Library.bytes_as`][forebay.arrays.Library.bytes_as]."""
+        """As [`Library.bytes_as`][forebay._arrays.Library.bytes_as]."""
         import numpy as np
 
         dt = self.jnp.bfloat16 if dtype == "bfloat16" else np.dtype(dtype)
@@ -388,20 +388,20 @@ class JaxLibrary(Library):
         return self.jax.lax.bitcast_convert_type(y, dt).reshape(-1, *shape)
 
     def is_array(self, x: object) -> bool:
-        """As [`Library.is_array`][forebay.arrays.Library.is_array]."""
+        """As [`Library.is_array`][forebay._arrays.Library.is_array]."""
         return isinstance(x, self.jax.Array)
 
     def copy(self, x: Array) -> Array:
-        """As [`Library.copy`][forebay.arrays.Library.copy]."""
+        """As [`Library.copy`][forebay._arrays.Library.copy]."""
         return self.jnp.array(x, copy=True)
 
     def synchronize(self) -> None:
-        """As [`Library.synchronize`][forebay.arrays.Library.synchronize]."""
+        """As [`Library.synchronize`][forebay._arrays.Library.synchronize]."""
         # JAX's queue is in order per device.
         (self.jax.device_put(0, self.dev) + 0).block_until_ready()
 
     def device_nbytes(self, x: Array) -> int:
-        """As [`Library.device_nbytes`][forebay.arrays.Library.device_nbytes]."""
+        """As [`Library.device_nbytes`][forebay._arrays.Library.device_nbytes]."""
         return x.nbytes if any(d.platform == "gpu" for d in x.devices()) else 0
 
 
@@ -430,22 +430,22 @@ class DLPackLibrary(Library):
         self._fb = _forebay
 
     def wrap(self, t: DLPack) -> Array:
-        """As [`Library.wrap`][forebay.arrays.Library.wrap]."""
+        """As [`Library.wrap`][forebay._arrays.Library.wrap]."""
         return t
 
     def host(self, a: npt.ArrayLike, dtype: str | None = None) -> Array:
-        """As [`Library.host`][forebay.arrays.Library.host]."""
+        """As [`Library.host`][forebay._arrays.Library.host]."""
         import numpy as np
 
         return np.asarray(a, dtype)
 
     def device(self, a: npt.ArrayLike, dtype: str | None = None) -> Array:
-        """As [`Library.device`][forebay.arrays.Library.device]."""
+        """As [`Library.device`][forebay._arrays.Library.device]."""
         # No array library for the GPU: metadata stays on the host.
         return self.host(a, dtype)
 
     def bytes_as(self, x: Array, dtype: str, shape: Sequence[int]) -> Array:
-        """As [`Library.bytes_as`][forebay.arrays.Library.bytes_as]."""
+        """As [`Library.bytes_as`][forebay._arrays.Library.bytes_as]."""
         import math
 
         import numpy as np
@@ -463,20 +463,20 @@ class DLPackLibrary(Library):
         )
 
     def is_array(self, x: object) -> bool:
-        """As [`Library.is_array`][forebay.arrays.Library.is_array]."""
+        """As [`Library.is_array`][forebay._arrays.Library.is_array]."""
         return isinstance(x, (self._fb.GpuTensor, self._fb.HostTensor))
 
     def copy(self, x: Array) -> Array:
-        """As [`Library.copy`][forebay.arrays.Library.copy]."""
+        """As [`Library.copy`][forebay._arrays.Library.copy]."""
         raise self._unsupported("copying a batch (Pipeline.ceiling)")
 
     def synchronize(self) -> None:
-        """As [`Library.synchronize`][forebay.arrays.Library.synchronize]."""
+        """As [`Library.synchronize`][forebay._arrays.Library.synchronize]."""
         if self.index is not None:
             self._fb.cuda_synchronize(self.index)
 
     def device_nbytes(self, x: Array) -> int:
-        """As [`Library.device_nbytes`][forebay.arrays.Library.device_nbytes]."""
+        """As [`Library.device_nbytes`][forebay._arrays.Library.device_nbytes]."""
         return int(x.nbytes) if isinstance(x, self._fb.GpuTensor) else 0
 
 
@@ -518,7 +518,7 @@ class NumpyLibrary(DLPackLibrary):
         return np.asarray(t)
 
     def bytes_as(self, x: Array, dtype: str, shape: Sequence[int]) -> Array:
-        """As [`Library.bytes_as`][forebay.arrays.Library.bytes_as] (NumPy arrays: a view)."""
+        """As [`Library.bytes_as`][forebay._arrays.Library.bytes_as] (NumPy arrays: a view)."""
         import numpy as np
 
         if isinstance(x, np.ndarray):
@@ -526,7 +526,7 @@ class NumpyLibrary(DLPackLibrary):
         return super().bytes_as(x, dtype, shape)
 
     def is_array(self, x: object) -> bool:
-        """As [`Library.is_array`][forebay.arrays.Library.is_array].
+        """As [`Library.is_array`][forebay._arrays.Library.is_array].
 
         True for NumPy arrays and forebay tensors."""
         import numpy as np
@@ -534,7 +534,7 @@ class NumpyLibrary(DLPackLibrary):
         return isinstance(x, np.ndarray) or super().is_array(x)
 
     def copy(self, x: Array) -> Array:
-        """As [`Library.copy`][forebay.arrays.Library.copy] (NumPy arrays)."""
+        """As [`Library.copy`][forebay._arrays.Library.copy] (NumPy arrays)."""
         import numpy as np
 
         if isinstance(x, np.ndarray):
@@ -542,7 +542,7 @@ class NumpyLibrary(DLPackLibrary):
         return super().copy(x)
 
     def finish(self, item: Any) -> Any:
-        """As [`Library.finish`][forebay.arrays.Library.finish]."""
+        """As [`Library.finish`][forebay._arrays.Library.finish]."""
         step, b = item
         if isinstance(b, list):
             return step, [self._host_batch(x) for x in b]
@@ -589,7 +589,7 @@ _LIBRARIES: dict[str, type[Library]] = {
 
 
 def adapter(name: str, device: int | None) -> Library:
-    """The [`Library`][forebay.arrays.Library] adapter for an array library on a GPU or the CPU.
+    """The [`Library`][forebay._arrays.Library] adapter for an array library on a GPU or the CPU.
 
     Args:
         name: `"torch"`, `"jax"`, `"dlpack"` or `"numpy"`.

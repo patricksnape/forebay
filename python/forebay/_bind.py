@@ -189,7 +189,7 @@ def check(plan: Plan, sources: Sequence[Any]) -> None:
                     f"Pipeline: {_name(s)} belongs_to={s.belongs_to!r}, which is not {what} of "
                     f"this pipeline (its {what.split()[1]}s: {sorted(ok) or 'none'})"
                 )
-    if isinstance(plan.batching, Budget) and plan.last is Last.DROP:
+    if isinstance(plan.batching, Budget) and plan._last is Last.DROP:
         raise ValueError(
             "Plan(batching=forebay.Budget(...), last=forebay.Last.DROP): a budget's epoch ends "
             "carry into the next epoch (Last.WRAP) or are delivered as smaller batches "
@@ -335,7 +335,7 @@ def _video(p: Pipeline, plan: Plan, src: Video, first: bool, sources: Sequence[A
 def _image_clips(p: Pipeline, plan: Plan, src: Image, sources: Sequence[Any]) -> Any:
     """The image engine's clips of the plan's unit, or None (one image per row)."""
     from forebay import _units
-    from forebay.clips import ClipExtra, FrameClips
+    from forebay._clips import ClipExtra, FrameClips
 
     u = plan.units
     if isinstance(u, Rows):
@@ -779,7 +779,7 @@ def bind(pipe: Pipeline, sources: Sequence[Any]) -> Pipeline:
         return _media(pipe, plan, sources)
     if isinstance(plan.units, Grid):
         # (the windows: a dataset of one row per window beside the array's index, the engine's rows)
-        from forebay.windows import grid_index
+        from forebay._windows import grid_index
 
         if not any(isinstance(s, Tensor) and s.column == plan.units.column for s in sources):
             raise ValueError(
@@ -832,7 +832,7 @@ def bind(pipe: Pipeline, sources: Sequence[Any]) -> Pipeline:
             if s.rows is None:
                 p = p._add_fields(*s.names, missing=s.missing)
             else:
-                from forebay.offsets import Offsets
+                from forebay._offsets import Offsets
 
                 stages: list[Offsets] = [
                     _units.row_offsets(plan.dataset, n, s.rows, "row", k, s.missing)

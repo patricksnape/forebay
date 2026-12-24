@@ -40,7 +40,7 @@ from forebay.options import CacheStore, Decompress, Jpeg, Option, Placement, Vid
 
 if TYPE_CHECKING:
     from forebay import Dataset, Pipeline
-    from forebay.arrays import Library
+    from forebay._arrays import Library
 
 _MB = 1 << 20
 
@@ -876,7 +876,7 @@ def default_grid(pipe: "Pipeline") -> dict[str, list[Any]]:
 
 
 def _nbytes(b: Any, lib: "Library") -> int:
-    """Device bytes of the arrays in batch `b` (lib: the pipeline's forebay.arrays.Library)."""
+    """Device bytes of the arrays in batch `b` (lib: the pipeline's forebay._arrays.Library)."""
     if lib.is_array(b):
         return lib.device_nbytes(b)
     if isinstance(b, dict):

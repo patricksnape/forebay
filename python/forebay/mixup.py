@@ -28,7 +28,7 @@ from __future__ import annotations
 
 import math
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import KW_ONLY, dataclass
 from typing import TYPE_CHECKING
 
 import numpy as np
@@ -84,6 +84,8 @@ class Mixup:
             `num_classes` is below 1.
     """
 
+    _: KW_ONLY
+    num_classes: int
     mixup_alpha: float = 0.8
     cutmix_alpha: float = 1.0
     cutmix_minmax: tuple[float, float] | None = None
@@ -92,7 +94,6 @@ class Mixup:
     mode: MixupMode = MixupMode.BATCH
     correct_lam: bool = True
     label_smoothing: float = 0.1
-    num_classes: int = 1000
     column: str = "image"
     label: str = "label"
     key: str = "target"
@@ -377,7 +378,7 @@ def apply(
         ValueError: The images or labels have an unsupported dtype or shape, or the number of
             draw_keys or labels is not the batch size.
     """
-    from forebay.arrays import cuda_device, dtype_name, host_input, is_host, wrap_like
+    from forebay._arrays import cuda_device, dtype_name, host_input, is_host, wrap_like
     from forebay.host import stage_pool
 
     dev = cuda_device(x)

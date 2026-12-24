@@ -684,7 +684,7 @@ class Python:
 
     ```python
     def load(sample: forebay.python_stage.Sample) -> dict:
-        return {"x": parse(sample.blob("note"))}
+        return {"x": parse(sample["note"])}
 
     forebay.Pipeline(plan, forebay.Python(load, columns=["note"]))
     ```
@@ -693,9 +693,9 @@ class Python:
     batches.
 
     Args:
-        fn: Called with each [`Sample`][forebay.python_stage.Sample]; returns a dict of arrays or
-            numbers.
-        columns: The blob columns to read for it. `None` reads none.
+        fn: Called with each [`Sample`][forebay.python_stage.Sample], a dict; returns a dict of
+            arrays or numbers.
+        columns: The blob columns to read for it. `None` reads them all; `[]` reads none.
         collate: Combine a batch's results yourself, instead of stacking each key.
         device: The device the collated arrays go to.
         on_error: What happens when the function raises.

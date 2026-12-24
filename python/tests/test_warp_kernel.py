@@ -172,7 +172,7 @@ _EXEC_OPS = [
     ),
     (
         A.ColorJitter(0.2, 0.5, 0.0, 0.0),
-        A.GaussianBlur(9, (0.5, 2.0), 0.6),
+        A.GaussianBlur(9, sigma=(0.5, 2.0), p=0.6),
         A.Normalize(),
         A.RandomErasing(0.6, mode=fb.EraseMode.RAND),
     ),

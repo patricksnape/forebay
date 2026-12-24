@@ -48,9 +48,11 @@ def _cases():
             A.RandomGamma(),
         ),
         (
-            A.GaussianBlur(23, (0.1, 2.0), 0.5),
+            A.GaussianBlur(23, sigma=(0.1, 2.0), p=0.5),
             A.Normalize(),
-            A.RandomErasing(0.25, (0.02, 1 / 3), (0.3, 1 / 0.3), mode=fb.EraseMode.PIXEL),
+            A.RandomErasing(
+                0.25, scale=(0.02, 1 / 3), ratio=(0.3, 1 / 0.3), mode=fb.EraseMode.PIXEL
+            ),
         ),
         (A.RandomErasing(0.9, mode=fb.EraseMode.RAND),),
         (A.RandomErasing(0.9, mode=fb.EraseMode.CONST, value=(0.1, 0.2, 0.3)),),

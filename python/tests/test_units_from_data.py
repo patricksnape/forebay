@@ -20,7 +20,7 @@ from PIL import Image
 
 import forebay
 from forebay import _units
-from forebay.clips import ClipUnits, FrameClips
+from forebay._clips import ClipUnits, FrameClips
 
 FPS = 10
 #: (frames, width, height) of each video.

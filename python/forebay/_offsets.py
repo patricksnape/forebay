@@ -23,7 +23,7 @@ import numpy as np
 import numpy.typing as npt
 
 from forebay._typing import Batch, I64, NDArray
-from forebay.arrays import cuda_device, library, wrap_like
+from forebay._arrays import cuda_device, library, wrap_like
 from forebay.keys import is_pad_of
 
 if TYPE_CHECKING:

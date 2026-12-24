@@ -70,7 +70,8 @@ You don’t have to keep two iterators in sync.
 Each source needs a distinct key in the batch dictionary. You can choose one
 with `name=`. If a mask should follow the image’s crops and flips, declare
 that relationship on the source with
-`forebay.Tensor("mask", role=forebay.Role.MASK, belongs_to="image")`.
+`forebay.Image("mask", role=forebay.Role.MASK, belongs_to="image")` for a mask stored as PNG, or
+`forebay.Tensor("mask", role=forebay.Role.MASK, belongs_to="image")` for one stored as an array.
 
 A **stage** operates on the batch. Here `.transform` crops and normalises
 the images and leaves the labels alone. Built-in stages process whole batches.
@@ -168,9 +169,9 @@ Change the batch size to 100 and you’ll have 56 images left after two steps.
 
 | `Plan(last=...)` | Last batch of epoch 0 | When to use it |
 |---|---|---|
-| `forebay.Last.WRAP` (default) | 56 images from epoch 0 and the first 44 from epoch 1 | Training with full batches while keeping every sample |
+| `forebay.Last.WRAP` (default when shuffled) | 56 images from epoch 0 and the first 44 from epoch 1 | Training with full batches while keeping every sample |
 | `forebay.Last.DROP` | The second batch of 100 is the last. The remaining 56 are skipped. | Training with full batches contained in one epoch |
-| `forebay.Last.PARTIAL` | A smaller batch of 56 | Evaluation that covers each sample exactly once |
+| `forebay.Last.PARTIAL` | A smaller batch of 56 | Evaluation that covers each sample exactly once (default with `Shuffle.NONE`) |
 
 With `WRAP`, a step belongs to the epoch of its first sample.
 `batch["epoch"]` gives the epoch of each individual sample. In the output

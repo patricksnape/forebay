@@ -21,7 +21,7 @@ from __future__ import annotations
 
 import math
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import KW_ONLY, dataclass
 from typing import TYPE_CHECKING, Any
 
 import numpy as np
@@ -77,6 +77,7 @@ class Mosaic:
     """
 
     imgsz: int = 640
+    _: KW_ONLY
     p: float = 1.0
     degrees: float = 0.0
     translate: float = 0.1
@@ -478,7 +479,7 @@ def apply(
         ValueError: On the GPU, images that are not `uint8 [B, 3, s, s]`.
     """
     from forebay import _forebay
-    from forebay.arrays import cuda_device, dtype_name, host_input, is_host, wrap_like
+    from forebay._arrays import cuda_device, dtype_name, host_input, is_host, wrap_like
     from forebay.host import stage_pool
 
     # Reads a flat contiguous array through its buffer.
@@ -526,7 +527,7 @@ def _per_image(
     """Return packed boxes `[m, 4]` and classes `[m]` as per-image host arrays of `like`'s library.
 
     One array each is split into views (PyTorch, NumPy); other libraries get each piece wrapped."""
-    from forebay.arrays import library, wrap_like
+    from forebay._arrays import library, wrap_like
 
     b, c, counts = packed
     boxes, cls = np.frombuffer(b, np.float32).reshape(-1, 4), np.frombuffer(c, np.int64)

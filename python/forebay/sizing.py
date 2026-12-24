@@ -24,7 +24,7 @@ A `CenterCrop(s)` can also follow the stretched and `CONTAIN` forms. An `HFlip()
 from __future__ import annotations
 
 from collections.abc import Iterable, Sequence
-from dataclasses import dataclass, field, replace
+from dataclasses import KW_ONLY, dataclass, field, replace
 
 from numpy.typing import ArrayLike
 
@@ -66,6 +66,7 @@ class Resize:
             and crop boxes repeat the frame's edge. Images are always padded with black."""
 
     size: int | tuple[int, int] | None
+    _: KW_ONLY
     fit: Fit = Fit.SQUASH
     interpolation: Interpolation = Interpolation.BILINEAR
     fill: int | tuple[int, int, int] | None = None
@@ -107,6 +108,7 @@ class RandomResizedCrop:
     """
 
     size: int | tuple[int, int] | None
+    _: KW_ONLY
     scale: tuple[float, float] = (0.08, 1.0)
     ratio: tuple[float, float] = (3 / 4, 4 / 3)
     interpolation: Interpolation = Interpolation.BILINEAR
@@ -135,6 +137,7 @@ class ResizeShortestEdge:
     """
 
     sizes: int | tuple[int, ...]
+    _: KW_ONLY
     max_size: int = 1333
     divisibility: int = 32
     interpolation: Interpolation = Interpolation.BILINEAR

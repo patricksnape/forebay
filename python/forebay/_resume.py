@@ -155,9 +155,9 @@ def _sampled_by(plan: Plan) -> tuple[set[str], set[str]]:
     names: set[str] = set()
     sets: set[str] = set()
     if plan.where:
-        names |= {
-            n.id for n in ast.walk(ast.parse(plan.where, mode="eval")) if isinstance(n, ast.Name)
-        }
+        from forebay.spec import _parse_where
+
+        names |= {n.id for n in ast.walk(_parse_where(plan.where)) if isinstance(n, ast.Name)}
 
     def walk(v: object) -> None:
         if isinstance(v, (list, tuple)):
@@ -312,7 +312,7 @@ def fingerprint(plan: Plan, pipeline: dict[str, Any] | None = None) -> tuple[str
     for f in dataclasses.fields(plan):
         if f.name in ("dataset", "world_size", "rank"):
             continue
-        v = getattr(plan, f.name)
+        v = plan._last if f.name == "last" else getattr(plan, f.name)
         # Arrow, NumPy or list: the same membership, the same fingerprint.
         if f.name == "rows" and v is not None:
             v = selected_rows(v)

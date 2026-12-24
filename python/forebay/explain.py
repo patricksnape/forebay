@@ -383,7 +383,7 @@ def _cpu_note(pipe: Pipeline, r: Report) -> None:
             "This pipeline runs on the CPU",
             "no CUDA device was asked for, so every engine ran its CPU path"
             + (": on a GPU, " + "; ".join(paths) if paths else "")
-            + "; forebay's built-in stages (.augment, .geometric, .mixup, ...) run as GPU "
+            + "; forebay's built-in stages (.transform, .mixup, .mosaic, ...) run as GPU "
             "kernels there",
             'deliver to a GPU when there is one: .to_torch("cuda") (or .to_jax(), .to_numpy(0) to '
             "inspect)",
@@ -430,9 +430,9 @@ def _map_note(pipe: Pipeline, st: _Stats, verdict: _Verdict, r: Report) -> None:
         r.findings.append(
             Finding(
                 f"Map stages take {100 * total / wait:.0f}% of the loop's wait",
-                "the .map / .augment stages and forebay.Text sources run on the training loop's "
-                "thread after the engines deliver, so their host time (draws, launches, uploads) "
-                "adds to every step even when the GPU is idle",
+                "the .map and .transform stages and forebay.Text sources run on the training "
+                "loop's thread after the engines deliver, so their host time (draws, launches, "
+                "uploads) adds to every step even when the GPU is idle",
                 "run them on helper threads, 2 batches ahead, with identical batches: "
                 "forebay.Tuning(loader=forebay.tuning.Loader(prefetch=2)) (a .map function must "
                 "be safe to call from another thread); else move per-sample Python work out of "

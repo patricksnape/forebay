@@ -83,7 +83,7 @@ def test_mosaics(dataset_dir: str, more: Any, last: forebay.Last, zero: bool) ->
 
 
 def test_boxes_follow_an_affine(dataset_dir: str) -> None:
-    ops = (SHORT, forebay.HFlip(), forebay.RandomAffine(20, (0.1, 0.1)), NORM)
+    ops = (SHORT, forebay.HFlip(), forebay.RandomAffine(20, translate=(0.1, 0.1)), NORM)
     p = pipe(dataset_dir, ops=ops, last=forebay.Last.PARTIAL)
     assert both(p, stages=2)[0]["boxes"].shape == (6, PAD, 4)
 

@@ -74,7 +74,7 @@ def test_strings_are_rejected_with_the_member_to_pass():
     _rejects(lambda: fb.RandomErasing(mode="pixel"), "forebay.EraseMode.PIXEL")
     _rejects(lambda: fb.RandomNoise(dist="normal"), "forebay.Dist.NORMAL")
     _rejects(lambda: fb.RandomAffine(dist="normal"), "forebay.Dist.NORMAL")
-    _rejects(lambda: fb.Mixup(mode="pair"), "forebay.MixupMode.PAIR")
+    _rejects(lambda: fb.Mixup(num_classes=10, mode="pair"), "forebay.MixupMode.PAIR")
     _rejects(
         lambda: fb.heatmap.apply(
             np.zeros((1, 1, 2), np.float32), fb.Heatmaps(), 4, 4, "continuous"

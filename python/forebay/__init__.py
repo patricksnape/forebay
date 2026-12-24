@@ -124,7 +124,7 @@ from forebay.options import (
 from forebay.options import VideoCrop as _VideoCrop
 from forebay.errors import FailedSample, ReadFailed, Stage, StepFailed, TooManyFailures, listing
 from forebay.capabilities import Capabilities, Gpu, capabilities, gpu_available
-from forebay.clips import FrameClips
+from forebay._clips import FrameClips
 from forebay import units as _units_mod
 from forebay.units import (
     Anywhere,
@@ -178,7 +178,7 @@ if TYPE_CHECKING:
     from forebay.annotations import Attributes
     from forebay.resources import Resources
     from forebay.token_budget import TokenBudget
-    from forebay.arrays import Library
+    from forebay._arrays import Library
     from forebay.check import CheckReport
     from forebay.explain import Report
     from forebay.pixels import PixelNormalize
@@ -189,7 +189,7 @@ if TYPE_CHECKING:
     from forebay.spec import UnitAttributes
     from forebay.quality import Across
     from forebay.tradeoffs import Candidate, Tradeoffs, TradeoffRow
-    from forebay.windows import Windowed
+    from forebay._windows import Windowed
 
 #: A device as to_torch takes it: a CUDA index, "cuda" / "cuda:N" / "cpu" or a torch.device.
 _DeviceArg: TypeAlias = "int | str | torch.device"
@@ -1741,7 +1741,9 @@ class Plan:
         epoch_size: The number of samples in an epoch. Weights are scaled to add up to it. By
             default, the selected rows and their weights decide.
         last: What to do when an epoch does not fill its last batch. `Last.WRAP` borrows from the
-            next epoch, `DROP` skips the batch, and `PARTIAL` delivers a smaller one.
+            next epoch, `DROP` skips the batch, and `PARTIAL` delivers a smaller one. The default is
+            `PARTIAL` with `shuffle=forebay.Shuffle.NONE`, so that an evaluation counts every sample
+            once, and `WRAP` otherwise. Bucketed batches always wrap.
         order: Each epoch's exact sequence, as an [`Order`][forebay.Order]. It replaces `shuffle`,
             `weights`, `where`, `rows`, `epoch_size`, `window` and `rule`.
         draws: Which uses of a row are augmented alike. `Draws.PER_USE` augments every use
@@ -1771,7 +1773,7 @@ class Plan:
     where: str | None = None
     rows: Any = None
     epoch_size: float | None = None
-    last: Last = Last.WRAP
+    last: Last | None = None
     order: Order | None = None
     draws: Draws = Draws.PER_USE
 
@@ -1781,7 +1783,7 @@ class Plan:
         _check_source(self.dataset)
         shuffle_of(self.shuffle)
         check_option(self.rule, (Rule, type(None)), "Plan(rule=)")
-        check_option(self.last, (Last,), "Plan(last=)")
+        check_option(self.last, (Last, type(None)), "Plan(last=)")
         check_option(self.draws, (Draws,), "Plan(draws=)")
         check_option(self.units, _units_mod.UNITS, "Plan(units=)")
         check_option(self.batching, (Buckets, Budget, type(None)), "Plan(batching=)")
@@ -1917,11 +1919,19 @@ class Plan:
         a, b = self.epoch_bounds(epoch)
         return b - a
 
+    @property
+    def _last(self) -> Last:
+        """`last`, or its default for this plan."""
+        if self.last is not None:
+            return self.last
+        in_order = self.shuffle is Shuffle.NONE and self.order is None
+        return Last.PARTIAL if in_order and not isinstance(self.batching, Buckets) else Last.WRAP
+
     def epoch_bounds(self, epoch: int = 0) -> tuple[int, int]:
         """Return the first step of an epoch, and the first step after it.
 
-        By default (`Last.WRAP`), an epoch's last step can also hold the first samples of the next
-        epoch. That step counts towards the epoch of its first sample.
+        With `Last.WRAP`, the default of a shuffled plan, an epoch's last step can also hold the
+        first samples of the next epoch. That step counts towards the epoch of its first sample.
 
         Args:
             epoch: The epoch, counted from 0.
@@ -3631,7 +3641,7 @@ class Pipeline:
 
     def _windowed(self) -> Windowed | None:
         """The window engine of this pipeline (`forebay.Tensor` of a Zarr array), if it has one."""
-        from forebay.windows import Windowed
+        from forebay._windows import Windowed
 
         fn = self._python.fn if self._python is not None else None
         return fn if isinstance(fn, Windowed) else None
@@ -3646,7 +3656,7 @@ class Pipeline:
 
         This is `forebay.Tensor` of a Zarr column."""
         from forebay.python_stage import _Python
-        from forebay.windows import Windowed, sidecar
+        from forebay._windows import Windowed, sidecar
 
         base = self._without_implicit_lane()
         if (base._python is not None and base._windowed() is None) or base._decoders:
@@ -4026,10 +4036,10 @@ class Pipeline:
 
     @property
     def _lib(self) -> Library:
-        """This pipeline's array library adapter (forebay.arrays.Library), made once."""
+        """This pipeline's array library adapter (forebay._arrays.Library), made once."""
         lib = self._state.get("_lib")
         if lib is None or lib.index != self._device or lib.name != self._library:
-            from forebay.arrays import adapter
+            from forebay._arrays import adapter
 
             lib = self._state["_lib"] = adapter(self._library, self._device)
         return lib
@@ -4361,7 +4371,7 @@ class Pipeline:
         ecols = tuple(self._engine_key(c) for c in cols)
         fused, rest = fuse(ops)
         p = self
-        from forebay.offsets import Offsets
+        from forebay._offsets import Offsets
         from forebay.text import Text as _TextStage
 
         # (row gathers and texts: any order, they read no pixels)
@@ -4733,7 +4743,7 @@ class Pipeline:
         from forebay.kernel import KernelStage
         from forebay.mixup import MixupStage
         from forebay.mosaic import MosaicStage
-        from forebay.offsets import Offsets
+        from forebay._offsets import Offsets
         from forebay.pixels import PixelNormalize
 
         builtin = (
@@ -5902,7 +5912,7 @@ class Pipeline:
         None for a pipeline of device sub-pipelines (theirs did it)."""
         if self._devices and len(self._devices) > 1:
             return None
-        partial = self.plan.last is Last.PARTIAL
+        partial = self.plan._last is Last.PARTIAL
         local = self.plan.local_batch_size
         planner: list[_Planner] = []
 
@@ -5915,7 +5925,7 @@ class Pipeline:
 
         p = self.plan
         if (
-            p.last is Last.DROP
+            p._last is Last.DROP
             and p.window is None
             and p.weights is None
             and p.where is None
@@ -6429,7 +6439,7 @@ class Pipeline:
         if self._library == "numpy" and any(
             dt is DType.BFLOAT16 for _, dt, _, _, _ in self._tensors
         ):
-            from forebay.arrays import BFLOAT16_NUMPY
+            from forebay._arrays import BFLOAT16_NUMPY
 
             raise TypeError(BFLOAT16_NUMPY)
         if len(self._devices) <= 1:
@@ -6513,7 +6523,7 @@ class Pipeline:
 
             run: Callable[[Pipeline], _Gen] = lambda p: iter_python(p, lanes)
         elif engine is E.BOXES and self._patches is None:
-            from forebay.windows import iter_windows
+            from forebay._windows import iter_windows
 
             run = lambda p: iter_windows(p, lanes)
         elif engine is E.IMAGE:
@@ -6794,7 +6804,7 @@ class Pipeline:
             elif b.engine is E.BOXES and sub._patches is not None:
                 lane, of = _checked(sub)._patch_lane(lanes, feed=feed)
             elif b.engine is E.BOXES:
-                from forebay.windows import window_lane
+                from forebay._windows import window_lane
 
                 lane, of = window_lane(_checked(sub), lanes, feed=feed)
             else:
@@ -7170,7 +7180,7 @@ class Pipeline:
             region=p.dataset.region,
             manifest=self._manifest,
             column=tk.column,
-            last=p.last.value,
+            last=p._last.value,
         )
         if sources is None and p.weights is not None:
             from forebay.spec import mixture_parts
@@ -7475,7 +7485,7 @@ class Pipeline:
                 float(b.seconds),
                 [float(x) for x in (b.bucket_seconds or ())],
                 None if b.quadratic is None else float(b.quadratic),
-                p.last is Last.PARTIAL,
+                p._last is Last.PARTIAL,
                 bool(b.padded),
             )
         kw.update(self._spec_kw())
@@ -7965,9 +7975,9 @@ class Pipeline:
             if mixture is not None:
                 kw["mixture"] = mixture
         # A budget's PARTIAL end is its own.
-        if p.last is not Last.WRAP and not isinstance(p.batching, Budget):
+        if p._last is not Last.WRAP and not isinstance(p.batching, Budget):
             self._check_last(weights)
-            kw["last"] = p.last.value
+            kw["last"] = p._last.value
         if p.draws is not Draws.PER_USE:
             kw["draws"] = p.draws.value
         if p.order is not None:
@@ -8103,10 +8113,10 @@ class Pipeline:
         )
         if bucketed:
             raise ValueError(
-                f"Plan(last={p.last}) does not apply to bucketed batches (a bucket's items wait "
+                f"Plan(last={p._last}) does not apply to bucketed batches (a bucket's items wait "
                 "for the bucket to fill, across epochs)"
             )
-        if p.last is Last.DROP and p.window is None:
+        if p._last is Last.DROP and p.window is None:
             uses = float(np.sum(weights)) if weights is not None else None
             if uses is not None and uses < p.global_batch_size:
                 raise ValueError(
@@ -8186,8 +8196,8 @@ class Pipeline:
     def _epoch_bounds(self, epoch: int = 0) -> tuple[int, int]:
         """Return the first step of an epoch, and the first step after it.
 
-        By default (`Last.WRAP`), an epoch's last step can also hold the first samples of the next
-        epoch. That step counts towards the epoch of its first sample.
+        With `Last.WRAP`, the default of a shuffled plan, an epoch's last step can also hold the
+        first samples of the next epoch. That step counts towards the epoch of its first sample.
 
         Args:
             epoch: The epoch, counted from 0.
@@ -8263,7 +8273,7 @@ class Pipeline:
                 ones (`forebay.Last.DROP`)."""
         from_zero(epoch, "epoch(epoch)")
         a, b = self._epoch_bounds(epoch)
-        if a == b and self.plan.last is Last.DROP:
+        if a == b and self.plan._last is Last.DROP:
             raise ValueError(
                 f"epoch({epoch}) holds no whole batch of {self.plan.global_batch_size} samples: "
                 "lower Plan(global_batch_size=), or keep the short last batch with "
@@ -8427,7 +8437,7 @@ class Pipeline:
         if self._media is not None:
             return self._media_view(steps, 0 if start is None else start, columns)
         view = self._plan_view(steps, start, shuffle, resolve, media_sample)
-        if self.plan.last is Last.PARTIAL and "slot" in view.samples and len(view.samples["slot"]):
+        if self.plan._last is Last.PARTIAL and "slot" in view.samples and len(view.samples["slot"]):
             # (a partial epoch end's padding slots are not delivered: drop them from the view)
             if "_planner" not in self._state:
                 self._state["_planner"] = self._planner()
@@ -8866,7 +8876,7 @@ class Pipeline:
         """How many of the first map stages the engines' delivery thread runs.
 
         The others, and all after them, run on the batches Python receives."""
-        from forebay.arrays import dtype_name
+        from forebay._arrays import dtype_name
         from forebay.augment import Augment
         from forebay.geometric import FollowCrops
         from forebay.heatmap import HeatmapStage
@@ -9001,7 +9011,7 @@ class Pipeline:
             or mx.key in known
             or _renamed(self._names, mx.key) != mx.key
             # (batches of an odd size cannot be paired)
-            or self.plan.last is Last.PARTIAL
+            or self.plan._last is Last.PARTIAL
             or self.plan.local_batch_size % 2
         ):
             return False
@@ -9024,7 +9034,7 @@ class Pipeline:
 
     def _native_stages(self) -> list[_forebay.DeliveryStage]:
         """The stages of `_native_prefix`, compiled for the pipeline's GPU."""
-        from forebay.arrays import dtype_name
+        from forebay._arrays import dtype_name
         from forebay.augment import Augment
         from forebay.geometric import FollowCrops
         from forebay.heatmap import HeatmapStage
@@ -9345,6 +9355,7 @@ class Epochs:
         check_option(length, (EpochLength,), "Epochs(length=)")
         self.pipe, self.epoch, self.advance, self.length = pipe, epoch, advance, length
         self._resume: int | None = None
+        self._warned = False
 
     def set_epoch(self, epoch: int) -> None:
         """Choose the epoch the next pass yields.
@@ -9361,11 +9372,32 @@ class Epochs:
         return end - at
 
     def __iter__(self) -> Iterator[Batch]:
+        if not self.advance:
+            self._warn_if_wrapped()
         for _, batch in self.pipe.epoch(self.epoch):
             yield batch
         self._resume = None
         if self.advance:
             self.epoch += 1
+
+    def _warn_if_wrapped(self) -> None:
+        """Warn once if an evaluation's last batch holds samples of the next epoch by default."""
+        plan = self.pipe.plan
+        wraps = plan.last is None and plan._last is Last.WRAP
+        if self._warned or not wraps or isinstance(plan.batching, Buckets):
+            return
+        self._warned = True
+        n, size = self.pipe._samples(self.epoch), plan.global_batch_size
+        if n % size:
+            import warnings
+
+            warnings.warn(
+                f"forebay.Epochs(advance=False): the epoch has {n:,} samples, and its last "
+                f"batch of {size} is filled from the next epoch, so some samples count twice. "
+                "Evaluate in order with Plan(shuffle=forebay.Shuffle.NONE), or keep the short "
+                "batch with Plan(last=forebay.Last.PARTIAL)",
+                stacklevel=3,
+            )
 
     def state_dict(self) -> dict[str, Any]:
         """Return the epoch and the pipeline's position, for a checkpoint."""
@@ -9390,7 +9422,7 @@ class Epochs:
     def __repr__(self) -> str:
         p = self.pipe
         return (
-            f"forebay.Epochs(epoch={self.epoch}, steps={len(self)}, last={p.plan.last!r}, "
+            f"forebay.Epochs(epoch={self.epoch}, steps={len(self)}, last={p.plan._last!r}, "
             f"max_failures={p._max_failures}, advance={self.advance})"
         )
 

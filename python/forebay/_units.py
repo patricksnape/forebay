@@ -21,8 +21,8 @@ from forebay.units import CenterView, Clips, RowAt, RowOffsets, Rows, ThreeViews
 if TYPE_CHECKING:
     from forebay import Dataset, Pack, _UnitTable
     from forebay._typing import NDArray
-    from forebay.clips import ClipUnits
-    from forebay.offsets import Offsets
+    from forebay._clips import ClipUnits
+    from forebay._offsets import Offsets
 
 
 def _boxes(
@@ -201,7 +201,7 @@ def clip_units(ds: Dataset | Pack, rows: Rows) -> ClipUnits:
         ValueError: `crop` is not given (a one-frame clip unit is a box), or a named set or column
             is missing."""
     import forebay
-    from forebay.clips import ClipUnits
+    from forebay._clips import ClipUnits
 
     if rows.crop is None:
         raise ValueError("Rows: units of image boxes need crop=")
@@ -300,7 +300,7 @@ def row_offsets(
     Raises:
         ValueError: `column` is missing or its lists differ in length, or as `logical_order`."""
     from forebay.annotations import _manifest_scalars
-    from forebay.offsets import Offsets
+    from forebay._offsets import Offsets
 
     table = _manifest_scalars(ds, text=False)
     if column not in table:
@@ -335,7 +335,7 @@ def group_units(ds: Dataset | Pack, clips: Clips, column: str) -> ClipUnits:
             whole frames."""
     import forebay
     from forebay import _forebay
-    from forebay.clips import ClipUnits
+    from forebay._clips import ClipUnits
 
     assert clips.group is not None
     attrs = forebay.attributes(ds)
@@ -376,7 +376,7 @@ def tile_units(units: ClipUnits, tile: Tile) -> ClipUnits:
     without one); a remainder of at least `tile.min_tail` rows (half a window without one) gets a
     last window that ends at the run's end, and a run shorter than a window is one window. Each
     window keeps its run's box."""
-    from forebay.clips import ClipUnits
+    from forebay._clips import ClipUnits
 
     assert tile.frames is not None
     w = int(tile.frames)

@@ -36,7 +36,7 @@ from typing import TYPE_CHECKING, Any, TypeAlias
 import numpy as np
 
 from forebay._typing import NDArray
-from forebay.arrays import pinned_copy
+from forebay._arrays import pinned_copy
 from forebay.errors import StepFailed
 from forebay.keys import _CAUSE, _LOST, _ZEROED, Meta, SampleKey
 from forebay.options import Blobs, ViewKind, Last, OnError, OnFailure
@@ -319,7 +319,7 @@ def iter_python(pipe: Pipeline, engines: list[_Lane]) -> Generator[tuple[int, An
     rpool = ThreadPoolExecutor(max_workers=n_ahead, thread_name_prefix="forebay-python-io")
 
     # (a Last.PARTIAL epoch's last step: only its real items reach the function and the collate)
-    partial = pipe.plan.last is Last.PARTIAL
+    partial = pipe.plan._last is Last.PARTIAL
     planner = pipe._state.get("_planner") if partial else None
     if partial and planner is None:
         planner = pipe._state["_planner"] = pipe._planner()
@@ -558,7 +558,7 @@ def _iter_fields(pipe: Pipeline, src: _forebay.RowSource) -> Generator[tuple[int
 
     fields = _resolve_fields(pipe) if pipe._fields else {}
     lib = pipe._lib
-    partial = pipe.plan.last is Last.PARTIAL
+    partial = pipe.plan._last is Last.PARTIAL
     planner = pipe._state.get("_planner") if partial else None
     if partial and planner is None:
         planner = pipe._state["_planner"] = pipe._planner()

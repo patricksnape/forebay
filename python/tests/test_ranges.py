@@ -1,6 +1,7 @@
 """Numbers are checked where they are given, by a message that names the argument."""
 
 import dataclasses
+import functools
 
 import numpy as np
 import pytest
@@ -36,6 +37,9 @@ PROBABILITIES = [
 
 @pytest.mark.parametrize(("spec", "name"), PROBABILITIES)
 def test_a_probability_is_from_0_to_1(spec, name):
+    if spec is forebay.Mixup:
+        spec = functools.partial(spec, num_classes=10)
+        spec.__name__ = "Mixup"
     for ok in (0, 1, 0.5, np.float32(0.25)):
         assert getattr(spec(**{name: ok}), name) == ok
     for bad in (-0.1, 1.5, 50, float("nan")):

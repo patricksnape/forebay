@@ -259,7 +259,7 @@ def _coverage(pipe: Pipeline, o: _Order, weights: F64 | None, epochs: int) -> Me
     parts += [f"{again:,} more than planned"] if again else []
     detail = f"samples are used {uses_min} to {uses_max} times an epoch: {' and '.join(parts)}"
     verdict = Verdict.POOR
-    if pipe.plan.last is Last.DROP and not again:
+    if pipe.plan._last is Last.DROP and not again:
         verdict, detail = Verdict.NOTE, f"{detail} (Last.DROP leaves out an epoch's end)"
     elif not left and again < pipe.plan.global_batch_size:
         verdict, detail = Verdict.NOTE, f"{detail}, to fill the last batch"

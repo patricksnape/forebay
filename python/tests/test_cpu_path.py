@@ -224,7 +224,7 @@ def test_gpu_stages_and_other_lanes_raise_on_cpu(root):
         with pytest.raises(RuntimeError, match=f"{name} stage"):
             _take(q.to_torch("cpu"), 1)
     with pytest.raises(RuntimeError, match="to_jax delivers to a CUDA device"):
-        fb.arrays.adapter("jax", None)
+        fb._arrays.adapter("jax", None)
     with pytest.raises(ValueError, match="list of CUDA devices"):
         p.to_torch(["cuda:0", "cpu"])
 

@@ -34,6 +34,9 @@ Epoch size: `epoch_size` if given, else fixed by count / repeat terms, else the 
 from __future__ import annotations
 
 import ast
+import io
+import keyword
+import tokenize
 from collections.abc import KeysView, Mapping
 from dataclasses import dataclass, field
 from typing import Any, Protocol
@@ -119,6 +122,35 @@ _ALLOWED = (
 _FUNCS = {"abs": np.abs, "isnan": np.isnan}
 
 
+_KEYWORD_NAME = "_forebay_name_"
+_OPERATORS = {"and", "or", "not", "in", "is", "True", "False", "None"}
+
+
+def _parse_where(expr: str) -> ast.Expression:
+    """Parse `expr`, in which an attribute may have the name of a Python keyword, such as `class`.
+
+    Raises:
+        SyntaxError: It is not an expression."""
+    try:
+        return ast.parse(expr, mode="eval")
+    except SyntaxError as e:
+        reserved = set(keyword.kwlist) - _OPERATORS
+        try:
+            tokens = [
+                (t.type, _KEYWORD_NAME + t.string)
+                if t.type == tokenize.NAME and t.string in reserved
+                else (t.type, t.string)
+                for t in tokenize.generate_tokens(io.StringIO(expr).readline)
+            ]
+            tree = ast.parse(tokenize.untokenize(tokens).strip(), mode="eval")
+        except (tokenize.TokenError, SyntaxError):
+            raise e from None
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Name):
+                node.id = node.id.removeprefix(_KEYWORD_NAME)
+        return tree
+
+
 def where_mask(expr: str, attrs: AttrsLike) -> NDArray:
     """Return which rows satisfy a `where` expression.
 
@@ -174,7 +206,7 @@ def where_sql(expr: str, attrs: AttrsLike) -> tuple[str, list[str]]:
     from forebay.sql import literal
 
     try:
-        tree = ast.parse(expr, mode="eval")
+        tree = _parse_where(expr)
     except SyntaxError as e:
         raise ValueError(
             f"where: {expr!r} is not a Python expression: write `and`, `or`, `==` and `in [...]`, "

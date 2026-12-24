@@ -104,7 +104,7 @@ class PixelNormalize:
         Raises:
             ValueError: `x` is not `[B, C, H, W]` of this stage's dtype and channels."""
         from forebay import _forebay
-        from forebay.arrays import cuda_device, dtype_name, host_input, wrap_like
+        from forebay._arrays import cuda_device, dtype_name, host_input, wrap_like
         from forebay.host import stage_pool
 
         if (

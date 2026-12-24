@@ -763,7 +763,7 @@ def dtype_of(d: DTypeArg, where: str) -> DType:
         return DType.of(d, where)
     import numpy as np
 
-    from forebay.arrays import dtype_name
+    from forebay._arrays import dtype_name
 
     if isinstance(d, type) and issubclass(d, np.generic):
         d = np.dtype(d)
@@ -1171,4 +1171,12 @@ __all__ = [
     "FindingKind",
     "Severity",
     "Verdict",
+    "Spread",
+    "DocumentOrder",
+    "Draws",
+    "Placement",
+    "CacheStore",
+    "EpochLength",
+    "Jpeg2000",
+    "Tiff",
 ]
