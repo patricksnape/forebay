@@ -26,7 +26,7 @@ fb.index.table(root, rows, file_columns={"img1": fb.index.File(), "img2": fb.ind
 
 def take(p, k):
     out = []
-    for i, (_, b) in enumerate(p):
+    for i, (_, b) in enumerate(p.steps()):
         out.append({k_: v.clone() if torch.is_tensor(v) else v for k_, v in b.items()})
         if i == k - 1:
             break

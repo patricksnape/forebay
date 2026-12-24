@@ -1,11 +1,11 @@
 """Measure a loader's delivered rate honestly: time-boxed, after a warm-up, with the batch consumed on its device.
 
     from measure import measure, machine_load
-    print(measure(lambda: pipe, seconds=20))                 # a forebay pipeline (yields (step, batch))
+    print(measure(pipe.steps, seconds=20))                   # a forebay pipeline (yields (step, batch))
     print(measure(lambda: iter(torch_loader), seconds=20))   # any other loader, for the before / after table
-    print(measure(lambda: pipe, step=train_step))            # with your training step: the rate training sees
+    print(measure(pipe.steps, step=train_step))              # with your training step: the rate training sees
 
-`make()` must return a fresh iterable for each call (a pipeline, a DataLoader iterator, a generator). The rate is
+`make()` must return a fresh iterable for each call (`pipe.steps()`, a DataLoader iterator, a generator). The rate is
 samples per second over at least `min_batches` batches or `seconds`, whichever ends later, after `warm_s` seconds of
 warm-up. Every batch is synchronised on its CUDA device before the clock reads it, so asynchronous copies are
 not mistaken for speed. `ram_added_gb` is the machine's anonymous + shared memory above the value at the start

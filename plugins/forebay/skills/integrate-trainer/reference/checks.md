@@ -141,7 +141,7 @@ seconds after warm-up, and three repeats back to back.
 ```python
 from measure import measure                   # plugins/forebay/skills/optimize-loader/scripts/measure.py
 print(measure(lambda: iter(old_loader), step=old_train_step))       # the old loader with the real step
-print(measure(lambda: pipe, step=train_step))      # step gets each batch (the step number is dropped)
+print(measure(pipe.steps, step=train_step))      # step gets each batch (the step number is dropped)
 print(pipe.ceiling(train_step))                                     # the step with free data
 pipe.explain()                                                      # after a few hundred real steps
 ```

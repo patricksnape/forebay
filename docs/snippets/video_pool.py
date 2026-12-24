@@ -25,7 +25,8 @@ pipe = forebay.Pipeline(plan, forebay.Video()).transform(
 def run(p: forebay.Pipeline) -> list[torch.Tensor]:
     """Copies of the first 4 batches of `p`."""
     return [
-        b["video"].clone() for _, b in itertools.islice(p.to_torch("cuda:0"), 4)
+        b["video"].clone()
+        for _, b in itertools.islice(p.to_torch("cuda:0").steps(), 4)
     ]
 
 

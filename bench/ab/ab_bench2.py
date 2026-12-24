@@ -8,7 +8,7 @@ D = os.path.expanduser("~/.cache/claude-scratch/datasets")
 
 
 def rate(make, warm, n):
-    it = iter(make())
+    it = make().steps()
     for _ in range(warm):
         next(it)
     torch.cuda.synchronize()

@@ -88,7 +88,7 @@ fb.index.tfrecord(root, f"{root}/*.tfrecord", features={
 
 def take(p, n):
     out = []
-    for i, (_, b) in enumerate(p):
+    for i, (_, b) in enumerate(p.steps()):
         # Keep copies: a lane hands out at most max_batches_out buffers at once.
         out.append({k: v.clone() if torch.is_tensor(v) else v for k, v in b.items()})
         if i == n - 1:

@@ -41,7 +41,7 @@ def pipe(aug=True, **plan):
 
 def take(p, n, start=None):
     out = []
-    for i, (_, b) in enumerate(p.steps(start_step=start) if start else p):
+    for i, (_, b) in enumerate(p.steps(start_step=start)):
         out.append({k: v.clone() if torch.is_tensor(v) else v for k, v in b.items()})
         if i == n - 1:
             break

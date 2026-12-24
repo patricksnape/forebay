@@ -30,7 +30,7 @@ def pipeline(src: str, endpoint: str | None) -> forebay.Pipeline:
 
 
 def rate(p: forebay.Pipeline, batches: int, warm: int = 10) -> float:
-    it = iter(p.to_torch("cuda:0"))
+    it = p.to_torch("cuda:0").steps()
     import torch
 
     n, t = 0, None

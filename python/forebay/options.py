@@ -282,7 +282,7 @@ class Documents:
     pipe = forebay.Pipeline(
         plan, forebay.Tokens(documents=forebay.Documents(position_ids=True, eos=50256))
     )
-    for step, batch in pipe:
+    for step, batch in pipe.steps():
         logits = model(batch["tokens"][:, :-1], position_ids=batch["position_ids"])
     ```
 

@@ -39,7 +39,7 @@ def best_tuned():
     pipe = _bench.tuned(forebay_loader.pipeline(os.path.join(data_dir, "train"), batch=B, block_size=T))
 
     def gen():
-        it = iter(pipe.to_torch("cuda:0"))
+        it = pipe.to_torch("cuda:0").steps()
         try:
             while True:
                 yield forebay_loader.get_batch(it)

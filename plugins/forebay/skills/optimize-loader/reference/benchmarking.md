@@ -56,7 +56,7 @@ three-repeat measurement about 1.5 minutes. Run anything longer than a minute in
   warm or cold, and the batch and output size.
 - The RAM each adds (`ram_added_gb`) and the time to the first batch.
 - `pipe.explain()`'s verdict and first findings, and whether the loop is loader-bound at all.
-- For a training run: the rate **with the training step**, `measure(lambda: pipe, step=train_step)`, and the
+- For a training run: the rate **with the training step**, `measure(pipe.steps, step=train_step)`, and the
   ceiling, `pipe.ceiling(train_step, batches=4)["samples_per_s"]`. A faster loader past the ceiling changes
   nothing.
 

@@ -62,7 +62,7 @@ allows tier 0 only. When the user asks for maximum speed, climb to tier 2 and re
 
 ## 3. Measure fairly, every time
 
-Use [scripts/measure.py](scripts/measure.py) (`measure(lambda: pipe, seconds=20)` returns samples/s, batches,
+Use [scripts/measure.py](scripts/measure.py) (`measure(pipe.steps, seconds=20)` returns samples/s, batches,
 first-batch time and RAM added). The rules in [reference/benchmarking.md](reference/benchmarking.md) are not
 optional; each one prevented a fake result:
 

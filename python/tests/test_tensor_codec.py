@@ -335,8 +335,8 @@ def test_corrupt_and_wrong_size_blobs_are_failures_on_the_gpu(
         forebay.Pipeline(plan, forebay.Tensor("t", decompress=d)).to_torch("cuda", max_failures=10)
         for d in (Decompress.CPU, Decompress.GPU)
     )
-    _, a = next(iter(cpu))
-    _, b = next(iter(gpu_))
+    _, a = next(cpu.steps())
+    _, b = next(gpu_.steps())
     assert b["failures"] == a["failures"] == 5
     assert torch.equal(a["t"], b["t"])
     assert b["row"].tolist() == a["row"].tolist() == REPLACED

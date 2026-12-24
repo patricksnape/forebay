@@ -33,7 +33,7 @@ def pipe(threads=8, device=None, **plan):
 
 def take(p, n, start=None):
     out = []
-    for i, (s, b) in enumerate(p.steps(start_step=start) if start else p):
+    for i, (s, b) in enumerate(p.steps(start_step=start)):
         out.append(b)
         if i == n - 1:
             break

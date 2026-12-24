@@ -101,7 +101,7 @@ mrows = read_rows(os.path.join(uri, "_forebay"), None)
 objs = ipc.open_file(pa.py_buffer(zipfile.ZipFile(forebay.Dataset(uri).manifest_path()).read("objects.arrow"))).read_all()
 opaths = objs.column(objs.column_names[0]).to_pylist()
 src_obj = np.asarray(mrows["image_object"])
-it = iter(tp.to_torch("cuda:0"))
+it = tp.to_torch("cuda:0").steps()
 for k, (_, b) in enumerate(it):
     x, sz = b["image"], b["image_size"].numpy()
     canv_ok &= x.shape[2] == -(-sz[:, 0].max() // 32) * 32 and x.shape[3] == -(-sz[:, 1].max() // 32) * 32
@@ -144,7 +144,7 @@ if lvis_json:
     meta = _json.load(open(os.path.join(uri, "lvis_meta.json")))
     ip = forebay_loader.instances_pipeline(uri, lvis_json, B)
     ins = next(m for m in ip._maps if isinstance(m, forebay_loader.Instances))
-    it = iter(ip.to_torch("cuda:0"))
+    it = ip.to_torch("cuda:0").steps()
     err, n_poly, n_flip = 0.0, 0, 0
     for k, (_, b) in enumerate(it):
         for j, r_ in enumerate(b["row"]):

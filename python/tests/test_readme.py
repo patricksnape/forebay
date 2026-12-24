@@ -32,7 +32,7 @@ def test_the_quickstart_runs(tmp_path, device):
         pytest.skip("needs FOREBAY_GPU_TESTS=1")
     first, train, look = _blocks()[:3]
     assert "forebay.index.files" in first and "cross_entropy" in train and "plan.view" in look
-    loop = train.replace("cuda:0", device).replace("in pipe:", "in pipe.epoch(0):")
+    loop = train.replace("cuda:0", device)
     assert loop.count(device) == 1
     model = f"""
 import torch

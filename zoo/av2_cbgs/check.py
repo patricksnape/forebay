@@ -78,7 +78,7 @@ row_of = {(int(lg), int(t)): i for i, (lg, t) in enumerate(zip(logs, np.asarray(
 def check_batches(p, name):
     """The cameras and sweeps of `p`'s first batches against the files; `p` reads the dataset or a primed copy."""
     source = np.asarray(forebay.source_rows(p))
-    it = iter(p.to_torch("cuda:0"))
+    it = p.to_torch("cuda:0").steps()
     diffs, sweeps_ok, padded = [], True, 0
     for k, (_, b) in enumerate(it):
         rws = source[np.asarray(b["row"])]

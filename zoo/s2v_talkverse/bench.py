@@ -57,7 +57,7 @@ def base(decode: str = "NVDEC"):
 def fb(pipe_of=base):
     def make():
         pipe = pipe_of()
-        it = iter(pipe.to_torch("cuda:0"))
+        it = pipe.to_torch("cuda:0").steps()
         try:
             for _, b in it:
                 video = b["video"].float().div_(255)  # (TalkVerse's float clip in [0, 1])

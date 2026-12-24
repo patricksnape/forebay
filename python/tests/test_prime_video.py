@@ -57,7 +57,7 @@ def test_prime_for_named_video_column_relative_out(tmp_path, monkeypatch):
     assert list(specs) == ["front"]
     # testsrc patterns fall under the PSNR floor.
     r = fb.priming.prime_for(p, "primed", verify=0)
-    it = iter(r.pipeline.to_numpy(0, tuning=fb.Tuning(loader=fb.tuning.Loader(threads=2))))
+    it = r.pipeline.to_numpy(0, tuning=fb.Tuning(loader=fb.tuning.Loader(threads=2))).steps()
     _, b = next(it)
     it.close()
     assert b["video"].shape == (2, 4, 3, 64, 64) and b["video"].any()
