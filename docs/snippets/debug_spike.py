@@ -1,3 +1,4 @@
+# --8<-- [start:log]
 import numpy as np
 
 import forebay
@@ -9,43 +10,43 @@ pipe = (
     .to_numpy()
 )
 
-# Training logs a loss per step. Here a stand-in: the step whose batch is
-# brightest.
+# Use brightness as a stand-in for the loss in a training log.
 log = {}
 for step, batch in pipe:
     log[step] = float(batch["image"].mean())
     if step == 11:
         break
 spike = max(log, key=log.get)
+# --8<-- [end:log]
 
-# 1. The batch, exactly as training saw it: the same rows, crops, flips and
-# pixels, made on its own.
+# --8<-- [start:replay]
 again = pipe.batch_at(spike)
 print(
     "step",
     spike,
-    "loss",
+    "brightness",
     round(log[spike], 1),
     "rebuilt:",
     round(float(again["image"].mean()), 1),
 )
+# --8<-- [end:replay]
 
-# 2. Its samples: each row's file, and the draws that augmented it.
+# --8<-- [start:file]
 keys = forebay.row_keys(pipe)
-worst = int(
+brightest = int(
     np.argmax(again["image"].reshape(len(again["row"]), -1).mean(axis=1))
 )
-row = int(again["row"][worst])
+row = int(again["row"][brightest])
 print(
     "brightest sample: row",
     row,
     keys[row].split("/")[-2:],
     "flipped:",
-    bool(again["flip"][worst]),
+    bool(again["flip"][brightest]),
 )
+# --8<-- [end:file]
 
-# 3. What the plan read for that step: its rows and bytes, from the manifest
-# alone.
+# --8<-- [start:verify]
 view = pipe.view(steps=1, start=spike)
 rows_match = sorted(view.samples["row"].tolist()) == sorted(
     again["row"].tolist()
@@ -54,6 +55,7 @@ assert rows_match
 print(
     "planned rows match:",
     rows_match,
-    "bytes read:",
+    "planned bytes:",
     int(view.steps["bytes"][0]),
 )
+# --8<-- [end:verify]

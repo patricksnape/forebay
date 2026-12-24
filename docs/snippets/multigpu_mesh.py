@@ -21,7 +21,7 @@ def worker(rank: int, out: Any) -> None:
     view = (
         forebay.Pipeline(
             forebay.Plan(
-                forebay.Dataset("data/shapes/ds"),
+                forebay.Dataset("data/ds"),
                 global_batch_size=8,
                 seed=0,
                 world_size=size,

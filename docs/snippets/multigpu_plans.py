@@ -1,80 +1,71 @@
-import numpy as np
-from numpy.typing import NDArray
-
+# --8<-- [start:split]
 import forebay
 
-ds = forebay.Dataset("data/shapes/ds")
+ds = forebay.Dataset("data/ds")
 
 
-def pipe(size: int = 1, rank: int = 0, batch: int = 16) -> forebay.Pipeline:
-    return forebay.Pipeline(
-        forebay.Plan(
-            ds, global_batch_size=batch, seed=0, world_size=size, rank=rank
-        ),
-        forebay.Image(),
-    ).transform(forebay.Resize(73), forebay.CenterCrop(64))
+def plan(size: int, rank: int) -> forebay.Plan:
+    return forebay.Plan(
+        ds, global_batch_size=8, seed=0, world_size=size, rank=rank
+    )
 
 
-def rows(view: "forebay.plan_view.PlanView", step: int) -> NDArray:
-    """The rows that step `step` of the plan view reads."""
-    return view.samples["row"][view.samples["step"] == step]
+def rows(size: int, rank: int, step: int = 0) -> list[int]:
+    view = plan(size, rank).view(steps=1, start=step)
+    return view.samples["row"].tolist()
 
 
-# 1. Each rank's plan is a contiguous slice of every global batch, and together
-# the slices make up the batch.
-whole = pipe().view(steps=4)
+full = rows(1, 0)
+left, right = rows(2, 0), rows(2, 1)
+print("global batch:", full)
+print("rank 0:", left)
+print("rank 1:", right)
+assert left + right == full
+# --8<-- [end:split]
+
+# --8<-- [start:compare]
 for size in (2, 4):
-    views = [pipe(size, r).view(steps=4) for r in range(size)]
-    union_ok = all(
-        np.array_equal(
-            np.concatenate([rows(v, s) for v in views]), rows(whole, s)
-        )
-        for s in range(4)
-    )
-    assert union_ok
-    print(
-        f"world size {size}: rank 0 reads",
-        rows(views[0], 1).tolist(),
-        "of step 1; union == global batch:",
-        union_ok,
-    )
+    for step in range(4):
+        parts = [rows(size, rank, step) for rank in range(size)]
+        assert [row for part in parts for row in part] == rows(1, 0, step)
+        if step == 1:
+            print(size, "ranks, step 1:", parts)
 
-# 2. The global batch must divide by the world size.
 try:
     forebay.Plan(
         ds, global_batch_size=10, world_size=4, rank=0
     ).local_batch_size
 except ValueError as e:
     print("ValueError:", e)
+# --8<-- [end:compare]
 
-# 3. One process with several GPUs: a list of devices reads one batch per device,
-# each with its own slice. Here both entries are cuda:0, the one GPU this
-# machine has.
-two = pipe().to_torch(["cuda:0", "cuda:0"])
+
+# --8<-- [start:devices]
+def pipeline(size: int, rank: int) -> forebay.Pipeline:
+    return forebay.Pipeline(plan(size, rank), forebay.Image()).transform(
+        forebay.Resize(73), forebay.CenterCrop(64)
+    )
+
+
+two = pipeline(1, 0).to_torch(["cuda:0", "cuda:0"])
 _, per_device = next(iter(two))
-print(
-    "devices:",
-    [tuple(b["image"].shape) for b in per_device],
-    "rows:",
-    [b["row"][:3].tolist() for b in per_device],
-)
+print("shapes:", [tuple(b["image"].shape) for b in per_device])
+print("rows:", [b["row"].tolist() for b in per_device])
+# --8<-- [end:devices]
 
-# 4. Resume on another world size. The checkpoint's step is all that is needed.
-one = pipe().to_torch("cuda:0")
+# --8<-- [start:resume]
+one = pipeline(1, 0).to_torch("cuda:0")
 it = one.steps()
 for _ in range(3):
     next(it)
 state = one.state_dict()
 it.close()
-resumed = pipe(4, 1).to_torch("cuda:0")
-# From 1 GPU to 4 the layout differs, so rank 1 continues at step 3.
+
+resumed = pipeline(4, 1).to_torch("cuda:0")
 resumed.load_state_dict(state)
 step, batch = next(iter(resumed))
-print(
-    "resumed at step",
-    step,
-    "rank 1 of 4 reads",
-    batch["row"].tolist(),
-    "= slice [4:8] of the global step 3:",
-    rows(whole, 3)[4:8].tolist(),
-)
+print("global batch at step", step, rows(1, 0, step))
+print("rank 1 of 4:", batch["row"].tolist())
+assert step == 3
+assert batch["row"].tolist() == rows(1, 0, step)[2:4]
+# --8<-- [end:resume]
