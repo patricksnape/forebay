@@ -1,7 +1,8 @@
 # Command line
 
-Installing Forebay installs the `forebay` command. `python -m forebay` runs the same command, for an environment whose
-programs are not on the path. Each subcommand calls one Python function, does what it does and prints the result.
+Use the `forebay` command to make a dataset or look at a machine without writing a script.
+It is installed with Forebay. If the programs of your environment are not on the path, run
+`python -m forebay` instead.
 
 ```bash
 forebay --help
@@ -10,17 +11,25 @@ forebay ingest parquet data/pq_ds 'data/train-*.parquet' --blobs image
 forebay info
 ```
 
-`forebay COMMAND --help` lists a command's arguments. An option has the name of the Python function's parameter, with
-dashes: `root_dir=` is `--root-dir`. An option that takes a list takes its values one after another
-(`--columns label caption`), so options come after the paths.
+Each command calls one Python function, does what it does and prints the result.
 
-`--json` prints the result as JSON on the standard output, and nothing else there. For a dataset it has `dataset_dir`,
-`rows`, `columns` and `manifest_path`, whose paths are absolute. Warnings and the log go to the standard error stream.
+## Arguments and output
+
+`forebay COMMAND --help` lists the arguments of a command.
+
+- **Options** have the names of the Python function's parameters, with dashes. `root_dir=`
+  is `--root-dir`.
+- **Lists** take their values one after another, as in `--columns label caption`. Put
+  options after the paths, so that a path is not read as part of a list.
+- **`--json`** prints the result as JSON on the standard output, and nothing else there.
+  For a dataset, it has `dataset_dir`, `rows`, `columns` and `manifest_path`. The paths
+  are absolute.
+- **Warnings and the log** go to the standard error stream.
 
 ## Datasets where the data is { #forebay-index }
 
-These write a manifest and leave the data in place. Quote a glob that Forebay should expand, as `**` needs. Files that
-the shell expanded work too.
+These commands write a manifest and leave the data where it is. Put a glob in quotes if
+Forebay should expand it, which `**` needs. Files that the shell has expanded work too.
 
 | Command | Calls |
 |---|---|
@@ -33,20 +42,31 @@ the shell expanded work too.
 | `forebay index lance MANIFEST_DIR LANCE_DIR` | [`forebay.index.lance`][forebay.index.lance] |
 | `forebay index union MANIFEST_DIR DATASETS...` | [`forebay.index.union`][forebay.index.union] |
 
-- `--fields-from-path` takes a pattern such as `'{class}/{session}/**'`, and `--label` names its field that is the
-  label. `image-folder` and `parent` stand for `forebay.index.IMAGE_FOLDER` and `forebay.index.PARENT`.
-  `--relative-to-dir` is the directory that the pattern starts from.
-- `forebay index tfrecord --features image/encoded=bytes:image image/class/label=int:label` reads two features into the
-  columns `image` and `label`. The types are `bytes`, `str`, `int` and `float`.
+**Fields from the path.** `--fields-from-path` takes a pattern such as
+`'{class}/{session}/**'`, and `--label` names the field that is the label. `image-folder`
+and `parent` stand for `forebay.index.IMAGE_FOLDER` and `forebay.index.PARENT`.
+`--relative-to-dir` is the directory that the pattern starts from.
 
-A dataset that `forebay ingest` wrote at MANIFEST_DIR is an error. `--overwrite` replaces it, and deletes its files.
+**Features of a TFRecord.** This option reads two features into the columns `image` and
+`label`. The types are `bytes`, `str`, `int` and `float`.
 
-Some arguments have no spelling on a command line, so they need Python: byte ranges and kinds of a table's files
-(`forebay.index.File`), the class names of a table's columns, lists of floats in TFRecords, and Zarr arrays.
+```bash
+forebay index tfrecord data/tf_ds 'data/*.tfrecord' --features image/encoded=bytes:image image/class/label=int:label
+```
+
+**An existing dataset.** If `forebay ingest` wrote a dataset at MANIFEST_DIR, the command
+stops with an error. `--overwrite` replaces that dataset and deletes its files.
+
+**What needs Python.** Some arguments cannot be written on a command line:
+
+- byte ranges and kinds of the files in a table (`forebay.index.File`);
+- the class names of a table's columns;
+- lists of floats in TFRecords;
+- Zarr arrays.
 
 ## Datasets written from your data { #forebay-ingest }
 
-These copy the data into a new dataset.
+These commands copy the data into a new dataset.
 
 | Command | Calls |
 |---|---|
@@ -57,14 +77,22 @@ These copy the data into a new dataset.
 | `forebay ingest volumes DATASET_DIR TASK_DIR` | [`forebay.ingest.volumes`][forebay.ingest.volumes] on a task of the Medical Segmentation Decathlon |
 | `forebay ingest tokenize DATASET_DIR TEXT_PATHS... TOKENIZER` | [`forebay.ingest.tokenize`][forebay.ingest.tokenize] |
 
-- A dataset already in DATASET_DIR is an error. `--overwrite` replaces it, and deletes its files once the new one is
-  complete. A directory with other files in it is refused.
-- `--classes` gives the class names in label order, for `images` and `video`, and for `forebay index files` with
-  `--fields-from-path`. Pass a validation split the training split's, and the same class has the same label in both.
-- `--seed none` keeps the order of the input, as `seed=None` does.
-- `forebay ingest tokenize --chat` reads the field as chat messages, as `forebay.ingest.Chat` does. Chat templates of
-  your own, images and preference pairs need Python.
-- [`forebay.ingest.from_loader`][forebay.ingest.from_loader] takes a Python object, so it has no command.
+**An existing dataset.** A dataset already in DATASET_DIR is an error. `--overwrite`
+replaces it, and deletes its files once the new one is complete. A directory with other
+files in it is refused.
+
+**Class names.** `--classes` gives the names in label order. It works for `images` and
+`video`, and for `forebay index files` with `--fields-from-path`. Pass the classes of the
+training split when you make the validation split, and a class has the same label in both.
+
+**Order.** `--seed none` keeps the order of the input, as `seed=None` does.
+
+**Chat messages.** `forebay ingest tokenize --chat` reads the field as chat messages, as
+`forebay.ingest.Chat` does. Chat templates of your own, images and preference pairs need
+Python.
+
+**Loaders.** [`forebay.ingest.from_loader`][forebay.ingest.from_loader] takes a Python
+object, so it has no command.
 
 ## This machine
 
@@ -84,6 +112,14 @@ These copy the data into a new dataset.
 
 ## Errors
 
-An error is one line on the standard error stream. The exit code is 2 when the arguments do not parse, 1 when the command
-failed, 130 when it was interrupted, and 143 when it was terminated (SIGTERM). A `forebay ingest` that does not finish leaves the dataset that was
-there as it was. `--traceback`, before or after the command's name, shows the Python traceback.
+An error is one line on the standard error stream. Pass `--traceback`, before or after the
+name of the command, to see the Python traceback.
+
+| Exit code | Meaning |
+|---|---|
+| 1 | The command failed. |
+| 2 | The arguments do not parse. |
+| 130 | The command was interrupted. |
+| 143 | The command was terminated (SIGTERM). |
+
+If a `forebay ingest` does not finish, the dataset that was there stays as it was.

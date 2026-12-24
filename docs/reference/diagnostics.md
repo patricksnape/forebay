@@ -1,11 +1,13 @@
 # Diagnostics
 
-The methods that inspect a pipeline are on the [Pipeline](pipeline.md#inspect-a-run) page. This page describes what they
-return, and the functions that are not tied to one pipeline. See [Explain and check](../concepts/explain.md).
+To inspect a pipeline, call one of the methods on the
+[Pipeline](pipeline.md#inspect-a-run) page. This page describes what those methods return.
+It also has the functions that do not belong to one pipeline. [Explain and
+check](../concepts/explain.md) shows how to use them.
 
 ## Before training
 
-What `batch_schema`, `resources`, `token_budget` and `check` return.
+These are the results of `batch_schema`, `resources`, `token_budget` and `check`.
 
 ::: forebay.schema.BatchSchema
     options:
@@ -49,7 +51,8 @@ What `batch_schema`, `resources`, `token_budget` and `check` return.
 
 ## The plan
 
-What `Plan.quality`, `Plan.view`, `tradeoffs`, `diversity` and `ceiling` return.
+These are the results of `Plan.quality`, `Plan.view`, `tradeoffs`, `diversity` and
+`ceiling`.
 
 ::: forebay.quality.PlanQuality
     options:
@@ -93,7 +96,8 @@ What `Plan.quality`, `Plan.view`, `tradeoffs`, `diversity` and `ceiling` return.
 
 ## During and after training
 
-What `explain` and `stats` return, and a timeline of a run.
+These are the results of `explain` and `stats`, and the functions that record a timeline
+of a run.
 
 ::: forebay.explain.Report
     options:
@@ -125,8 +129,9 @@ What `explain` and `stats` return, and a timeline of a run.
 
 ## Errors
 
-The exceptions to catch, all in `forebay.errors`. For those a pipeline raises about its data, see
-[When samples fail](../concepts/model.md#find-out-what-failed).
+These are the exceptions to catch, all in `forebay.errors`. [When samples
+fail](../concepts/model.md#find-out-what-failed) describes the ones a pipeline raises
+about its data.
 
 ::: forebay.errors.StepFailed
     options:
@@ -170,7 +175,7 @@ The exceptions to catch, all in `forebay.errors`. For those a pipeline raises ab
 
 ## The machine
 
-What Forebay can use on this machine.
+These functions tell you what Forebay can use on this machine.
 
 ::: forebay.capabilities.capabilities
     options:

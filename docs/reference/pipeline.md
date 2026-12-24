@@ -1,8 +1,13 @@
 # Pipeline
 
-Construct a pipeline with `forebay.Pipeline(plan, *sources)`: the plan says which samples each step gets, and each
-source reads one column of them. Then add transforms and choose an output library. For a complete example, see
-[Read your first batch](../getting-started/first-pipeline.md).
+A pipeline turns a plan into batches. You build one in three steps.
+
+1. Construct it with `forebay.Pipeline(plan, *sources)`. The plan says which samples each
+   step gets, and each source reads one column of them.
+2. Add [transforms and stages](#transforms-and-stages), if you need any.
+3. [Choose an output](#choose-an-output), such as `to_torch`, and iterate.
+
+[Read your first batch](../getting-started/first-pipeline.md) has a complete example.
 
 ::: forebay.Pipeline
     options:
@@ -97,6 +102,9 @@ source reads one column of them. Then add transforms and choose an output librar
 
 ## Transforms and stages
 
+Each method returns a new pipeline with one more stage. Stages run in the order you add
+them.
+
 ::: forebay.Pipeline.transform
     options:
       heading_level: 3
@@ -127,6 +135,8 @@ source reads one column of them. Then add transforms and choose an output librar
 
 ## Choose an output
 
+These methods choose the library whose arrays you get, and the device.
+
 ::: forebay.Pipeline.to_numpy
     options:
       heading_level: 3
@@ -149,8 +159,9 @@ source reads one column of them. Then add transforms and choose an output librar
 
 ## Iterate and resume
 
-An epoch's number of steps and samples, and the steps it spans, are the plan's: [`Plan.steps`][forebay.Plan.steps],
-[`Plan.samples`][forebay.Plan.samples] and [`Plan.epoch_bounds`][forebay.Plan.epoch_bounds].
+To find out how long an epoch is, ask the plan. [`Plan.steps`][forebay.Plan.steps] and
+[`Plan.samples`][forebay.Plan.samples] count its steps and samples, and
+[`Plan.epoch_bounds`][forebay.Plan.epoch_bounds] gives the steps it spans.
 
 ::: forebay.Pipeline.steps
     options:
@@ -170,8 +181,10 @@ An epoch's number of steps and samples, and the steps it spans, are the plan's: 
 
 ## Inspect a run
 
-To list a plan's samples before reading any data, use [`Plan.view`][forebay.Plan.view]; to see what this
-pipeline's sources read for them, use [`Pipeline.view`][forebay.Pipeline.view].
+You can look at a run before, during and after it. [`Plan.view`][forebay.Plan.view] lists
+the samples of a plan before any data is read. [`Pipeline.view`][forebay.Pipeline.view]
+also shows what the sources of this pipeline read for them. [Diagnostics](diagnostics.md)
+describes the objects that these methods return.
 
 ::: forebay.Pipeline.view
     options:
@@ -235,11 +248,15 @@ pipeline's sources read for them, use [`Pipeline.view`][forebay.Pipeline.view].
 
 ## Batch and sampling types
 
-By default, iteration yields a step number and a dictionary. Each source contributes its output
-columns. The batch can also contain host metadata, including source row numbers and stream
-positions. See [what a batch contains](../concepts/model.md#what-a-batch-contains) for the keys
-and an example with shapes and dtypes. A list of PyTorch devices produces one dictionary per device.
-A custom Python collator can return its own batch type.
+By default, iteration yields a step number and a dictionary. Each source adds its output
+columns to the dictionary. It can also hold metadata on the host, such as the row numbers
+and stream positions of the samples. [What a batch
+contains](../concepts/model.md#what-a-batch-contains) lists the keys, with an example of
+their shapes and dtypes.
+
+Two cases differ. If you pass a list of PyTorch devices, you get one dictionary per
+device. If you pass a collate function of your own to `forebay.Python`, you get the type
+it returns.
 
 ::: forebay.Batch
 
@@ -252,6 +269,8 @@ A custom Python collator can return its own batch type.
 ::: forebay.sizing.short_edge_sizes
 
 ## Batch keys
+
+Use these names and functions in place of strings to look up the entries of a batch.
 
 ::: forebay.keys
     options:

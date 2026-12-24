@@ -1,8 +1,18 @@
 # Plan and sampling
 
-A [`Plan`][forebay.Plan] decides what one sample is, which samples each step gets, and how they are grouped into
-batches. Its arguments take the types on this page. The concepts are explained in [Shuffling and IO cost](../concepts/shuffle.md) and
-[Sampling and balance](../concepts/sampling.md).
+A [`Plan`][forebay.Plan] decides what one sample is, which samples each step gets, and how
+they are grouped into batches. Each of its arguments takes one of the types on this page.
+
+| Question | Argument | Types |
+|---|---|---|
+| What is one sample? | `units=` | [Units](#forebay.units) |
+| Which samples share a batch because of their shape or length? | `batching=` | [Batching](#batching) |
+| In what order do they come? | `shuffle=`, `window=` | [Order and shuffling](#order-and-shuffling) |
+| Which rows come more often? | `weights=` | [Weights](#weights) |
+| Which rows may share a batch? | `rule=` | [Batch rules](#batch-rules) |
+
+[Shuffling and IO cost](../concepts/shuffle.md) and [Sampling and
+balance](../concepts/sampling.md) explain the ideas.
 
 ## The plan
 
@@ -78,7 +88,8 @@ Pass one of these as `Plan(units=)` to say what one sample is.
 
 ## Batching
 
-Pass one of these as `Plan(batching=)` to group samples of similar shape or length into batches.
+Pass one of these as `Plan(batching=)` to group samples of similar shape or length into
+batches.
 
 ::: forebay.Buckets
     options:
@@ -94,8 +105,9 @@ Pass one of these as `Plan(batching=)` to group samples of similar shape or leng
 
 ## Order and shuffling
 
-Pass `Runs` or `Blocks` as `Plan(shuffle=)`, next to the members of [`Shuffle`][forebay.options.Shuffle]. Use a
-`StorageWindow` when reads are slow or batches must follow a rule, and an `Order` to list the samples yourself.
+`Plan(shuffle=)` takes `Runs`, `Blocks` or a member of
+[`Shuffle`][forebay.options.Shuffle]. Use a `StorageWindow` when reads are slow or batches
+must follow a rule. Use an `Order` to list the samples yourself.
 
 ::: forebay.Runs
     options:
@@ -117,8 +129,8 @@ Pass `Runs` or `Blocks` as `Plan(shuffle=)`, next to the members of [`Shuffle`][
 
 ## Weights
 
-Pass one of these as `Plan(weights=)` to draw some rows more often than others. Multiply them to combine their
-effects.
+Pass one of these as `Plan(weights=)` to draw some rows more often than others. To combine
+several, multiply them.
 
 ::: forebay.Balance
     options:
@@ -151,7 +163,8 @@ effects.
 
 ## Batch rules
 
-Pass one of these as `Plan(rule=)` to control which rows may share a batch. Rules need a `Plan(window=)`.
+Pass one of these as `Plan(rule=)` to control which rows may share a batch. Rules need a
+`Plan(window=)`.
 
 ::: forebay.Distinct
     options:

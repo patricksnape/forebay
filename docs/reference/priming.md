@@ -1,12 +1,16 @@
 # Priming and tuning
 
-Priming rewrites a dataset once, so that training reads it faster. Tuning finds the fastest settings for a machine, and
-never changes the data. Before either, let [`Pipeline.explain`][forebay.Pipeline.explain] tell you whether training waits
-for data at all.
+There are two ways to make a pipeline faster. *Priming* rewrites a dataset once, so that
+training reads it faster. *Tuning* finds the fastest settings for a machine and never
+changes the data.
+
+Before you try either, check that training waits for data at all.
+[`Pipeline.explain`][forebay.Pipeline.explain] tells you.
 
 ## Prime a dataset
 
-Start with `prime_for`, which chooses the layout for a pipeline. See [Priming](../concepts/priming.md).
+Start with `prime_for`. It chooses the layout that suits a pipeline.
+[Priming](../concepts/priming.md) explains what it changes.
 
 ::: forebay.priming.prime_for
     options:
@@ -56,8 +60,9 @@ Start with `prime_for`, which chooses the layout for a pipeline. See [Priming](.
 
 ## Resize while priming
 
-`prime_for` sets these itself. Use them as `forebay.writer.Image(geometry=)` when you call `forebay.prime` and want the
-images stored at exactly the size that the pipeline needs.
+`prime_for` sets these itself. If you call `forebay.prime` and want images stored at
+exactly the size the pipeline needs, pass one of them as
+`forebay.writer.Image(geometry=)`.
 
 ::: forebay.priming.Letterbox
     options:
@@ -77,7 +82,8 @@ images stored at exactly the size that the pipeline needs.
 
 ## Tune a pipeline
 
-See [Tuning](../concepts/tuning.md).
+`forebay.tune` measures a pipeline on this machine and returns the settings to use. See
+[Tuning](../concepts/tuning.md).
 
 ::: forebay.tune
     options:

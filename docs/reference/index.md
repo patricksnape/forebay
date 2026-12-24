@@ -1,10 +1,19 @@
 # API reference
 
-Everything public is available after `import forebay`. Most programs need three classes:
-[`Dataset`][forebay.Dataset] says where the data is, [`Plan`][forebay.Plan] which samples each step gets, and
-[`Pipeline`][forebay.Pipeline] how to decode, transform and deliver them.
+This section describes Forebay's classes, functions and options. To learn how they fit
+together, start with [Read your first batch](../getting-started/first-pipeline.md).
 
-| page | look here for |
+Everything here is available after `import forebay`. Most programs need three classes.
+
+| Class | What it decides |
+|---|---|
+| [`Dataset`][forebay.Dataset] | Where the data is |
+| [`Plan`][forebay.Plan] | Which samples each step gets |
+| [`Pipeline`][forebay.Pipeline] | How to decode, transform and deliver them |
+
+## Find a page
+
+| Page | Look here for |
 |---|---|
 | [Pipeline](pipeline.md) | sources that read columns, adding transforms, choosing an output, iterating and resuming |
 | [Data](data.md) | indexing existing files, ingesting them as new datasets, writing new data, annotations |
@@ -19,4 +28,4 @@ Everything public is available after `import forebay`. Most programs need three 
 | [Native types](native.md) | the tensors that `to_dlpack` delivers |
 | [Command line](cli.md) | the `forebay` command |
 
-The same text is available in Python, for example with `help(forebay.Image)`.
+You can read the same text in Python, for example with `help(forebay.Image)`.

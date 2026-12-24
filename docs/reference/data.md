@@ -1,7 +1,16 @@
 # Data
 
-A dataset is a directory with a manifest, which records where each sample is stored. Open one with
-[`forebay.Dataset`][forebay.Dataset]. To make one, index data that you already have, ingest it as a new dataset, or write new data.
+A dataset is a directory with a [manifest](../concepts/manifest.md), which records where
+each sample is stored. Open one with [`forebay.Dataset`][forebay.Dataset]. There are three
+ways to make one.
+
+| You want to | Use |
+|---|---|
+| Read files where they are | [`forebay.index`](#forebay.index) |
+| Copy existing data into a new dataset | [`forebay.ingest`](#forebay.ingest) |
+| Write samples from your own code | [`forebay.writer`](#forebay.writer) |
+
+[Getting data in](../guides/ingest.md) helps you choose.
 
 ## Open a dataset
 
@@ -223,9 +232,10 @@ A dataset is a directory with a manifest, which records where each sample is sto
 
 ## Annotate rows
 
-Annotations add columns to a dataset without changing its data. Plans can filter and weight by them, and sample
-their spans and regions (`Clips(within=)`, `Rows(within=)`). See the
-[Annotations guide](../guides/annotations.md).
+Annotations add columns to a dataset without changing its data. A plan can filter and
+weight rows by them. It can also take its samples from their spans and regions, with
+`Clips(within=)` and `Rows(within=)`. See the [Annotations
+guide](../guides/annotations.md).
 
 ::: forebay.annotations.annotate
     options:
@@ -269,8 +279,9 @@ their spans and regions (`Clips(within=)`, `Rows(within=)`). See the
 
 ## Column kinds { #forebay.kinds }
 
-A column's kind says how to decode its bytes, and whether it follows an image's crops and flips. Forebay infers kinds
-from file extensions. Set them yourself for masks, flow, boxes and the like.
+The *kind* of a column says how to decode its bytes, and whether it follows the crops and
+flips of an image. Forebay infers kinds from file extensions. An extension cannot say that
+a PNG is a mask, so set the kind yourself for masks, flow, boxes and similar data.
 
 ::: forebay.kinds.Kind
     options:

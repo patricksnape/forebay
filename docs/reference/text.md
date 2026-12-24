@@ -1,6 +1,8 @@
 # Text
 
-Pass these to [`forebay.Text`][forebay.Text]. The [Text guide](../guides/text.md) has examples.
+A [`forebay.Text`][forebay.Text] source reads captions or other strings. Pass it these to
+change the text and to turn it into tokens. The [Text guide](../guides/text.md) has
+examples.
 
 ## Tokenizer
 

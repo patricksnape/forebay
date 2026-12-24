@@ -1,7 +1,9 @@
 # Options
 
-Most options are enum members, such as `jpeg=forebay.Jpeg.GPU`. This page lists them by the part of Forebay that they
-belong to. Those used most are also available directly under `forebay`.
+Where a function takes one of a few named choices, you pass a member of an enum, as in
+`jpeg=forebay.Jpeg.GPU`. This page lists the enums by the part of Forebay they belong to.
+All are in `forebay.options`. The ones you need most are also available directly under
+`forebay`.
 
 ## The plan
 
@@ -314,8 +316,6 @@ belong to. Those used most are also available directly under `forebay`.
       show_labels: false
       show_attribute_values: false
       show_bases: false
-
-## The base class
 
 ::: forebay.options.Verdict
     options:
