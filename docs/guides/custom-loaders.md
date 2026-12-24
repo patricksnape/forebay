@@ -1,36 +1,39 @@
 # Bring your own loader
 
-Forebay's sources decode images, video, audio, tensors and tokens natively. Data in a format no source reads, or a
-loader you already trust, still has a path in. This page covers four, from the fastest to train with:
+Forebay reads images, video, audio, tensors and tokens natively. What if your data is in
+some other format, or you have a loader you already trust? There are four ways to bring it
+in.
 
-| Your data | Path | Training reads |
+| You have | Use | What training runs |
 |---|---|---|
-| a loader you have (a torch `Dataset`, any iterable) | [convert it once](#convert-an-existing-loader) with `forebay.ingest.from_loader` | Forebay's native sources |
-| one sample at a time, in Python | [`forebay.Python(fn)`](#per-sample-python) on Forebay's threads | your function's output |
-| a batch at a time, in a `.map` | [`forebay.Bytes(column)`](#whole-batches-of-bytes) | each sample's bytes |
-| a format worth native decoding | a pull request with a decoder | Forebay's native sources |
+| A loader, such as a torch `Dataset` or any iterable | [Convert it once](#convert-an-existing-loader) with `forebay.ingest.from_loader` | Forebay's native sources |
+| A Python function for one sample | [`forebay.Python(fn)`](#per-sample-python) | Your function, on Forebay's threads |
+| A Python function for a whole batch | [`forebay.Bytes(column)`](#whole-batches-of-bytes) and a `.map` | Your function, on each batch's bytes |
+| A format worth decoding natively | [A decoder](#a-native-decoder), as a pull request | Forebay's native sources |
 
-All four keep the plan: the shuffle, weights, ranks, resume, `item_at` and `plan.view` work as they do for the
-built-in sources. What each must get right is randomness ([Randomness](../concepts/randomness.md)): a random
-draw has to come from the sample's draw key, not from a generator whose state depends on what ran before.
+The first is usually the fastest to train with, so start there.
+
+Shuffling, weights, ranks, resuming, `item_at` and `plan.view` work the same way in all
+four. Your code has one responsibility: its random numbers. A random draw must come from
+the sample's *draw key*, a number Forebay gives to each use of a sample. A generator whose
+state depends on what ran before gives different results from run to run.
+[Randomness](../concepts/randomness.md) explains why.
 
 ## Convert an existing loader
 
-[`forebay.ingest.from_loader`][forebay.ingest.from_loader] runs an existing loader once and writes every sample to
-a Forebay dataset under a schema you give: [`writer.Tensor`][forebay.writer.Tensor] for arrays,
-[`writer.Image`][forebay.writer.Image] for images (PNG, lossless, unless you choose another codec),
-[`writer.Video`][forebay.writer.Video] for clips (uint8 RGB frames `(T, H, W, 3)`, encoded to H.264 with x264 in
-the `ffmpeg` program, or with NVENC on the GPU), [`writer.Audio`][forebay.writer.Audio] for waveforms (int16 or float32, encoded as FLAC),
-[`writer.Blob`][forebay.writer.Blob] for bytes, [`writer.List`][forebay.writer.List], NumPy number types, and
-[`writer.Category`][forebay.writer.Category], [`writer.Text`][forebay.writer.Text] or `str` for strings.
-Training then reads the result with Forebay's sources. A loader that decodes slowly pays that cost once instead of
-every epoch.
+[`forebay.ingest.from_loader`][forebay.ingest.from_loader] runs your loader once and
+writes every sample to a Forebay dataset. If your loader is slow to decode, you pay for
+that once and not in every epoch.
 
-Only the deterministic part of a loader belongs in the dataset: reading and decoding. A random augmentation inside
-`__getitem__` would be frozen into the data, the same crop every epoch. `from_loader` checks: it reads its first
-samples twice (an iterable, from the start twice) and refuses to write a loader whose values change, naming the
-global generators that moved. Move the randomness out of the loader and into training, where Forebay draws it per
-sample:
+### Leave random augmentation out
+
+Convert only the part of the loader that always gives the same result, which is reading
+and decoding. If `__getitem__` also takes a random crop, the dataset would store that one
+crop, and every epoch would see it.
+
+`from_loader` checks for this. It reads the first samples twice, and refuses to write if
+the values change. In this example, the first loader adds random noise and is refused. The
+second leaves the noise to training, where Forebay draws it for each sample.
 
 ```python
 --8<-- "snippets/custom_from_loader.py"
@@ -41,24 +44,57 @@ from_loader: sample 0 gives other values for ['scan'] when asked again; the glob
 (8, 16, 16) [0, 3, 0, 3, 2, 2, 1, 0]
 ```
 
-Volumes and token streams have layouts of their own, and two schemas write them: an `image`
-[`writer.Volume()`][forebay.writer.Volume] and a `label` `writer.Volume(label=True)` write a volume dataset for
-[`forebay.Boxes`][forebay.Boxes], and a [`writer.Tokens()`][forebay.writer.Tokens] column (with a
-[`writer.LossMask()`][forebay.writer.LossMask]) writes each sample as one document of Megatron shards for
-[`forebay.Tokens`][forebay.Tokens].
+The error names the sample, the column and the global generator that moved, which tells
+you where to look.
 
-A sample is a dict of the schema's columns, or a tuple with `names=`. `workers=` reads the samples in several
-processes (through torch's DataLoader, in order). An iterable that can be read only once cannot be checked: pass
-`deterministic=True` when its samples carry no random augmentation. To change the stored format later, for
-example to store images smaller or as JPEG, prime the dataset ([Priming](../concepts/priming.md)).
+For an iterable, `from_loader` starts it twice to compare. An iterable that you can read
+only once cannot be checked. Pass `deterministic=True` if you know that its samples have
+no random augmentation.
 
-## Per-sample Python
+### Describe the samples with a schema
 
-[`forebay.Python(fn)`][forebay.Python] calls your function on each sample, on Forebay's worker threads, with the
-sample's blob columns (zero-copy views) and its draw key, `sample["draw"]`. It is the path for a decoder or an
-augmentation library that works one sample at a time. A library object that keeps its own generator, such as an
-Albumentations `Compose`, is reseeded from the sample's key for every sample, so each worker thread needs its own:
-`worker_init` builds one per thread and passes it to `fn`, like a torch DataLoader's `worker_init_fn`:
+A sample is a dict with the schema's columns. It can also be a tuple, if you name its
+entries with `names=`. Choose a type for each column.
+
+| Your value | Schema type | How it is stored |
+|---|---|---|
+| Array | [`writer.Tensor`][forebay.writer.Tensor] | As an array |
+| Image | [`writer.Image`][forebay.writer.Image] | As PNG, which is lossless, unless you choose another codec |
+| Clip of `uint8` RGB frames, `(T, H, W, 3)` | [`writer.Video`][forebay.writer.Video] | As H.264, encoded with x264 in the `ffmpeg` program or with NVENC on the GPU |
+| Waveform, `int16` or `float32` | [`writer.Audio`][forebay.writer.Audio] | As FLAC |
+| Bytes | [`writer.Blob`][forebay.writer.Blob] | As they are |
+| List | [`writer.List`][forebay.writer.List] | As a list |
+| Number | A NumPy number type | As that type |
+| String | [`writer.Category`][forebay.writer.Category], [`writer.Text`][forebay.writer.Text] or `str` | As a string |
+
+Two kinds of data have layouts of their own.
+
+- **Volumes.** An `image` column of [`writer.Volume()`][forebay.writer.Volume] and a
+  `label` column of `writer.Volume(label=True)` write a dataset for
+  [`forebay.Boxes`][forebay.Boxes].
+- **Tokens.** A [`writer.Tokens()`][forebay.writer.Tokens] column writes each sample as
+  one document of Megatron shards, for [`forebay.Tokens`][forebay.Tokens]. You can add a
+  [`writer.LossMask()`][forebay.writer.LossMask].
+
+You can change the format later, for example to store smaller images or JPEGs.
+[Priming](../concepts/priming.md) does that.
+
+### Use several processes
+
+Pass `workers=` to read the samples in several processes. They run through torch's
+`DataLoader`, and the samples stay in order.
+
+## Run your function on each sample { #per-sample-python }
+
+Use [`forebay.Python(fn)`][forebay.Python] for a decoder or an augmentation library that
+works on one sample at a time. Forebay reads the bytes and calls your function on its
+worker threads. The function gets the blob columns of the sample, without a copy, and the
+draw key as `sample["draw"]`.
+
+Some libraries keep a random generator inside an object. An Albumentations `Compose` is
+one. Set its seed from the draw key for every sample, and give each thread an object of
+its own. `worker_init` does the second part. It builds one object per thread and passes it
+to `fn`, like `worker_init_fn` in a torch `DataLoader`.
 
 ```python
 --8<-- "snippets/custom_albumentations.py"
@@ -68,15 +104,24 @@ Albumentations `Compose`, is reseeded from the sample's key for every sample, so
 (8, 32, 32, 3) uint8 the same with 1 and 8 threads: True
 ```
 
-A library that draws from the process's global generators (torchvision's random transforms, `numpy.random`) runs
-inside `forebay.random.Random(sample["draw"]).seeded()`, which seeds them per sample under a lock. The
-[Randomness](../concepts/randomness.md#other-libraries) page has the table for each kind of library.
+The number of threads does not change the result, because each sample's draws depend only
+on its key.
 
-## Whole batches of bytes
+Other libraries draw from the global generators of the process. torchvision's random
+transforms and `numpy.random` do. Call them inside
+`forebay.random.Random(sample["draw"]).seeded()`, which sets the global seeds for one
+sample at a time, under a lock. [Randomness](../concepts/randomness.md#other-libraries)
+has a table of what to do for each kind of library.
 
-[`forebay.Bytes(column)`][forebay.Bytes] delivers a blob column as `batch[column]`, a list of `bytes`
-per batch, for a `.map` that works on the whole batch: a decoder of your own, or one that hands the payloads to a
-GPU kernel. It runs alone or beside `Image` and `Tensor` sources, whose batch holds the same samples:
+[Custom kernels and .map](kernels.md#forebaypython-your-function-on-each-sample) describes
+everything the function receives.
+
+## Work on whole batches of bytes { #whole-batches-of-bytes }
+
+Use [`forebay.Bytes(column)`][forebay.Bytes] if your decoder takes a whole batch, or hands
+the data to a GPU kernel. It delivers `batch[column]` as a list of `bytes`, and a
+[`.map`](kernels.md#map-your-function-on-the-batch) turns that into what you need. You can
+put `Image` and `Tensor` sources beside it. They deliver the same samples.
 
 ```python
 --8<-- "snippets/custom_raw_bytes.py"
@@ -86,15 +131,20 @@ GPU kernel. It runs alone or beside `Image` and `Tensor` sources, whose batch ho
 [14.0, 7.0, 11.0, 9.0] [3, 2, 3, 1]
 ```
 
-A `.map` draws its randomness from `forebay.random.Random(batch["draw"])`: one row of draws per sample.
+In a `.map`, draw random numbers from `forebay.random.Random(batch["draw"])`. It gives one
+row of draws per sample.
 
-## A native decoder
+## Add a native decoder { #a-native-decoder }
 
-When a format is common enough that converting it costs real time, native decoding is the right answer: decoding in
-Rust, planned reads, no Python per sample. A format whose rows decode one at a time on the CPU needs only a decoder:
-[Custom formats](custom-formats.md) shows one, for point clouds, end to end. For anything
-more (GPU decoding, joins with other sources), the design notes in [Design](../concepts/design.md) and the existing
-engines are the starting point: the format crates `crates/forebay-image`,
-`crates/forebay-video`, `crates/forebay-tensor`, `crates/forebay-tokens`, `crates/forebay-audio` and
-`crates/forebay-boxes` (boxes of volumes and windows of arrays). Open an
-issue first to agree on the shape.
+If a format is common and converting it takes too long, decode it in Rust. Forebay then
+plans the reads, and no Python runs per sample.
+
+- **Each row decodes by itself, on the CPU.** You only need a decoder. [Custom
+  formats](custom-formats.md) builds one for point clouds.
+- **Anything more**, such as GPU decoding or joining other sources. Start from
+  [Design](../concepts/design.md) and from the crates of the existing formats:
+  `crates/forebay-image`, `crates/forebay-video`, `crates/forebay-tensor`,
+  `crates/forebay-tokens`, `crates/forebay-audio` and `crates/forebay-boxes` (boxes of
+  volumes and windows of arrays).
+
+Open an issue first, so that we can agree on the design.

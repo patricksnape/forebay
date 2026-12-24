@@ -1,21 +1,26 @@
 # Custom kernels and .map
 
-The stock stages cover what the zoo's loaders need: decode, [augmentation](augment.md), Mixup, Mosaic,
-heatmaps and text. For anything else, there are three ways to add your own work. From cheapest to most
-flexible:
+Forebay comes with decoding, [augmentation](augment.md), Mixup, Mosaic, heatmaps and text.
+When you need something else, you can add your own work in one of three places.
 
-| | what you write | runs | per-batch Python |
+| | What you write | Where it runs | Python cost |
 |---|---|---|---|
-| [`Pipeline.kernel`][forebay.Pipeline.kernel] | a Triton function and a declaration of its arguments | launched from Rust on the batch's columns, GIL released | none in the engine, else one call per batch |
-| [`Pipeline.map`][forebay.Pipeline.map] | `fn(batch) -> batch` | your Python on the consumer's thread, GPU work queued on a side stream | one call per batch |
-| [`forebay.Python`][forebay.Python] | `fn(sample) -> sample` | your Python in a thread pool, on Forebay's plan and IO | one call per sample |
+| [`Pipeline.map`][forebay.Pipeline.map] | `fn(batch) -> batch` | In Python, on the thread that asks for batches. With torch, its GPU work goes to a side stream. | One call per batch |
+| [`Pipeline.kernel`][forebay.Pipeline.kernel] | A GPU function in Triton, and a declaration of its arguments | Launched from Rust on the batch, without the GIL | None in the engine, otherwise one call per batch |
+| [`forebay.Python`][forebay.Python] | `fn(sample) -> sample` | In Python, on a pool of threads, with Forebay's plan and reads | One call per sample |
+
+If you are not sure, start with `.map`. It is ordinary torch code. Move to a kernel when
+you want no Python in the loop, and to `forebay.Python` when you have to work on one
+sample at a time. [Which to use](#which-to-use) lists common cases.
 
 ## A first kernel, end to end
 
-A kernel stage has two parts: a `@triton.jit` function, and a [`forebay.Kernel`][forebay.kernel.Kernel]
-declaration that binds each of the function's parameters by name. This kernel scales every image by a
-random gain per sample. The gain is drawn from the sample's draw key, which holds the plan seed and the sample's use, so it is
-deterministic like the built-in ops:
+Suppose you want to brighten or darken each image by a random amount. A kernel stage for
+this has two parts:
+
+- a function marked `@triton.jit`, which runs on the GPU;
+- a [`forebay.Kernel`][forebay.kernel.Kernel] declaration, which says what to pass for
+  each parameter of the function.
 
 ```python
 --8<-- "snippets/kernels_first.py"
@@ -28,59 +33,95 @@ gain [0.605, 1.469, 1.308, 0.907]
 matches the keyed draw: True
 ```
 
-`batch["bright"]` is the new column, and the input column is untouched. Forebay compiled the function for
-this GPU once with Triton and cached it on disk, under `~/.cache/forebay/kernels` by default. It registered
-the cubin with its Rust launcher. For each batch, it imports the `image` column, allocates `bright` on the
-executor's stream, evaluates the grid and the numbers from the batch's shapes, and launches the kernel.
-In a pipeline whose sources are images and tensors of a fixed shape, the kernels that directly follow `.transform`,
-`.mosaic`, `.heatmaps` or `.mixup` run on the engine's own thread, and nothing in that per-batch path calls Python.
-In the other pipelines, after a `.map`, and for a kernel that reads metadata such as `row` or a list column without
-`pad=`, Python makes one call per batch to launch them. On this machine, the whole snippet takes 2.4 s with an empty
-kernel cache and 2.0 s with a warm one.
+`batch["bright"]` is the new column. The input column, `batch["image"]`, is unchanged.
 
-Two practical points:
+### What happens when it runs
 
-- Triton needs the `@triton.jit` function to be defined in a Python file. A function that is `exec`ed or
-  typed into a bare REPL does not work.
-- Forebay's draws are exposed to your kernel. `uniform(draw, op, k)` is the generator that every
-  built-in op uses, keyed by the sample's draw key (`batch["draw"]`: the plan seed and the sample's use folded into
-  one 64-bit key; with `Plan(draws=)`, the key of its row), and [`forebay.random.uniform(draw_keys, op, k)`][forebay.random.uniform]
-  reproduces the draw in NumPy, as the last line above shows. The built-in ops use op ids below 256, so use ids from 256 up for your own.
+Triton compiles the function for your GPU the first time. Forebay stores the result on
+disk, under `~/.cache/forebay/kernels` by default, and registers it with its launcher in
+Rust. In one run, the whole snippet took 2.4 s with an empty cache and 2.0 s with a full
+one.
+
+For each batch, Forebay then imports the `image` column, allocates `bright` on the
+executor's stream, works out the grid and the numbers from the shapes in the batch, and
+launches the kernel.
+
+Triton needs the source file of the function. Define it in a Python file. A function made
+with `exec` or typed into a bare REPL does not work.
+
+### Draw random numbers in a kernel
+
+`uniform(draw, op, k)` is the generator that Forebay's own operations use. Its first
+argument is the sample's *draw key*, a 64-bit number that combines the plan's seed with
+this use of the sample. (With `Plan(draws=)`, it is the key of the row.) The same key
+always gives the same gain.
+
+`batch["draw"]` holds the keys.
+[`forebay.random.uniform(draw_keys, op, k)`][forebay.random.uniform] repeats the draw in
+NumPy, which is how the last line of the example checks the result.
+
+`op` is a number that keeps the draws of different operations apart. Forebay's own use the
+numbers below 256. Use 256 to 65,535 for yours.
+
+### When Python launches the kernel
+
+The engine can launch your kernel from its own thread, with no Python per batch, if both
+of these hold:
+
+- the sources are images and tensors of a fixed shape;
+- the kernel directly follows `.transform`, `.mosaic`, `.heatmaps` or `.mixup`.
+
+Otherwise Python makes one call per batch to launch it. That is also the case after a
+`.map`, and for a kernel that reads metadata such as `row`, or a list column without
+`pad=`.
 
 ## The declaration
 
-The declaration is [`forebay.Kernel`][forebay.kernel.Kernel]`(fn, args, grid, constexprs=None, num_warps=4)`.
-Its `args` hold one binding, by name, for each parameter of `fn` that is not a `constexpr`. A missing or
-unknown name raises `ValueError`.
+A declaration is
+[`forebay.Kernel`][forebay.kernel.Kernel]`(fn, args, grid, constexprs=None, num_warps=4)`.
+In `args`, give one binding for each parameter of `fn` that is not a `constexpr`, by name.
+A missing or unknown name raises `ValueError`.
 
-| binding | the parameter gets |
+| Binding | What the parameter gets |
 |---|---|
-| [`forebay.In("col")`][forebay.kernel.In] | a pointer to a batch column, or to an earlier kernel's output; with `dtype=`, the dtype is checked per batch |
-| [`forebay.Out("col", dtype, shape)`][forebay.kernel.Out] | a pointer to a new column that Forebay allocates; `zero=True` zeroes it, and `keep=False` makes it scratch that is not delivered |
-| an `int` or a `forebay.kernel` expression | an `int32` (`forebay.kernel.i64(...)` gives an `int64`) |
-| a `float` | a `float32` |
-| a NumPy array | a pointer to a constant table, uploaded once |
-| `forebay.kernel.SEED` | the plan seed (`int64`) |
-| `forebay.kernel.DRAWS` | a pointer to the samples' draw keys (`int64`, one per sample), which already hold the plan seed: what built-in ops draw their random parameters from |
+| [`forebay.In("col")`][forebay.kernel.In] | A pointer to a column of the batch, or to the output of an earlier kernel. With `dtype=`, Forebay checks the dtype of every batch. |
+| [`forebay.Out("col", dtype, shape)`][forebay.kernel.Out] | A pointer to a new column that Forebay allocates. `zero=True` fills it with zeros. `keep=False` makes it scratch memory, which is not delivered. |
+| An `int` or a `forebay.kernel` expression | An `int32`. `forebay.kernel.i64(...)` gives an `int64`. |
+| A `float` | A `float32` |
+| A NumPy array | A pointer to a constant table, uploaded once |
+| `forebay.kernel.SEED` | The plan's seed, as `int64` |
+| `forebay.kernel.DRAWS` | A pointer to the draw keys, one `int64` per sample. They already include the plan's seed. The built-in operations draw from them. |
 
-Shapes, numbers and the grid are **expressions over the inputs' shapes**, evaluated in Rust for each
-batch. The building blocks are [`dim`][forebay.kernel.dim]`("image", 0)`,
-[`numel`][forebay.kernel.numel], [`samples`][forebay.kernel.samples] (the batch's sample count),
-[`cdiv`][forebay.kernel.cdiv], [`minimum`][forebay.kernel.minimum] and
-[`maximum`][forebay.kernel.maximum], and the operators `+ - * //`. An output's shape may splice in an
-input's dims ([`like`][forebay.kernel.like], [`dims`][forebay.kernel.dims]), and its dtype may follow an
-input's ([`dtype_like`][forebay.kernel.dtype_like]). The grid is one to three of these expressions.
-Anything that needs real per-batch Python logic belongs in a `.map`, not a kernel.
+### Sizes that depend on the batch
 
-The kernel is compiled **per input dtype**, and the column's dtype picks the variant. The same declaration
-therefore serves `uint8` and `float32` images, and each variant is compiled on first use.
+Shapes, numbers and the grid can be *expressions* over the shapes of the inputs. Rust
+evaluates them for each batch.
+
+| Expression | Meaning |
+|---|---|
+| [`dim`][forebay.kernel.dim]`("image", 0)` | One dimension of an input |
+| [`numel`][forebay.kernel.numel]`("image")` | The number of elements of an input |
+| [`samples`][forebay.kernel.samples]`()` | The number of samples in the batch |
+| [`cdiv`][forebay.kernel.cdiv], [`minimum`][forebay.kernel.minimum], [`maximum`][forebay.kernel.maximum] | Division rounded up, the smaller and the larger of two values |
+| `+`, `-`, `*`, `//` | Arithmetic |
+| [`like`][forebay.kernel.like], [`dims`][forebay.kernel.dims] | The dimensions of an input, for use in the shape of an output |
+| [`dtype_like`][forebay.kernel.dtype_like] | The dtype of an input, for use as the dtype of an output |
+
+The grid is one to three of these expressions. If you need real Python logic for each
+batch, use a `.map` instead.
+
+### One kernel, several dtypes
+
+Forebay compiles a kernel for each input dtype it meets, on first use. The same
+declaration therefore works for `uint8` and `float32` images.
 
 ## Several kernels, scratch columns, testing
 
-Kernels in one stage run in order. A kernel can read an earlier kernel's output by naming that
-`forebay.Out` column in a `forebay.In`. Outputs declared with `keep=False` are scratch and are not delivered. This example
-mean-centres each image: a reduction kernel writes the per-sample mean to a scratch column, and a second
-kernel subtracts it.
+What if one kernel needs the result of another? Pass both to `.kernel`. They run in order,
+and the second can read an output of the first by naming it in a `forebay.In`.
+
+This example makes the mean of each image zero. The first kernel writes the means to a
+scratch column, and the second subtracts them.
 
 ```python
 --8<-- "snippets/kernels_chain.py"
@@ -93,24 +134,34 @@ dlpack: GpuTensor(float32 [8, 3, 64, 64] on cuda:0)
 K.run : ['centred'] True
 ```
 
-The stage works under every output. `to_torch` hands out tensors, and `to_dlpack` hands out
-[`GpuTensor`][forebay._forebay.GpuTensor]s ([Raw pointers and streams](dlpack.md)). A stage's shapes and
-numbers read only its inputs, so one stage output cannot size another.
+The shapes and numbers of a stage come only from the inputs of the stage. One output
+cannot set the size of another in the same stage.
 
-[`forebay.kernel.run`][forebay.kernel.run] runs the same declarations on arrays outside a pipeline, which is
-how to unit-test a kernel. `samples()` counts the draw keys, so give `run` the `draws` argument when a
-kernel uses `samples()`.
+The same pipeline works with every output. `to_torch` gives tensors, and `to_dlpack` gives
+[`GpuTensor`][forebay._forebay.GpuTensor]s ([Raw pointers and streams](dlpack.md)).
 
-For clusters without a compiler, `forebay.kernels.bundle` builds a kernel directory offline, and
-`forebay.kernels.cache(dir, compile=False)` makes Forebay load kernels only from it. A missing kernel then
-raises [`forebay.errors.KernelNotCached`][forebay.errors.KernelNotCached]. With fallback turned off, Forebay also
-refuses the wheel's embedded PTX for the built-in kernels. The [kernel reference](../reference/kernels.md) has every expression and option.
+### Test a kernel
 
-## `.map`: your function on the batch
+[`forebay.kernel.run`][forebay.kernel.run] runs the same declarations on arrays of your
+own, without a pipeline. The last line of the example uses it. `samples()` counts the draw
+keys, so pass `draws` if a kernel uses `samples()`.
 
-`pipe.map(fn)` calls `fn(batch) -> batch` for every batch, after the sources and the stages before it.
-Several `.map`s compose in order. `batch` is a dict of the output library's arrays: torch tensors under
-`to_torch`, and [`GpuTensor`][forebay._forebay.GpuTensor]s or NumPy arrays under `to_dlpack` or
+### Run without a compiler
+
+Some clusters have no compiler. Build a directory of kernels in advance with
+`forebay.kernels.bundle`, then call `forebay.kernels.cache(dir, compile=False)` to load
+kernels only from there. A kernel that is missing raises
+[`forebay.errors.KernelNotCached`][forebay.errors.KernelNotCached]. If you turn fallback
+off, Forebay also refuses the compiled built-in kernels (PTX) that come in the wheel. The
+[kernel reference](../reference/kernels.md) has every expression and option.
+
+## `.map`: your function on the batch { #map-your-function-on-the-batch }
+
+`pipe.map(fn)` calls `fn(batch)` for every batch, after the sources and the stages before
+it, and passes on what it returns. If you add several, they run in order.
+
+`batch` is a dict. Its arrays are torch tensors with `to_torch`,
+[`GpuTensor`][forebay._forebay.GpuTensor]s with `to_dlpack` and NumPy arrays with
 `to_numpy`.
 
 ```python
@@ -122,68 +173,105 @@ Several `.map`s compose in order. `batch` is a dict of the output library's arra
 .python: {'img': ((8, 32, 32, 3), 'torch.uint8', 'cuda'), 'gain': ((8,), 'torch.float64', 'cuda')}
 ```
 
-With torch outputs, overlap is on by default. The `.map`s of batch k+1 are launched on a **side CUDA
-stream** before batch k is handed out, so their GPU work runs next to your training step. Your stream waits
-for that work before the batch is yours, the inputs are kept alive until then, and `state_dict()` still
-resumes exactly.
+The second half of the example uses `forebay.Python`, described
+[below](#forebaypython-your-function-on-each-sample).
 
-For this to work, `fn` must only queue GPU work. A `.item()`, a `.cpu()` or any other host sync stalls the
-thread that launches it. Give such a function `overlap=False`, and it then runs inline on the current
-stream. The setting applies to the pipeline's map stages as a whole, including `.transform` and `.kernel`.
-Outputs without CUDA streams, `to_dlpack` and `to_numpy`, run their map stages inline.
+### Overlap with the training step
 
-A `.map` costs one Python call per batch on the consumer's thread, between the sources' batches. Its host
-time for draws, launches and uploads adds to every step, even when the GPU is idle. For that reason,
-[`pipe.explain()`][forebay.Pipeline.explain] reports each stage's host time per batch and flags map stages
-that take a large share of the loop's wait.
+With torch, Forebay runs your function for the next batch before it hands you the current
+one. The GPU work goes to a *side stream*, so it runs next to your training step. Your own
+stream waits for that work before you use the batch, and the inputs stay alive until then.
+`state_dict()` still resumes exactly.
 
-Python stages hold the GIL, so a helper thread does not help them. A stage that does GIL-free work, such
-as a `forebay.Text` source with `forebay.text.Tokenizer`, is prefetched on helper threads by default. In practice, batch-level
-torch code is fine in a `.map`, but per-sample Python loops are not; use a `forebay.Python` source or a kernel for those.
+This works only if the function does nothing but queue GPU work. A `.item()`, a `.cpu()`
+or anything else that waits for the GPU stalls the thread. Pass `overlap=False` for such a
+function, as the example does for `batch_mean`. It then runs inline, on the current
+stream.
 
-## `forebay.Python`: your function on each sample
+The setting applies to all map stages of the pipeline, including `.transform` and
+`.kernel`. `to_dlpack` and `to_numpy` have no CUDA streams of their own and always run map
+stages inline.
 
-`forebay.Pipeline(plan, forebay.Python(fn, columns=[...]))` is a source, not a stage. Forebay plans every step,
-with the shuffle, filters, weights, rules, window plans, ranks, resume and `plan.view` all applying. It reads each planned row's columns ahead with its
-own ranged and coalesced IO, and calls `fn(sample)` on a pool of threads.
+### Keep it cheap
 
-`sample` is a dict that holds:
+A `.map` runs once per batch on the thread that asks for batches. The time it takes on the
+CPU, for draws, launches and uploads, adds to every step, even when the GPU is idle.
+[`pipe.explain()`][forebay.Pipeline.explain] reports this time for each stage and flags
+the ones that take a large share of the wait.
 
-- the `row`, `position`, `epoch` and `copy`;
-- a `draw`, the use's draw key (the `batch["draw"]` that a built-in source gives the same use), which is the same for any
-  thread count, rank layout or resume. Draw from it with `forebay.random.uniform(draw, op, k)` and
-  `forebay.random.normal(draw, op, k)`;
-- the blob columns, as zero-copy read-only views (call `bytes(x)` to keep one);
-- the attributes requested with a `forebay.Fields(...)` source beside it;
-- `read(rows, columns)`, for reading extra rows such as mosaic partners, pairs or negatives.
+Torch code that works on the whole batch is usually fine. A Python loop over the samples
+is not. Use a `forebay.Python` source or a kernel for that.
 
-The results are collated in plan order, and you can supply a custom collate function (`collate=`). `device=`
-moves the batch to the device. Without it, the batch **stays on the host**, even after
-`.to_torch("cuda:0")`.
+A helper thread would not help a Python stage, because it holds the GIL. Stages that work
+without the GIL, such as a `forebay.Text` source with `forebay.text.Tokenizer`, are
+prefetched on helper threads by default.
 
-Use `forebay.Python` for what no built-in source reads: a format Forebay does not decode, or a library that wants bytes, such
-as OpenCV, a tokenizer or `pydicom`. Libraries that release the GIL, such as OpenCV, PIL decoding, NumPy and
-torchvision io, scale with the thread count. Pure-Python work does not, and `pipe.explain()` says so when
-the function's threads are saturated. `on_error=forebay.OnError.REPLACE` swaps a failing sample for another
-sample of its batch, and counts it in `batch["failures"]`. The slot's `row` and `position` are then those of the
-sample it holds, so a logged prediction leads back to the bytes the model saw. A partial epoch's last batch holds
-only its real samples, and `to_torch(max_failures=)` counts failures, whatever structure the function and its
-collate return.
+## `forebay.Python`: your function on each sample { #forebaypython-your-function-on-each-sample }
+
+Use `forebay.Python` when no built-in source reads your data. The format may be one that
+Forebay does not decode, or a library such as OpenCV, a tokenizer or `pydicom` may want
+the bytes.
+
+`forebay.Python(fn, columns=[...])` is a source, not a stage, so it goes in
+`forebay.Pipeline(plan, ...)`. Forebay still plans every step, with the shuffle, filters,
+weights, rules, window plans, ranks, resuming and `plan.view`. It reads the columns of
+each planned row ahead of time, in ranges that it joins where it can, and calls
+`fn(sample)` on a pool of threads.
+
+### What the function receives
+
+`sample` is a dict.
+
+| Entry | What it holds |
+|---|---|
+| `row`, `position`, `epoch`, `copy` | Where the sample is in the dataset and the plan |
+| `draw` | The draw key, the same as the `batch["draw"]` of a built-in source. It does not depend on the number of threads, the layout of ranks or a resume. Pass it to `forebay.random.uniform(draw, op, k)` or `forebay.random.normal(draw, op, k)`. |
+| Each blob column | A read-only view of the bytes, without a copy. Call `bytes(x)` to keep them. |
+| Each column of a `forebay.Fields(...)` source beside it | The value for this row |
+| `read` | A function, `read(rows, columns)`, that reads other rows, for example the partners of a mosaic, pairs or negatives |
+
+### What you get back
+
+Forebay joins the results into a batch in the order of the plan. Pass `collate=` to do
+this yourself.
+
+Pass `device=` to move the batch to a GPU. Without it, the batch **stays on the host**,
+even after `.to_torch("cuda:0")`.
+
+The last batch of a partial epoch holds only its real samples.
+
+### When a sample fails
+
+By default, an exception in the function stops the loop. With
+`on_error=forebay.OnError.REPLACE`, Forebay puts another sample of the batch in its place
+and counts it in `batch["failures"]`. The `row` and `position` of the slot are then those
+of the sample it holds, so a logged prediction leads back to the bytes the model saw.
+
+`to_torch(max_failures=)` counts these failures too, whatever structure your function and
+`collate` return.
+
+### Does it scale?
+
+It depends on the GIL. OpenCV, PIL's decoders, NumPy and torchvision's io release it, and
+get faster with more threads. Pure Python code does not. `pipe.explain()` tells you when
+the threads of your function are saturated.
 
 ## Which to use
 
-| you want to | use |
+| You want to | Use |
 |---|---|
-| apply a per-pixel or per-element op to a batch column, deterministic per sample, with no Python per batch | `.kernel` |
-| combine the stock ops differently | [`.transform`](augment.md) (it is already fused) |
-| run torch code on the batch: a loss-side transform, bookkeeping, attaching annotations by row | `.map` (GPU work only) |
-| run a transform that needs host data or host syncs | `.map(overlap=False)` |
-| decode a format Forebay has no source for, or call a CPU library on bytes | `forebay.Python` |
+| Change each pixel or element of a column, with random draws per sample and no Python per batch | `.kernel` |
+| Combine Forebay's own operations differently | [`.transform`](augment.md), which already fuses them |
+| Run torch code on the batch, such as part of the loss, bookkeeping or attaching annotations by row | `.map`, with GPU work only |
+| Run a transform that needs data on the host, or waits for the GPU | `.map(overlap=False)` |
+| Decode a format that Forebay has no source for, or call a CPU library on bytes | `forebay.Python` |
 
-The built-in heatmap stage is declared as a `forebay.Kernel` and prebuilt into the wheel. A kernel of yours
-therefore stands on the same footing as a stock op: the same launcher, the same keyed randomness, and no
-Python per batch.
+Each has a cost.
 
-The costs to keep in mind are these. A kernel is compiled once per input dtype, on the first batch, and
-cached on disk. A `.map` costs a Python call per batch on the training loop's thread. A `forebay.Python` source costs
-a Python call per sample on its threads, and holds the GIL unless the library inside releases it.
+- **A kernel** is compiled on the first batch, once per input dtype, and stored on disk.
+- **A `.map`** costs a Python call per batch on the thread of the training loop.
+- **`forebay.Python`** costs a Python call per sample on its threads. It holds the GIL
+  unless the library you call releases it.
+
+Your kernels are not second-class. Forebay's own heatmap stage is a `forebay.Kernel`,
+compiled in advance for the wheel. Yours use the same launcher and the same random draws.

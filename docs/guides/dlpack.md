@@ -1,69 +1,75 @@
 # Raw pointers and streams
 
-[Where batches go](../getting-started/outputs.md) shows two ways to take a `GpuTensor` from
-`.to_dlpack()`. `cupy.from_dlpack(t)` works for any DLPack consumer, and `t.export(stream)` gives a raw
-device pointer. This page is the contract behind both: who waits for whom, when a buffer comes back, and
-what goes wrong when the rule is broken. It matters as soon as you write your own kernels, use a library
-without DLPack support, or call C. All examples use CuPy, which is installed with the docs' environment, and
-they run as written.
+[Where batches go](../getting-started/outputs.md) shows two ways to use a `GpuTensor` from
+`.to_dlpack()`. `cupy.from_dlpack(t)` passes it to a library that knows DLPack, and
+`t.export(stream)` gives you a raw address on the GPU.
 
-## The model: a ready event and a stream
+GPU work runs later than the Python that queues it. So how do you know that Forebay has
+finished writing the memory you read? And how does Forebay know that you have finished
+reading it? This page answers both questions. You need it when you write your own kernels,
+use a library without DLPack, or call C.
 
-Forebay writes every tensor it produces on one of its own CUDA streams, and then records a **ready event**
-on that stream. This holds for a source's batch, for an executor's output such as `.transform` or `.kernel`, and
-for a decoded frame. Taking a tensor out of Forebay is a single, once-only act: you hand it to a consumer on
-a stream you name.
+The examples use CuPy, which is installed with the docs' environment. They run as written.
 
-1. **In:** Forebay calls `cuStreamWaitEvent(your_stream, ready)`. Work that you queue on your stream
-   afterwards runs after Forebay's writes. This is a wait on the device, so the CPU does not block and
-   nothing is synchronised.
-2. **Out:** when you let go, Forebay records an event **on your stream** and returns the buffer to its
-   pool. You let go when the `with` block ends, when you call `release()`, or when your DLPack consumer's
-   deleter runs. The pool's next writer waits for that event, so the buffer is reused only after the work
-   you queued on that stream *up to that moment*.
+## One rule { #the-model-a-ready-event-and-a-stream }
 
-This leads to one rule: **queue every use of the memory on the stream you handed over, and let go only
-after you have queued the last one.** You do not need to synchronise the CPU for correctness. You only need
-to synchronise to look at results on the host.
+A CUDA *stream* is a queue of GPU work that runs in order. Different streams do not wait
+for each other unless told to. An *event* is a marker in a stream that another stream can
+wait for.
 
-After the hand-over, the `GpuTensor` is spent, and its other methods raise
+Forebay writes every tensor on a stream of its own, then records a **ready event** there.
+This is so for the batch of a source, the output of `.transform` or `.kernel`, and a
+decoded frame. You take the tensor by naming the stream you will use it on. You can do
+this once per tensor.
+
+1. **On the way in**, Forebay calls `cuStreamWaitEvent(your_stream, ready)`. Whatever you
+   queue on your stream after that runs after Forebay's writes. The GPU does the waiting.
+   The CPU does not block.
+2. **On the way out**, Forebay records an event **on your stream** and returns the buffer
+   to its pool. The next writer of the buffer waits for that event. The buffer is
+   therefore reused only after the work you had queued on that stream *up to that moment*.
+
+You let go of a tensor when the `with` block ends, when you call `release()`, or when your
+DLPack library runs its deleter.
+
+The rule that follows is short: **queue every use of the memory on the stream you handed
+over, and let go only after you have queued the last one.**
+
+You do not need to synchronise the CPU for this to be correct, only to look at results on
+the host.
+
+Once you have handed a `GpuTensor` over, it is spent. Its other methods raise
 `RuntimeError("tensor already exported")`.
 
-## DLPack: the `stream` argument
+## Use a library that knows DLPack { #dlpack-the-stream-argument }
 
-Consumers call `t.__dlpack__(stream=...)` themselves. `cupy.from_dlpack(t)`, `torch.from_dlpack(t)` and
-`jax.dlpack.from_dlpack(t)` all pass their current stream. The values are:
+`cupy.from_dlpack(t)`, `torch.from_dlpack(t)` and `jax.dlpack.from_dlpack(t)` do all of
+this for you. Each calls `t.__dlpack__(stream=...)` with its current stream.
 
-| `stream` | meaning |
+If you call `__dlpack__` yourself, pass one of these.
+
+| `stream` | Meaning |
 |---|---|
-| `1` | the legacy default stream (`cudaStreamLegacy`, `CUstream` 0) |
-| `2` | the per-thread default stream |
-| any other positive int | a `CUstream` handle |
-| `None` or `-1` | no wait, and no event on the way out: you synchronise yourself, and the buffer may be reused as soon as the capsule is dropped |
+| `1` | The legacy default stream (`cudaStreamLegacy`, `CUstream` 0) |
+| `2` | The per-thread default stream |
+| Any other positive integer | A `CUstream` handle |
+| `None` or `-1` | No wait on the way in and no event on the way out. You synchronise yourself, and the buffer may be reused as soon as the capsule is dropped. |
 
-`copy=True` raises `ValueError`, because Forebay exports without copying. `max_version` and `dl_device` are
-accepted and ignored. The tensor is `kDLCUDA` on its device ordinal. It is row-major unless `t.strides`
-says otherwise; `None` means contiguous, and strides are counted in elements.
+`0` and negative values other than `-1` raise `ValueError` before the tensor is handed
+over, as they do for `export()`.
 
-`__dlpack__` validates the stream in the same way as `export()`. `0` and negative values other than `-1`
-raise `ValueError` before the tensor is handed over. Consumer libraries pass a valid handle, so this matters
-only when you call `__dlpack__` yourself; use one of the values above.
+The other arguments and the result behave as follows.
 
-## Raw pointers: `export` and `DeviceView`
+- `copy=True` raises `ValueError`, because Forebay exports without copying.
+- `max_version` and `dl_device` are accepted and ignored.
+- The tensor is `kDLCUDA`, on its device ordinal. It is row-major unless `t.strides` says
+  otherwise. Strides count elements, and `None` means contiguous.
 
-`t.export(stream)` is the same hand-over, for consumers that want a device address. The stream is `1`, `2`
-or a `CUstream`, and `0` and negative values raise `ValueError`. It returns a
-[`DeviceView`][forebay._forebay.DeviceView]:
+## Get a raw address { #raw-pointers-export-and-deviceview }
 
-| attribute | |
-|---|---|
-| `ptr` | the device address of the first element, as an int; raises `RuntimeError` once released |
-| `shape`, `dtype`, `device` | the same as the tensor's |
-| `strides` | in **elements**; `None` means contiguous |
-| `nbytes` | the bytes from the first element to one past the last one the strides reach (the element bytes when contiguous) |
-| `stream` | the stream you gave to `export` |
-| `released` | whether the memory has gone back |
-| `__cuda_array_interface__` | version 3: `data`, `shape`, `typestr`, `strides` in **bytes** (or `None`), and `stream` |
+`t.export(stream)` hands the tensor over in the same way and returns a
+[`DeviceView`][forebay._forebay.DeviceView]. The stream is `1`, `2` or a `CUstream`. `0`
+and negative values raise `ValueError`.
 
 ```python
 --8<-- "snippets/dlpack_streams.py"
@@ -81,21 +87,34 @@ RuntimeError: tensor already exported
 ValueError: bfloat16 has no __cuda_array_interface__ typestr: use DLPack (GpuTensor.__dlpack__)
 ```
 
-Use a view as a `with` block. Leaving the block calls `release()`, which is idempotent and also runs when
-the view is garbage collected. A view you forget therefore keeps its buffer out of Forebay's pool until it
-is collected.
+A view has these attributes.
 
-Numba, CuPy and PyCUDA read `__cuda_array_interface__`. Its `stream` entry tells a consumer on another
-stream to synchronise with the export stream. `bfloat16` has no typestr in that interface, so a bf16 tensor
-must go through DLPack. A `GpuTensor` is a device tensor, not an array; to copy it to the host, use
-`copy_to_host` (below).
+| Attribute | What it holds |
+|---|---|
+| `ptr` | The address of the first element on the device, as an int. Raises `RuntimeError` once released. |
+| `shape`, `dtype`, `device` | The same as the tensor's |
+| `strides` | Strides in **elements**. `None` means contiguous. |
+| `nbytes` | The bytes from the first element to one past the last that the strides reach. For a contiguous tensor, this is the size of its elements. |
+| `stream` | The stream you gave to `export` |
+| `released` | Whether the memory has gone back |
+| `__cuda_array_interface__` | Version 3: `data`, `shape`, `typestr`, `strides` in **bytes** (or `None`), and `stream` |
+
+Use the view in a `with` block, which calls `release()` at the end. You can call
+`release()` more than once. It also runs when the view is garbage collected, so a view you
+forget keeps its buffer out of Forebay's pool until then.
+
+Numba, CuPy and PyCUDA read `__cuda_array_interface__`. Its `stream` entry tells a library
+on another stream to synchronise with yours. The interface has no type for `bfloat16`, so
+such a tensor must go through DLPack.
+
+A `GpuTensor` is not an array. To copy it to the host, use
+[`copy_to_host`](#other-operations).
 
 ## A kernel on a raw pointer
 
-When a library wants a bare address, the pointer and the stream handle are all it needs. The example below
-first launches a CuPy `RawKernel` that takes a `const unsigned char*`. It then makes a plain `ctypes` call
-into the driver API with the same two values. The device's primary context is current in this thread
-because CuPy made it so, and Forebay, torch and CuPy all use the primary context.
+A library that wants a bare address needs only the pointer and the stream handle. This
+example uses them twice. First it launches a CuPy `RawKernel` that takes a
+`const unsigned char*`. Then it calls the CUDA driver directly through `ctypes`.
 
 ```python
 --8<-- "snippets/dlpack_rawkernel.py"
@@ -105,17 +124,24 @@ because CuPy made it so, and Forebay, torch and CuPy all use the primary context
 driver call returned 0 | kernel counted 148195 | host copy counts 148195
 ```
 
-The launch and the copy are both queued on the export stream, so both run after Forebay wrote the batch and
-before the buffer goes back. The wait at the end is `forebay._forebay.cuda_synchronize(device)`. It waits,
-with the GIL released, for all the work queued on that device, across the primary context and every
-stream. It exists for callers without an array library; for a single stream, `stream.synchronize()` is
-enough.
+Both the launch and the copy are queued on the export stream. They run after Forebay has
+written the batch and before the buffer goes back.
 
-## Letting go: release ordering
+A driver call needs a current CUDA context. CuPy has made the device's primary context
+current in this thread. Forebay, torch and CuPy all use that one.
 
-The buffer returns to Forebay's pool after the work queued so far on the **export stream**. The release
-does not cover work on any other stream, or work you queue on the export stream *after* you released. With
-two streams, make the export stream wait for the other one before the block ends:
+The example ends by waiting with `forebay._forebay.cuda_synchronize(device)`. It waits for
+all work on the device, on every stream of the primary context, and releases the GIL while
+it does. It is there for programs without an array library. For one stream,
+`stream.synchronize()` is enough.
+
+## Use two streams { #letting-go-release-ordering }
+
+When you let go, the buffer returns to the pool after the work queued so far on the
+**export stream**. Work on another stream does not count. Neither does work you queue on
+the export stream *after* letting go.
+
+If you use a second stream, make the export stream wait for it before the block ends.
 
 ```python
 --8<-- "snippets/dlpack_release.py"
@@ -127,21 +153,25 @@ right after release the stale pointer still reads batch 0: True
 after a few more batches it reads something else: the buffer was reused
 ```
 
-The second half shows the pitfall to avoid. A raw pointer kept past `release()` stays a valid-looking
-address. It reads fine for a while, and then silently shows another batch, because the pool has reused the
-buffer. The `RuntimeError` on `view.ptr` guards code that goes through the view, but nothing guards an
-address you copied out. The same holds for DLPack: a CuPy or torch array made with `from_dlpack` owns the
-buffer until it is dropped, and dropping it is the release.
+The second half shows what goes wrong if you keep a pointer after `release()`. The address
+still looks valid and reads the right data for a while. Then the pool reuses the buffer,
+and the same address silently shows another batch.
 
-## Other operations
+`view.ptr` raises a `RuntimeError` after a release, but nothing can guard an address that
+you have copied. The same is true of DLPack. An array made with `from_dlpack` owns the
+buffer until you drop it, and dropping it is the release.
 
-- **`reinterpret(dtype, shape)`** gives the same bytes as another dtype and shape. It works on contiguous
-  tensors only, and the byte count must match. It consumes the tensor and returns a new one. If it raises
-  `ValueError`, the original tensor is still usable.
-- **`copy_to_host(buf)`** copies into a writable C-contiguous buffer, such as a NumPy array, of exactly
-  `nbytes` bytes. It waits for the data, queues the copy on the tensor's own stream (never the default
-  stream), and returns when the copy is done, with the GIL released. It consumes the tensor. `to_numpy()`
-  does this for every batch array. For a strided tensor, it copies the span as laid out.
+## Reinterpret or copy to the host { #other-operations }
+
+**`reinterpret(dtype, shape)`** returns the same bytes as another dtype and shape. The
+tensor must be contiguous and the number of bytes must match. It consumes the tensor and
+returns a new one. If it raises `ValueError`, you can still use the original.
+
+**`copy_to_host(buf)`** copies the tensor into a writable, C-contiguous buffer of exactly
+`nbytes` bytes, such as a NumPy array. It consumes the tensor. It waits for the data,
+queues the copy on the tensor's own stream (never the default one) and returns when the
+copy is done. The GIL is released meanwhile. A strided tensor is copied as it is laid out
+in memory. `to_numpy()` does this for every array of a batch.
 
 ```python
 --8<-- "snippets/dlpack_host.py"
@@ -154,25 +184,29 @@ copied 196608 bytes; first row of pixels: [188 190 190 190 212 203]
 RuntimeError: tensor already exported
 ```
 
-## Pitfalls
+## Common mistakes { #pitfalls }
 
-- **The default stream.** `1` is the *legacy* default stream. It implicitly synchronises with other
-  blocking streams, but not with streams created as non-blocking. CuPy's `Stream.null.ptr` and torch's
-  `default_stream().cuda_stream` are `0`, which `export` rejects, so pass `1`, or `2` for the per-thread
-  default stream. A stream of your own is better.
-- **Using the memory on a second stream** without making the export stream wait for it (above).
-- **Passing `stream=None` or `-1` to `__dlpack__`.** This gives no wait on the way in and no event on the
-  way out. You must synchronise yourself, and the buffer may be overwritten as soon as the capsule is
-  dropped. Use it only for consumers that synchronise with the CPU.
-- **Keeping a pointer after `release()`, or holding a view across steps.** The first is a use-after-free
-  in disguise, and the second starves the pool.
-- **Asynchronous errors.** A launch error in your kernel surfaces at the next synchronisation, not at the
-  launch. When you debug, call `cuda_synchronize` or `stream.synchronize()`.
-- **The wrong device.** `t.device` is the ordinal of the device the tensor is on. Make that device current
-  in your thread before launching on its pointer, for example with `cp.cuda.Device(t.device).use()`.
-- **Dropping a tensor or capsule unconsumed** returns the buffer to the pool. A consumed tensor cannot be
-  consumed again.
-- **Calling `cuda_synchronize` on a missing device** raises `RuntimeError` (`invalid device ordinal`).
+- **Passing stream `0`.** CuPy's `Stream.null.ptr` and torch's
+  `default_stream().cuda_stream` are `0`, and `export` rejects it. Pass `1` for the
+  *legacy* default stream or `2` for the per-thread one. The legacy stream synchronises
+  with other blocking streams, but not with streams created as non-blocking. A stream of
+  your own is better.
+- **Using the memory on a second stream** without making the export stream wait for it, as
+  [above](#letting-go-release-ordering).
+- **Passing `stream=None` or `-1` to `__dlpack__`.** Nothing waits on the way in or out,
+  and the buffer may be overwritten as soon as the capsule is dropped. Do this only for a
+  library that synchronises with the CPU.
+- **Keeping a pointer after `release()`.** This is a use after free, even though it does
+  not fail at once.
+- **Holding views across steps.** The pool runs out of buffers.
+- **Looking for an error at the launch.** An error in your kernel appears at the next
+  synchronisation. When you debug, call `cuda_synchronize` or `stream.synchronize()`.
+- **Launching on the wrong device.** `t.device` is the ordinal of the tensor's device.
+  Make it current in your thread first, for example with `cp.cuda.Device(t.device).use()`.
+- **Using a tensor twice.** A consumed tensor cannot be consumed again. If you drop a
+  tensor or capsule without using it, the buffer returns to the pool.
+- **Calling `cuda_synchronize` for a device that does not exist.** It raises
+  `RuntimeError` (`invalid device ordinal`).
 
-See also [`GpuTensor`][forebay._forebay.GpuTensor] in the reference, and
-[Custom kernels and .map](kernels.md) for kernels that Forebay launches for you.
+See also [`GpuTensor`][forebay._forebay.GpuTensor] in the reference. For kernels that
+Forebay launches for you, see [Custom kernels and .map](kernels.md).
