@@ -14,7 +14,7 @@ pipe = (
         plan, forebay.Video(audio=forebay.ClipAudio(rate=16000, seconds=1.0))
     )
     .transform(forebay.Resize((32, 32)))
-    .to_torch("cuda:0")
+    .to_torch("cpu")
 )
 for step, b in itertools.islice(pipe, 1):
     print(
@@ -35,7 +35,7 @@ pipe = (
         plan, forebay.Video(audio=forebay.ClipAudio(rate=8000, mono=False))
     )
     .transform(forebay.Resize((32, 32)))
-    .to_torch("cuda:0")
+    .to_torch("cpu")
 )
 for step, b in itertools.islice(pipe, 1):
     print("audio", tuple(b["audio"].shape))

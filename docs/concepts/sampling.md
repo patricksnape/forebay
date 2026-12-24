@@ -424,11 +424,14 @@ epoch 3: mean loss 0.69, uses {'cat': 163, 'dog': 130, 'fox': 80, 'owl': 27}
 
 ## Budget batching
 
-A fixed batch size is the wrong choice when items differ greatly in cost, as speech clips of 1 to 30 s
-do. [`forebay.Budget`][forebay.Budget] sizes each batch by a budget instead, like Lhotse's
-`DynamicBucketingSampler` and NeMo. Pass it as `Plan(batching=)`, with audio units
-([`forebay.Spans`][forebay.Spans]) read by a [`forebay.Audio`][forebay.Audio] source. Every batch then holds as many clips of one duration bucket as fit in the budget's `seconds`, and
-`Plan.local_batch_size` becomes the cap on clips per batch.
+A batch of 64 short recordings can take much less memory than a batch of
+64 long ones. [`forebay.Budget`][forebay.Budget] lets you choose a duration
+in seconds. The plan fills each batch with clips from one duration range,
+up to `plan.local_batch_size` clips per rank.
+
+Compare a fixed batch size with a 60-second budget on 120 recordings
+of one to twelve seconds each. The setup needs `ffmpeg`. The last part
+of the example reads the batches with PyTorch on a CUDA GPU.
 
 ```python
 --8<-- "snippets/make_toy_audio.py"
@@ -449,24 +452,25 @@ steps that hold epoch 0: 19 ; steps(0): 19
 2 (5, 92240) lengths [86240, 92240, 79600, 72640, 89760]
 ```
 
-The padded size of a fixed batch of 64 swings from 187 to 766 seconds of audio. Under the budget it stays
-below 60, and the batch size varies instead, from 5 to 10 clips. The options are:
+In this example a fixed batch of 64 clips holds about 188 to 766 seconds of padded audio.
+With a 60-second budget the batches contain 5 to 10 clips and stay below 60 seconds.
 
-| `Budget(...)` | |
+| `Budget` option | How the plan counts audio |
 |---|---|
-| `seconds` | the budget per batch; `bucket_seconds` gives one budget per bucket instead |
-| `buckets` | the duration bounds of the buckets, as `Buckets(seconds=)`; `None` makes one bucket |
-| `padded=True` (default) | cost is clips x the longest clip, which is what padding really costs; with `False`, cost is the summed seconds |
-| `quadratic=q` | a clip of `d` seconds counts `d + d**2 / q`, for models whose cost grows with length squared |
+| `seconds` | Give each batch one budget. Use `bucket_seconds` for a different budget per bucket. |
+| `buckets` | Set duration boundaries in seconds. `None` puts all clips in one bucket. |
+| `padded=True` (default) | Multiply the number of clips by the longest duration. With `False`, add the durations. |
+| `quadratic=q` | Charge `d + d**2 / q` for a clip of `d` seconds. |
 
-With `Plan(last=forebay.Last.PARTIAL)` an epoch's leftover queues become partial batches (kohya sd-scripts)
-instead of carrying into the next epoch.
+Use `last=forebay.Last.PARTIAL` to deliver the clips left in each bucket at the end
+of an epoch. Otherwise they carry into the next epoch.
 
-Batch sizes vary per step and per rank, because each rank takes its own batch of a step. The plan is as
-deterministic and resumable as any other. The budget is a hard ceiling, which makes it a memory bound.
-Lhotse can overshoot when the last clip added is the longest, and Forebay does not.
-[asr_lhotse](../examples/asr_lhotse.md) checks the result against Lhotse's own sampler.
+Forebay starts a new batch if adding a clip would put the batch over budget.
+A clip that exceeds the budget on its own gets a batch to itself. If you need
+a limit on individual clips, set `Spans(max_seconds=...)` too. The
+[LibriSpeech example](../examples/asr_lhotse.md) compares this approach with Lhotse.
 
-Budgets are audio-only, because image and video batches have a fixed size. `plan.epoch_bounds(e)`,
-`plan.steps(e)` and `pipe.epoch(e)` follow the batches the budget packs: the plan view's 19 steps of epoch 0
-are the 19 that `plan.steps(0)` counts.
+Each rank takes a separate batch, so the number of clips can vary across ranks
+and steps. [Resume a budgeted audio plan](../guides/audio.md#budget-batching)
+with the same number of ranks. In the example, `budget.steps(0)` and `pipe.epoch(0)`
+both give the 19 steps shown in the plan view.

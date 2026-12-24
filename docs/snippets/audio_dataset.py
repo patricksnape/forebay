@@ -1,3 +1,4 @@
+# --8<-- [start:whole]
 import itertools
 
 import forebay
@@ -10,7 +11,7 @@ plan = forebay.Plan(
 
 # Whole clips, zero-padded to the batch's longest; `length` has the real sample
 # counts.
-pipe = forebay.Pipeline(plan, forebay.Audio(rate=16000)).to_torch("cuda:0")
+pipe = forebay.Pipeline(plan, forebay.Audio(rate=16000)).to_torch("cpu")
 for step, b in itertools.islice(pipe, 1):
     print(
         "whole  ",
@@ -19,7 +20,9 @@ for step, b in itertools.islice(pipe, 1):
         "length",
         b["length"].tolist(),
     )
+# --8<-- [end:whole]
 
+# --8<-- [start:window]
 # A random window of exactly 1.5 s per clip (shorter clips are padded),
 # resampled to 8 kHz.
 windows = forebay.Plan(
@@ -29,10 +32,12 @@ windows = forebay.Plan(
     shuffle=forebay.Shuffle.NONE,
     units=forebay.Spans(seconds=1.5),
 )
-pipe = forebay.Pipeline(windows, forebay.Audio(rate=8000)).to_torch("cuda:0")
+pipe = forebay.Pipeline(windows, forebay.Audio(rate=8000)).to_torch("cpu")
 for step, b in itertools.islice(pipe, 1):
     print("window ", tuple(b["audio"].shape), "length", b["length"].tolist())
+# --8<-- [end:window]
 
+# --8<-- [start:cap]
 # Clips longer than max_seconds are cut.
 capped = forebay.Plan(
     ds,
@@ -41,6 +46,7 @@ capped = forebay.Plan(
     shuffle=forebay.Shuffle.NONE,
     units=forebay.Spans(max_seconds=2.0),
 )
-pipe = forebay.Pipeline(capped, forebay.Audio(rate=16000)).to_torch("cuda:0")
+pipe = forebay.Pipeline(capped, forebay.Audio(rate=16000)).to_torch("cpu")
 for step, b in itertools.islice(pipe, 2):
     print("capped ", tuple(b["audio"].shape), "length", b["length"].tolist())
+# --8<-- [end:cap]

@@ -38,7 +38,7 @@ FLAC decode on the CPU is the limit (15 of 16 cores), and [`tune`][forebay.tune]
 
 ## Caveats
 - Budget batching works on `forebay.Audio` only. Images and video use a fixed batch size.
-- Lhotse can overshoot `max_duration` when a batch's last cut is its longest. Forebay's budget is a hard ceiling, which gives a fixed memory bound.
+- Lhotse can overshoot `max_duration` when the last clip is the longest. Forebay starts a new batch before adding that clip. A clip longer than the [budget](../guides/audio.md#budget-batching) gets a batch of its own. Here the 30-second clip limit keeps every clip within the 200-second budget.
 - Lhotse picks a random ready bucket from a buffer of 20k cuts. Forebay emits each bucket's batch as soon as it fills in the shuffled stream. The statistics agree (see the table above), but the order does not.
 
 ## Upstream

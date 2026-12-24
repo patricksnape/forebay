@@ -1,86 +1,89 @@
 # Audio
 
-Forebay decodes audio into zero-padded `float32` batches in two ways: as the audio track of each
-[video](video.md) clip, with `forebay.Video(audio=forebay.ClipAudio(...))`, or on its own for a dataset of audio
-files such as speech utterances or sound events, with the [`forebay.Audio`][forebay.Audio] source. Audio is decoded on the CPU, downmixed and resampled to the
-output rate, and then moved to the GPU. On the CPU path, [without a GPU](../getting-started/outputs.md),
-the batch is laid out in host memory instead, with the same samples, as NumPy arrays or CPU tensors.
+When recordings differ in length, a batch contains both audio and padding.
+[`forebay.Audio`][forebay.Audio] gives you the waveform and the number of
+samples to use from each row. For audio that accompanies a video, see
+[With video](#with-video).
 
-Both decode WAV, FLAC, MP3, Ogg (Vorbis, Opus), M4A and MP4 (AAC, ALAC), Matroska and WebM, AIFF and
-CAF.
-
-## With video
-
-```python
---8<-- "snippets/audio_video.py"
-```
-
-```text
-video (2, 8, 3, 32, 32) audio (2, 1, 16000) torch.float32
-audio (2, 2, 8000)
-```
-
-The audio window starts at the presentation time of the first frame shown. Forebay locates samples
-by counting from the start of the decoded audio track. This keeps the waveform aligned even when
-the container rounds packet timestamps.
-
-[`forebay.ClipAudio`][forebay.ClipAudio] takes `rate`, `mono` and `seconds`. `batch["audio"]` has shape
-`(B, C, S)`, where `S = round(seconds * rate)`. By default `C` is 1. Set `mono=False` for stereo. The first example requests one second at 16 kHz, so each clip has
-16,000 samples. For fixed-rate video without shape buckets, the default duration is `frames / fps`.
-For `Clips(spread=)`, it is the spread in seconds. With a frame stride, offsets, or bucketed
-fixed-rate video, set `seconds` explicitly.
+The examples use PyTorch on the CPU. Run the [video setup](video.md#the-smallest-pipeline)
+once in an empty directory. It creates 24 FLAC files, each one to six seconds
+long, and indexes them in `data/ads`. It also creates the videos used below.
 
 ## An audio dataset
 
-The dataset here has a blob column `audio` with one audio file per row. It holds the toy FLAC files,
-indexed with `forebay.index.table(..., file_columns={"audio": File()})` plus an integer `duration` column; see
-`make_toy_video.py` in [Video](video.md).
+Read the first three files in order. They last one, two and three seconds.
+At 16 kHz, the longest recording contains 48,000 samples.
 
 ```python
---8<-- "snippets/audio_dataset.py"
+--8<-- "snippets/audio_dataset.py:whole"
 ```
 
 ```text
 whole   (3, 48000) torch.float32 length [16000, 32000, 48000]
+```
+
+All three rows have room for 48,000 samples. Only the first 16,000 values
+in the first row come from the file. Forebay fills the rest with zeros.
+Use `batch["length"]` to exclude the padding from a loss or a metric.
+A zero in the waveform itself could be silence.
+
+By default `Audio` reads the `audio` column and mixes each recording down
+to one channel. Set `mono=False` for two channels. The shape then changes
+from `(batch, samples)` to `(batch, 2, samples)`.
+
+### Take a fixed window or cap the length
+
+For a model that expects a fixed input size, use [`Spans`][forebay.Spans].
+Here a 1.5-second window at 8 kHz gives 12,000 values per row.
+
+```python
+--8<-- "snippets/audio_dataset.py:window"
+```
+
+```text
 window  (3, 12000) length [8000, 12000, 12000]
+```
+
+The one-second recording needs 4,000 zeros. The other two recordings are
+long enough to supply a full window.
+
+If you only want to limit the longest recording, set `max_seconds`.
+The default limit for whole recordings is 30 seconds. Here the limit is
+two seconds at 16 kHz.
+
+```python
+--8<-- "snippets/audio_dataset.py:cap"
+```
+
+```text
 capped  (3, 32000) length [16000, 32000, 32000]
 capped  (3, 32000) length [32000, 32000, 32000]
 ```
 
-`batch["audio"]` is `float32 [B, T]` for mono or `[B, 2, T]` for two channels, zero-padded to the
-batch's longest clip. `batch["length"]` is an `int64 [B]` array of sample counts, so a mask is
-`arange(T) < length[:, None]`. `batch["start"]` is where each clip starts in its row, also in samples:
-`start / rate` seconds, the place to cut a transcript or labels with timestamps. Whole rows start at 0.
-
 ### Where a span starts
 
-Under `Spans(seconds=)` the plan draws each span's start from the sample's draw key (`batch["draw"]`) and its row's
-`duration` column. Every source of the sample covers that span, so a decoder beside the audio sees the same span
-([Custom formats](custom-formats.md)). `Plan(draws=)` applies as for crops: `forebay.Draws.PER_ROW` cuts a row the
-same way every epoch. Without a `duration` column (audio indexed on S3 with none in its table) the audio engine
-draws from the decoded length, and a decoder cannot be read beside it. A row whose audio is shorter than its `duration` says starts earlier, with a warning.
+To align a transcript with a clip, divide `batch["start"]` and
+`batch["length"]` by the output sample rate. This gives the start time and
+duration in seconds. Whole recordings start at zero.
 
-The source says how to decode; the plan says which part of each row is a sample, and how samples are batched:
+For `Spans(seconds=...)` the plan uses the row's `duration` and the sample's
+[draw key](../concepts/randomness.md) to choose a start. Other sources can
+then read the same interval. Use `draws=forebay.Draws.PER_ROW` to take the
+same window each epoch. If the recording is shorter than the recorded
+duration, Forebay can move the start earlier and issue a warning.
 
-| where | argument | effect |
-|---|---|---|
-| `forebay.Audio` | `column` | the blob column of the audio files (`"audio"`) |
-| `forebay.Audio` | `rate` | resamples to this rate (16 kHz default) |
-| `forebay.Audio` | `mono` | downmixes to one channel; `False` gives two |
-| `forebay.Spans` | `seconds` | takes a window of exactly this many seconds per clip, from a start the plan draws, padding shorter clips; `None` takes whole clips |
-| `forebay.Spans` | `max_seconds` | cuts longer clips to this length (30 s default, also the limit under the default `Rows()` units) |
-| `forebay.Buckets` | `seconds` | duration edges in seconds, such as `[4, 8, 12, 16]`, as `Plan(batching=forebay.Buckets(seconds=...))`. Every batch holds clips of one duration range, which cuts padding. Needs a numeric `duration` column in seconds, integer or float. Resume stays exact |
-| `forebay.Budget` | | `Plan(batching=forebay.Budget(...))`, for batches of varying size |
-
-A decoded pool, `forebay.Tuning(pools=forebay.tuning.Pools(decoded_pool_mb=...))`, keeps decoded clips in
-host memory for repeated rows. It is off by default.
+Without `duration`, the audio decoder chooses a start after decoding the
+file. A [custom decoder](custom-formats.md) alongside it needs the start
+in advance, so supply durations when combining the two.
 
 ## Budget batching
 
-For ASR you want batches that hold about the same amount of audio, not the same number of clips. Twenty
-2 s utterances should make one batch, and so should four 30 s ones. `Plan(batching=forebay.Budget(...))`
-does what Lhotse's `DynamicBucketingSampler` does. Each batch holds clips of one duration bucket, as many
-as fit in the budget's seconds, up to `Plan.local_batch_size` clips.
+A batch with one long recording and many short ones can be mostly padding.
+To group recordings of similar lengths, use `forebay.Buckets(seconds=[2, 4, 6])`.
+To vary the number of recordings in each batch as well, use [`forebay.Budget`][forebay.Budget].
+
+This example allows up to eight recordings per batch and budgets 12 seconds
+of audio including padding. Each batch comes from a single duration range.
 
 ```python
 --8<-- "snippets/audio_budget.py"
@@ -91,43 +94,66 @@ step 0: bucket 2, 2 clips x 5 s padded = 10 s, lengths [64000, 80000]
 step 1: bucket 2, 2 clips x 5 s padded = 10 s, lengths [80000, 64000]
 step 2: bucket 1, 4 clips x 3 s padded = 12 s, lengths [48000, 48000, 32000, 48000]
 step 3: bucket 3, 2 clips x 6 s padded = 12 s, lengths [96000, 96000]
-step 4: bucket 2, 2 clips x 5 s padded = 10 s, lengths [80000, 64000]
-step 5: bucket 0, 4 clips x 1 s padded = 4 s, lengths [16000, 16000, 16000, 16000]
 ```
 
-The batch size varies per step, here 2, 4, 2 and 4 clips, and `batch["audio"]` is padded to the batch's
-longest clip. The padded size never exceeds the budget. It is a hard ceiling, unlike Lhotse's, which may
-overshoot when the last clip is the longest. `Budget` has these fields:
+At step 0 the recordings last four and five seconds. Padding the shorter
+one makes the batch cost ten seconds. Adding another recording would cost
+at least fifteen. At step 2 four recordings fit because the longest lasts
+only three seconds.
 
-| field | |
+**A recording longer than the budget gets a batch of its own.** If a single
+recording could exhaust memory, limit its length with `Spans` as well.
+
+| Setting | When to use it |
 |---|---|
-| `seconds` | the budget per batch |
-| `padded` | `True` (default): the number of clips times the longest clip (Lhotse `TimeConstraint`); `False`: the summed seconds |
-| `quadratic` | a clip of `d` seconds counts as `d + d² / quadratic` |
-| `buckets` | the duration edges of the buckets, as `Buckets(seconds=)`; `None` makes one bucket |
-| `bucket_seconds` | one budget per bucket instead of `seconds` |
+| `padded=True` (default) | Count the longest duration times the number of recordings. |
+| `padded=False` | Count only the sum of the durations. The output still includes padding. |
+| `quadratic=q` | Charge `d + d**2 / q` for a recording of `d` seconds when longer sequences cost more to process. |
+| `bucket_seconds` | Set a separate budget for each duration range. |
 
-An epoch's leftover clips carry into the next epoch. With `Plan(last=forebay.Last.PARTIAL)` they are delivered
-as partial batches instead; with several ranks, a rank left without a batch in an epoch's last step gets an empty
-one, so distributed metrics count each clip once.
+By default, leftover recordings carry into the next epoch. Use
+`last=forebay.Last.PARTIAL` to finish each epoch with smaller batches.
+Each rank gets its own batch, with at most `plan.local_batch_size` recordings.
+A rank with no recordings left gets an empty batch in the last step.
+**Resume a budgeted plan with the same number of ranks.** Changing that
+number changes how the recordings fit into batches.
 
-Batches are deterministic and resumable, like any plan. Each rank takes its own batch of a step, so the
-global batch size varies. Budget batching applies to `forebay.Audio`; images and video batch by count.
+See the [LibriSpeech example](../examples/asr_lhotse.md) for a comparison
+with Lhotse's `DynamicBucketingSampler`.
 
-`zoo/asr_lhotse` checks budget batching against Lhotse on LibriSpeech train-clean-100 (28,539 utterances,
-200 s budget, 10 duration bins). It gives 2,035 batches per epoch against 2,038, a mean batch size of
-14.02 against 14.0, and a padding overhead of 7.8% against 7.9%. On 100 h of 16 kHz FLAC on a Ryzen 5 3600 (12 threads),
-Lhotse (`collate_audio`, 12 workers) reaches 1,030 clips/s, Forebay 2,477 clips/s as it is, and 2,613
-clips/s tuned (`zoo/README.md`).
+## With video
+
+To get the sound that accompanies a clip, pass [`ClipAudio`][forebay.ClipAudio]
+to `forebay.Video`. The audio starts at the presentation time of the first
+selected frame. This example reads the sound for one second of video, first
+in mono at 16 kHz and then in stereo at 8 kHz.
+
+```python
+--8<-- "snippets/audio_video.py"
+```
+
+```text
+video (2, 8, 3, 32, 32) audio (2, 1, 16000) torch.float32
+audio (2, 2, 8000)
+```
+
+Video clips always have a channel axis, even for mono. The last dimension
+is `round(seconds * rate)`. For a fixed frame rate the default duration is
+`frames / fps`. With `Clips(spread=...)` the spread supplies the duration.
+Set `seconds` explicitly for a frame stride, offsets or bucketed frame counts.
 
 ## Limits
 
-- Audio decodes on the CPU only. `forebay.tuning.Loader(threads=)`, and `forebay.tune`, decide how many
-  threads decode.
-- Duration buckets need a numeric `duration` column, in integer or float seconds, in the manifest.
-  `forebay.index.files` and `forebay.index.table` add it for local audio files, and `forebay.writer.Audio` records
-  it. Audio on S3 needs the column in the table.
-- With video, the audio is always one window per clip. Variable-length audio next to a fixed clip is not
-  available.
-- Codecs Forebay cannot decode, such as AC-3, are flagged at ingest.
-  `forebay.ingest.video(transcode_audio=forebay.Codec.FLAC)` encodes them again ([Getting data in](ingest.md)).
+- Duration buckets and budgets need a numeric `duration` column in seconds.
+  `forebay.index.files` and `forebay.index.table` record it for local audio
+  files, as does `forebay.writer.Audio`. For S3, include it in your table.
+- Forebay decodes audio on the CPU, then sends it to the
+  [output device](../getting-started/outputs.md). For repeated recordings,
+  `forebay.tuning.Pools(decoded_pool_mb=...)` can keep decoded audio in host memory.
+- Each video clip gets one fixed audio window. For recordings of different
+  lengths, use an audio dataset.
+- Supported formats include WAV, FLAC, MP3, Ogg (Vorbis and Opus), M4A and
+  MP4 (AAC and ALAC), Matroska, WebM, AIFF and CAF. For an unsupported
+  audio codec in a video, such as AC-3, use
+  `forebay.ingest.video(transcode_audio=forebay.Codec.FLAC)`
+  [when writing the dataset](ingest.md).

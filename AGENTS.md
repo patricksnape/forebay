@@ -11,7 +11,7 @@ project. **Working on forebay** is for agents changing this repository.
 
 ### Skills
 
-The Claude Code plugin in [plugins/forebay](plugins/forebay/README.md) has the two workflows in full. Install
+The [Forebay plugin](plugins/forebay/README.md) includes three skills for coding agents. Install
 it with `/plugin install forebay --marketplace patricksnape/forebay`. Other agents can read the same files:
 
 - **Converting an existing loader** (torch `Dataset`/`DataLoader`, torchvision, timm, WebDataset, FFCV, DALI and

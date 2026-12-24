@@ -1,9 +1,8 @@
-# --8<-- [start:annotate]
+# --8<-- [start:setup]
 import csv
 import glob
 import os
-import warnings
-from typing import Any
+from itertools import islice
 
 import numpy as np
 
@@ -29,10 +28,10 @@ with open("data/ann_meta.csv", "w", newline="") as f:
                 ",".join(rng.choice(tags, rng.integers(1, 3), replace=False)),
             ]
         )
+# --8<-- [end:setup]
 
-# starts a new version of the annotation set "meta"
+# --8<-- [start:annotate]
 ann = forebay.annotations.annotate(ds, "meta")
-# a column parsed from each row's key
 ann.from_paths(r"/(?P<animal>\w+)/\d+\.jpg")
 ann.from_table(
     "data/ann_meta.csv",
@@ -44,12 +43,12 @@ ann.from_table(
     },
 )
 ann.derive("tier", lambda a: np.where(a["quality"] > 0.5, "high", "low"))
-print(ann.commit().split(".penstock/")[1])
+ann.commit()
+# --8<-- [end:annotate]
 
+# --8<-- [start:load]
 print(forebay.annotations.list_annotations(ds))
-# per-row numpy arrays, with each column's kind and names
 a = forebay.attributes(ds)
-print({k: a.kinds[k].value for k in sorted(a.keys())})
 print("animal:", a.names["animal"], "| objects:", a.names["objects"])
 print(
     "row 0:",
@@ -58,45 +57,48 @@ print(
     float(a["quality"][0]),
     [a.label("objects", int(t)) for t in a["objects"][0]],
 )
-# --8<-- [end:annotate]
+# --8<-- [end:load]
 
-
-# --8<-- [start:sample] `where` chooses the rows to sample and `weights` how
-# often. Both read the annotations.
-def uses(**plan_kw: Any) -> dict[str, int] | None:
-    """Count the animals in the first 40 batches of a plan built with
-    `plan_kw`."""
-    # oversampling the rare owls warns that every repeat is another read
-    warnings.simplefilter("ignore")
-    plan = forebay.Plan(ds, global_batch_size=64, seed=0, **plan_kw)
-    pipe = (
-        forebay.Pipeline(plan, forebay.Image(), forebay.Fields("animal"))
-        .transform(forebay.RandomResizedCrop(16), forebay.HFlip())
-        .to_numpy(0)
-    )
-    counts = np.zeros(4, int)
-    for step, batch in pipe:
-        counts += np.bincount(batch["animal"], minlength=4)
-        if step == 39:
-            return dict(zip(a.names["animal"], counts.tolist()))
-
-
-# Make the classes unequal first: owls only when their quality is high.
+# --8<-- [start:sample]
+# Keep the training images, with a stricter quality cut for owls.
 where = "split == 'train' and (animal != 'owl' or quality > 0.8)"
-print("where only:     ", uses(where=where))
-print("+ Balance:      ", uses(where=where, weights=forebay.Balance("animal")))
+
+
+def uses(
+    weights: forebay.Balance | forebay.Mixture | None = None,
+) -> dict[str, int]:
+    """Count each animal in 40 batches without decoding the images."""
+    plan = forebay.Plan(
+        ds, global_batch_size=64, seed=0, where=where, weights=weights
+    )
+    pipe = forebay.Pipeline(plan, forebay.Fields("animal")).to_numpy()
+    names = a.names["animal"]
+    counts = np.zeros(len(names), dtype=int)
+    for step, batch in islice(pipe, 40):
+        counts += np.bincount(batch["animal"], minlength=len(names))
+    return dict(zip(names, counts.tolist()))
+
+
+print("where only:     ", uses())
+print("+ Balance:      ", uses(forebay.Balance("animal")))
 print(
-    "Mixture 50% owl:",
-    uses(
-        where=where, weights=forebay.Mixture("animal", proportion={"owl": 0.5})
-    ),
+    "Mixture 50% owl:", uses(forebay.Mixture("animal", proportion={"owl": 0.5}))
 )
 # --8<-- [end:sample]
 
 # --8<-- [start:tags]
-# On a tags column, `'car' in objects` keeps the rows that carry the tag.
-# Each line prints the items per epoch (steps x batch of 8).
-for w in (None, "'car' in objects", "'car' in objects and quality > 0.5"):
-    plan = forebay.Plan(ds, global_batch_size=8, seed=0, where=w)
-    print(f"{str(w):38} {plan.steps() * 8:4d} items per epoch")
+for condition in (
+    None,
+    "'car' in objects",
+    "'car' in objects and quality > 0.5",
+):
+    plan = forebay.Plan(ds, global_batch_size=8, where=condition)
+    print(f"{str(condition):38} {plan.samples(0):3d} samples")
 # --8<-- [end:tags]
+
+# --8<-- [start:sql]
+matches = ds.sql("SELECT _row FROM labels WHERE animal = ?", "owl")
+rows = [record["_row"] for record in matches]
+plan = forebay.Plan(ds, global_batch_size=8, rows=rows)
+print(plan.samples(0), "owls")
+# --8<-- [end:sql]

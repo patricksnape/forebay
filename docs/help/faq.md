@@ -1,245 +1,274 @@
 # FAQ and troubleshooting
 
-Every error message below is quoted as Forebay raises it. Text shown as `...` is the part that varies.
+If a run fails, start with the last line of the exception. Search this page
+for a few words from the message, such as `tensor already exported`.
+
+| What happened? | Where to start |
+|---|---|
+| Forebay cannot see the GPU or a decoder. | [Check the installation](#install) |
+| The first batch never arrives. | [Check the paths, device and batch size](#common-errors) |
+| The order changed after a restart. | [Check the plan and checkpoint](#determinism-and-resume) |
+| The loader seems slow. | [Measure how long training waits](#performance) |
+| A batch contains unexpected samples. | [Inspect the rows and failures](#debugging-a-batch) |
 
 ## Install
 
-### `RuntimeError: no NVIDIA driver found (libcuda.so.1 could not be loaded)`
+Run `forebay info` in the same environment as your training job. In Python,
+use `print(forebay.capabilities())`. The report lists visible GPUs, available
+decoders and any problems loading optional libraries.
 
-Every wheel loads the NVIDIA driver at run time. `import forebay` therefore works anywhere, and this
-error comes from the first call that needs a GPU. Either the machine has no NVIDIA driver, or the container
-cannot see it, or the pipeline asked for a GPU it does not have. Run `nvidia-smi` in the same shell to
-check. Install the driver (not the CUDA toolkit), or run on the CPU. `.to_numpy()`, `.to_torch("cpu")` and
-`.to_dlpack(None)` run every source and built-in stage without CUDA
-([Without a GPU](../getting-started/outputs.md#without-a-gpu)).
-`forebay._forebay.cuda_driver_present()` checks for the driver without side effects.
+### Forebay cannot find the NVIDIA driver { #runtimeerror-no-nvidia-driver-found-libcudaso1-could-not-be-loaded }
 
-### Which driver: CUDA 12 or 13?
+If you see `no NVIDIA driver found` or `NVIDIA driver: no`, run `nvidia-smi`
+in the same shell. In a container, check that the GPU and driver are visible
+inside it. If the host also fails to find the GPU, check the driver installation.
 
-Either. The wheel needs a driver that supports CUDA 12 or 13, and a GPU of compute capability 7.5 or
-newer, which means Turing and later. The built-in kernels are compiled from PTX for the actual GPU on first
-use, and the result is cached. The CUDA version matters only for the optional NVIDIA libraries below, which
-must match the driver.
+To continue on the CPU, use `.to_numpy()`, `.to_torch("cpu")` or
+`.to_dlpack(None)` and remove any GPU-only options. See
+[Without a GPU](../getting-started/outputs.md#without-a-gpu).
 
-### nvJPEG or nvCOMP not found
+### Should I install the CUDA 12 or CUDA 13 extra? { #which-driver-cuda-12-or-13 }
 
-GPU JPEG decode (`forebay.Jpeg.GPU` and `forebay.Jpeg.HARDWARE`) and GPU decompression
-(`forebay.Decompress.GPU`) use NVIDIA libraries that the wheel does not contain. The error messages name
-the pip package to install.
+Choose the extra your driver supports in the [installation guide](../getting-started/install.md).
+Forebay supports GPUs with compute capability 7.5 or later.
+The driver compiles the built-in kernels on first use and caches them.
+You can run the CPU examples with the base package alone.
 
-```text
-nvJPEG not found (...): install the CUDA toolkit or pip install nvidia-nvjpeg
-decompress=forebay.Decompress.GPU needs nvCOMP: pip install nvidia-libnvcomp-cu13 (CUDA 13) or -cu12
-```
+### Forebay cannot find nvJPEG or nvCOMP { #nvjpeg-or-nvcomp-not-found }
 
-Choose the `cu12` or `cu13` extra in the [installation instructions](../getting-started/install.md) to install both libraries for your driver. A PyTorch or
-JAX build for CUDA brings the same libraries. With the default, `forebay.Decompress.AUTO`, a missing nvCOMP
-selects the CPU path instead of raising. The default JPEG decoder is the CPU one, `forebay.Jpeg.CPU`, which
-needs nothing.
+| Message | What to do |
+|---|---|
+| `nvJPEG not found` | Install the matching `cu12` or `cu13` extra for GPU JPEG decoding, or use the default `forebay.Jpeg.CPU`. |
+| `needs nvCOMP` | Install the matching extra for `forebay.Decompress.GPU`, or use `forebay.Decompress.AUTO` to allow CPU decompression. |
 
-### Building from source
+A CUDA build of PyTorch or JAX may already provide nvJPEG. Check the
+[GPU requirements](../getting-started/install.md#gpu-requirements) and run
+`forebay info` again after installation.
 
-You need Python 3.12 or newer, a Rust toolchain, and the development files of FFmpeg's libavcodec and
-libavutil and of libjpeg-turbo 3. You do not need the CUDA toolkit, because the driver and NVIDIA's
-libraries are loaded at run time. [Building from source](../development/building.md) has the details.
+### Do I need to build from source? { #building-from-source }
 
-### macOS
+Use a wheel if your [platform](../getting-started/install.md#supported-platforms)
+is listed. To build a modified copy of Forebay, follow the
+[build instructions](../development/building.md) for the release container
+or your own machine.
 
-The macOS arm64 wheel is the same build as the others. macOS has no NVIDIA driver, so pipelines deliver
-with `to_numpy()` or `to_torch("cpu")` and run decode, augmentation and every source on the CPU.
+### Can I use Forebay on macOS? { #macos }
+
+Yes, on Apple silicon. Use `.to_numpy()` or `.to_torch("cpu")` for CPU output.
 
 ## Common errors
 
-### `TypeError: Image(resize_on=): strings are not accepted, pass forebay.ResizeOn.CPU (got 'cpu')`
+### Forebay cannot find a file listed in a table { #relative-file-paths-in-indextable-indexfiles }
 
-Option arguments are enum members such as `forebay.Shuffle.GLOBAL`, `forebay.ResizeOn.CPU` and
-`forebay.Jpeg.GPU`, never strings. The error names the argument and a valid member. For example,
-`Plan(shuffle='window')` says `strings are not accepted, expected forebay.Shuffle.GLOBAL,
-forebay.Shuffle.NONE, forebay.Runs, forebay.Blocks`. The [options reference](../reference/options.md) lists
-the members of each option.
+`index.table` and `index.files` resolve relative paths from the working
+directory. If your CSV file lists paths relative to its own directory,
+pass that directory as `root_dir`. For example, if `cat/001.jpg` means
+`data/images/cat/001.jpg`, use `root_dir="data/images"`.
 
-### `ValueError: stream 0 is ambiguous: pass 1 for the legacy default stream, 2 for the per-thread one, or a CUstream handle`
+### The directory has no Forebay manifest { #runtimeerror-has-no-forebay-manifest }
 
-`GpuTensor.export` and `__dlpack__` take a CUDA stream handle, and `0` could mean either default stream.
-DLPack has the same rule. Pass `1`, `2` or `torch.cuda.current_stream().cuda_stream`
-([Raw pointers and streams](../guides/dlpack.md)).
+If you see `has no forebay manifest`, check which directory you passed to
+`forebay.Dataset`. After [indexing files](../guides/ingest.md), open the
+directory where you wrote the index. A missing local directory raises
+`FileNotFoundError`. For remote storage, check the URI and credentials.
 
-### `RuntimeError: tensor already exported`
+### An option says “strings are not accepted” { #typeerror-imageresize_on-strings-are-not-accepted-pass-forebayresizeoncpu-got-cpu }
 
-A `GpuTensor`, the array type that `.to_dlpack()` delivers, is handed over once, to one DLPack consumer
-or one `export()`. Convert each batch array once, for example with `x = torch.from_dlpack(batch["image"])`,
-and then use `x`. After the handover the consumer owns the buffer, and Forebay gets it back when the
-consumer drops it. For arrays you want to read twice, use `.to_torch()` or `.to_numpy()`.
+Use the value suggested in the message. For example, change
+`resize_on="cpu"` to `resize_on=forebay.ResizeOn.CPU`. The
+[options reference](../reference/options.md) lists the choices for each argument.
 
-### The loop stops, and 30 s later: `forebay image engine: waited 30 s for step N`
+### A source needs a CUDA device { #runtimeerror-forebay-imageresize_onforebayresizeongpu-needs-a-cuda-device-and-this-pipeline-runs-on-the-cpu }
 
-The message, `forebay image engine: waited 30 s for step N: IO has dispatched steps < M ...`, means a read or
-decode is not finishing. The line also prints the state of the read arena and of the IO
-scheduler. The usual cause is a slow or hung store, and `pipe.stats()["io"]` shows its retries and latency.
-The other common cause is a read arena too small for the batch. Its size is the `read_arena_mb` field of
-`forebay.tuning.IO`.
+Check the end of the pipeline. Both `.to_numpy()` and `.to_torch("cpu")`
+run on the CPU. This is also the default if you omit the output method.
+An explicit GPU option
+such as `resize_on=forebay.ResizeOn.GPU` then raises an error.
 
-### Relative file paths in `index.table` / `index.files`
+Remove that option to use the default, or select an appropriate CPU
+setting. To run on a GPU, choose a CUDA output such as `.to_torch("cuda:0")`
+on a machine where `forebay.gpu_available()` returns `True`.
 
-Relative paths and patterns, and relative paths in a table's file columns, start from the working directory. When they are
-relative to another directory, such as the folder of the CSV that lists them, pass it as `root_dir=`. The error
-`... is not in the working directory (...), where relative paths start, but it is in 'data/ds'` means that the
-paths are relative to the dataset's directory: pass `root_dir="data/ds"`.
+### A custom kernel fails on the CPU { #runtimeerror-forebay-the-kernelstage-stage-runs-on-a-cuda-device-only-so-far-the-cpu-path-runs-map-stages-and-forebaytext-sources }
 
-### `RuntimeError: forebay: Image(resize_on=forebay.ResizeOn.GPU) needs a CUDA device, and this pipeline runs on the CPU ...`
+The message `KernelStage stage runs on a CUDA device only` refers to
+[`Pipeline.kernel`][forebay.Pipeline.kernel]. For a CPU pipeline, write
+the transform with NumPy or PyTorch and call it with
+[`.map`](../guides/kernels.md).
 
-A pipeline runs on the CPU when it ends in `to_numpy()` or `to_torch("cpu")`, or has no `to_*()` call. A
-GPU-only option on such a pipeline raises an error that names the option and the way out. Forebay never
-falls back silently. The same message covers GPU and hardware JPEG decode, `forebay.Decompress.GPU`, NVDEC
-and hybrid video decode, and `gpu_pool_mb`. Drop the option, use its `AUTO` or `CPU` value, or pick a GPU.
-On a machine with a GPU, the cause is a missing `to_torch("cuda")`.
+### The global batch size is not divisible by the world size { #valueerror-global_batch_size-10-is-not-divisible-by-world_size-4 }
 
-### `RuntimeError: forebay: the KernelStage stage runs on a CUDA device only so far; the CPU path ... runs .map stages and forebay.Text sources`
-
-[`Pipeline.kernel`][forebay.Pipeline.kernel] runs Triton kernels, which need a GPU. On the CPU, use
-`.map` with NumPy or torch CPU ops instead ([Custom kernels and .map](../guides/kernels.md)).
-
-### `RuntimeError: ... has no forebay manifest`
-
-The directory exists and holds no indexed dataset. Index the data first ([Getting data in](../guides/ingest.md)). The
-error appears when a pipeline first reads the manifest. A local path that does not exist raises `FileNotFoundError` as
-soon as the `Dataset` is made. For remote data, check the URI and the credentials.
-
-### `ValueError: global_batch_size 10 is not divisible by world_size 4`
-
-The plan's batch size is the global batch, and each rank reads `global_batch_size // world_size`
-([Multi-GPU](../guides/multi-gpu.md)). Choose a global batch size divisible by the number of ranks. The `Plan` constructor
-also checks that `0 <= rank < world_size`.
+A global batch of 10 cannot split evenly over four ranks. Choose 8 for
+two samples per rank or 12 for three. For four ranks, set `world_size=4`
+and give each process a different `rank` from 0 to 3.
+See [Multi-GPU](../guides/multi-gpu.md).
 
 ### A video decoder fails at startup
 
-If iteration reports a CPU or NVDEC worker startup error, read the underlying cause in the
-exception. A large clip can exhaust GPU memory before the first batch arrives. Reduce the
-batch size or clip dimensions, or select `VideoDecode.CPU` and keep the CUDA output if the model
-needs GPU tensors. The [TalkVerse comparison](../examples/s2v_talkverse.md) shows how memory use
-varies across decoders for the same large clips.
+Read the cause in the worker startup exception. If the GPU ran out of
+memory before the first batch, try fewer clips per batch or smaller clips.
+You can also use `forebay.VideoDecode.CPU` and keep a CUDA output for the
+model. The [TalkVerse example](../examples/s2v_talkverse.md) compares
+memory use across decoders.
+
+### The image loader has waited 30 seconds for a step { #the-loop-stops-and-30-s-later-forebay-image-engine-waited-30-s-for-step-n }
+
+The message `waited 30 s for step` includes the state of the read buffer
+and the IO scheduler. Check `pipe.stats()["io"]` for retries and high
+latency. If the store responds promptly, try a smaller batch. If that
+helps, check whether the read buffer is large enough for a full batch.
+`forebay.tuning.IO(read_arena_mb=...)` sets its size.
+
+### A CUDA stream is ambiguous { #valueerror-stream-0-is-ambiguous-pass-1-for-the-legacy-default-stream-2-for-the-per-thread-one-or-a-custream-handle }
+
+`stream 0 is ambiguous` means Forebay cannot tell which default stream
+you meant. For `export` or `__dlpack__`, pass `1` for the legacy default
+stream, `2` for the per-thread default stream or a nonzero handle for
+your own stream. A framework's current stream handle can itself be zero.
+When possible, let the [DLPack consumer](../guides/dlpack.md) supply the stream.
+
+### A tensor has already been exported { #runtimeerror-tensor-already-exported }
+
+`tensor already exported` means a second consumer tried to take ownership
+of the same `GpuTensor`. Convert it once with
+`x = torch.from_dlpack(batch["image"])` and reuse `x`. The same rule
+applies to `export()`. If you only need PyTorch tensors, use `.to_torch()`.
 
 ## Determinism and resume
 
+### Why do I get the same batches every run?
+
+The plan's default seed is 0. To try a different shuffle, change `seed` on
+`forebay.Plan`. To continue a run, keep the seed and restore the checkpoint.
+
 ### Is a run reproducible?
 
-Yes. The plan, meaning which rows are read and in which order, is a pure function of the dataset, seed,
-shuffle and sampling spec. The per-sample augmentation draws are a function of the seed and the sample's
-position. Neither depends on threads, the number of GPUs, timing, or whether the run was resumed.
+With the same data, plan and rank layout, Forebay reproduces the row order
+and [random draws](../concepts/randomness.md). Changing the number of decode
+threads leaves them unchanged. Your model has its own sources of randomness.
+CPU and GPU decoders and resize operations can also produce slightly
+different pixels.
 
-Two things are not covered. One is your model's own non-determinism. The other is the difference between
-the GPU decode and resize kernels and the CPU ones, which stay within a few levels of each other
-([Where batches go](../getting-started/outputs.md#without-a-gpu)). Two stages, `Mosaic` and `Mixup` in
-`BATCH` mode, depend on the composition of the batch. They are reproducible but not invariant to the number
-of ranks ([Augmentation](../guides/augment.md#determinism)).
+When you [change the number of ranks](../guides/multi-gpu.md#world-size-invariance-and-what-runs-on-one-gpu),
+`Runs` can change the order within a batch. [Mixup and Mosaic](../guides/augment.md#determinism)
+can choose different partners because the local batches change.
 
 ### How do I resume mid-epoch?
 
-Save `pipe.state_dict()` with the model checkpoint, then call `pipe.load_state_dict(state)` on a new
-pipeline. Alternatively, start at a step with `pipe.steps(start_step=n)`. The state names the next step, and
-it works on a different number of GPUs ([Dataset, Plan, Pipeline](../concepts/model.md#exact-resume)). The
-[training example](../examples/train.md) resumes mid-epoch and checks the batches. Every iteration of a
-pipeline object starts at its resume point, not where the previous iteration stopped.
+1. Save `pipe.state_dict()` with the model and optimiser at the same step.
+2. Rebuild the pipeline and call `pipe.load_state_dict(state)` before you
+   start iterating.
+3. Compare the next row IDs with an uninterrupted run, as in the
+   [training example](../examples/train.md).
+
+The state points to the next step. If you already know its number, use
+`pipe.steps(start_step=n)`. Starting another iterator on the same pipeline
+starts at its configured resume point. Most plans can resume on a different
+number of GPUs. [Audio budgets](../guides/audio.md#budget-batching) require
+the same number of ranks.
 
 ### Can I reuse an index or checkpoint after upgrading Forebay?
 
-A manifest version identifies a revision of your dataset. Forebay also checks the manifest's
-on-disk format when it opens the dataset. If an upgrade reports an unsupported format version,
-keep the original data and rebuild the index with the new release. For a primed dataset, you can
-rerun the original priming pipeline into a new directory. See [manifest versions](../concepts/manifest.md).
+If Forebay reports an unsupported manifest format, keep the original
+data and rebuild the index with the new release. For a primed dataset,
+rerun the priming pipeline into a new directory. See
+[manifest versions](../concepts/manifest.md).
 
-Save the Forebay package version and pipeline configuration with your training checkpoint.
-`load_state_dict` checks the plan fingerprint in the saved state. If it reports a mismatch,
-use the reported fields to reconstruct the original plan. For a long-running experiment, try the
-upgrade on a saved checkpoint and compare the next batch's row IDs before switching the training job.
-See [exact resume](../concepts/model.md#exact-resume).
-
-### Why do I get the same batches every run?
-
-This is by design. The seed is the plan's `seed` argument, which defaults to 0. Change it for each run to
-get different data orders.
+Save the Forebay version and pipeline settings with each checkpoint.
+If `load_state_dict` reports a plan mismatch, use the fields in the
+error to reconstruct the original plan. Test the upgrade by comparing
+the next batch's row IDs before switching a long run to the new release.
+See [Exact resume](../concepts/model.md#exact-resume).
 
 ## Performance
 
 ### Why is my loader slow?
 
-Start with [`pipe.explain()`][forebay.Pipeline.explain] after a few hundred samples. It says whether the
-loop waited on the loader (`loader-bound`) or not (`training-bound`), what the loader spent its time on, and
-what to change. [`pipe.ceiling(step)`][forebay.Pipeline.ceiling] measures the speed that no loader change
-can exceed. The next steps are [tuning](../concepts/tuning.md) with `forebay.tune`,
-[priming](../concepts/priming.md) the data at the training resolution, and, for storage with high latency,
-changing the [shuffle](../concepts/shuffle.md). The [performance page](../concepts/performance.md) walks
-through them in order. Warm the page cache before measuring
-([Memory and caching](../concepts/memory.md#the-page-cache)).
+Run a few hundred samples through the training loop, then print
+[`pipe.explain()`][forebay.Pipeline.explain]. A `training-bound` result
+points to the training step. For `loader-bound`, start with the first
+finding in the report. [Choosing settings](../concepts/performance.md)
+walks through the checks. [`pipe.ceiling(step)`][forebay.Pipeline.ceiling]
+estimates how fast your step runs with batches already available.
 
-### Does `lookahead` / `threads` / `max_batches_out` fix it?
+### Should I increase the thread count or read ahead? { #does-lookahead-threads-max_batches_out-fix-it }
 
-Rarely. `threads` defaults to the machine's core count and `lookahead` to 4. `forebay.tune` measures
-these and the other IO knobs for your pipeline and machine. `max_batches_out` affects memory, not speed.
+`threads` defaults to the process's share of the CPU cores. `lookahead`
+defaults to four batches. Increasing it can hide uneven read times but
+uses more memory. `max_batches_out` limits how many finished batches
+each engine holds. Use [`forebay.tune`](../concepts/tuning.md) to compare
+settings on your machine, then measure again with the training step.
 
 ## Other libraries
 
-### PyTorch Lightning / Accelerate / a `DataLoader` API
+### Can I use a pipeline with Lightning or Accelerate? { #pytorch-lightning-accelerate-a-dataloader-api }
 
-A Forebay pipeline is not a `torch.utils.data.DataLoader`, and the frameworks do not need one.
-[Training frameworks](../guides/trainers.md) has a complete script each for Lightning, Fabric, Accelerate, the
-Transformers `Trainer`, Keras 3 and JAX with Flax. Each one shards with the plan's rank, not the framework's
-sampler, and saves the pipeline's position in the framework's checkpoint. The scripts are checked on several
-processes.
+Yes. Give Forebay the rank and world size. If the trainer shards the
+data again, you can lose samples. In Lightning set
+`use_distributed_sampler=False`. In Accelerate leave the pipeline out
+of `accelerator.prepare`. [Training frameworks](../guides/trainers.md)
+has complete examples, including checkpoint handling.
 
-### JAX, TensorFlow, CuPy
+### How do I pass a batch to JAX, TensorFlow or CuPy? { #jax-tensorflow-cupy }
 
-`.to_jax(device)` gives `jax.Array`s on that GPU without a copy. `.to_dlpack(device)` gives Forebay
-tensors that any DLPack consumer takes, once each. CuPy reads them with `cupy.from_dlpack`, and TensorFlow
-with `tf.experimental.dlpack.from_dlpack(t.__dlpack__(stream=s))`. `export()` gives a raw pointer for
-PyCUDA, Numba or C. On Forebay's side, all three need nothing but NumPy
-([Where batches go](../getting-started/outputs.md), [Raw pointers and streams](../guides/dlpack.md)). With
-JAX, `.map` stages do not overlap on a CUDA stream and run inline. On a CPU-only machine, use
-`.to_numpy()`.
+Use `.to_jax(device)` for JAX arrays. For CuPy and TensorFlow, choose
+`.to_dlpack(device)`. CuPy accepts `cupy.from_dlpack(t)`. TensorFlow's
+`tf.experimental.dlpack.from_dlpack` takes a capsule from
+`t.__dlpack__(stream=s)`, where `s` identifies the consuming stream.
+See [Where batches go](../getting-started/outputs.md) and
+[Raw pointers and streams](../guides/dlpack.md).
 
 ## Customising
 
 ### How do I use my own Python transform?
 
-There are three levels ([Custom kernels and .map](../guides/kernels.md)).
+- For a function that takes a batch and returns a batch, use
+  [`.map`][forebay.Pipeline.map]. In GPU code, calls such as `.item()`
+  can make the CPU wait for the device.
+- To decode individual rows in Python, use [`forebay.Python`][forebay.Python].
+  See [Bring your own loader](../guides/custom-loaders.md).
+- For a custom Triton kernel on a GPU, see [Custom kernels](../guides/kernels.md).
 
-- [`.map`][forebay.Pipeline.map] calls your function on every batch, on the GPU tensors, and returns the
-  new batch. To overlap with the training step, the function should queue only GPU work and avoid calls
-  such as `.item()`.
-- [`forebay.Python`][forebay.Python] is a source that calls your function on each row, in threads. It is
-  for formats Forebay does not decode, such as those read with OpenCV or `pydicom`, and keeps Forebay's
-  planning, IO and resume.
-- [`.kernel`][forebay.Pipeline.kernel] runs your own Triton kernel. It is the fastest, and runs on the GPU
-  only.
+### Can I add labels from my own table? { #can-i-add-a-column-label-from-my-own-table }
 
-Python stages hold the GIL. Batch-level torch code is fine inside a `.map`, but per-sample Python loops are
-not.
-
-### Can I add a column / label from my own table?
-
-`batch["row"]` is the dataset row of each sample, so you can index your own side table with it.
-A [`forebay.Fields`][forebay.Fields] source adds columns of the dataset itself to the batch
-([Dataset, Plan, Pipeline](../concepts/model.md#what-a-batch-contains)).
+To look up a label in a table in dataset order, use `batch["row"]`.
+To filter or sample by that label, [join the table to the dataset](../guides/annotations.md).
+Add `forebay.Fields("label")` to include the label in each batch.
 
 ## Debugging a batch
 
-- **What will it read?** [`plan.view`][forebay.Plan.view] lists the rows, labels, bytes and
-  requests for each step from dataset metadata on the CPU. You query it with SQL
-  ([Querying the plan](../guides/plan-view.md)). `pipe.check()` finds specs the data cannot meet before the
-  first read.
-- **Why did a sample fail?** [`pipe.failed_samples()`][forebay.Pipeline.failed_samples] lists the row, the file and the
-  reason of each one, and the [log](../guides/logging.md) shows them as they happen at level `DEBUG`. `batch["failures"]` counts them. The output's
-  `max_failure_rate` (10% by default) and `max_failures` stop a run that is consuming bad data. `forebay.debug(no_skip=True)` and `verify=True` are for
-  video decode problems.
-- **Where does the time go?** `with forebay.trace("run.json"):` records per-item decode, the sources'
-  waits and your step as a Chrome trace, which you open in ui.perfetto.dev. Under Nsight Systems the same spans appear as NVTX
-  ranges ([Explain and check](../concepts/explain.md#trace-and-debug)).
-- **What did my augmentation do to a sample?** `forebay.augment.params(ops, draw_keys, H, W)` returns
-  the draws, such as the crop
-  box and jitter factors, for any draw keys ([Augmentation](../guides/augment.md#determinism)).
+### Which files will the pipeline read?
+
+[`plan.view()`](../guides/plan-view.md) shows the rows for each step.
+Use `pipe.view()` to inspect the reads for your sources. Before the first
+batch, `pipe.check()` can flag settings the dataset cannot satisfy.
+
+### Why is a row missing or repeated?
+
+Check `batch["failures"]` and [`pipe.failed_samples()`][forebay.Pipeline.failed_samples].
+By default, a failed read can cause a sample to be replaced. The
+[failure report](../concepts/model.md#find-out-what-failed) gives the
+row, file and reason. For a running job, set the [log level](../guides/logging.md)
+to `DEBUG`. If there were no failures, check the
+[epoch boundary](../concepts/model.md#epochs) and any sampling weights.
+
+### Which crop did the model see?
+
+[Rebuild the batch](../guides/before-training.md#from-a-loss-spike-back-to-its-samples)
+from the logged step. Use `forebay.augment.params(ops, draw_keys, H, W)`
+to inspect crop boxes and jitter factors for the selected draws.
+
+### Which operation is taking the time?
+
+Record the loop inside `with forebay.trace("run.json"):` and open the
+file in [Perfetto](https://ui.perfetto.dev/). Compare decode time,
+source waits and your training step. [Explain and check](../concepts/explain.md#trace-and-debug)
+also covers tracing with Nsight Systems.
 
 ## Still stuck
 
-When you report a problem, include what `pipe.explain()` and `pipe.stats()` print, the Forebay version
-(`forebay.__version__`), the driver (`nvidia-smi`), and whether the same pipeline runs with `.to_numpy()`.
-In most cases these separate a data problem from a GPU problem.
+Include the error, a small example that reproduces it, the Forebay version
+and the output of `forebay info` when you report the problem. If the
+pipeline starts, include `pipe.explain()` and `pipe.stats()`. For a GPU
+problem, mention whether you can reproduce it on the CPU with GPU-only
+settings removed.

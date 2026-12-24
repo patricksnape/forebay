@@ -1,3 +1,4 @@
+# --8<-- [start:packed]
 import numpy as np
 
 import forebay
@@ -20,3 +21,11 @@ for step, batch in pipe.to_numpy().epoch(0):
     for column in ("atoms", "bonds"):
         offsets = batch[forebay.keys.offsets_of(column)]
         print(column, batch[column].shape, offsets.tolist())
+# --8<-- [end:packed]
+
+# --8<-- [start:padded]
+padded = forebay.Pipeline(plan, forebay.Tensor("atoms", pad=3)).to_numpy()
+_, batch = next(iter(padded))
+print(batch["atoms"].shape, batch["atoms_len"].tolist())
+assert np.all(batch["atoms"][2, 1:] == 0)
+# --8<-- [end:padded]

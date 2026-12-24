@@ -1,17 +1,13 @@
+# --8<-- [start:random]
 from typing import Any
 
 import forebay
 
-# data/clipds: 256 JPEG rows, the front camera's frames of 4 episodes of 64
-# frames, in order, plus a float32 [2, 16, 16] "flow" blob per frame. Each row
-# names its episode, and carries the boxes "frame" (the whole frame) and
-# "centre".
 ds = forebay.Dataset("data/clipds")
 
 
 def show(name: str, clips: forebay.Clips, *more: Any) -> dict[str, Any]:
-    """Print the shapes and rows of one batch of `clips`, and return the
-    batch."""
+    """Show the shape and row numbers of the first batch."""
     plan = forebay.Plan(
         ds,
         global_batch_size=4,
@@ -22,20 +18,24 @@ def show(name: str, clips: forebay.Clips, *more: Any) -> dict[str, Any]:
     pipe = forebay.Pipeline(plan, forebay.Image(), *more).transform(
         forebay.Resize((32, 32))
     )
-    _, b = next(iter(pipe.to_torch("cuda:0")))
-    print(
-        f"{name:10} image {tuple(b['image'].shape)} units {b['unit'].tolist()} first/last row {b['row'][:, [0, -1]].tolist()}"
-    )
+    _, b = next(iter(pipe.to_torch("cpu")))
+    print(name, tuple(b["image"].shape), b["row"][:, [0, -1]].tolist())
     return b
 
 
 # One clip per episode, at a random start.
 show("random", forebay.Clips(frames=8, group="episode", crop="frame"))
+# --8<-- [end:random]
+
+# --8<-- [start:windows]
 # Every episode cut into back-to-back 8-row clips.
 show(
     "windowed",
     forebay.Clips(frames=8, group="episode", crop="frame", cover=True),
 )
+# --8<-- [end:windows]
+
+# --8<-- [start:pairs]
 # Every pair of consecutive rows of each episode: windows of 2 rows, one
 # starting on every row (overlapping, as optical flow trains).
 pairs = forebay.Clips(
@@ -49,6 +49,9 @@ print(
     "pairs per epoch:",
     forebay.Plan(ds, global_batch_size=4, units=pairs).samples(epoch=0),
 )
+# --8<-- [end:pairs]
+
+# --8<-- [start:extras]
 b = show(
     "extra",
     forebay.Clips(frames=2, group="episode", crop="frame"),
@@ -60,7 +63,9 @@ print(
     "from the clip's first row:",
     [round(v, 3) for v in b["flow"][:, 0, 0, 0].tolist()],
 )
+# --8<-- [end:extras]
 
+# --8<-- [start:crop]
 # A box crops every frame of the clip; jitter moves it per clip. Only the box is
 # decoded.
 b = show(
@@ -73,3 +78,4 @@ print(
     "frame 3",
     [round(v, 1) for v in b["crop"][0, 3].tolist()],
 )
+# --8<-- [end:crop]

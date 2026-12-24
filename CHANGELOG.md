@@ -76,6 +76,9 @@ All notable changes to forebay are recorded here. The format follows
 
 ### Changed
 
+- The data guides show how to filter annotated rows, pair captions with images, read clips and audio,
+  and check tensor and array shapes on the CPU. The FAQ groups fixes by symptom. The coding agents
+  guide covers all three skills, including trainer integration.
 - The guides show how to check a batch before training, compare shuffles and diagnose slow reads.
   The multi-GPU and framework examples show how to verify the split between ranks and resume a run.
 - The functions of `forebay.index` refuse a directory that holds a dataset which `forebay.ingest`, `forebay.writer` or
@@ -642,7 +645,8 @@ All notable changes to forebay are recorded here. The format follows
   read from each file's header (150k ImageNet files in 12 s), so image batches report the crop box and flip each
   sample drew (`batch["crop"]`, `batch["flip"]`) without a hand-built table of sizes. Folders with an image whose
   header is not read (WebP) and remote files get no size columns.
-- A Claude Code plugin with two skills, installed with `/plugin install forebay --marketplace patricksnape/forebay`:
+- The Claude Code plugin includes skills for converting and tuning loaders. Install it with
+  `/plugin install forebay --marketplace patricksnape/forebay`.
   `convert-loader` turns an existing loader into a forebay pipeline and proves the two deliver the same data, and
   `optimize-loader` speeds a forebay pipeline up by measurement. `AGENTS.md` guides any coding agent, both for
   using forebay and for working on it. The [Coding agents](https://forebay.readthedocs.io/en/latest/guides/agents/)

@@ -1,95 +1,97 @@
 # Annotations
 
-Annotations are the attributes you sample over: a split, a quality score, the objects in an image, the
-subject of a video, or time ranges inside a video. They are stored in the dataset's
-[manifest](../concepts/manifest.md), as versioned *sets* keyed on a stable row key. They feed the plan's
-`where=`, `weights=`, `rule=` and `units=` arguments, the [`forebay.Fields`][forebay.Fields] source (which
-puts attributes in the batch) and `.map` stages. The dataset's files are never touched. You can annotate a
-dataset on read-only storage by indexing a copy of the manifest, and re-annotate as often as you like.
+Suppose you have a folder of images and a CSV file that says which images
+belong in the training set. You can join the table to the images by file
+path, then use `where="split == 'train'"` to select the training rows.
+You can change the split later without moving any files.
 
-Committing a set publishes a new version of the manifest that holds it, under `annotations/<name>/v<N>/`, in the
-order of the dataset's rows. Indexing the dataset again carries every set over: a set whose rows are unchanged
-stays as it is, and one whose rows were added or reordered re-joins by its row key when it is loaded.
-
-A dataset has attributes before any annotation: its own scalar columns, such as `label`, `class`,
-`width`, `height` and a table's non-file columns. Annotations add to these, and a set's column overrides
-a dataset column of the same name.
-
-Annotation sets are Arrow files beside the dataset, and writing or reading them needs no extra
-dependencies. Reading a `.parquet` table into `from_table` needs `pyarrow`.
-
-To select rows with SQL, extract their identifiers from the returned records:
-
-```python
-matches = ds.sql("SELECT _row FROM labels WHERE label = ?", 1)
-plan = forebay.Plan(ds, rows=[record["_row"] for record in matches])
-```
-
-`rows` selects membership. Duplicate identifiers select the row once. To prescribe the order in
-which rows appear, use [`Order`][forebay.Order].
+If your dataset already has a `split` column, you can [filter on it directly](#sampling-over-attributes). An annotation set lets you add columns
+after indexing.
 
 ## Annotate, commit, load
+
+Start with the [256 example images](../getting-started/first-pipeline.md#prepare-the-images).
+Run this setup once. It indexes the images in `data/ann_ds` and creates a
+CSV file with a split, a quality score and a few example tags for each path.
+
+```python
+--8<-- "snippets/annotations_where.py:setup"
+```
+
+Create a set called `meta`. The folder name gives the animal, the CSV file
+supplies three more columns and `derive` assigns a tier based on the score.
+`commit()` saves the set in a new version of the [manifest](../concepts/manifest.md).
 
 ```python
 --8<-- "snippets/annotations_where.py:annotate"
 ```
 
-[`forebay.annotations.annotate(ds, name)`][forebay.annotations.annotate] starts a new version of the set `name`. You add columns
-with the `from_*` methods and `derive`, and each is aligned to the dataset's rows as it is added. Nothing
-is written until `commit()`, which writes `v1`, then `v2`, and so on. Each column declares its kind:
+Check that the first image has the attributes you expect.
 
-| Kind | Holds | Stored as | `where` | Weights |
-|---|---|---|---|---|
-| [`forebay.annotations.Category()`][forebay.annotations.Category] | discrete values (strings or ints) | int codes + names | `split == 'train'`, `animal in ['cat', 'dog']` | `Balance`, `Mixture`, `RepeatFactor`, `Homogeneous` / `Distinct` / `PerBatch` rules |
-| [`forebay.annotations.Numeric()`][forebay.annotations.Numeric] | numbers; NaN is missing | `float64` | `quality > 0.3`, `abs(x) < 2`, `isnan(x)` | `Weight` (NaN counts 0) |
-| [`forebay.annotations.Tags(sep=",")`][forebay.annotations.Tags] | several categories per row (a list, or a separator-joined string) | list of codes | `'car' in objects` | `Balance` (rarest tag, or `Multi.SUM`), `RepeatFactor` |
-
-The columns come from these methods:
-
-| Method | For |
-|---|---|
-| `from_paths(regex)` | the named groups of a regex searched in each row key (a path), such as `/(?P<subject>\d+)/(?P<take>\w+)\.mp4`. Columns are `Category` unless `kinds=` says otherwise; a row with no match gets `None` |
-| `from_table(table, on=, columns=)` | a CSV, Parquet or Arrow path, a pyarrow Table, a pandas DataFrame or a dict of lists, joined to rows by the key column `on`. `match=forebay.options.Match.BASENAME` compares file names only. Rows that match nothing are counted and printed. With `columns=None` every other column is taken, as `Category` for strings and `Numeric` for numbers |
-| `from_table(..., start=, end=)` | a table whose rows are *spans* in seconds, several per row, each with its own attributes (see [spans](#spans-for-video)) |
-| `from_table(..., box=)` | a table whose rows are *regions* of an image, several per row, each a box in four columns `<box>_x0` .. `<box>_y1` (see [regions](#regions-of-images)) |
-| `from_coco(path)` | a COCO instances JSON, giving `objects` (`Tags`: the category names present) and `n_objects` (`Numeric`), matched by file name |
-| `from_label_studio(path)` | a Label Studio JSON export, whose choices become `Category` (`Tags` when there are several) |
-| `from_cvat_video(path, file, fps)` | a CVAT video annotation, giving time intervals |
-| `derive(name, fn)` | a column computed from the attributes known so far (this set's and the dataset's committed sets) |
+```python
+--8<-- "snippets/annotations_where.py:load"
+```
 
 ```text
-annotations/meta/v1
 {'meta': [1]}
-{'animal': 'category', 'height': 'numeric', 'objects': 'tags', 'quality': 'numeric', 'split': 'category', 'tier': 'category', 'width': 'numeric'}
 animal: ['cat', 'dog', 'fox', 'owl'] | objects: ['car', 'dog', 'person', 'tree']
 row 0: cat train 0.27 ['person']
 ```
 
-[`forebay.annotations.list_annotations(ds)`][forebay.annotations.list_annotations] lists the committed sets and their versions. The
-current manifest version holds the newest version of each set; older versions stay in the manifest versions
-that held them, until those are deleted.
-[`forebay.attributes(ds)`][forebay.attributes] loads the latest version of every set, or a pinned version
-such as `sets={"meta": 1}`. It returns numpy arrays in row order, with their kinds and category names.
-`a["split"]` is an `int32` array of codes, `a.names["split"]` holds the names, and `a.label("split", code)`
-gives one name. A `Tags` attribute is an object array that holds each row's code array.
-[`plan.attributes()`][forebay.Plan.attributes] gives the attributes of what a plan samples: the rows, or one
-value per span or window for clips of a set's spans or a grid's windows.
+The first line shows that `meta` has one version. The last line describes
+the first image, a cat in the training set with a score of 0.27 and one tag.
 
-A dataset's own columns appear there too. Integer `label` and `class` columns are categories, and so are a path
-template's string fields, [`writer.Category`][forebay.writer.Category] columns, and other string columns with at
-most half their values distinct. Other numbers and bools are
-numeric. Blob columns and unique keys such as paths are skipped.
+[`forebay.attributes(ds)`][forebay.attributes] returns NumPy arrays in dataset
+order. Choose the column type according to how you want to use it.
 
-The row key is the `source` column (a path, for `forebay.index.files`), else `id`, or the key you give to
-`annotate(key=)`. A set records the dataset's version and a fingerprint of its keys in row order, and
-loading checks both. A set made for an older version of the dataset still loads when every key is found,
-because it is re-joined by key. Loading fails loudly when keys are missing, or when two sets define the
-same attribute. `http(s)://` datasets are read-only and refuse annotation.
+| Column type | Example | How to read it |
+|---|---|---|
+| [`Category`][forebay.annotations.Category] | One animal per image | `a["animal"]` holds integer codes. Look up a code in `a.names["animal"]` or use `a.label`. |
+| [`Numeric`][forebay.annotations.Numeric] | A quality score | Values are `float64`. Use `isnan(quality)` in a filter to find missing scores. |
+| [`Tags`][forebay.annotations.Tags] | Several objects in an image | Each row holds an array of codes. Supply lists or separate the names with commas. |
 
 ## Sampling over attributes
 
-Everything below compiles to per-row arrays that the deterministic planner uses. It costs no IO at run
-time and stays exactly resumable ([Sampling and balance](../concepts/sampling.md)).
+### Select images by tag
+
+Use `where` to choose which rows belong in the plan. To count them without
+reading any images, call `plan.samples(0)`.
+
+```python
+--8<-- "snippets/annotations_where.py:tags"
+```
+
+```text
+None                                   256 samples
+'car' in objects                       104 samples
+'car' in objects and quality > 0.5      62 samples
+```
+
+Of the 104 images tagged `car`, 62 have a score above 0.5. Why does the
+last plan still take eight steps of eight images? With the default
+[epoch boundary](../concepts/model.md#epochs), the last batch takes two
+images from the next epoch.
+
+You can also select rows with [SQL](../reference/sql.md). The `labels` table
+includes the annotations. Pass the matching row numbers to `rows=`.
+
+```python
+--8<-- "snippets/annotations_where.py:sql"
+```
+
+```text
+64 owls
+```
+
+`rows` selects each row once, even if a query returns it more than once.
+You can combine it with `where`. To specify the order, use [`forebay.Order`][forebay.Order].
+
+### Change how often an image appears
+
+Suppose you keep all the training images except owls with a score of 0.8 or
+less. That leaves relatively few owls. Compare three ways of sampling the
+remaining images over 40 batches of 64. A pipeline with only a
+[`Fields`][forebay.Fields] source can count the animals without decoding the images.
 
 ```python
 --8<-- "snippets/annotations_where.py:sample"
@@ -101,64 +103,63 @@ where only:      {'cat': 738, 'dog': 811, 'fox': 786, 'owl': 225}
 Mixture 50% owl: {'cat': 405, 'dog': 446, 'fox': 429, 'owl': 1280}
 ```
 
-The counts are uses over 40 steps of 64. Each plan argument does the following:
+The filter alone gives 225 owls in 2,560 draws. [`Balance`][forebay.Balance]
+gives each animal about a quarter of the draws. [`Mixture`][forebay.Mixture]
+assigns half to owls. These counts include repeated images.
 
-| Argument | Over | Does |
-|---|---|---|
-| `where=` | any attribute | an expression with comparisons, `and` / `or` / `not`, `in`, arithmetic, `abs()` and `isnan()`. Categories compare by name (`split == 'train'`) or code, as in `x in ['a', 'b']`; on tags, `'car' in objects`. A missing number (NaN) fails every comparison but `!=` |
-| `rows=` | | row numbers, a column mapping, or an Arrow table with a `_row` column. Combined with `where`. |
-| `weights=` | any attribute | a sequence of per-row weights, or terms that multiply: `Balance(attr, alpha)`, `Mixture(attr, proportion= / repeat= / count=)`, `RepeatFactor(attr, thresh)`, `Weight(attr)` |
-| `rule=` | any attribute (window plans) | `Distinct(attr)`: one row per value in a batch; `Homogeneous(attr)`: one value per batch; `PerBatch(attr, k=)`: `batch / k` values with `k` rows each |
-| `units=` | span sets (video), region sets (images) | `Clips(within=set)`, `Clips(within=set, tile=Tile(seconds, stride))`, `Rows(within=set, crop="box")` |
-| `epoch_size=` | | uses per epoch; by default fixed by count or repeat terms, otherwise the rows that pass `where` |
+Forebay warns about the extra reads that repeated samples can incur.
+A [storage window](../concepts/shuffle.md#window-plans) with `reuse` can
+let several draws share one read.
 
-The terms are explicit. `Balance(attr, alpha=0)` gives every group an equal share, `alpha=1` keeps the
-stored shares, and `0.5` is temperature sampling. A `Mixture` proportion redistributes uses, while its
-repeat and count options fix the uses per epoch. Terms multiply, so `Balance` times `Mixture` is a
-product of per-row factors, not a sequence; balancing and then mixing in 50% owls does not give 50% owls.
-The reference pages are [`forebay.Balance`][forebay.Balance], [`forebay.Mixture`][forebay.Mixture],
-[`forebay.RepeatFactor`][forebay.RepeatFactor], [`forebay.Weight`][forebay.Weight],
-[`forebay.Distinct`][forebay.Distinct], [`forebay.Homogeneous`][forebay.Homogeneous] and
-[`forebay.PerBatch`][forebay.PerBatch].
+<details markdown="1">
+<summary>Choose weights and batch rules</summary>
 
-Oversampling is not free. Without a window plan, a row used three times in an epoch is read three times.
-The examples above warn about this and suppress the warning. A window plan with reuse,
-`Plan(window=forebay.StorageWindow(reuse=...))`, lets one read serve several uses
-([Shuffling and IO cost](../concepts/shuffle.md)).
+- `Balance("animal", alpha=0)` gives each group an equal share. Use `alpha=1`
+  to keep the original proportions or `alpha=0.5` for an intermediate mix.
+  For tags, `Balance` uses the rarest tag by default. `Multi.SUM` combines the weights.
+- `Mixture` accepts proportions, counts or repeat factors. You can also use
+  [`RepeatFactor`][forebay.RepeatFactor] for rare classes or
+  [`Weight`][forebay.Weight] for a numeric column. Missing numeric weights count as zero.
+- Forebay multiplies weights for each row. Combining `Balance` with the
+  mixture above can change the final share of owls. Use `epoch_size` to
+  specify the number of draws in an epoch.
+- With a window plan, choose [`Distinct`][forebay.Distinct] for different
+  values within a batch, [`Homogeneous`][forebay.Homogeneous] for one shared
+  value or [`PerBatch`][forebay.PerBatch] for `k` samples per value.
 
-```python
---8<-- "snippets/annotations_where.py:tags"
-```
+See [Sampling and balance](../concepts/sampling.md) for worked examples.
 
-```text
-None                                    256 items per epoch
-'car' in objects                        104 items per epoch
-'car' in objects and quality > 0.5       64 items per epoch
-```
+</details>
 
 ## Attributes in the batch
 
-`forebay.Fields(*names)` adds attributes to each batch; the `animal` codes counted above come from it.
-`batch[name]` holds one value per sample, in plan order. Category codes are `int64`, an annotation's numbers are
-`float64`, and a dataset's own number and bool columns keep the dtype they were written with. Codes number the sorted values (numbers in numeric order, then text), so they are the same
-whatever order the rows are in. In a `.map` stage, `forebay.attributes(ds)` is the full table, indexed by `batch["row"]`. Side
-tables keyed by the *original* row of a primed dataset are indexed through
-[`forebay.source_rows(pipe)`][forebay.source_rows].
+Add `forebay.Fields("animal", "quality")` beside `forebay.Image()` to get
+both attributes in the same order as the images. Category codes in the batch
+are `int64`. Numeric annotations are `float64`. Numeric and boolean columns
+from the dataset keep their original types.
 
-A pipeline of fields alone, such as `forebay.Pipeline(plan, forebay.Fields("price", "label"))`, reads no blob: its batches
-are the planned rows' values with their `row`, `position` and `epoch`.
+In a `.map` stage, use `batch["row"]` to look up values in a separate table.
+For a table in the original row order of a [primed dataset](../concepts/priming.md),
+use [`forebay.source_rows(pipe)`][forebay.source_rows].
 
 ## Spans for video
 
-A span set holds time ranges in seconds per video, each with its own attributes, such as scenes,
-actions or captions with timestamps. Pass start and end columns to `from_table(start=, end=)`, and the
-table's rows become spans. With `Plan(units=forebay.Clips(within=set))`, an epoch is made of the
-spans. Each sample has its video's attributes plus the span's columns (and `seconds`), so `where`,
-weights and rules apply per span, and the plan draws each clip inside its span. A span with four box columns
-(`box_x0`, `box_y0`, `box_x1`, `box_y1`) crops its clips with `Clips(within=set, crop="box")`.
+A video may contain several actions. To sample each action separately,
+give `from_table` the start and end times in seconds. This example labels
+two intervals in each of the eight [example videos](video.md#the-smallest-pipeline).
+Run the video setup first.
 
 ```python
---8<-- "snippets/annotations_intervals.py"
+--8<-- "snippets/annotations_intervals.py:intervals"
+```
+
+For this part of the example you also need PyTorch.
+With `within="actions"`, the plan applies the filter to each interval.
+Only the walking interval in each video passes. Each clip starts inside
+that interval and inherits the video's attributes.
+
+```python
+--8<-- "snippets/annotations_intervals.py:sample"
 ```
 
 ```text
@@ -166,25 +167,43 @@ weights and rules apply per span, and the plan draws each clip inside its span. 
 (4, 8, 3, 64, 64) starts (s): [0.31, 0.88, 0.0, 1.19]
 ```
 
-`forebay.Clips(within=set, tile=forebay.Tile(seconds, stride=stride))` cuts fixed windows over each span, and
-`forebay.Clips(tile=forebay.Tile(seconds, stride=stride))` over each whole video. See [Video](video.md).
+The first batch contains four clips of eight frames each. The start times
+are relative to the beginning of each video. To take several windows from
+one interval, add [`tile=forebay.Tile(...)`](video.md#spans-and-windows-what-an-epoch-is-made-of)
+to `Clips`. [`plan.attributes()`][forebay.Plan.attributes] gives you the
+attributes of the units the plan samples.
 
 ## Regions of images
 
-A region set holds boxes per row, such as the faces in a photo. Pass the box to `from_table(box="box")`, with the
-table's columns `box_x0`, `box_y0`, `box_x1`, `box_y1` in source pixels. With
-`Plan(units=forebay.Rows(within=set, crop="box"))`, an epoch is made of the regions: each sample is one region,
-with its row's attributes, and a `forebay.Image` source decodes only the box.
+To sample each face in a photograph separately, give `from_table(box="box")`
+one row per face. Store the corners in `box_x0`, `box_y0`, `box_x1` and
+`box_y1` in source pixels. If you call the set `faces`, use
+`units=forebay.Rows(within="faces", crop="box")`. Each sample is one
+face with the attributes of its photograph. You can use the same four
+columns on a video interval with `Clips(within="actions", crop="box")`.
+
+## Other ways to add annotations
+
+| Where the labels come from | Method |
+|---|---|
+| File paths | `from_paths` uses named groups in a regular expression. Unmatched paths get missing values. |
+| A CSV, Arrow or Parquet file, a table or a dictionary of lists | `from_table` joins on the column you name with `on`. Use `match=forebay.options.Match.BASENAME` if only the filenames agree. Parquet needs `pyarrow`. |
+| COCO instances | `from_coco` adds object names as tags and a count per image. |
+| Label Studio | `from_label_studio` reads choices as categories or tags. |
+| CVAT video | `from_cvat_video` reads time intervals. |
 
 ## Limits
 
-- Annotations are per row, per span or per region. Per-object annotations such as boxes and instance masks are
-  not attributes. They ride along in a side table indexed by `batch["row"]` and a `.map` stage, as
-  [`zoo/detection_lvis`](../examples/detection_lvis.md) and `detection_yolo` do.
-- A set is bound to row keys, so the keys must be unique, and `annotate` raises on duplicates. Two sets
-  cannot define the same attribute.
-- Sets are files in the dataset's store, so annotating an `s3://` dataset writes there. `http(s)://` is
-  read-only.
-- Everything is loaded into host memory as arrays, with one entry per row. This is fine for millions of
-  rows, but it is not designed for per-row strings of unbounded size; captions go through
-  [`forebay.Text`](text.md).
+- Each row needs a unique key. [`annotate`][forebay.annotations.annotate]
+  uses `source` or `id` by default. Use `key=` to choose another column.
+  If you reindex the dataset, Forebay matches the rows by key and reports
+  missing keys. Check warnings about unmatched rows when importing a table.
+- Two sets cannot define the same attribute. An annotation takes precedence
+  over a dataset column with the same name. To load a specific version, use
+  `forebay.attributes(ds, sets={"meta": 1})` while that version is available.
+- Committing a set writes Arrow files to the dataset store. For read-only
+  data, keep the index in a writable location. You cannot commit to an
+  HTTP or HTTPS URL.
+- Attributes live in host memory. For long captions, use [Text](text.md).
+  To keep all the boxes or masks for an image together, see the
+  [LVIS](../examples/detection_lvis.md) and [YOLO](../examples/detection_yolo.md) examples.
