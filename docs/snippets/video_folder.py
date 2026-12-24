@@ -19,7 +19,7 @@ pipe = (
     .to_torch("cuda:0")
 )
 
-for step, batch in itertools.islice(pipe, 2):
+for step, batch in itertools.islice(pipe.steps(), 2):
     print(
         step,
         batch["video"].shape,

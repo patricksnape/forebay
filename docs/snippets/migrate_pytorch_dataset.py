@@ -58,7 +58,7 @@ pipe = forebay.Pipeline(
     forebay.Fields("label"),  # the attributes the sample dict carries
     forebay.Python(get, columns=["image"], device="cuda:0"),
 ).tuned(forebay.Tuning(python=forebay.tuning.Python(threads=4)))
-step, batch = next(iter(pipe))
+step, batch = next(pipe.steps())
 print(
     "forebay:",
     {

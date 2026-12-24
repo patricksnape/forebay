@@ -10,7 +10,7 @@ Runtime knobs (`forebay.Tuning`), core counts and pinning cannot change a batch,
 
 ```python
 def rows(pipe, steps=20):
-    it = iter(pipe)
+    it = pipe.steps()
     out = [list(next(it)[1]["row"]) for _ in range(steps)]
     it.close()
     return out
@@ -30,7 +30,7 @@ import forebay
 
 def eval_images(pipe, source_rows=None, batches=8):
     """{source row: float image} from a deterministic pipeline: shuffle off, centre crop, no random ops."""
-    out, it = {}, iter(pipe)
+    out, it = {}, pipe.steps()
     for _ in range(batches):
         _, b = next(it)
         img = b["image"].float().cpu().numpy() if hasattr(b["image"], "cpu") else np.asarray(b["image"], np.float32)

@@ -16,7 +16,7 @@ pipe = (
 # any stream: one you create, torch's or a C library's
 stream = cp.cuda.Stream(non_blocking=True)
 
-it = iter(pipe)
+it = pipe.steps()
 _, batch = next(it)
 t = batch["image"]
 print(
@@ -83,11 +83,10 @@ except RuntimeError as e:
 
 # bfloat16 has no __cuda_array_interface__ typestr: take it through DLPack.
 _, batch = next(
-    iter(
-        forebay.Pipeline(plan, forebay.Image())
-        .transform(forebay.Resize(73), forebay.CenterCrop(64), dtype="bfloat16")
-        .to_dlpack(0)
-    )
+    forebay.Pipeline(plan, forebay.Image())
+    .transform(forebay.Resize(73), forebay.CenterCrop(64), dtype="bfloat16")
+    .to_dlpack(0)
+    .steps()
 )
 with batch["image"].export(1) as view:
     try:

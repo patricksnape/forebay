@@ -11,7 +11,7 @@ pipe = (
 # Your own stream. Any CUstream works, from PyCUDA, Numba or a C library.
 stream = cp.cuda.Stream(non_blocking=True)
 
-for step, batch in pipe:
+for step, batch in pipe.steps():
     # `stream` waits for the batch, with no host synchronisation.
     with batch["image"].export(stream.ptr) as v:
         print(hex(v.ptr), v.shape, v.strides, v.dtype, v.nbytes)

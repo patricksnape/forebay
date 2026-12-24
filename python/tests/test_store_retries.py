@@ -98,7 +98,7 @@ def test_an_outage_that_lasts_raises_and_replaces_nothing(
     with pytest.raises(
         forebay.errors.ReadFailed, match=r"(?s)step 0: the store failed \d+ times.*timeout_ms.*500"
     ):
-        next(iter(pipe))
+        next(pipe.steps())
     # The refused step is the one a checkpoint resumes at.
     assert pipe.state_dict()["step"] == 0
 
@@ -108,7 +108,7 @@ def test_a_missing_object_fails_at_once(store: tuple[Server, str]) -> None:
     server.fail = lambda path: 404
     t = time.monotonic()
     with pytest.raises(forebay.errors.StepFailed):
-        next(iter(_pipe(uri, "image")))
+        next(_pipe(uri, "image").steps())
     assert time.monotonic() - t < 10
 
 

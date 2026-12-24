@@ -55,7 +55,7 @@ def _pipe(root, batch=8, ops=(fb.RandomResizedCrop(48), fb.HFlip()), **kw):
 
 def _take(p, n=3):
     out = []
-    it = iter(p)
+    it = p.steps()
     for _, b in it:
         out.append(b)
         if len(out) == n:
@@ -84,7 +84,7 @@ def test_default_is_host_numpy_without_cuda_or_torch(root):
         import numpy as np
         import forebay as fb
         p = fb.Pipeline(fb.Plan(fb.Dataset({root!r}), global_batch_size=8, seed=3), fb.Image(), fb.Fields("label")).transform(fb.RandomResizedCrop(48), fb.HFlip())
-        it = iter(p)
+        it = p.steps()
         _, b = next(it)
         x = b["image"]
         assert isinstance(x, np.ndarray) and x.dtype == np.uint8 and x.shape == (8, 3, 48, 48), (type(x), x.shape)
@@ -112,7 +112,7 @@ def test_to_numpy_none_matches_default_and_is_deterministic(root):
 
 def test_many_batches_recycle_memory(root):
     # More batches than staging regions: each is reused once its arrays are gone, not while viewed.
-    it = iter(_pipe(root, batch=4).to_numpy())
+    it = _pipe(root, batch=4).to_numpy().steps()
     _, first = next(it)
     kept = first["image"]
     want = kept.copy()
@@ -146,7 +146,7 @@ def test_to_torch_cpu(root):
 def test_host_tensor_dlpack_and_buffer(root):
     torch = pytest.importorskip("torch")
     ref = _take(_pipe(root), 3)
-    it = iter(_pipe(root).to_dlpack(None))
+    it = _pipe(root).to_dlpack(None).steps()
     bs = [next(it)[1] for _ in range(3)]
     t = bs[0]["image"]
     assert isinstance(t, _forebay.HostTensor)
@@ -236,7 +236,7 @@ def test_cuda_device_without_gpu_raises(root):
         import forebay as fb
         p = fb.Pipeline(fb.Plan(fb.Dataset({root!r}), global_batch_size=8, seed=3), fb.Image(), fb.Fields("label")).transform(fb.RandomResizedCrop(48), fb.HFlip()).to_dlpack(0)
         try:
-            next(iter(p))
+            next(p.steps())
         except RuntimeError as e:
             print("RuntimeError", e)
     """,  # noqa: E501
@@ -285,7 +285,7 @@ def test_cpu_normalize_map(tmp_path):
                 .transform(fb.RandomResizedCrop(224), fb.HFlip())
                 .map(lambda b: {{**b, "image": (b["image"] - mean) / std}})
                 .to_numpy())
-        for step, batch in pipe:
+        for step, batch in pipe.steps():
             x, y = batch["image"], batch["label"]
             print(step, x.shape, x.dtype, y.shape, y.dtype)
             assert x.shape == (64, 3, 224, 224) and x.dtype == np.float32 and y.shape == (64,)
@@ -564,7 +564,7 @@ def test_clips_cpu_equals_gpu_cpu_resize_and_close_to_gpu(clipds, fmt):
 
 def test_explain_reports_the_cpu_path(root):
     p = _pipe(root, batch=4)
-    it = iter(p)
+    it = p.steps()
     for _ in range(8):
         next(it)
     r = p.explain()
@@ -612,7 +612,7 @@ def test_stage_threads_size_the_pipelines_own_pool(root):
     assert all(np.array_equal(x["image"], y["image"]) for x, y in zip(a, b))
     # (the lanes' threads set too: their default is this machine's share of the cores)
     p = pipe(fb.Tuning(stages=fb.tuning.Stages(threads=3), loader=fb.tuning.Loader(threads=2)))
-    it = iter(p)
+    it = p.steps()
     for _ in range(4):
         next(it)
     r = p.explain()

@@ -59,7 +59,7 @@ def test_the_report_is_what_the_lane_allocates(ds):
     staging = _use(rep, "staging regions")
     # On the CPU: pageable.
     assert staging.place is Place.HOST and staging.up_front
-    it = iter(pipe)
+    it = pipe.steps()
     next(it)
     (lane,) = [lane for lane in pipe._state["stats"]["lanes"] if hasattr(lane, "counters")]
     assert lane.counters()["staging_bytes"] == staging.bytes
@@ -122,7 +122,7 @@ def test_a_token_lane_reports_its_allocations_and_takes_the_lookahead(tmp_path):
         # The native setting.
         assert forebay._forebay.TokenPlanner(*args, **kw).lookahead == depth
         assert _use(pipe.resources(), "staging regions").bytes == (depth + 2) * batch
-    it = iter(_token_pipe(tmp_path, forebay.Tuning(loader=forebay.tuning.Loader(lookahead=2))))
+    it = _token_pipe(tmp_path, forebay.Tuning(loader=forebay.tuning.Loader(lookahead=2))).steps()
     # The lane opens with that look-ahead.
     next(it)
     it.close()

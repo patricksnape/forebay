@@ -38,7 +38,7 @@ for name, p in (("in place", pipe), ("primed", fast)):
     print(f"{name:9} {row['gets']:5.0f} GETs {row['mb']:5.2f} MB")
 
 # report.pipeline is the same pipeline reading the primed dataset.
-for step, batch in fast:
+for step, batch in fast.steps():
     print(
         step,
         tuple(batch["image"].shape),

@@ -508,7 +508,7 @@ _PIPE_OPS = [
 
 
 def _first(p):
-    it = iter(p)
+    it = p.steps()
     _, b = next(it)
     it.close()
     return b
@@ -558,7 +558,7 @@ def test_cpu_stages_need_neither_torch_nor_cuda(root):
         import forebay as fb
         p = (fb.Pipeline(fb.Plan(fb.Dataset({root!r}), global_batch_size=8, seed=3), fb.Image())
              .transform(fb.RandomResizedCrop(48), fb.HFlip(), fb.RandomScaleCrop((40, 40)), fb.HFlip(0.5), fb.ColorJitter(0.4, 0.4, 0.4, 0.1), fb.Normalize()))
-        it = iter(p)
+        it = p.steps()
         _, b = next(it)
         it.close()
         assert isinstance(b["image"], np.ndarray) and b["image"].dtype == np.float32, type(b["image"])
@@ -601,3 +601,41 @@ def test_text_take_checks_the_valid_flags():
     offs, data = np.array([0, 1, 2, 3], np.int64), np.frombuffer(b"abc", np.uint8).copy()
     with pytest.raises(ValueError, match="valid flags"):
         t.take(offs, data, np.ones(1, np.uint8), np.array([2], np.int64), np.array([0], np.int64))
+
+
+FLOAT_CHAINS = [
+    (fb.Normalize(),),
+    (fb.HFlip(), fb.Normalize()),
+    (fb.RandomScaleCrop((24, 28)), fb.HFlip()),
+    (fb.RandomAffine(degrees=20.0), fb.ColorJitter(0.4, 0.4, 0.4, 0.1), fb.GaussianBlur(5)),
+    (fb.ColorJitter(0.4, 0.4, 0.4), fb.RandomGrayscale(0.5), fb.RandomErasing(p=1.0)),
+]
+
+
+@pytest.mark.parametrize(
+    "ops", FLOAT_CHAINS, ids=lambda ops: "-".join(type(o).__name__ for o in ops)
+)
+@pytest.mark.parametrize("video", [False, True])
+def test_augment_reads_float_images_as_it_reads_their_bytes(ops, video):
+    from forebay.augment import fused
+
+    rng = np.random.default_rng(0)
+    shape = (6, 2, 3, 40, 64) if video else (6, 3, 40, 64)
+    x = rng.integers(0, 256, shape, np.uint8)
+    y = x.astype(np.float32) / np.float32(255)
+    draws = np.arange(6)
+    np.testing.assert_array_equal(fused(y, ops, draws), fused(x, ops, draws))
+    # (any strides: here every second column)
+    np.testing.assert_array_equal(
+        fused(y[..., ::2], ops, draws), fused(np.ascontiguousarray(y[..., ::2]), ops, draws)
+    )
+
+
+def test_augment_refuses_other_input():
+    from forebay.augment import fused
+
+    x = np.zeros((2, 3, 32, 32), np.float32)
+    with pytest.raises(ValueError, match="RandAugment works on uint8 images, got float32"):
+        fused(x, (fb.RandAugment(),), [0, 1])
+    with pytest.raises(ValueError, match=r"uint8 images, or float32 images in \[0, 1\]"):
+        fused(x.astype(np.float64), (fb.Normalize(),), [0, 1])

@@ -19,7 +19,7 @@ def first_steps(
 ) -> list[tuple[list[int], torch.Tensor]]:
     """The rows and a copy of the images of the first `n` steps."""
     out = []
-    for step, batch in pipe:
+    for step, batch in pipe.steps():
         out.append((batch["row"].tolist(), batch["image"].clone()))
         if len(out) == n:
             return out

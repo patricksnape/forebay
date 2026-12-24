@@ -20,7 +20,7 @@ uri, scratch = sys.argv[1:3]
 
 
 def take(p, n, start=None):
-    it, out = iter(p.steps(start) if start else p), []
+    it, out = p.steps(start), []
     for i, (_, b) in enumerate(it):
         out.append({k: (v.clone() if torch.is_tensor(v) else v) for k, v in b.items()})
         if i == n - 1:

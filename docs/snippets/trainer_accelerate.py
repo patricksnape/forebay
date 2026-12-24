@@ -70,7 +70,7 @@ def train(resume: str | None) -> list[np.ndarray]:
         accelerator.load_state(resume)
         step = 5
     rows: list[np.ndarray] = []
-    for _, batch in pipe:  # (endless: epochs follow one another)
+    for _, batch in pipe.steps():  # (endless: epochs follow one another)
         rows.append(np.asarray(batch["row"]))
         with accelerator.accumulate(model):
             accelerator.backward(

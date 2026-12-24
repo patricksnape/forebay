@@ -72,7 +72,7 @@ pipe = (
     .to_numpy()
 )
 tokens = forebay.keys.tokens_of("caption")  # "caption_tokens"
-for step, batch in pipe:
+for step, batch in pipe.steps():
     print(
         sorted(k for k in batch if k.startswith("caption")),
         batch[tokens].shape,
@@ -86,7 +86,7 @@ for step, batch in pipe:
 # --8<-- [start:repeat]
 # The captions are deterministic: the same plan gives the same captions on every
 # run.
-again = next(iter(pipe))[1]["caption"]
+again = next(pipe.steps())[1]["caption"]
 same_captions = again == batch["caption"]
 assert same_captions
 print("same captions on a second run:", same_captions)

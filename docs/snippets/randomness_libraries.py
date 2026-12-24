@@ -31,7 +31,7 @@ def first_batch() -> np.ndarray:
     pipe = forebay.Pipeline(
         plan, forebay.Python(augment, columns=["x"])
     ).to_numpy()
-    return next(iter(pipe))[1]["x"]
+    return next(pipe.steps())[1]["x"]
 
 
 same = np.array_equal(first_batch(), first_batch())

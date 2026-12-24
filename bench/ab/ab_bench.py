@@ -12,7 +12,7 @@ K400 = f"{D}/k400/val320g05"
 
 def rate(make, warm=20, n=120):
     pipe = make()
-    it = iter(pipe)
+    it = pipe.steps()
     for _ in range(warm):
         next(it)
     torch.cuda.synchronize()

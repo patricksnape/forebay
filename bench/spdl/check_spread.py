@@ -37,7 +37,7 @@ plan = fb.Plan(ds, global_batch_size=8, shuffle=fb.Shuffle.NONE, rows=list(range
 pipe = fb.Pipeline(plan, fb.Video()).transform(fb.Resize((H, H))).to_torch("cuda:0")
 same = 0
 diffs = []
-for k, (_, b) in enumerate(pipe):
+for k, (_, b) in enumerate(pipe.steps()):
     for j, r in enumerate(b["row"]):
         ref, idx, n = spdl_clip(paths[r])
         got = b["frame"][j].tolist()

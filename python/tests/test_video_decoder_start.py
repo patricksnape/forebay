@@ -52,7 +52,7 @@ def test_a_batch_without_device_memory_reports_why(tmp_path):
         ),
         fb.Video(decode=fb.VideoDecode.NVDEC),
     ).transform(fb.Resize((4096, 4096)))
-    it = iter(pipe.to_torch("cuda:0"))
+    it = pipe.to_torch("cuda:0").steps()
     with pytest.raises(RuntimeError, match="allocating a batch's 28800 MiB of frames"):
         next(it)
     it.close()

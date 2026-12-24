@@ -342,7 +342,7 @@ def train(resume: str | None = None) -> list[np.ndarray]:
         # (the loop continues from the saved step)
         pipe.load_state_dict(rest["pipe"])
     rows: list[np.ndarray] = []
-    batches = iter(pipe)  # (endless: epochs follow one another)
+    batches = pipe.steps()  # (endless: epochs follow one another)
     while state["step"] < STEPS:
         for k in range(ACCUMULATE):
             _, batch = next(batches)
@@ -486,7 +486,7 @@ def train(resume: str | None) -> list[np.ndarray]:
         accelerator.load_state(resume)
         step = 5
     rows: list[np.ndarray] = []
-    for _, batch in pipe:  # (endless: epochs follow one another)
+    for _, batch in pipe.steps():  # (endless: epochs follow one another)
         rows.append(np.asarray(batch["row"]))
         with accelerator.accumulate(model):
             accelerator.backward(
@@ -984,7 +984,7 @@ def forward(batch: forebay.Batch) -> tuple[torch.Tensor, torch.Tensor]:
     return out.loss, out.logits
 
 
-step, batch = next(iter(pipe))
+step, batch = next(pipe.steps())
 loss, logits = forward(batch)
 t, mask = batch["tokens"], batch["loss_mask"]
 # The reference: cross-entropy of every target, weighted by the loss mask, over
@@ -1498,7 +1498,7 @@ def batches(
     """The pipeline as Keras's data: `(images, labels)`, NHWC as Keras's layers
     take them, epoch after epoch (an epoch of fit() is `pipe.plan.steps()`
     of them)."""
-    for _, b in pipe:
+    for _, b in pipe.steps():
         rows.append(np.asarray(b["row"]))
         yield b["image"].permute(0, 2, 3, 1), b["label"]
 
@@ -1717,7 +1717,7 @@ def train(resume: str | None = None, steps: int = 20) -> list[np.ndarray]:
         pipe.load_state_dict(saved["pipe"])
         done = saved["batches"]
     rows = []
-    for _, b in pipe:  # (endless: epochs follow one another)
+    for _, b in pipe.steps():  # (endless: epochs follow one another)
         rows.append(np.asarray(b["row"]))
         # (NHWC for nnx.Conv)
         image = jnp.transpose(jnp.asarray(b["image"]), (0, 2, 3, 1))

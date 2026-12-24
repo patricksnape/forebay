@@ -21,5 +21,5 @@ pipe = (
     .transform(forebay.RandomResizedCrop(64), forebay.HFlip())
     .to_torch(device)
 )
-step, batch = next(iter(pipe))
+step, batch = next(pipe.steps())
 print(f"rank {rank} on {device}, step {step}: {batch['row'].tolist()}")

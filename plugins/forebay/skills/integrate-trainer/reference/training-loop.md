@@ -49,7 +49,7 @@ def train_pipe() -> forebay.Pipeline:
     )
 ```
 
-The loop `for step, batch in train` continues across [epoch boundaries](https://forebay.readthedocs.io/en/latest/concepts/model/#epochs).
+The loop `for step, batch in train.steps()` continues across [epoch boundaries](https://forebay.readthedocs.io/en/latest/concepts/model/#epochs).
 After every seven steps, it calls `evaluate`. After 21 steps, it stops.
 
 `batch["image"]` is a normalised `float32` tensor of shape `(32, 3, 64, 64)` and
@@ -241,7 +241,7 @@ def fit(
             f"resumed at step {ck['data']['step']} (epoch {ck['data']['step'] // steps_per_epoch})"
         )
     rows = {}
-    for step, batch in train:
+    for step, batch in train.steps():
         with torch.autocast(device.split(":")[0], dtype=amp_dtype):
             loss = F.cross_entropy(model(batch["image"]), batch["label"])
         opt.zero_grad(set_to_none=True)

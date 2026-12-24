@@ -85,7 +85,7 @@ def test_clip_gets_its_feature_window_on_the_cpu(ds):
         fb.Tensor("feat", dtype=fb.DType.FLOAT32, shape=(2,), rate=RATE),
     ).transform(fb.Resize((32, 32)))
     seen = []
-    it = iter(pipe.to_numpy())
+    it = pipe.to_numpy().steps()
     for _, (_, b) in zip(range(4), it):
         assert b["video"].shape == (4, 8, 3, 32, 32)
         _check(b, seen)
@@ -104,7 +104,7 @@ def test_clip_gets_its_feature_window_on_the_gpu(ds):
         fb.Video(),
         fb.Tensor("feat", dtype=fb.DType.FLOAT32, shape=(2,), rate=RATE),
     ).transform(fb.Resize((32, 32)))
-    it = iter(pipe.to_torch("cuda:0"))
+    it = pipe.to_torch("cuda:0").steps()
     _, b = next(it)
     seen = []
     _check({k: (v.cpu().numpy() if hasattr(v, "cpu") else v) for k, v in b.items()}, seen)
@@ -150,7 +150,7 @@ def test_a_primed_copy_delivers_the_same_windows(ds, tmp_path):
         fb.Video(),
         fb.Tensor("feat", dtype=fb.DType.FLOAT32, shape=(2,), rate=RATE),
     ).transform(fb.Resize((32, 32)))
-    a, b = iter(pipe.to_numpy()), iter(primed.to_numpy())
+    a, b = pipe.to_numpy().steps(), primed.to_numpy().steps()
     (_, x), (_, y) = next(a), next(b)
     a.close()
     b.close()
@@ -167,7 +167,7 @@ def test_several_columns_and_a_whole_row_tensor(ds, tmp_path):
         fb.Tensor("feat", dtype=fb.DType.FLOAT32, shape=(2,), rate=RATE),
         fb.Tensor("text", dtype=fb.DType.FLOAT32, shape=(16, 4)),
     ).transform(fb.Resize((32, 32)))
-    it = iter(pipe.to_numpy())
+    it = pipe.to_numpy().steps()
     _, b = next(it)
     it.close()
     seen = []
@@ -183,7 +183,7 @@ def test_several_columns_and_a_whole_row_tensor(ds, tmp_path):
         fb.Video(),
         fb.Tensor("feat", dtype=fb.DType.FLOAT32, shape=(8, 2)),
     ).transform(fb.Resize((32, 32)))
-    it = iter(p2.to_numpy())
+    it = p2.to_numpy().steps()
     _, b2 = next(it)
     it.close()
     assert np.asarray(b2["feat"]).shape == (4, 8, 2) and (np.asarray(b2["feat_len"]) == 8).all()

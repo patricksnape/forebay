@@ -44,14 +44,14 @@ kept = np.flatnonzero(fb.attributes(fb.Dataset(uri))["label"] < 20)
 fb._forebay.inject_failures(io_rows=kept[:300].tolist())  # 30% of the kept rows fail to read
 p = pipe().to_torch("cuda:0", max_failures=10)
 try:
-    for i, _ in enumerate(p):
+    for i, _ in enumerate(p.steps()):
         if i > 40:
             raise AssertionError("max_failures did not raise")
 except RuntimeError as e:
     assert "max_failures=10" in str(e), e
     print("max_failures raised:", str(e)[:90])
 p = pipe().to_torch("cuda:0")
-n = sum(int(b["failures"]) for i, (_, b) in zip(range(16), p))
+n = sum(int(b["failures"]) for i, (_, b) in zip(range(16), p.steps()))
 assert n > 0
 print(f"no budget: {n} failures in an epoch, no error")
 fb._forebay.inject_failures()

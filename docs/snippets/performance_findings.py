@@ -13,7 +13,7 @@ pipe = (
     )
     .to_torch("cuda:0")
 )
-for step, batch in pipe:
+for step, batch in pipe.steps():
     # A small calculation stands in for a training step.
     batch["image"].mean()
     if step == 40:

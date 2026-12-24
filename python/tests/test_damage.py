@@ -331,7 +331,7 @@ def test_a_step_that_lost_every_sample_takes_a_whole_batch_nearby(
     # A resumed run takes the same batch.
     again = make()
     again.load_state_dict({**again.state_dict(), "step": 2})
-    step, b = next(iter(again))
+    step, b = next(again.steps())
     assert (step, b["row"].tolist()) == (2, last)
 
 

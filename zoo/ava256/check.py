@@ -25,7 +25,7 @@ pipe = L.pipeline(uri, cap, cams, batch=16)
 n = pipe.plan.attributes().rows
 v = pipe.plan.view(steps=-(-n // 16))
 r.check("every (frame, camera) once per epoch", len(np.unique(v.samples["row"][v.samples["epoch"] == 0])) == n, samples=n)
-it = iter(pipe.to_torch("cuda:0"))
+it = pipe.to_torch("cuda:0").steps()
 img_d, img_off, tex_d, vert_ok, geo_ok, k_ok = [], [], [], True, True, True
 for k, (_, b) in enumerate(it):
     for j in range(len(b["row"])):

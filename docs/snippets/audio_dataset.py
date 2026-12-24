@@ -12,7 +12,7 @@ plan = forebay.Plan(
 # Whole clips, zero-padded to the batch's longest; `length` has the real sample
 # counts.
 pipe = forebay.Pipeline(plan, forebay.Audio(rate=16000)).to_torch("cpu")
-for step, b in itertools.islice(pipe, 1):
+for step, b in itertools.islice(pipe.steps(), 1):
     print(
         "whole  ",
         tuple(b["audio"].shape),
@@ -33,7 +33,7 @@ windows = forebay.Plan(
     units=forebay.Spans(seconds=1.5),
 )
 pipe = forebay.Pipeline(windows, forebay.Audio(rate=8000)).to_torch("cpu")
-for step, b in itertools.islice(pipe, 1):
+for step, b in itertools.islice(pipe.steps(), 1):
     print("window ", tuple(b["audio"].shape), "length", b["length"].tolist())
 # --8<-- [end:window]
 
@@ -47,6 +47,6 @@ capped = forebay.Plan(
     units=forebay.Spans(max_seconds=2.0),
 )
 pipe = forebay.Pipeline(capped, forebay.Audio(rate=16000)).to_torch("cpu")
-for step, b in itertools.islice(pipe, 2):
+for step, b in itertools.islice(pipe.steps(), 2):
     print("capped ", tuple(b["audio"].shape), "length", b["length"].tolist())
 # --8<-- [end:cap]

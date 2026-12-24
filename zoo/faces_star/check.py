@@ -57,10 +57,10 @@ import cv2  # noqa: E402
 
 aug = L.pipeline(uri, meta, batch=8)
 raw = L.pipeline(uri, meta, batch=8, augment=False)
-it = iter(aug.to_torch("cuda:0"))
+it = aug.to_torch("cuda:0").steps()
 _, ab = next(it)
 it.close()
-it = iter(raw.to_torch("cuda:0"))
+it = raw.to_torch("cuda:0").steps()
 _, rb = next(it)
 it.close()
 draws = ab["draw"]
@@ -92,7 +92,7 @@ r.check("landmarks == the mapped (and, flipped, re-paired) points", lmk_err < 1e
 
 
 def eye_order(pipe, steps=6):
-    it = iter(pipe.to_torch("cuda:0"))
+    it = pipe.to_torch("cuda:0").steps()
     ok = []
     for k, (_, b) in enumerate(it):
         lm = b["lmk"].cpu().numpy()

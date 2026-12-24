@@ -42,7 +42,7 @@ def _keep(pipe: fb.Pipeline, device: str, n: int = KEPT, timeout: float = 120) -
 
     def run() -> None:
         try:
-            it = iter(out)
+            it = out.steps()
             for _ in range(n):
                 _, b = next(it)
                 kept.append(b)

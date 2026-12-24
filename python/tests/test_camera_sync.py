@@ -57,7 +57,7 @@ def test_cameras_show_the_same_moment(cameras: forebay.Dataset, clips: forebay.C
         plan, forebay.Video("front", name="front"), forebay.Video("side", name="side")
     ).to_numpy()
     seen = set()
-    for step, b in pipe:
+    for step, b in pipe.steps():
         front = np.asarray(b[camera_key("front", "frame")])
         side = np.asarray(b[camera_key("side", "frame")])
         both = (front >= 0) & (side >= 0)
@@ -81,7 +81,7 @@ def test_a_trimmed_video_shows_no_hidden_frames(tmp_path: Path) -> None:
     attrs = forebay.attributes(ds)
     assert abs(int(attrs["frames"][0]) - 4 * FPS) <= 2 and abs(attrs["fps"][0] - FPS) < 0.1
     plan = forebay.Plan(ds, global_batch_size=4, seed=0, units=forebay.Clips(frames=8, stride=2))
-    for step, b in forebay.Pipeline(plan, forebay.Video()).to_numpy():
+    for step, b in forebay.Pipeline(plan, forebay.Video()).to_numpy().steps():
         frames = np.asarray(b["frame"])
         assert (np.diff(frames, axis=1) == 2).all(), frames
         if step == 20:

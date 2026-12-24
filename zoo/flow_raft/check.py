@@ -38,11 +38,11 @@ r.check("box sides uniform in [50, 100)", fs.min() == 50 and fs.max() == 99 and 
         forebay_mean=float(fs.mean()), raft_mean=float(rsz.mean()))
 # Real batches.
 pipe = L.pipeline(uri, batch=8)
-it = iter(pipe.to_torch("cuda:0"))
+it = pipe.to_torch("cuda:0").steps()
 _, b = next(it)
 it.close()
 raw = L.pipeline(uri, batch=8, photometric=False)
-it = iter(raw.to_torch("cuda:0"))
+it = raw.to_torch("cuda:0").steps()
 _, rb = next(it)
 it.close()
 draws = b["draw"]

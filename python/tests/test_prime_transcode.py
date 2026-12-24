@@ -77,7 +77,7 @@ def test_a_prime_transcodes_avif_images(tmp_path):
         ),
         forebay.Image(),
     )
-    (_, a), (_, b) = next(iter(lane.to_numpy())), next(iter(primed.to_numpy()))
+    (_, a), (_, b) = next(lane.to_numpy().steps()), next(primed.to_numpy().steps())
     src = forebay.source_rows(primed)
     for r, x in zip(np.asarray(b["row"]).tolist(), np.asarray(b["image"])):
         assert np.array_equal(x, np.asarray(a["image"])[int(src[r])])

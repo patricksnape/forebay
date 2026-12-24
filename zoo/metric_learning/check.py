@@ -65,7 +65,7 @@ def usage_cv(rs):
 r.check("per-sample usage spread (coefficient of variation) comparable", usage_cv(rows) < usage_cv(np.concatenate(ref)) + 0.5,
         forebay=usage_cv(rows), reference=usage_cv(np.concatenate(ref)))
 # The lane delivers plan.view()'s rows.
-it = iter(pipe.to_torch("cuda:0"))
+it = pipe.to_torch("cuda:0").steps()
 got = []
 for i, (_, b) in enumerate(it):
     got.append(b["row"].tolist())

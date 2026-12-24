@@ -70,6 +70,6 @@ pipe = forebay.Pipeline(
     forebay.Tensor("emb"),
     forebay.Fields("label"),
 ).to_torch("cuda:0")
-for step, batch in pipe:
+for step, batch in pipe.steps():
     print(batch["emb"][:, 0].tolist(), batch["label"].tolist())
     break

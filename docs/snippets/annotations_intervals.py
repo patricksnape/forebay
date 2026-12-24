@@ -54,7 +54,7 @@ print(
     plan.samples(0),
     "units per epoch (8 videos x 2 intervals, half pass)",
 )
-for step, batch in pipe:
+for step, batch in pipe.steps():
     print(
         tuple(batch["video"].shape),
         "starts (s):",

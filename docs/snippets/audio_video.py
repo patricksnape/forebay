@@ -16,7 +16,7 @@ pipe = (
     .transform(forebay.Resize((32, 32)))
     .to_torch("cpu")
 )
-for step, b in itertools.islice(pipe, 1):
+for step, b in itertools.islice(pipe.steps(), 1):
     print(
         "video",
         tuple(b["video"].shape),
@@ -37,5 +37,5 @@ pipe = (
     .transform(forebay.Resize((32, 32)))
     .to_torch("cpu")
 )
-for step, b in itertools.islice(pipe, 1):
+for step, b in itertools.islice(pipe.steps(), 1):
     print("audio", tuple(b["audio"].shape))

@@ -13,7 +13,7 @@ pipe = (
     .to_numpy(0)
 )
 
-for step, batch in pipe:
+for step, batch in pipe.steps():
     img = batch["image"]  # numpy uint8 [16, 3, 128, 128], copied to the host
     print(type(img).__name__, img.dtype, img.shape, batch["label"][:4])
     break

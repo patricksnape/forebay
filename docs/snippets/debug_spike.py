@@ -12,7 +12,7 @@ pipe = (
 
 # Use brightness as a stand-in for the loss in a training log.
 log = {}
-for step, batch in pipe:
+for step, batch in pipe.steps():
     log[step] = float(batch["image"].mean())
     if step == 11:
         break

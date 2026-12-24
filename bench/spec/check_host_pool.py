@@ -16,7 +16,7 @@ N = 30
 def run(make, pool_mb, steps):
     t = fb.Tuning(pools=fb.tuning.Pools(decoded_pool_mb=pool_mb)) if pool_mb else None
     p = make().to_torch("cuda:0", tuning=t)
-    it, out = iter(p), []
+    it, out = p.steps(), []
     for i, (_, b) in enumerate(it):
         out.append({k: (v.clone() if torch.is_tensor(v) else v) for k, v in b.items()})
         if i == steps - 1:

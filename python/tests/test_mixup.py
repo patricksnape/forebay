@@ -70,3 +70,14 @@ def test_rust_mixup_draws_equal_reference(mode):
                 a["box"], b["box"]
             ), (mx, start)
             assert np.allclose(a["lam"], b["lam"], rtol=1e-12, atol=1e-12), (mx, start)
+
+
+def test_mixup_stage_converts_uint8_images():
+    x = torch.randint(0, 256, (8, 3, 32, 32), dtype=torch.uint8)
+    batch = {"image": x, "label": torch.arange(8), "draw": np.arange(8)}
+    stage = M.MixupStage(fb.Mixup(num_classes=8))
+    out, ref = stage(batch), stage({**batch, "image": x.float() / 255})
+    assert (
+        out["image"].dtype == torch.float32 and 0 <= out["image"].min() <= out["image"].max() <= 1
+    )
+    assert torch.equal(out["image"], ref["image"]) and torch.equal(out["target"], ref["target"])

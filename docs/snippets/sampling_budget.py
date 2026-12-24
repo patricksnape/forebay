@@ -42,7 +42,7 @@ print(
 )
 
 pipe = forebay.Pipeline(budget, forebay.Audio(rate=8000)).to_torch("cuda:0")
-for step, batch in pipe:
+for step, batch in pipe.steps():
     print(
         step, tuple(batch["audio"].shape), "lengths", batch["length"].tolist()
     )

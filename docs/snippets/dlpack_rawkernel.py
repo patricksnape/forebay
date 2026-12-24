@@ -32,7 +32,7 @@ extern "C" __global__ void count_above(
 
 libcuda = ctypes.CDLL("libcuda.so.1")  # the driver API, for "any C library"
 
-for step, batch in pipe:
+for step, batch in pipe.steps():
     with batch["image"].export(stream.ptr) as v:
         n = int(np.prod(v.shape))
         with stream:  # the launch is queued on the export stream

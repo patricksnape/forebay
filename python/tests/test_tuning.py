@@ -174,7 +174,7 @@ def test_tune_ram_budget_stops_trials():
         def tuned(self, t):
             return replace(self, _tuning=t)
 
-        def __iter__(self):
+        def steps(self):
             hold = []
             la = self._tuning.loader.lookahead if self._tuning else None
             mb = 40 if la and la >= 64 else 0
@@ -284,7 +284,7 @@ def test_tune_warns_on_a_device_less_pipeline_where_a_gpu_is(monkeypatch):
         def tuned(self, t):
             return self
 
-        def __iter__(self):
+        def steps(self):
             for i in range(10_000):
                 yield i, {}
 
@@ -357,7 +357,7 @@ def test_a_run_stops_after_its_first_second():
         _lib = lib
         plan = types.SimpleNamespace(local_batch_size=1)
 
-        def __iter__(self):
+        def steps(self):
             for i in range(10_000):
                 time.sleep(0.005)
                 yield i, {}

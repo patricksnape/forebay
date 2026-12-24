@@ -321,9 +321,9 @@ impl CpuAugmentExec {
         let Values(draws) = draws;
         let pool = pool.get();
         let a = HostArray::import(x, "augment")?;
-        if a.dtype() != DType::U8 {
+        if !matches!(a.dtype(), DType::U8 | DType::F32) {
             return Err(value_err(format!(
-                "augment: uint8 images expected, got {}",
+                "augment: uint8 images, or float32 images in [0, 1], expected, got {}",
                 a.dtype().name()
             )));
         }
@@ -337,9 +337,9 @@ impl CpuAugmentExec {
         } else {
             vec![dims[0] as i64, 3, ch as i64, cw as i64]
         };
-        let x = a.planes::<u8>(dims, strides)?;
         macro_rules! go {
-            ($t:ty) => {{
+            ($i:ty, $t:ty) => {{
+                let x = a.planes::<$i>(dims, strides)?;
                 let (tensor, mut ob) = self.regions.alloc(shape, self.out)?;
                 let out = ob.elems::<$t>();
                 py.detach(|| {
@@ -350,10 +350,13 @@ impl CpuAugmentExec {
                 Ok(tensor)
             }};
         }
-        match self.out {
-            DType::BF16 => go!(bf16),
-            DType::F16 => go!(f16),
-            _ => go!(f32),
+        match (a.dtype(), self.out) {
+            (DType::U8, DType::BF16) => go!(u8, bf16),
+            (DType::U8, DType::F16) => go!(u8, f16),
+            (DType::U8, _) => go!(u8, f32),
+            (_, DType::BF16) => go!(f32, bf16),
+            (_, DType::F16) => go!(f32, f16),
+            _ => go!(f32, f32),
         }
     }
 }

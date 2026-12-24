@@ -70,7 +70,7 @@ base = (
     .kernel(*center)
 )
 
-for step, batch in base.to_torch("cuda:0"):  # torch tensors
+for step, batch in base.to_torch("cuda:0").steps():  # torch tensors
     c = batch["centred"]
     zero_mean = c.mean(dim=(1, 2, 3)).abs().max().item() < 1e-3
     assert zero_mean
@@ -86,7 +86,9 @@ for step, batch in base.to_torch("cuda:0"):  # torch tensors
         kept,
     )
     break
-for step, batch in base.to_dlpack(0):  # no array library: forebay's own tensors
+for step, batch in base.to_dlpack(
+    0
+).steps():  # no array library: forebay's own tensors
     c = batch["centred"]
     print("dlpack:", c)
     zero_mean = (

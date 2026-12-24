@@ -21,7 +21,7 @@ print("union rows", attrs.rows, "dataset names", attrs.names.get("dataset"))
 
 def take(p, n):
     out_ = []
-    for i, (_, x) in enumerate(p):
+    for i, (_, x) in enumerate(p.steps()):
         out_.append({k: v.clone() if torch.is_tensor(v) else v for k, v in x.items()})
         if i == n - 1:
             break

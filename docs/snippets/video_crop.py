@@ -32,7 +32,7 @@ def first(clips: forebay.Clips, *ops: Any) -> forebay.Batch:
         units=clips,
     )
     pipe = forebay.Pipeline(plan, forebay.Video()).transform(*ops)
-    _, b = next(iter(pipe.to_torch("cuda:0")))
+    _, b = next(pipe.to_torch("cuda:0").steps())
     return b
 
 

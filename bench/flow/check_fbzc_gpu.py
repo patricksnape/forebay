@@ -18,8 +18,8 @@ N = int(sys.argv[2]) if len(sys.argv) > 2 else 20
 
 
 def pipe(name, fmt, codec, dec):
-    return iter(sintel_pipeline(os.path.join(S, name), 6, fmt, dec).transform(fb.Resize((436, 1024)))
-                .to_torch("cuda:0", tuning=fb.Tuning(loader=fb.tuning.Loader(threads=10), image=fb.tuning.Image(staging_mb=96))))
+    return (sintel_pipeline(os.path.join(S, name), 6, fmt, dec).transform(fb.Resize((436, 1024)))
+                .to_torch("cuda:0", tuning=fb.Tuning(loader=fb.tuning.Loader(threads=10), image=fb.tuning.Image(staging_mb=96))).steps())
 
 
 ref = pipe("lance-png", fb.ImageFormat.AUTO, fb.Codec.SHUFFLE_ZSTD, fb.Decompress.CPU)

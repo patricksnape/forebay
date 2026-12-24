@@ -28,7 +28,7 @@ and contrast. Each batch contains 32 images, so `train.plan.steps(0)` returns 7.
 --8<-- "snippets/train_loop.py:train"
 ```
 
-The loop `for step, batch in train` continues across [epoch boundaries](../concepts/model.md#epochs).
+The loop `for step, batch in train.steps()` continues across [epoch boundaries](../concepts/model.md#epochs).
 After every seven steps, it calls `evaluate`. After 21 steps, it stops.
 
 `batch["image"]` is a normalised `float32` tensor of shape `(32, 3, 64, 64)` and

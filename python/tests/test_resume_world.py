@@ -29,7 +29,7 @@ def _pipe(root, size, rank):
 
 
 def _rows(p, n, it=None):
-    it = it or iter(p)
+    it = it or p.steps()
     out = []
     for i, (step, b) in enumerate(it):
         out.append((step, [int(x) for x in np.asarray(b["row"])]))

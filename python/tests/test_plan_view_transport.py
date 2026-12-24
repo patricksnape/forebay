@@ -61,7 +61,7 @@ def test_the_plan_view_predicts_the_requests_and_bytes_read(served, lane, shuffl
     pipe = pipe.tuned(forebay.Tuning(loader=forebay.tuning.Loader(lookahead=1))).to_numpy()
     with srv.lock:
         srv.media.clear()
-    it = iter(pipe)
+    it = pipe.steps()
     for _ in range(8):
         next(it)
     last, still = -1, 0
@@ -122,7 +122,7 @@ def test_a_dataset_written_again_at_the_same_url_is_read_afresh(tmp_path):
                 forebay.Tensor("t", dtype=forebay.DType.INT64, shape=(1,)),
                 forebay.Fields("label"),
             ).to_numpy()
-            it = iter(pipe)
+            it = pipe.steps()
             _, b = next(it)
             it.close()
             np.testing.assert_array_equal(np.asarray(b["t"]).reshape(-1), np.asarray(b["label"]))

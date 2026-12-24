@@ -14,7 +14,7 @@ pipe = (
     .to_torch("cuda:0")
 )
 shapes = Counter()
-for step, batch in pipe:
+for step, batch in pipe.steps():
     shapes[tuple(batch["image"].shape)] += 1  # one bucket per batch
     if step == 23:
         break
@@ -34,7 +34,7 @@ pipe = (
     .transform(forebay.Resize(None, fit=forebay.Fit.COVER), forebay.HFlip())
     .to_torch("cuda:0")
 )
-for step, batch in pipe:
+for step, batch in pipe.steps():
     print(
         "bucket_of=...:", tuple(batch["image"].shape), "bucket", batch["bucket"]
     )
@@ -52,7 +52,7 @@ pipe = (
     )
     .to_torch("cuda:0")
 )
-for step, batch in pipe:
+for step, batch in pipe.steps():
     print(
         "SHORT_EDGE:",
         tuple(batch["image"].shape),

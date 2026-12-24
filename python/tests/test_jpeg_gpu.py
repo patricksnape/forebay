@@ -72,7 +72,7 @@ def _batches(root, jpeg, steps=3, share=0.25, image=None):
         .transform(fb.RandomResizedCrop(64), fb.HFlip())
         .to_torch("cuda:0", tuning=tuning)
     )
-    it = iter(p)
+    it = p.steps()
     out = []
     for i, (_, b) in enumerate(it):
         out.append(b["image"].to(torch.int16).cpu().numpy())

@@ -38,7 +38,7 @@ def main(argv=None):
         cfg = spdl.io.cuda_config(device_index=0, allocator=(torch.cuda.caching_allocator_alloc,
                                                              torch.cuda.caching_allocator_delete))
         diffs = []
-        for k, (_, b) in enumerate(pipe):
+        for k, (_, b) in enumerate(pipe.steps()):
             r = b["row"][0]
             # SPDL's --nvdec path (squash, as forebay); its CPU path letterboxes (fit + black bars).
             p = spdl.io.demux_video(paths[r])
@@ -56,7 +56,7 @@ def main(argv=None):
         return
     t0 = time.monotonic()
     frames = videos = 0
-    for _, b in pipe:
+    for _, b in pipe.steps():
         frames += int((b["frame"][0] >= 0).sum())
         videos += 1
         if videos >= n_videos:

@@ -179,4 +179,4 @@ def test_audio_beside_other_sources_refuses_buckets_budgets_and_windows(
         {"window": forebay.StorageWindow(reuse=1)},
     ):
         with pytest.raises(ValueError, match="fixed number of clips per step"):
-            next(iter(_audio(ds, RAW, **plan).to_numpy()))
+            next(_audio(ds, RAW, **plan).to_numpy().steps())

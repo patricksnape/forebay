@@ -18,7 +18,7 @@ def channel_means(x: jax.Array) -> jax.Array:
     return jnp.mean(x, axis=(0, 2, 3))
 
 
-for step, batch in pipe:
+for step, batch in pipe.steps():
     x, y = batch["image"], batch["label"]  # jax.Arrays on the GPU, zero-copy
     if step == 0:
         print(

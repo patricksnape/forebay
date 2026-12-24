@@ -46,7 +46,7 @@ pipe = forebay.Pipeline(
     forebay.Tensor("img", dtype=forebay.DType.FLOAT32, shape=(4, 4)),
     forebay.Tensor("flow", dtype=forebay.DType.FLOAT32, shape=(4, 4)),
 ).to_torch("cuda:0")
-for step, batch in pipe:
+for step, batch in pipe.steps():
     print(
         batch["img"].shape,
         batch["img"][:, 0, 0].tolist(),

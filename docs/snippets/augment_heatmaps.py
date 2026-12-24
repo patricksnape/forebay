@@ -42,7 +42,7 @@ pipe = (
     .heatmaps(forebay.Heatmaps(sigma=2.0, stride=4))
     .to_torch("cuda:0")
 )
-_, b = next(iter(pipe))
+_, b = next(pipe.steps())
 hm, pts = b["heatmap"], b["points"]
 print("heatmap", hm.dtype, tuple(hm.shape), " points", tuple(pts.shape))
 peak = hm.flatten(2).argmax(2)  # per sample and point: where the heatmap peaks

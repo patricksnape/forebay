@@ -411,3 +411,28 @@ def test_intrinsics_follow_the_image():
     K2 = fb.geometric.crop_intrinsics(K.cpu(), crop, (60, 80))
     expect = (pts_cv.cpu() + 0.5 - crop[:, None, :2]) * torch.tensor([80 / 40.0, 60 / 30.0]) - 0.5
     assert torch.allclose(proj(K2.cuda().float()).cpu(), expect.float(), atol=1e-3)
+
+
+@pytest.mark.parametrize("dtype", [None, torch.bfloat16])
+@pytest.mark.parametrize(
+    "ops",
+    [
+        (fb.Normalize(),),
+        (fb.HFlip(), fb.ColorJitter(0.4, 0.4, 0.4, 0.1), fb.Normalize()),
+        (fb.RandomAffine(degrees=20.0), fb.GaussianBlur(5), fb.RandomErasing(p=1.0)),
+    ],
+    ids=["normalize", "contrast", "blur"],
+)
+def test_float_images_match_their_bytes(ops, dtype):
+    x = torch.randint(0, 256, (6, 3, 40, 32), dtype=torch.uint8, device="cuda")
+    # (divided on the host: the GPU's float division may differ in the last bit)
+    y = (x.cpu().float() / 255).to("cuda")
+    draws = np.arange(6)
+    a, b = A.fused(x, ops, draws, dtype=dtype), A.fused(y, ops, draws, dtype=dtype)
+    torch.testing.assert_close(a, b, rtol=0, atol=2e-2 if dtype else 1e-5)
+
+
+def test_randaugment_refuses_float_images():
+    x = torch.zeros(2, 3, 32, 32, device="cuda")
+    with pytest.raises(Exception, match="RandAugment works on uint8 images, got float32"):
+        A.fused(x, (fb.RandAugment(),), [0, 1])

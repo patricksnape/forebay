@@ -30,7 +30,7 @@ def test_pack_iterates(tmp_path):
         .transform(fb.RandomResizedCrop(32), fb.HFlip())
         .to_numpy(0, tuning=fb.Tuning(loader=fb.tuning.Loader(threads=2)))
     )
-    it = iter(p)
+    it = p.steps()
     seen = []
     for i, (_, b) in enumerate(it):
         assert b["image"].shape == (8, 3, 32, 32) and b["image"].any()

@@ -15,7 +15,7 @@ plan = forebay.Plan(
     last=forebay.Last.PARTIAL,
 )
 pipe = forebay.Pipeline(plan, forebay.Audio(rate=16000)).to_torch("cpu")
-for step, b in itertools.islice(pipe, 4):
+for step, b in itertools.islice(pipe.steps(), 4):
     n, t = b["audio"].shape
     print(
         f"step {step}: bucket {b['bucket']}, {n} clips x {t / 16000:.0f} s padded = {n * t / 16000:.0f} s,"

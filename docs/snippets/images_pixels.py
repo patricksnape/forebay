@@ -32,7 +32,7 @@ pipe = (
     .transform(forebay.RandomResizedCrop(64), forebay.HFlip())
     .to_numpy()
 )
-step, batch = next(iter(pipe))
+step, batch = next(pipe.steps())
 print("raw:", batch["image"].shape, batch["image"].dtype)
 
 # Normalize takes one mean and one standard deviation per channel, on the [0, 1]
@@ -51,7 +51,7 @@ pipe = (
     )
     .to_numpy()
 )
-step, batch = next(iter(pipe))
+step, batch = next(pipe.steps())
 x = batch["image"]
 print(
     "normalised:", x.shape, x.dtype, f"mean {x.mean():.2f}, std {x.std():.2f}"

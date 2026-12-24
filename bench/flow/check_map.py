@@ -42,7 +42,7 @@ for i, (_, b) in zip(range(N), base()):
     ref.append({k: v.clone() for k, v in o.items() if isinstance(v, torch.Tensor)})
 for overlap in (False, True):
     p = base().map(aug_fn(), overlap=overlap)
-    it = iter(p)
+    it = p.steps()
     bad = 0
     for i in range(N):
         step, o = next(it)

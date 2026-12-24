@@ -55,7 +55,7 @@ pipe = forebay.Pipeline(
         loss_mask=True, documents=forebay.Documents(cu_seqlens=True)
     ),
 ).to_torch("cuda")
-step, batch = next(iter(pipe))
+step, batch = next(pipe.steps())
 inputs, targets, mask = (
     batch["tokens"][:, :-1],
     batch["tokens"][:, 1:],

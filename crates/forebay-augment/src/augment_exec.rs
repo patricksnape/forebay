@@ -74,7 +74,8 @@ impl AugmentExec {
     pub fn new(ctx: Arc<CudaContext>, spec: AugmentSpec) -> Result<Self> {
         ctx.bind_to_thread()?;
         let out = dtype_suffix(spec.out)?;
-        // (load every kernel the stage may launch now: a missing one fails here, not mid-epoch)
+        // (load every kernel the stage may launch on uint8 images now: a missing one fails here, not mid-epoch;
+        // the few stages that read float32 images load theirs on the first batch)
         let mut names: Vec<String> = [
             "augment_main_part",
             "augment_main_f32",
@@ -119,7 +120,7 @@ impl AugmentExec {
             .unwrap_or((h, w))
     }
 
-    /// Augment `x` (uint8 [draws x `frames`, 3, h, w] or clips [draws, T, 3, h, w], any
+    /// Augment `x` (uint8, or float32 in [0, 1], [draws x `frames`, 3, h, w] or clips [draws, T, 3, h, w], any
     /// strides, on this executor's GPU), column `column`; with `occlude`, Occlude's boxes are filled
     /// last (a clip's frames share its boxes). Returns the output [images, 3, ch, cw] (clips: [B, T,
     /// 3, ch, cw]) of the stage's dtype, ready on this executor's stream (consumers wait at export);
@@ -144,7 +145,7 @@ impl AugmentExec {
         };
         let n_img = draws.len() as i64 * frames as i64;
         let ok = xv.memory == Memory::Cuda(self.ctx.ordinal() as i32)
-            && xv.dtype == DType::U8
+            && matches!(xv.dtype, DType::U8 | DType::F32)
             && if video {
                 xv.shape[0] * xv.shape[1] == n_img && xv.shape[2] == 3
             } else {
@@ -152,12 +153,18 @@ impl AugmentExec {
             };
         if !ok {
             return Err(Error::Other(format!(
-                "augment: uint8 [{n_img}, 3, H, W] (or clips [B, T, 3, H, W]) on GPU {} expected, got {} {:?} on {:?}",
+                "augment: uint8 images, or float32 images in [0, 1], [{n_img}, 3, H, W] (or clips [B, T, 3, H, W]) on GPU {} expected, got {} {:?} on {:?}",
                 self.ctx.ordinal(),
                 xv.dtype.name(),
                 xv.shape,
                 xv.memory
             )));
+        }
+        let float = xv.dtype == DType::F32;
+        if float && self.spec.ra.is_some() {
+            return Err(Error::Other(
+                "augment: RandAugment works on uint8 images, got float32".into(),
+            ));
         }
         let nd = xv.shape.len();
         let (h, w) = (xv.shape[nd - 2] as u32, xv.shape[nd - 1] as u32);
@@ -167,7 +174,8 @@ impl AugmentExec {
         } else {
             vec![n_img, 3, ch as i64, cw as i64]
         };
-        let (spec, tables) = self.batch_spec(frames, h, w, draws, column, occlude, &shape)?;
+        let (spec, tables) =
+            self.batch_spec(frames, h, w, draws, column, occlude, &shape, float)?;
         let mut out = self.kx.run(&spec, vec![x], &tables.slices(), draws)?;
         Ok(out.remove(0))
     }
@@ -184,6 +192,7 @@ impl AugmentExec {
         column: u32,
         occlude: bool,
         shape: &[i64],
+        float: bool,
     ) -> Result<(KernelSpec, Tables)> {
         let n = draws.len();
         let n_img = (n as u32) * frames.max(1);
@@ -420,6 +429,12 @@ impl AugmentExec {
             }
         }
         let means = ks.output(OutputSpec::new("float32", &[n_img as i64], true, false));
+        // (the variants that read float32 images)
+        let kernel = if float {
+            "augment_main_float"
+        } else {
+            "augment_main"
+        };
         let main = |src: Binding, dst: Binding, part: Binding, f: i32| {
             vec![
                 src,
@@ -456,7 +471,7 @@ impl AugmentExec {
                 false,
             ));
             ks.launches.push(Launch::new(
-                "augment_main_part",
+                &format!("{kernel}_part"),
                 main(src.clone(), src.clone(), b_out(part), flags),
                 [n_img, nb_out, 1],
             ));
@@ -471,7 +486,7 @@ impl AugmentExec {
                 [n_img, 1, 1],
             ));
         }
-        let main_out = format!("augment_main_{}", self.out);
+        let main_out = format!("{kernel}_{}", self.out);
         if !blur {
             ks.launches.push(Launch::new(
                 &main_out,
@@ -484,7 +499,7 @@ impl AugmentExec {
             let tbuf = ks.output(OutputSpec::new("float32", &[plane], false, false));
             let epix = late & bit(AugFlag::Epix);
             ks.launches.push(Launch::new(
-                "augment_main_f32",
+                &format!("{kernel}_f32"),
                 main(src, b_out(ta), b_out(means), flags | epix),
                 [n_img, nb_out, 1],
             ));

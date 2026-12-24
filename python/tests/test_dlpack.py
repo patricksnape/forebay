@@ -48,7 +48,7 @@ def _pipe(root, **kw):
 
 def _first(p, n=2):
     out = []
-    it = iter(p)
+    it = p.steps()
     for i, (_, b) in enumerate(it):
         out.append(b)
         if i + 1 == n:
@@ -164,7 +164,7 @@ sys.modules["torch"] = None; sys.modules["jax"] = None
 import forebay as fb
 p = (fb.Pipeline(fb.Plan(fb.Dataset({root!r}), global_batch_size=8, shuffle=fb.Shuffle.NONE), fb.Image(), fb.Fields("label"))
      .transform(fb.Resize(56), fb.CenterCrop(48), fb.HFlip(0.5), fb.Normalize((0.5, 0.5, 0.5), (0.25, 0.25, 0.25))).to_numpy(0, tuning=fb.Tuning(loader=fb.tuning.Loader(threads=2))))
-it = iter(p)
+it = p.steps()
 _, b = next(it)
 it.close()
 assert b["image"].shape == (8, 3, 48, 48) and b["image"].dtype == "float32", b["image"]

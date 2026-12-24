@@ -63,7 +63,7 @@ plan = forebay.Plan(
 )
 pipe = forebay.Pipeline(plan, forebay.Tokens(loss_mask=True)).to_numpy()
 print(pipe.check())
-step, batch = next(iter(pipe))
+step, batch = next(pipe.steps())
 targets, mask = batch["tokens"][:, 1:], batch["loss_mask"]
 print("counted ids:", [words[i] for i in targets[0][mask[0] == 1][:4]])
 
@@ -92,7 +92,7 @@ plan = forebay.Plan(
     units=forebay.TokenWindows(64, packing=forebay.DocumentPacking(pad_id=0)),
 )
 pipe = forebay.Pipeline(plan, forebay.Tokens(loss_mask=True)).to_numpy()
-step, again = next(iter(pipe))
+step, again = next(pipe.steps())
 same_targets = bool(np.array_equal(again["loss_mask"], mask))
 assert same_targets
 print("same targets:", same_targets)

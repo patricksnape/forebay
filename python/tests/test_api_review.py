@@ -63,7 +63,7 @@ def test_decoder_sizing_moves_targets_with_the_images(ds):
             "mask", dtype=fb.DType.UINT8, shape=(16, 16), role=fb.Role.MASK, belongs_to="image"
         ),
     )
-    _, b = next(iter(p.transform(fb.Resize((8, 8))).to_numpy()))
+    _, b = next(p.transform(fb.Resize((8, 8))).to_numpy().steps())
     assert b["image"].shape[-2:] == (8, 8) and b["mask"].shape[-2:] == (8, 8)
     assert np.array_equal(b["mask"], np.broadcast_to(b["row"][:, None, None], b["mask"].shape))
 
@@ -108,7 +108,7 @@ def test_row_selections_checkpoint_by_membership(ds):
     states = []
     for rows in tables:
         p = fb.Pipeline(_plan(ds, rows=rows), fb.Image()).to_numpy()
-        next(iter(p))
+        next(p.steps())
         states.append(p.state_dict())
     # Arrow, NumPy and a list of the same rows: one fingerprint.
     assert len({s["plan"] for s in states}) == 1
@@ -138,7 +138,7 @@ def test_batch_schema_describes_the_next_batch_and_changes_nothing(ds):
     assert s["mask"].shape == (2, 16, 16) and s["failures"].kind == "count"
     assert "image" in str(s) and "uint8" in str(s)
     # The pipeline's position is unchanged.
-    assert p.state_dict()["step"] == 0 and next(iter(p))[0] == 0
+    assert p.state_dict()["step"] == 0 and next(p.steps())[0] == 0
 
 
 def test_a_mask_image_column_is_resized_by_nearest_neighbour(ds):
@@ -146,7 +146,7 @@ def test_a_mask_image_column_is_resized_by_nearest_neighbour(ds):
     p = fb.Pipeline(
         _plan(ds), fb.Image(), fb.Image("mask_png", role=fb.Role.MASK, belongs_to="image")
     ).transform(fb.Resize((8, 8)))
-    _, b = next(iter(p.to_numpy()))
+    _, b = next(p.to_numpy().steps())
     assert set(np.unique(b["mask_png"])) <= {0, 8}
 
 
@@ -173,7 +173,7 @@ def test_a_mask_declared_on_its_source_follows_decoder_sizing(tmp_path):
             "mask", dtype=fb.DType.UINT8, shape=(16, 16), role=fb.Role.MASK, belongs_to="image"
         ),
     ).transform(fb.Resize((8, 8)))
-    _, b = next(iter(p.to_numpy()))
+    _, b = next(p.to_numpy().steps())
     assert b["image"].shape[-2:] == (8, 8) and b["mask"].shape[-2:] == (8, 8)
     assert np.array_equal(b["mask"], np.broadcast_to(b["row"][:, None, None], b["mask"].shape))
 
@@ -201,10 +201,10 @@ def test_restoring_at_an_epoch_start_keeps_the_stream_position(tmp_path):
         ).to_numpy()
 
     p = pipe()
-    full = [(s, b["row"].tolist()) for s, b in itertools.islice(p, 6)]
+    full = [(s, b["row"].tolist()) for s, b in itertools.islice(p.steps(), 6)]
     a, _ = p.plan.epoch_bounds(1)
     q = pipe()
-    for s, _ in itertools.islice(q, a):
+    for s, _ in itertools.islice(q.steps(), a):
         pass
     state = q.state_dict()
     assert state["step"] == a
@@ -232,7 +232,7 @@ def test_a_derived_pipeline_keeps_the_loaded_resume_point(ds):
 
 
 def test_standalone_audio_delivers_fields(ds):
-    b = next(iter(fb.Pipeline(_plan(ds), fb.Audio(), fb.Fields("label")).to_numpy()))[1]
+    b = next(fb.Pipeline(_plan(ds), fb.Audio(), fb.Fields("label")).to_numpy().steps())[1]
     assert "audio" in b and b["label"].tolist() == b["row"].tolist()
 
 
@@ -265,7 +265,7 @@ def test_consecutive_epochs_carry_the_stream_position(tmp_path):
 
     p = pipe()
     a, b = p.plan.epoch_bounds(1)
-    continuous = [b_["row"].tolist() for _, b_ in itertools.islice(p, b)][a:]
+    continuous = [b_["row"].tolist() for _, b_ in itertools.islice(p.steps(), b)][a:]
     q = pipe()
     for _ in q.epoch(0):
         pass
@@ -303,7 +303,7 @@ def test_a_checkpoint_needs_the_attributes_it_sampled_by(tmp_path):
     # The same rows and keys, the labels inverted.
     b = dataset("b", [1 - i % 2 for i in range(32)])
     p = pipe(a)
-    next(iter(p))
+    next(p.steps())
     state = p.state_dict()
     with pytest.raises(ValueError, match="sampled_by"):
         pipe(b).load_state_dict(state)
@@ -311,7 +311,7 @@ def test_a_checkpoint_needs_the_attributes_it_sampled_by(tmp_path):
     shutil.copytree(tmp_path / "a", tmp_path / "moved")
     q = pipe(fb.Dataset(str(tmp_path / "moved")))
     q.load_state_dict(state)
-    assert next(iter(q))[0] == 1
+    assert next(q.steps())[0] == 1
 
 
 def test_the_plan_view_reads_every_lane(tmp_path):
@@ -454,7 +454,7 @@ def test_reads_that_all_fail_raise_their_own_error(tmp_path, kind):
         else fb.Pipeline(plan, fb.Audio(rate=8000))
     )
     with pytest.raises(RuntimeError, match="fail|No such file") as e:
-        next(iter(pipe.to_numpy()))
+        next(pipe.to_numpy().steps())
     assert "engine stopped" not in str(e.value)
 
 

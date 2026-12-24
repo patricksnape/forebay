@@ -66,12 +66,15 @@ def _floats(*names: str) -> dict[str, float]:
 
 
 def _augment_main(
-    mode: int, name: str | Name, variants: Iterable[Mapping[str, DTypeArg]]
+    mode: int,
+    name: str | Name,
+    variants: Iterable[Mapping[str, DTypeArg]],
+    x: DType = DType.UINT8,
 ) -> Kernel:
     return _k(
         "forebay.kernels.augment:augment_main",
         {
-            **_ptrs("x_ptr", dtype=DType.UINT8),
+            **_ptrs("x_ptr", dtype=x),
             "out_ptr": In("out_ptr"),
             **_ptrs("part_ptr", "mean_ptr", "geo_ptr", "fac_ptr", dtype=DType.FLOAT32),
             **_ptrs("ord_ptr", "gray_ptr", dtype=DType.INT32),
@@ -189,6 +192,9 @@ def declarations() -> list[Kernel]:
         # Augment (forebay_augment::augment_exec).
         _augment_main(0, "augment_main_part", ({"out_ptr": DType.FLOAT32},)),
         _augment_main(1, Name("augment_main", "out_ptr"), out_variants),
+        # (the same on float32 images in [0, 1])
+        _augment_main(0, "augment_main_float_part", ({"out_ptr": DType.FLOAT32},), x=DType.FLOAT32),
+        _augment_main(1, Name("augment_main_float", "out_ptr"), out_variants, x=DType.FLOAT32),
         _k(
             f"{aug}:augment_blur",
             {

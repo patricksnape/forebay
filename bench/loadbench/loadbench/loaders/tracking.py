@@ -131,7 +131,7 @@ def forebay(uri: str, meta: str, batch: int = 8, frames: int = 8, size: int = 25
     clips = fb.Clips(frames=frames, stride=1, within=UNITS, crop="box", jitter=tuple(jitter))
     pipe = (fb.Pipeline(fb.Plan(ds, global_batch_size=batch, units=clips), fb.Video(decode=fb.VideoDecode(decode)))
             .transform(fb.Resize((size, size))).to_torch("cuda:0", tuning=fb.Tuning(video=fb.tuning.Video(cpu_decoders=cpu_threads))))
-    for _, b in pipe:
+    for _, b in pipe.steps():
         fr, cr = b["frame"].numpy(), b["crop"].numpy()
         pts = np.stack([lm[vids[r]][np.clip(fr[i], 0, len(lm[vids[r]]) - 1)] for i, r in enumerate(b["row"])])
         pts = (pts - cr[:, None, None, :2]) * (size / cr[:, None, None, 2:3])
@@ -167,7 +167,7 @@ def forebay_jpeg(uri: str, meta: str, batch: int = 8, frames: int = 8, size: int
     row_video = np.repeat(np.arange(len(vids)), counts)
     pipe = (jpeg_pipeline(uri, meta, batch, frames, size, jitter, dct_scaling, endpoint)
             .to_torch("cuda:0", tuning=fb.Tuning(loader=fb.tuning.Loader(threads=threads, lookahead=lookahead), io=fb.tuning.IO(io_limit=io_limit))))
-    for _, b in pipe:
+    for _, b in pipe.steps():
         rows, cr = b["row"], b["crop"].numpy()
         v = row_video[rows]
         f = rows - first[v]
@@ -200,7 +200,7 @@ def forebay_precrop(uri: str, meta: str, batch: int = 8, frames: int = 8, size: 
     clips = fb.Clips(frames=frames, stride=1, crop="box", jitter=tuple(jitter))
     pipe = (fb.Pipeline(fb.Plan(ds, global_batch_size=batch, units=clips), fb.Video(decode=fb.VideoDecode(decode)))
             .transform(fb.Resize((size, size))).to_torch("cuda:0", tuning=fb.Tuning(video=fb.tuning.Video(cpu_decoders=cpu_threads))))
-    for _, b in pipe:
+    for _, b in pipe.steps():
         fr, cr = b["frame"].numpy(), b["crop"].numpy()
         pts = []
         for i, r in enumerate(b["row"]):

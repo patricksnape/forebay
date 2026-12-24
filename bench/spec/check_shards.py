@@ -37,7 +37,7 @@ print("manifest:", fb.index.shards(root, root))
 def batches(uri, n=8, endpoint=None, **kw):
     p = (fb.Pipeline(fb.Plan(fb.Dataset(uri, endpoint=endpoint), global_batch_size=B, shuffle=fb.Shuffle.NONE, seed=0), fb.Image()).transform(fb.Resize(146), fb.CenterCrop(128)).to_torch("cuda:0", **kw))
     out = []
-    for i, (_, b) in enumerate(p):
+    for i, (_, b) in enumerate(p.steps()):
         out.append((b["image"].cpu(), b["label"].cpu(), b["row"].tolist()))
         if i == n - 1:
             break
@@ -63,7 +63,7 @@ assert all(torch.equal(a[0], b[0]) for a, b in zip(ref, hl)), "http lance != loc
 print(f"http Lance dataset: == local")
 
 sizes = []
-for _, (_, b) in zip(range(3), fb.Pipeline(fb.Plan(fb.Dataset(root), global_batch_size=B, shuffle=fb.Shuffle.NONE), fb.Fields("label"), fb.Python(lambda s: {"n": len(s["image"]), "label": s["label"]}, columns=["image"]))):
+for _, (_, b) in zip(range(3), fb.Pipeline(fb.Plan(fb.Dataset(root), global_batch_size=B, shuffle=fb.Shuffle.NONE), fb.Fields("label"), fb.Python(lambda s: {"n": len(s["image"]), "label": s["label"]}, columns=["image"])).steps()):
     sizes += b["n"].tolist()
 assert sizes[:B] == [len(open(p, "rb").read()) for p in t["source"][:B]]
 print("python stage over shards: bytes match")

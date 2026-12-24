@@ -17,7 +17,7 @@ def _blobs(ds_uri, n):
         fb.Plan(fb.Dataset(ds_uri), global_batch_size=n, seed=0, shuffle=fb.Shuffle.NONE),
         fb.Python(lambda s: {"v": np.frombuffer(s["blob"], np.uint8).copy()}),
     ).tuned(fb.Tuning(python=fb.tuning.Python(threads=1)))
-    it = iter(p)
+    it = p.steps()
     _, b = next(it)
     it.close()
     return [bytes(v) for v in b["v"]]
@@ -85,7 +85,7 @@ def test_a_directory_never_indexed_says_to_index_it(tmp_path):
     for use in (
         lambda: len(ds),
         lambda: plan.steps(0),
-        lambda: next(iter(fb.Pipeline(plan, fb.Image()).to_numpy())),
+        lambda: next(fb.Pipeline(plan, fb.Image()).to_numpy().steps()),
     ):
         with pytest.raises(Exception, match="has no forebay manifest.*forebay.index.files"):
             use()

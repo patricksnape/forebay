@@ -19,6 +19,6 @@ pipe = (
     .transform(forebay.Resize((48, 48)), columns=["side"])
     .to_torch("cuda:0")
 )
-for step, b in itertools.islice(pipe, 1):
+for step, b in itertools.islice(pipe.steps(), 1):
     print({k: tuple(v.shape) for k, v in b.items() if hasattr(v, "shape")})
     print("rows", b["row"].tolist(), "start", b["start"].round(2).tolist())

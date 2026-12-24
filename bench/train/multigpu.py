@@ -95,7 +95,7 @@ def _rank_main(a: argparse.Namespace) -> None:
 
                 p = primed_pipeline(p, a.primed)
             dev = [f"cuda:{d}" for d in devs] if a.mode == "devices" else f"cuda:{devs[0]}"
-            it = iter(p.to_torch(dev))
+            it = p.to_torch(dev).steps()
             try:
                 for _, b in it:
                     bs = b if isinstance(b, list) else [b]
@@ -394,7 +394,7 @@ def check(a: argparse.Namespace) -> int:
         p = forebay.Pipeline(dataclasses.replace(plan, world_size=n, rank=r), forebay.Image(), forebay.Fields("label")).transform(forebay.RandomResizedCrop(32), forebay.HFlip()).to_numpy()
         if state is not None:
             p.load_state_dict(state)
-        it = iter(p)
+        it = p.steps()
         got = [np.asarray(next(it)[1]["row"]).tolist() for _ in range(k)]
         it.close()
         return got, p

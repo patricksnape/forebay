@@ -959,7 +959,7 @@ def measure(
     early: float | None = None
     stopped = False
     watch = _RamWatch(ram_limit)
-    it = iter(p)
+    it = p.steps()
     try:
         for i, (_, b) in enumerate(it):
             if watch.over.is_set():

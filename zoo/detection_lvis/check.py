@@ -64,7 +64,7 @@ cf, cr = cat_dist(rows), cat_dist(np.concatenate(ref))
 r.check("category distribution of samples (TV)", tv(cf, cr) < 0.06, tv=tv(cf, cr))
 hom = np.mean([len(set(land[b])) == 1 for b in rows.reshape(-1, B)])
 r.check("batches of one orientation", hom >= 0.99, share=float(hom), well_formed=float(v.steps["well_formed"].mean()))
-it = iter(pipe.to_torch("cuda:0"))
+it = pipe.to_torch("cuda:0").steps()
 got = []
 for i, (_, b) in enumerate(it):
     got.append(b["row"].tolist())

@@ -46,7 +46,7 @@ def forebay_run(blocks: bool, tune: bool = False):
     pipe = _bench.tuned(pipe) if tune else pipe
 
     def gen():
-        it = iter(pipe.to_torch("cuda:0"))
+        it = pipe.to_torch("cuda:0").steps()
         try:
             for _, b in it:
                 _bench._check(b)

@@ -106,7 +106,7 @@ def train(resume: str | None = None, steps: int = 20) -> list[np.ndarray]:
         pipe.load_state_dict(saved["pipe"])
         done = saved["batches"]
     rows = []
-    for _, b in pipe:  # (endless: epochs follow one another)
+    for _, b in pipe.steps():  # (endless: epochs follow one another)
         rows.append(np.asarray(b["row"]))
         # (NHWC for nnx.Conv)
         image = jnp.transpose(jnp.asarray(b["image"]), (0, 2, 3, 1))

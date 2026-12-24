@@ -621,7 +621,7 @@ def test_a_step_with_no_batch_near_it_raises_a_typed_error(tmp_path: Path) -> No
     plan = forebay.Plan(forebay.Dataset(str(tmp_path / "ds")), global_batch_size=2, seed=0)
     pipe = forebay.Pipeline(plan, forebay.Image()).transform(forebay.Resize((8, 8))).to_numpy()
     with pytest.raises(forebay.errors.StepFailed, match="on_failure=") as e:
-        next(iter(pipe))
+        next(pipe.steps())
     assert e.value.step == 0 and len(e.value.samples) == 2
     assert all(s.step == 0 and s.reason in str(e.value) for s in e.value.samples)
     # The refused step is the one a checkpoint resumes at.
@@ -671,7 +671,7 @@ def test_valid_is_on_the_output_device_and_a_map_keeps_it(
         return {k: v for k, v in b.items() if k != "valid"}
 
     with _inject(name), pytest.raises(RuntimeError, match="removed batch\\['valid'\\]"):
-        next(iter(_pipe(data, name, device, forebay.OnFailure.REPLACE_OR_ZERO, stage=drop)))
+        next(_pipe(data, name, device, forebay.OnFailure.REPLACE_OR_ZERO, stage=drop).steps())
     kept = _batches(
         _pipe(data, name, device, forebay.OnFailure.REPLACE_OR_ZERO, stage=lambda b: b).epoch(0),
         name,
@@ -900,6 +900,6 @@ def test_engines_that_never_zero_deliver_valid_all_true(data: Data, tmp_path: Pa
         forebay.Image(),
         forebay.Fields("valid"),
     ).transform(forebay.Resize((8, 8)))
-    assert np.asarray(next(iter(named.to_numpy()))[1]["valid"]).tolist() == [1, 0, 1, 1]
+    assert np.asarray(next(named.to_numpy().steps())[1]["valid"]).tolist() == [1, 0, 1, 1]
     with pytest.raises(ValueError, match="'valid' is a key forebay writes"):
-        next(iter(named.to_numpy(on_failure=forebay.OnFailure.REPLACE_OR_ZERO)))
+        next(named.to_numpy(on_failure=forebay.OnFailure.REPLACE_OR_ZERO).steps())

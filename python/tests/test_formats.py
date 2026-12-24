@@ -47,7 +47,7 @@ def _decode(root, device, n):
     h, w = 48, 64
     pipe = forebay.Pipeline(plan, forebay.Image()).transform(forebay.Resize((h, w)))
     out = pipe.to_torch(device) if device != "cpu" else pipe.to_numpy()
-    _, b = next(iter(out))
+    _, b = next(out.steps())
     x = b["image"]
     x = x.cpu().numpy() if hasattr(x, "cpu") else np.asarray(x)
     return x.transpose(0, 2, 3, 1)
@@ -114,7 +114,7 @@ def test_a_batch_larger_than_the_read_arena_does_not_stall(tmp_path):
         .transform(forebay.RandomResizedCrop(32))
         .to_numpy(tuning=tuning)
     )
-    it = iter(pipe)
+    it = pipe.steps()
     for _ in range(3):
         _, b = next(it)
         assert b["image"].shape == (8, 3, 32, 32)

@@ -123,7 +123,7 @@ def test_compressed_tensors_round_trip_on_the_cpu(tmp_path: Path) -> None:
     raw = _pipe(_write(tmp_path / "raw", Codec.RAW)).to_numpy()
     packed = _pipe(_write(tmp_path / "fbzc", Codec.FBZC)).to_numpy()
     for step in range(4):
-        a, b = next(iter(raw)), next(iter(packed))
+        a, b = next(raw.steps()), next(packed.steps())
         _check(b[1])
         for k in ("fixed", "rag", "rag_len", "bytes", "row"):
             assert np.array_equal(a[1][k], b[1][k]), k
@@ -133,8 +133,8 @@ def test_compressed_tensors_round_trip_on_the_cpu(tmp_path: Path) -> None:
 @pytest.mark.parametrize("decompress", [Decompress.AUTO, Decompress.GPU, Decompress.CPU])
 def test_compressed_tensors_round_trip_on_the_gpu(tmp_path: Path, decompress: Decompress) -> None:
     torch = pytest.importorskip("torch")
-    raw = iter(_pipe(_write(tmp_path / "raw", Codec.RAW)).to_torch("cuda"))
-    packed = iter(_pipe(_write(tmp_path / "fbzc", Codec.FBZC), decompress).to_torch("cuda"))
+    raw = _pipe(_write(tmp_path / "raw", Codec.RAW)).to_torch("cuda").steps()
+    packed = _pipe(_write(tmp_path / "fbzc", Codec.FBZC), decompress).to_torch("cuda").steps()
     for step in range(4):
         _, a = next(raw)
         _, b = next(packed)
@@ -147,8 +147,8 @@ def test_compressed_tensors_round_trip_on_the_gpu(tmp_path: Path, decompress: De
 def test_the_gpu_needs_a_cuda_pipeline(tmp_path: Path) -> None:
     uri = _write(tmp_path / "fbzc", Codec.FBZC)
     with pytest.raises(RuntimeError, match="CUDA"):
-        next(iter(_pipe(uri, Decompress.GPU).to_numpy()))
-    _, b = next(iter(_pipe(uri, Decompress.AUTO).to_numpy()))
+        next(_pipe(uri, Decompress.GPU).to_numpy().steps())
+    _, b = next(_pipe(uri, Decompress.AUTO).to_numpy().steps())
     _check(b)
 
 
@@ -203,7 +203,7 @@ def test_multi_chunk_and_ragged_items_decode_the_same_on_the_gpu(
             forebay.Tensor("u8", decompress=dec),
         ).to_torch("cuda", tuning=tuning)
 
-    raw, packed = iter(pipe("raw", Decompress.AUTO)), iter(pipe("z", decompress))
+    raw, packed = pipe("raw", Decompress.AUTO).steps(), pipe("z", decompress).steps()
     for _ in range(6):
         _, a = next(raw)
         _, b = next(packed)
@@ -230,7 +230,7 @@ def test_compressed_tensors_round_trip_in_a_window_plan_on_the_gpu(tmp_path: Pat
             forebay.Tensor("rag", pad=5, decompress=dec),
             forebay.Tensor("bytes", decompress=dec),
         ).to_torch("cuda")
-        _, b = next(iter(pipe))
+        _, b = next(pipe.steps())
         return b
 
     a, b = run(Decompress.CPU), run(Decompress.GPU)
@@ -250,7 +250,7 @@ def test_compressed_tensors_round_trip_in_a_window_plan(tmp_path: Path) -> None:
     pipe = forebay.Pipeline(
         plan, forebay.Tensor("fixed"), forebay.Tensor("rag", pad=5), forebay.Tensor("bytes")
     ).to_numpy()
-    _, b = next(iter(pipe))
+    _, b = next(pipe.steps())
     _check(b)
 
 
@@ -312,7 +312,7 @@ def test_corrupt_and_wrong_size_blobs_are_failures(tmp_path: Path, shape: tuple[
         forebay.Dataset(out), global_batch_size=8, seed=0, shuffle=forebay.Shuffle.NONE
     )
     pipe = forebay.Pipeline(plan, forebay.Tensor("t")).to_numpy(max_failures=10)
-    _, b = next(iter(pipe))
+    _, b = next(pipe.steps())
     bad = (1, 3, 4, 6, 7)
     assert b["failures"] == len(bad)
     # (a failed row is replaced, whole, by the batch's next row that decoded, wrapping around)
@@ -344,11 +344,9 @@ def test_corrupt_and_wrong_size_blobs_are_failures_on_the_gpu(
         assert np.array_equal(b["t"][slot].cpu().numpy(), good[row]), slot
     # a lane that met corrupt blobs keeps decoding the next batch
     _, c = next(
-        iter(
-            forebay.Pipeline(plan, forebay.Tensor("t", decompress=Decompress.GPU)).to_torch(
-                "cuda", max_failures=10
-            )
-        )
+        forebay.Pipeline(plan, forebay.Tensor("t", decompress=Decompress.GPU))
+        .to_torch("cuda", max_failures=10)
+        .steps()
     )
     assert torch.equal(a["t"], c["t"])
 

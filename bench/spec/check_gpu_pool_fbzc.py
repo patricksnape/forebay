@@ -16,7 +16,7 @@ def run(pool_mb, decompress):
                              weights=W), fb.Image(column="img1", format=fb.ImageFormat.FBZC, decompress=decompress)).transform(fb.RandomResizedCrop((218, 512)), fb.HFlip(), columns=["img1"])
          .to_torch("cuda:0", tuning=fb.Tuning(loader=fb.tuning.Loader(threads=6),
                                                 image=fb.tuning.Image(gpu_pool_mb=pool_mb))))
-    it, out = iter(p), []
+    it, out = p.steps(), []
     for i, (_, b) in enumerate(it):
         out.append((b["row"].tolist(), b["img1"].clone()))
         if i == N - 1:

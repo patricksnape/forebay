@@ -18,7 +18,7 @@ def show(name: str, clips: forebay.Clips, *more: Any) -> dict[str, Any]:
     pipe = forebay.Pipeline(plan, forebay.Image(), *more).transform(
         forebay.Resize((32, 32))
     )
-    _, b = next(iter(pipe.to_torch("cpu")))
+    _, b = next(pipe.to_torch("cpu").steps())
     print(name, tuple(b["image"].shape), b["row"][:, [0, -1]].tolist())
     return b
 

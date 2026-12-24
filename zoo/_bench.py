@@ -589,7 +589,7 @@ def profile(entry: str, name: str, pipe, batches: int = 60, warm: int = 8, out_d
     path = os.path.join(out_dir, f"{entry}-{name.split()[0]}-{name.split()[1] if len(name.split()) > 1 else ''}.json")
     dev = getattr(pipe, "_device", None) or 0  # (a pipeline with no output call: GPU 0)
     p = pipe.to_torch(f"cuda:{dev}") if hasattr(pipe, "to_torch") else pipe
-    it = iter(p)
+    it = p.steps()
     for i, _ in enumerate(it):
         if i == warm:
             break

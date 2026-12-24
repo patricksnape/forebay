@@ -13,7 +13,7 @@ def make_pipeline() -> forebay.Pipeline:
 
 
 pipe = make_pipeline()
-for step, batch in pipe:
+for step, batch in pipe.steps():
     # ... train on the batch ...
     if step == 2:
         break
@@ -23,5 +23,5 @@ print("saved; the next step is", state["step"])
 # Later, in a new process:
 pipe = make_pipeline()
 pipe.load_state_dict(state)
-step, batch = next(iter(pipe))
+step, batch = next(pipe.steps())
 print("resumed at step", step)

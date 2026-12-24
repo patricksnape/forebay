@@ -32,7 +32,7 @@ def take(n=6, fit=fb.Fit.SQUASH, pad=None, decode=fb.VideoDecode.AUTO, crop=None
     p = (fb.Pipeline(fb.Plan(ds, global_batch_size=4, seed=3, units=fb.Clips(frames=4, stride=4, crop=crop)),
                      fb.Video(decode=decode))
          .transform(fb.Resize((224, 224), fit=fit, fill=pad)).to_torch("cuda:0"))
-    out, it = [], iter(p)
+    out, it = [], p.steps()
     for i, (_, b) in enumerate(it):
         out.append({k: (v.clone() if torch.is_tensor(v) else v) for k, v in b.items()})
         if i == n - 1:

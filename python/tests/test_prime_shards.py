@@ -34,7 +34,7 @@ def _pixels(ds, steps=4):
     pipe = forebay.Pipeline(
         forebay.Plan(ds, global_batch_size=8, seed=0, shuffle=forebay.Shuffle.NONE), forebay.Image()
     ).transform(forebay.Resize(18), forebay.CenterCrop(16))
-    it = iter(pipe.to_numpy())
+    it = pipe.to_numpy().steps()
     try:
         return np.concatenate([b["image"] for _, (_s, b) in zip(range(steps), it)])
     finally:

@@ -26,7 +26,7 @@ with (
         on_trace_ready=save,
     ) as prof,
 ):
-    for step, batch in pipe:
+    for step, batch in pipe.steps():
         model(batch["image"].float()).mean().backward()
         prof.step()
         if step == 15:

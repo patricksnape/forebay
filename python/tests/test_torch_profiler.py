@@ -32,7 +32,7 @@ def spans(path):
 @pytest.mark.parametrize("suffix", ["json", "json.gz"])
 def test_the_spans_are_on_the_profilers_clock(tmp_path, suffix):
     path = tmp_path / f"t.{suffix}"
-    it = iter(pipeline(tmp_path))
+    it = pipeline(tmp_path).steps()
     with forebay.trace():
         next(it)
         time.sleep(0.05)
@@ -55,7 +55,7 @@ def test_the_spans_are_on_the_profilers_clock(tmp_path, suffix):
 
 
 def test_the_consumers_waits_are_ranges_of_the_profiler(tmp_path):
-    it = iter(pipeline(tmp_path))
+    it = pipeline(tmp_path).steps()
     next(it)
     with profile(activities=[ProfilerActivity.CPU]) as prof:
         for _ in range(4):
@@ -82,7 +82,7 @@ def test_a_schedule_adds_each_cycle_its_own_steps(tmp_path):
             on_trace_ready=save,
         ) as prof,
     ):
-        for step, _ in pipeline(tmp_path):
+        for step, _ in pipeline(tmp_path).steps():
             time.sleep(0.005)
             prof.step()
             if step == 14:

@@ -12,7 +12,7 @@ plan = forebay.Plan(
     batching=forebay.Buckets(sizes=[(96, 96), (64, 128)]),
 )
 pipe = forebay.Pipeline(plan, forebay.Video()).to_torch("cuda:0")
-for step, b in itertools.islice(pipe, 2):
+for step, b in itertools.islice(pipe.steps(), 2):
     print(
         step,
         tuple(b["video"].shape),
@@ -31,5 +31,5 @@ plan = forebay.Plan(
     batching=forebay.Buckets(sizes=[(8, 96, 96), (4, 64, 128)]),
 )
 pipe = forebay.Pipeline(plan, forebay.Video()).to_torch("cuda:0")
-for step, b in itertools.islice(pipe, 2):
+for step, b in itertools.islice(pipe.steps(), 2):
     print(step, tuple(b["video"].shape))

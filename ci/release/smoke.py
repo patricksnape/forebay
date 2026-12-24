@@ -54,14 +54,14 @@ with tempfile.TemporaryDirectory() as d:
     if _forebay.HAS_CUDA and not _forebay.cuda_driver_present():
         # Without a driver a GPU lane fails with a clear error (not a crash or a panic).
         try:
-            next(iter(forebay.Pipeline(forebay.Plan(forebay.Dataset(os.path.join(d, "ds")), global_batch_size=8),
-                                       forebay.Image("blob")).transform(forebay.Resize(32), forebay.CenterCrop(32)).to_numpy(0)))
+            next(forebay.Pipeline(forebay.Plan(forebay.Dataset(os.path.join(d, "ds")), global_batch_size=8),
+                                       forebay.Image("blob")).transform(forebay.Resize(32), forebay.CenterCrop(32)).to_numpy(0).steps())
         except RuntimeError as e:
             assert "no NVIDIA driver" in str(e), e
         else:
             raise AssertionError("a GPU lane ran without a driver")
     # On the GPU where there is one, else on the CPU (every wheel has the engine).
-    it = iter(pipe if gpu else base.to_numpy())
+    it = pipe if gpu else base.to_numpy().steps()
     for step, b in it:
         assert sorted(int(v[0]) for v in b["v"]) == sorted(int(r) for r in b["row"])
         if step == 3:

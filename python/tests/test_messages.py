@@ -33,7 +33,7 @@ def test_a_map_that_returns_nothing(tmp_path: Path) -> None:
 
     pipe = _pipe(_dataset(tmp_path / "ds")).map(add)  # type: ignore[arg-type]
     with pytest.raises(TypeError, match=r"map stage .*add returned None: return the batch"):
-        next(iter(pipe.to_numpy()))
+        next(pipe.to_numpy().steps())
 
 
 def test_an_epoch_without_a_whole_batch(tmp_path: Path) -> None:

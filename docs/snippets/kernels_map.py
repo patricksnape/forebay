@@ -31,7 +31,7 @@ pipe = (
     .map(batch_mean, overlap=False)
     .to_torch("cuda:0")
 )
-for step, batch in pipe:
+for step, batch in pipe.steps():
     print(
         ".map   :",
         tuple(batch["mean"].shape),
@@ -59,7 +59,7 @@ py = forebay.Pipeline(
 ).to_torch(
     "cuda:0", tuning=forebay.Tuning(python=forebay.tuning.Python(threads=4))
 )
-for step, batch in py:
+for step, batch in py.steps():
     print(
         ".python:",
         {

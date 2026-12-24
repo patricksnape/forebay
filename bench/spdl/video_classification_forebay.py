@@ -52,7 +52,7 @@ def forebay_pipeline(args, rank, world_size, decode=fb.VideoDecode.NVDEC, raw=Fa
 
 def as_spdl_batches(pipe):
     """[B, T, C, H, W] uint8 -> [B, C, T, H, W] / 255 and labels, as SPDL's NvdecDecode + collate."""
-    for _, b in pipe:
+    for _, b in pipe.steps():
         yield {"video": b["video"].permute(0, 2, 1, 3, 4).float() / 255.0, "label": b["label"].clamp(min=0)}
 
 

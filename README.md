@@ -161,7 +161,7 @@ def make_pipeline() -> forebay.Pipeline:
 
 
 pipe = make_pipeline()
-for step, batch in pipe:
+for step, batch in pipe.steps():
     if step == 1:
         state = pipe.state_dict()
     if step == 2:
@@ -170,7 +170,7 @@ for step, batch in pipe:
 
 resumed = make_pipeline()
 resumed.load_state_dict(state)
-step, batch = next(iter(resumed))
+step, batch = next(resumed.steps())
 
 assert step == 2
 np.testing.assert_array_equal(batch["image"], expected)

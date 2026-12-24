@@ -43,7 +43,7 @@ pipe = (
     .kernel(kern)
     .to_torch("cuda:0")
 )
-for step, batch in pipe:
+for step, batch in pipe.steps():
     x, y = batch["image"], batch["bright"]
     print(sorted(batch))
     print(y.dtype, tuple(y.shape), "from", x.dtype)

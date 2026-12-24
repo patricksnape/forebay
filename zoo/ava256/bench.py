@@ -48,7 +48,7 @@ def optimized(workers, prefetch):
 
 def forebay_run(pipe):
     def gen():
-        it = iter(pipe.to_torch("cuda:0"))
+        it = pipe.to_torch("cuda:0").steps()
         try:
             for _, b in it:
                 _bench._check(b)

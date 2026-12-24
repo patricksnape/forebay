@@ -39,6 +39,6 @@ a = (
 )
 b = pipe.tuned(loaded)
 for name, p in (("to_torch(tuning=)", a), ("tuned()", b)):
-    for step, batch in p:
+    for step, batch in p.steps():
         print(name, tuple(batch["image"].shape))
         break

@@ -30,7 +30,7 @@ ref = reference.CustomImageDataset(reference.CLASSES, uri, transform=reference.t
 def batches(augment: bool) -> list[tuple[list[int], torch.Tensor, torch.Tensor]]:
     out = []
     pipe = forebay_loader.pipeline(uri, batch=B, seed=0, augment=augment).to_torch("cuda:0")
-    for step, b in pipe:
+    for step, b in pipe.steps():
         out.append((b["row"].tolist(), b["image"].cpu(), b["label"].cpu()))
         if step + 1 == STEPS:
             break

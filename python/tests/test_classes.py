@@ -15,7 +15,7 @@ NAMES = ["fox", "cat", "dog"]
 def _codes(ds: forebay.Dataset) -> list[int]:
     plan = forebay.Plan(ds, global_batch_size=3, shuffle=forebay.Shuffle.NONE)
     pipe = forebay.Pipeline(plan, forebay.Fields("species")).to_numpy()
-    return np.asarray(next(iter(pipe))[1]["species"]).tolist()
+    return np.asarray(next(pipe.steps())[1]["species"]).tolist()
 
 
 def _indexed(d: Path, values: list[str | None], classes: list[str] | None) -> forebay.Dataset:

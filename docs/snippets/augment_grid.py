@@ -109,7 +109,7 @@ CELL, LABEL = 96, 116
 font = ImageFont.load_default(size=11)
 sheet = Image.new("RGB", (LABEL + 8 * CELL, len(ROWS) * CELL), "white")
 for r, (name, pipe) in enumerate(ROWS.items()):
-    _, b = next(iter(pipe.to_torch(dev)))
+    _, b = next(pipe.to_torch(dev).steps())
     x = b["image"]
     x = (x.float() / (255 if x.dtype == torch.uint8 else 1)).clamp(0, 1)
     scale = CELL / x.shape[-1]

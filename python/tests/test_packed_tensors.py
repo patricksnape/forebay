@@ -85,7 +85,7 @@ def _host(v: Any) -> Any:
 
 
 def _batches(p: forebay.Pipeline, n: int) -> list[tuple[int, dict[str, Any]]]:
-    it = iter(p)
+    it = p.steps()
     out = [(s, {k: _host(v) for k, v in b.items()}) for s, b in (next(it) for _ in range(n))]
     it.close()
     return out
@@ -133,7 +133,7 @@ def test_failed_items_are_the_hosts(
 def test_a_resumed_stream_continues(dataset_dir: str, tuning: forebay.Tuning | None) -> None:
     p = _pipe(dataset_dir, _plain()).to_torch("cuda:0", tuning=tuning)
     whole = _batches(p, 12)
-    it = iter(p)
+    it = p.steps()
     for _ in range(5):
         next(it)
     state = p.state_dict()
@@ -168,7 +168,7 @@ def test_a_pool_too_small_for_the_rows_is_left_off(dataset_dir: str, tmp_path: P
 @pytest.mark.parametrize("tuning", [None, POOL], ids=["uploaded", "pool"])
 def test_closing_early_ends_the_lane(dataset_dir: str, tuning: forebay.Tuning | None) -> None:
     for n in (0, 1, 3):
-        it = iter(_pipe(dataset_dir, _plain()).to_torch("cuda:0", tuning=tuning))
+        it = _pipe(dataset_dir, _plain()).to_torch("cuda:0", tuning=tuning).steps()
         for _ in range(n):
             next(it)
         it.close()

@@ -118,7 +118,7 @@ def _batch(root, device, pixels, *ops, n=4):
     )
     pipe = forebay.Pipeline(plan, forebay.Image(pixels=pixels)).transform(*ops)
     out = pipe.to_torch(device) if device != "cpu" else pipe.to_numpy()
-    _, b = next(iter(out))
+    _, b = next(out.steps())
     x = b["image"]
     return x.cpu().numpy() if hasattr(x, "cpu") else np.asarray(x)
 
@@ -255,7 +255,7 @@ def test_a_colour_image_does_not_become_grey(tmp_path):
     )
     # (every image of the step fails, so none can replace them: the step fails)
     with pytest.raises(RuntimeError, match="every sample of step 0 failed"):
-        next(iter(pipe.to_numpy()))
+        next(pipe.to_numpy().steps())
 
 
 def _jp2(path, a):
@@ -283,7 +283,7 @@ def test_gpu_jpeg2000_matches_the_cpu_decoder(tmp_path, kind):
             .transform(*ops)
             .to_torch("cuda:0")
         )
-        it = iter(pipe)
+        it = pipe.steps()
         _, b = next(it)
         gpu = sum(lane.counters().get("gpu_jpeg", 0) for lane in pipe._state["stats"]["lanes"])
         return b["image"].cpu().numpy().astype(np.int64), gpu
@@ -315,7 +315,7 @@ def test_gpu_jpeg2000_gives_every_image_of_a_run_its_own_pixels(tmp_path):
         .transform(forebay.Resize((60, 80)))
         .to_torch("cuda:0")
     )
-    for _, (step, b) in zip(range(48), pipe):
+    for _, (step, b) in zip(range(48), pipe.steps()):
         wrong = (b["image"].cpu().numpy() != want[b["row"]]).any((1, 2, 3))
         assert not wrong.any(), f"step {step}: rows {b['row'][wrong]}"
 
@@ -333,7 +333,7 @@ def test_gpu_jpeg2000_leaves_other_layouts_to_the_cpu(tmp_path):
         .transform(forebay.Resize((40, 40)))
         .to_torch("cuda:0")
     )
-    _, b = next(iter(pipe))
+    _, b = next(pipe.steps())
     x = b["image"].cpu().numpy()
     assert np.array_equal(x, np.repeat(np.stack(grey)[:, None], 3, 1)) and int(b["failures"]) == 0
 
@@ -357,7 +357,7 @@ def test_gpu_tiff_matches_the_cpu_decoder(tmp_path, bands):
             .transform(*ops)
             .to_torch("cuda:0")
         )
-        _, b = next(iter(pipe))
+        _, b = next(pipe.steps())
         gpu = sum(lane.counters().get("gpu_jpeg", 0) for lane in pipe._state["stats"]["lanes"])
         return b["image"].cpu().numpy().astype(np.int64), gpu
 
@@ -389,7 +389,7 @@ def test_planar_tiffs_read_as_interleaved_ones(tmp_path, device, tiff):
             kw = {} if pixels is None else {"pixels": pixels}
             image = forebay.Image(tiff=tiff, **kw)
             pipe = forebay.Pipeline(plan, image).transform(forebay.Resize((24, 32)))
-            it = iter(pipe.to_numpy() if device == "cpu" else pipe.to_torch(device))
+            it = (pipe.to_numpy() if device == "cpu" else pipe.to_torch(device)).steps()
             _, b = next(it)
             it.close()
             assert int(b["failures"]) == 0, pipe.failed_samples()

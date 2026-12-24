@@ -28,7 +28,7 @@ for name, ops in chains.items():
         .transform(*ops)
         .to_torch("cuda:0")
     )
-    for step, batch in pipe:
+    for step, batch in pipe.steps():
         # box: x, y, w, h in the source image
         x, box = batch["image"], batch["crop"][0].tolist()
         print(

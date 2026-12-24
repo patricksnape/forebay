@@ -47,7 +47,7 @@ def _dataset(tmp_path: Path) -> forebay.Dataset:
 
 
 def _first(pipe: forebay.Pipeline) -> dict:
-    _, b = next(iter(pipe.to_numpy()))
+    _, b = next(pipe.to_numpy().steps())
     return b
 
 

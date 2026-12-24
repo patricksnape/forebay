@@ -126,7 +126,7 @@ def test_an_unreadable_image_zeroed_keeps_its_boxes(tmp_path: Path, device: str)
 
 def test_fields_deliver_rows_of_boxes_with_offsets(ds: forebay.Dataset) -> None:
     plan = forebay.Plan(ds, global_batch_size=4, shuffle=forebay.Shuffle.NONE)
-    b = next(iter(forebay.Pipeline(plan, forebay.Fields("boxes")).to_numpy()))[1]
+    b = next(forebay.Pipeline(plan, forebay.Fields("boxes")).to_numpy().steps())[1]
     assert np.asarray(b["boxes"]).shape == (7, 4)
     assert np.asarray(b[offsets_of("boxes")]).tolist() == [0, 1, 3, 6, 7]
 
@@ -135,15 +135,14 @@ def test_boxes_still_beside_a_crop_warn(ds: forebay.Dataset) -> None:
     plan = forebay.Plan(ds, global_batch_size=4)
     with pytest.warns(UserWarning, match=r"Fields\('boxes'\).*Role.BOXES"):
         next(
-            iter(
-                forebay.Pipeline(plan, forebay.Image(), forebay.Fields("boxes"))
-                .transform(forebay.RandomResizedCrop(32))
-                .to_numpy()
-            )
+            forebay.Pipeline(plan, forebay.Image(), forebay.Fields("boxes"))
+            .transform(forebay.RandomResizedCrop(32))
+            .to_numpy()
+            .steps()
         )
     with warnings.catch_warnings():
         warnings.simplefilter("error")
-        next(iter(forebay.Pipeline(plan, forebay.Image(), forebay.Fields("boxes")).to_numpy()))
+        next(forebay.Pipeline(plan, forebay.Image(), forebay.Fields("boxes")).to_numpy().steps())
 
 
 def test_lists_that_do_not_fit_raise(ds: forebay.Dataset, tmp_path: Path) -> None:
@@ -166,7 +165,7 @@ def test_union_and_prime_keep_the_rows_shape(ds: forebay.Dataset, tmp_path: Path
     for d, n in (("u", 2 * N), ("p", N)):
         plan = forebay.Plan(forebay.Dataset(str(tmp_path / d)), global_batch_size=n)
         boxes = forebay.Tensor("boxes", pad=3)
-        b = next(iter(forebay.Pipeline(plan, boxes).to_numpy()))[1]
+        b = next(forebay.Pipeline(plan, boxes).to_numpy().steps())[1]
         assert np.asarray(b["boxes"]).shape == (n, 3, 4)
 
 

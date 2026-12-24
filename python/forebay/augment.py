@@ -835,7 +835,7 @@ def _value3(er: RandomErasing) -> list[float]:
 
 
 def _resample_float(x: torch.Tensor, g: Params | None, T: int, dev: torch.device) -> torch.Tensor:
-    """Resample `x` uint8 [N, 3, H, W] to float [N, 3, ch, cw] in [0, 1].
+    """Resample `x` uint8, or float in [0, 1], [N, 3, H, W] to float [N, 3, ch, cw] in [0, 1].
 
     Bilinear, as forebay.geometric, without its uint8 rounding.
     """
@@ -844,7 +844,7 @@ def _resample_float(x: torch.Tensor, g: Params | None, T: int, dev: torch.device
 
     from forebay.geometric import _grid
 
-    xf = x.float() / 255
+    xf = x.float() if x.is_floating_point() else x.float() / 255
     if g is None:
         return xf
     grid, inside = _grid(g, dev, x.shape[2], x.shape[3], with_mask=True)
@@ -870,7 +870,7 @@ def reference(
     The correctness oracle of [`fused`][forebay.augment.fused].
 
     Args:
-        x: `uint8 [N, 3, H, W]`, `N = len(draw_keys) x frames`.
+        x: `uint8`, or `float32` in [0, 1], `[N, 3, H, W]`, `N = len(draw_keys) x frames`.
         ops: Augment ops, in the order `Pipeline.transform` requires.
         draw_keys: Each sample's draw key (`batch["draw"]`).
         frames: Frames per sample (a clip's frames share its draws).
@@ -1055,8 +1055,9 @@ def fused(
     torchvision op by op, is the reference to test against.
 
     Args:
-        x: `uint8 [N, 3, H, W]`, where `N = len(draw_keys) x frames`, or clips `[B, T, 3, H, W]`.
-            Any DLPack array, on a CUDA device or in host memory.
+        x: `uint8`, or `float32` in `[0, 1]`: `[N, 3, H, W]`, where `N = len(draw_keys) x frames`,
+            or clips `[B, T, 3, H, W]`. Any DLPack array, on a CUDA device or in host memory.
+            `RandAugment` takes `uint8` only.
         ops: The augmentation ops, in the order `Pipeline.transform` requires.
         draw_keys: Each sample's draw key (`batch["draw"]`).
         frames: The frames per sample. A clip's frames share its draws.
@@ -1097,9 +1098,9 @@ def fused(
 class Augment:
     """The map stage that [`Pipeline.transform`][forebay.Pipeline.transform] adds.
 
-    The `columns`, `uint8 [B, 3, H, W]` images or `[B, T, 3, H, W]` video, go through the fused
-    kernels. The batch's other spatial targets go through `forebay.geometric` with the same
-    geometric draws.
+    The `columns`, `[B, 3, H, W]` images or `[B, T, 3, H, W]` video, `uint8` or `float32` in
+    `[0, 1]`, go through the fused kernels. The batch's other spatial targets go through
+    `forebay.geometric` with the same geometric draws.
 
     Args:
         ops: The augmentation ops, in the order `Pipeline.transform` requires.

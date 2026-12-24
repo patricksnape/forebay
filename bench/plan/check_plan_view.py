@@ -12,7 +12,7 @@ def check(name, pipe, steps=12, frames=1):
     """Clip batches carry rows and labels per frame: compare each clip's first."""
     view = pipe.plan.view(steps=steps)
     got_rows, got_labels = [], []
-    for i, (_, b) in enumerate(pipe):
+    for i, (_, b) in enumerate(pipe.steps()):
         got_rows.append(b["row"].reshape(-1, frames)[:, 0])
         got_labels.append(b["label"].cpu().numpy().reshape(-1, frames)[:, 0])
         if i + 1 == steps:
@@ -41,7 +41,7 @@ for buckets in (None, (4, 8, 11, 13, 14, 15, 16, 18)):
     pipe = fb.Pipeline(fb.Plan(fb.Dataset(L), global_batch_size=32, batching=batching), fb.Audio(rate=16000)).to_torch("cuda:0", tuning=fb.Tuning(loader=fb.tuning.Loader(threads=6)))
     view = pipe.plan.view(steps=20)
     rows, lens, bks = [], [], []
-    for i, (_, b) in enumerate(pipe):
+    for i, (_, b) in enumerate(pipe.steps()):
         rows += b["row"].tolist(); lens += b["length"].tolist(); bks += [b["bucket"]] * len(b["row"])
         if i == 19:
             break
@@ -60,7 +60,7 @@ for align in (fb.Align.RANDOM, fb.Align.KEYFRAME):
             .to_torch("cuda:0", tuning=fb.Tuning(loader=fb.tuning.Loader(lookahead=4))))
     view = pipe.plan.view(steps=12, resolve=True)
     rows, starts = [], []
-    for i, (_, b) in enumerate(pipe):
+    for i, (_, b) in enumerate(pipe.steps()):
         rows += b["row"].tolist(); starts += list(b["start"])
         if i == 11:
             break
@@ -75,7 +75,7 @@ base = fb.Pipeline(fb.Plan(fb.Dataset(L), global_batch_size=32), fb.Audio(rate=1
 other = fb.Pipeline(fb.Plan(fb.Dataset(L), global_batch_size=32, shuffle=fb.Runs(16)), fb.Audio(rate=16000)).to_torch("cuda:0", tuning=fb.Tuning(loader=fb.tuning.Loader(threads=6)))
 view = base.plan.view(steps=10, shuffle=fb.Runs(16))
 rows = []
-for i, (_, b) in enumerate(other):
+for i, (_, b) in enumerate(other.steps()):
     rows += b["row"].tolist()
     if i == 9:
         break
@@ -87,7 +87,7 @@ other = (fb.Pipeline(fb.Plan(fb.Dataset(K), global_batch_size=8, shuffle=fb.Bloc
          .to_torch("cuda:0", tuning=fb.Tuning(loader=fb.tuning.Loader(lookahead=4))))
 view = base.plan.view(steps=8, shuffle=fb.Blocks(8, 4))
 rows = []
-for i, (_, b) in enumerate(other):
+for i, (_, b) in enumerate(other.steps()):
     rows += b["row"].tolist()
     if i == 7:
         break
@@ -99,7 +99,7 @@ T = f"{D}/latents/lance-small"
 pipe = (fb.Pipeline(fb.Plan(fb.Dataset(T), global_batch_size=8), fb.Tensor("latent", dtype=fb.DType.BFLOAT16, shape=(16, 21, 60, 104)), fb.Tensor("text", dtype=fb.DType.BFLOAT16, shape=(512, 4096))).to_torch("cuda:0"))
 view = pipe.plan.view(steps=30)
 rows = []
-for i, (_, b) in enumerate(pipe):
+for i, (_, b) in enumerate(pipe.steps()):
     rows += b["row"].tolist()
     if i == 29:
         break

@@ -9,7 +9,7 @@ pipe = (
     .to_dlpack(0)
 )
 
-for step, batch in pipe:
+for step, batch in pipe.steps():
     # a forebay GpuTensor, which prints its shape, dtype, strides and nbytes
     t = batch["image"]
     print(t)

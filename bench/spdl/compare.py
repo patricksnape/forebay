@@ -118,7 +118,7 @@ def loader(case, which, data):
         pipe = source_pipe(case, data)
         if which.startswith("forebay-baked"):
             pipe = primed(case, data, "output" if which.endswith("-output") else "compact")
-        return iter(pipe), lambda b: b[1]["image"].shape[0], lambda: None
+        return pipe.steps(), lambda b: b[1]["image"].shape[0], lambda: None
     if case == "video":
         if which.startswith("spdl"):
             m = _spdl_example("video_dataloading")
@@ -129,7 +129,7 @@ def loader(case, which, data):
             ctx.__enter__()
             return iter(p.get_iterator()), lambda x: x.shape[0], lambda: ctx.__exit__(None, None, None)
         pipe = primed(case, data) if which == "forebay-baked" else source_pipe(case, data, which.split("-")[1])
-        return iter(pipe), lambda b: int((b[1]["frame"][0] >= 0).sum()), lambda: None
+        return pipe.steps(), lambda b: int((b[1]["frame"][0] >= 0).sum()), lambda: None
     if case == "vcls":
         sys.path.insert(0, SPDL)
         sys.path.insert(0, HERE)
@@ -144,7 +144,7 @@ def loader(case, which, data):
 
             ns = argparse.Namespace(dataset=a.dataset, num_frames=16, frame_width=112, frame_height=112,
                                     batch_size=16, subclip_duration=0.5)
-            it = iter(forebay_pipeline(ns, 0, 1, decode=fb.VideoDecode.HYBRID))
+            it = forebay_pipeline(ns, 0, 1, decode=fb.VideoDecode.HYBRID).steps()
         elif which == "forebay-baked":
             from video_classification_forebay import as_spdl_batches
 

@@ -81,7 +81,7 @@ if primed_dir is not None:
         pipe = rep.pipeline
 to_source = forebay.source_rows(pipe)  # (identity on the source dataset)
 eligible = {k for k, n in frames.items() if n >= L.FRAMES + L.MARGIN}
-it = iter(pipe.to_torch("cuda:0"))
+it = pipe.to_torch("cuda:0").steps()
 BANDS = (2000, 4000, 6000, 7000)
 band_err = {hz: [] for hz in BANDS}
 pix_mean, pix_p99, ref_img, full_err, lens, rows = [], [], [], [], [], []

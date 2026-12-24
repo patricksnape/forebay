@@ -54,7 +54,7 @@ pipe = (
     .transform(forebay.Resize((32, 32)))
     .to_torch("cuda:0")
 )
-for step, b in itertools.islice(pipe, 7):
+for step, b in itertools.islice(pipe.steps(), 7):
     # the first rows of episode 0, and of episode 1 from row 24
     if step in (0, 6):
         print(

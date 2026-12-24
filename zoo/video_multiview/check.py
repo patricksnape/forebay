@@ -21,7 +21,7 @@ uri = sys.argv[1]
 r = Report("video_multiview")
 V = L.CLIPS * L.CROPS
 a = forebay.attributes(forebay.Dataset(uri)).values
-it = iter(L.pipeline(uri, videos=2).to_torch("cuda:0"))
+it = L.pipeline(uri, videos=2).to_torch("cuda:0").steps()
 frames_ok = boxes_ok = grouped = loop_views = views = 0
 batches = []
 for k in range(10):

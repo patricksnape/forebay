@@ -74,7 +74,7 @@ def uses(
     pipe = forebay.Pipeline(plan, forebay.Fields("animal")).to_numpy()
     names = a.names["animal"]
     counts = np.zeros(len(names), dtype=int)
-    for step, batch in islice(pipe, 40):
+    for step, batch in islice(pipe.steps(), 40):
         counts += np.bincount(batch["animal"], minlength=len(names))
     return dict(zip(names, counts.tolist()))
 

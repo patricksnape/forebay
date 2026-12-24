@@ -44,7 +44,7 @@ pipe = (
     )
     .to_torch("cuda:0")
 )
-for step, batch in pipe:
+for step, batch in pipe.steps():
     if step == 30:
         break
 torch.cuda.synchronize()

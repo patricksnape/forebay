@@ -48,12 +48,12 @@ impl AugmentSpec {
             .unwrap_or((h, w))
     }
 
-    /// Augment `x` (uint8 [draws x `frames`, 3, H, W]; a clip's frames share its sample's
+    /// Augment `x` (uint8, or float32 in [0, 1], [draws x `frames`, 3, H, W]; a clip's frames share its sample's
     /// draws) for column `column` into `out` (contiguous [images, 3, ch, cw] of `O`); with
     /// `occlude`, Occlude's boxes are filled last. Runs on the calling thread's rayon pool.
-    pub fn run<O: FloatElem>(
+    pub fn run<I: Pixel, O: FloatElem>(
         &self,
-        x: Planes<'_, u8>,
+        x: Planes<'_, I>,
         frames: usize,
         draws: &[u64],
         column: u32,
@@ -64,12 +64,15 @@ impl AugmentSpec {
         let t = frames.max(1);
         if c != 3 || n_img != draws.len() * t {
             return Err(format!(
-                "augment: uint8 [{}, 3, H, W] expected, got {:?}",
+                "augment: [{}, 3, H, W] expected, got {:?}",
                 draws.len() * t,
                 x.dims
             ));
         }
-        let b = Batch::new(self, x, t, draws, column, occlude)?;
+        if self.ra.is_some() && !I::BYTES {
+            return Err("augment: RandAugment works on uint8 images, got float32".into());
+        }
+        let b = Batch::new(self, (x.dims[2], x.dims[3]), t, draws, column, occlude)?;
         let plane = b.ch * b.cw;
         if out.len() != n_img * 3 * plane {
             return Err(format!(
@@ -84,8 +87,50 @@ impl AugmentSpec {
         }
         out.par_chunks_mut(3 * plane)
             .enumerate()
-            .for_each(|(img, o)| image(&b, img, o));
+            .for_each(|(img, o)| image(&b, &x, img, o));
         Ok(())
+    }
+}
+
+/// An input pixel: uint8, or float32 already in [0, 1].
+pub trait Pixel: Copy + Send + Sync + 'static {
+    /// Whether it is uint8.
+    const BYTES: bool;
+    /// Its value in [0, 1]; `u` holds v / 255 for each byte v.
+    fn unit(self, u: &[f32; 256]) -> f32;
+    /// The byte (0 for a float: only bytes are asked).
+    fn byte(self) -> u8;
+    /// `b` as pixels of this type (empty for floats: only bytes are asked).
+    fn of_bytes(b: &[u8]) -> &[Self];
+}
+
+impl Pixel for u8 {
+    const BYTES: bool = true;
+    #[inline(always)]
+    fn unit(self, u: &[f32; 256]) -> f32 {
+        u[self as usize]
+    }
+    #[inline(always)]
+    fn byte(self) -> u8 {
+        self
+    }
+    fn of_bytes(b: &[u8]) -> &[u8] {
+        b
+    }
+}
+
+impl Pixel for f32 {
+    const BYTES: bool = false;
+    #[inline(always)]
+    fn unit(self, _: &[f32; 256]) -> f32 {
+        self
+    }
+    #[inline(always)]
+    fn byte(self) -> u8 {
+        0
+    }
+    fn of_bytes(_: &[u8]) -> &[f32] {
+        &[]
     }
 }
 
@@ -93,8 +138,7 @@ impl AugmentSpec {
 type RaLayers = Vec<(Option<RaOp>, f64)>;
 
 /// One batch's draws as the kernels' per-sample tables.
-struct Batch<'a> {
-    x: Planes<'a, u8>,
+struct Batch {
     /// Frames per sample.
     t: usize,
     h: usize,
@@ -133,7 +177,7 @@ struct Batch<'a> {
     unit: [f32; 256],
 }
 
-impl<'a> Batch<'a> {
+impl Batch {
     /// Whether no op of sample `s` moves, mixes or redraws its pixels: each output value is then one stored value,
     /// normalised.
     fn stored_values(&self, s: usize) -> bool {
@@ -148,13 +192,12 @@ impl<'a> Batch<'a> {
 
     fn new(
         sp: &AugmentSpec,
-        x: Planes<'a, u8>,
+        (h, w): (usize, usize),
         t: usize,
         draws: &[u64],
         column: u32,
         occlude: bool,
     ) -> Result<Self> {
-        let (h, w) = (x.dims[2], x.dims[3]);
         let g = if sp.geo.is_empty() {
             None
         } else {
@@ -186,7 +229,6 @@ impl<'a> Batch<'a> {
         let erase = sp.aug.erase.as_ref();
         let has_occlude = occlude && a.occlude.iter().flatten().any(|b| b[2] > 0);
         Ok(Batch {
-            x,
             t,
             h,
             w,
@@ -246,8 +288,8 @@ thread_local! {
 }
 
 /// The source image (after RandAugment, if any): element (c, y, x) at base + c sc + y sh + x sw.
-struct Src<'s> {
-    data: &'s [u8],
+struct Src<'s, I> {
+    data: &'s [I],
     base: usize,
     sc: usize,
     sh: usize,
@@ -319,13 +361,13 @@ fn hue(r: f32, g: f32, b: f32, hf: f32) -> (f32, f32, f32) {
     )
 }
 
-multiversion!(fn image[O: FloatElem](b: &Batch<'_>, img: usize, out: &mut [O]) => image_body[O]);
+multiversion!(fn image[I: Pixel, O: FloatElem](b: &Batch, x: &Planes<'_, I>, img: usize, out: &mut [O]) => image_body[I, O]);
 
 /// Augment image `img` of the batch into `out` ([3, ch, cw]).
 ///
 /// (No closures around the work: they would not be compiled with the caller's target features.)
 #[inline(always)]
-fn image_body<O: FloatElem>(b: &Batch<'_>, img: usize, out: &mut [O]) {
+fn image_body<I: Pixel, O: FloatElem>(b: &Batch, input: &Planes<'_, I>, img: usize, out: &mut [O]) {
     let mut sc = SCRATCH.take();
     {
         let Scratch {
@@ -337,7 +379,7 @@ fn image_body<O: FloatElem>(b: &Batch<'_>, img: usize, out: &mut [O]) {
         } = &mut sc;
         let s = img / b.t;
         let (h, w) = (b.h, b.w);
-        let [sn, sc_, sh, sw] = b.x.strides;
+        let [sn, sc_, sh, sw] = input.strides;
         let src = match &b.ra {
             Some((layers, fill)) => {
                 let n = 3 * h * w;
@@ -347,11 +389,12 @@ fn image_body<O: FloatElem>(b: &Batch<'_>, img: usize, out: &mut [O]) {
                 for c in 0..3 {
                     for y in 0..h {
                         for x in 0..w {
-                            a0[(c * h + y) * w + x] = b.x.at(img, c, y, x);
+                            a0[(c * h + y) * w + x] = input.at(img, c, y, x).byte();
                         }
                     }
                 }
-                let data = randaugment::apply(a0, a1, &layers[s], *fill, h, w);
+                // (run() refuses RandAugment on floats)
+                let data = I::of_bytes(randaugment::apply(a0, a1, &layers[s], *fill, h, w));
                 Src {
                     data,
                     base: 0,
@@ -361,7 +404,7 @@ fn image_body<O: FloatElem>(b: &Batch<'_>, img: usize, out: &mut [O]) {
                 }
             }
             None => Src {
-                data: b.x.data,
+                data: input.data,
                 base: img * sn,
                 sc: sc_,
                 sh,
@@ -375,7 +418,7 @@ fn image_body<O: FloatElem>(b: &Batch<'_>, img: usize, out: &mut [O]) {
         if !b.geo.is_empty() && axis_aligned(b, s) {
             column_taps(b, s, cols);
         }
-        if b.ra.is_none() && b.stored_values(s) {
+        if I::BYTES && b.ra.is_none() && b.stored_values(s) {
             table_rows(b, &src, out);
             if let Some(boxes) = &b.occlude {
                 occlude(b, &boxes[s], out);
@@ -450,7 +493,7 @@ fn image_body<O: FloatElem>(b: &Batch<'_>, img: usize, out: &mut [O]) {
 /// An image whose output values each depend on one stored value ([`Batch::stored_values`]): / 255 and Normalize, looked
 /// up in a table per channel.
 #[inline(always)]
-fn table_rows<O: FloatElem>(b: &Batch<'_>, src: &Src<'_>, out: &mut [O]) {
+fn table_rows<I: Pixel, O: FloatElem>(b: &Batch, src: &Src<'_, I>, out: &mut [O]) {
     let (mean, std) = b.norm.unwrap_or(([0.0; 3], [1.0; 3]));
     let p = b.ch * b.cw;
     for (oc, plane) in out[..3 * p].chunks_exact_mut(p).enumerate() {
@@ -460,11 +503,11 @@ fn table_rows<O: FloatElem>(b: &Batch<'_>, src: &Src<'_>, out: &mut [O]) {
             let from = &src.data[src.base + c * src.sc + oy * src.sh..];
             if src.sw == 1 {
                 for (o, &v) in row.iter_mut().zip(from) {
-                    *o = table[v as usize];
+                    *o = table[v.byte() as usize];
                 }
             } else {
                 for (o, &v) in row.iter_mut().zip(from.iter().step_by(src.sw)) {
-                    *o = table[v as usize];
+                    *o = table[v.byte() as usize];
                 }
             }
         }
@@ -526,14 +569,14 @@ impl Axis {
 /// Whether sample `s`'s maps are axis-aligned (x from the column only, y from the row only): the
 /// taps then come from per-column and per-row tables, with the kernel's arithmetic unchanged.
 #[inline(always)]
-fn axis_aligned(b: &Batch<'_>, s: usize) -> bool {
+fn axis_aligned(b: &Batch, s: usize) -> bool {
     let m = &b.geo[s];
     m[1] == 0.0 && m[3] == 0.0 && (!b.affine || (m[7] == 0.0 && m[9] == 0.0))
 }
 
 /// The per-column taps of an axis-aligned sample (`cols`, cw of them).
 #[inline(always)]
-fn column_taps(b: &Batch<'_>, s: usize, cols: &mut Vec<Axis>) {
+fn column_taps(b: &Batch, s: usize, cols: &mut Vec<Axis>) {
     let m = &b.geo[s];
     cols.clear();
     cols.extend((0..b.cw).map(|ox| {
@@ -546,13 +589,13 @@ fn column_taps(b: &Batch<'_>, s: usize, cols: &mut Vec<Axis>) {
 /// The bilinear sample of one channel plane `p` (row taps `y`, column taps `x`), the kernel's
 /// corner order and fused multiply-adds.
 #[inline(always)]
-fn bilinear(u: &[f32; 256], p: &[u8], sh: usize, sw: usize, y: &Axis, x: &Axis) -> f32 {
+fn bilinear<I: Pixel>(u: &[f32; 256], p: &[I], sh: usize, sw: usize, y: &Axis, x: &Axis) -> f32 {
     let (ra, rb) = (y.a * sh, y.b * sh);
     let (ca, cb) = (x.a * sw, x.b * sw);
-    let t00 = u[p[ra + ca] as usize];
-    let t10 = u[p[ra + cb] as usize];
-    let t01 = u[p[rb + ca] as usize];
-    let t11 = u[p[rb + cb] as usize];
+    let t00 = p[ra + ca].unit(u);
+    let t10 = p[ra + cb].unit(u);
+    let t01 = p[rb + ca].unit(u);
+    let t11 = p[rb + cb].unit(u);
     let (wnw, wne, wsw, wse) = (x.wa * y.wa, x.wb * y.wa, x.wa * y.wb, x.wb * y.wb);
     t11.mul_add(wse, t01.mul_add(wsw, t00.mul_add(wnw, t10 * wne)))
 }
@@ -562,9 +605,9 @@ fn bilinear(u: &[f32; 256], p: &[u8], sh: usize, sw: usize, y: &Axis, x: &Axis) 
 /// `cols`: the column taps when the sample is axis-aligned (else empty).
 #[inline(always)]
 #[allow(clippy::too_many_arguments)]
-fn resample_row(
-    b: &Batch<'_>,
-    src: &Src<'_>,
+fn resample_row<I: Pixel>(
+    b: &Batch,
+    src: &Src<'_, I>,
     s: usize,
     oy: usize,
     cols: &[Axis],
@@ -582,7 +625,7 @@ fn resample_row(
         for (c, row) in [&mut *r, &mut *g, &mut *bl].into_iter().enumerate() {
             let p = &planes[c][oy * src.sh..];
             for (x, v) in row.iter_mut().enumerate() {
-                *v = u[p[x * src.sw] as usize];
+                *v = p[x * src.sw].unit(u);
             }
         }
         return;
@@ -650,7 +693,7 @@ macro_rules! each {
 /// ColorJitter's ops `codes` (in order; 4: none) on a row; `mu` the contrast mean.
 #[inline(always)]
 fn jitter(
-    b: &Batch<'_>,
+    b: &Batch,
     s: usize,
     codes: &[i32],
     r: &mut [f32],
@@ -686,7 +729,7 @@ fn jitter(
 
 /// RandomGrayscale and RandomGamma on a row.
 #[inline(always)]
-fn gray_gamma(b: &Batch<'_>, s: usize, r: &mut [f32], g: &mut [f32], bl: &mut [f32]) {
+fn gray_gamma(b: &Batch, s: usize, r: &mut [f32], g: &mut [f32], bl: &mut [f32]) {
     if b.gray[s] {
         for x in 0..r.len() {
             let gl = luma(r[x], g[x], bl[x]);
@@ -703,7 +746,7 @@ fn gray_gamma(b: &Batch<'_>, s: usize, r: &mut [f32], g: &mut [f32], bl: &mut [f
 /// `out` ([3, ch, cw]).
 #[inline(always)]
 fn finish_row<O: FloatElem>(
-    b: &Batch<'_>,
+    b: &Batch,
     img: usize,
     oy: usize,
     r: &mut [f32],
@@ -772,7 +815,7 @@ fn finish_row<O: FloatElem>(
 /// separable, x then y, reflect-101 borders, tap j at offset j - ks / 2; the kernel's weights
 /// (unnormalised, the sum divided out) and accumulation order.
 #[inline(always)]
-fn blur_planes(b: &Batch<'_>, s: usize, planes: &mut [f32], tmp: &mut [f32]) {
+fn blur_planes(b: &Batch, s: usize, planes: &mut [f32], tmp: &mut [f32]) {
     let ks = b.ksize[s].max(1) as usize;
     let half = (ks / 2) as isize;
     let sigma = b.sigma[s];
@@ -840,7 +883,7 @@ fn blur_planes(b: &Batch<'_>, s: usize, planes: &mut [f32], tmp: &mut [f32]) {
 /// Fill the image's Occlude boxes (clipped) with its per-channel mean, measured on the output
 /// before any box is filled, or the constant fill.
 #[inline(always)]
-fn occlude<O: FloatElem>(b: &Batch<'_>, boxes: &[[i64; 4]], out: &mut [O]) {
+fn occlude<O: FloatElem>(b: &Batch, boxes: &[[i64; 4]], out: &mut [O]) {
     if !boxes.iter().any(|bx| bx[2] > 0) {
         return;
     }

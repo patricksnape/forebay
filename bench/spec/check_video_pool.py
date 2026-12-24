@@ -27,7 +27,7 @@ def pipe(decode, pool, fit=fb.Fit.SQUASH, audio=False):
 
 def run(decode, pool, fit=fb.Fit.SQUASH, audio=False):
     p = pipe(decode, pool, fit, audio)
-    it, out = iter(p), []
+    it, out = p.steps(), []
     for i, (_, b) in enumerate(it):
         out.append({k: (v.clone() if torch.is_tensor(v) else v) for k, v in b.items()})
         if i == N - 1:

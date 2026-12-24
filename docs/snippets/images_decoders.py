@@ -23,7 +23,7 @@ def first(
         )
         .to_torch("cuda:0")
     )
-    for step, batch in pipe:
+    for step, batch in pipe.steps():
         return batch["image"].float()
 
 

@@ -32,7 +32,7 @@ pipe = forebay.Pipeline(
         ),
     ),
 ).to_torch("cuda")
-step, batch = next(iter(pipe))
+step, batch = next(pipe.steps())
 inputs = batch["tokens"][:, :-1]
 print(tuple(inputs.shape), tuple(batch["position_ids"].shape))
 print(

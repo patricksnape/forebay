@@ -42,7 +42,7 @@ def first_batch(threads: int) -> np.ndarray:
         plan,
         forebay.Python(augment, worker_init=make_augment, columns=["image"]),
     ).tuned(tuning)
-    return next(iter(pipe.to_numpy()))[1]["image"]
+    return next(pipe.to_numpy().steps())[1]["image"]
 
 
 a, b = first_batch(threads=1), first_batch(threads=8)

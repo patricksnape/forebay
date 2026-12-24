@@ -53,7 +53,7 @@ aug = base.transform(*ops, forebay.ColorJitter(0.4, 0.4, 0.4, 0.05)).to_torch(
     "cuda:0"
 )
 
-(_, g), (_, a) = next(iter(geo)), next(iter(aug))
+(_, g), (_, a) = next(geo.steps()), next(aug.steps())
 print(
     "geometric:",
     g["image"].dtype,

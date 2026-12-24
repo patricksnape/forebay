@@ -73,7 +73,7 @@ r.check("background corrected centres in air (image_threshold) as MONAI", abs(fa
 tvs = [tv(a, b) for a, b in zip(fh, mh)]
 r.check("centre position per axis (TV of 8-bin histograms)", max(tvs) < 0.1, d=tvs[0], h=tvs[1], w=tvs[2])
 # Patch voxels: the lane's patch == the tutorial's scaled raw crop at forebay's planned start.
-it = iter(forebay_loader.pipeline(os.path.join(data, "spleen8-thr")).to_torch("cuda:0"))
+it = forebay_loader.pipeline(os.path.join(data, "spleen8-thr")).to_torch("cuda:0").steps()
 _, b = next(it)
 it.close()
 worst = 0.0

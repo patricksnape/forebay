@@ -19,7 +19,7 @@ pipe = (
 )
 
 total = torch.zeros((), device="cuda:0")
-for step, batch in pipe:
+for step, batch in pipe.steps():
     # Queued on this thread's current stream, so no synchronisation is needed.
     total += batch["image"].float().mean()
     if step == 7:

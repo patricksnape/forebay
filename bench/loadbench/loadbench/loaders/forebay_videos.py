@@ -25,7 +25,7 @@ def forebay(uri: str, batch: int = 16, frames: int = 16, stride: int = 4, size: 
         import shutil, os
         shutil.rmtree(os.path.expanduser("~/.cache/forebay/index"), ignore_errors=True)
     LAST["pipe"] = pipe
-    for _, b in pipe:
+    for _, b in pipe.steps():
         yield b["video"], b["label"]
 
 

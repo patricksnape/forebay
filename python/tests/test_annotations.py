@@ -44,7 +44,7 @@ def test_a_label_beside_an_image_codes_a_string_column(tmp_path):
         .to_numpy()
     )
     expected = {"bird": 0, "cat": 1, "dog": 2}
-    for _, a in pipe:
+    for _, a in pipe.steps():
         assert np.asarray(a["label"]).tolist() == [expected[names[r]] for r in a["row"]]
         if a["position"][-1] + 1 >= len(names):
             break

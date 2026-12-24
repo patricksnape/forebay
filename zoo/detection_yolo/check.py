@@ -25,7 +25,7 @@ import ultralytics.data.augment as UA  # noqa: E402
 from ultralytics.utils.instance import Instances  # noqa: E402
 
 raw = L.pipeline(uri, batch=16, mosaic=False)
-it = iter(raw.to_torch("cuda:0"))
+it = raw.to_torch("cuda:0").steps()
 _, b = next(it)
 it.close()
 for k in ("boxes", "cls"):  # (each image's own, without the padding)

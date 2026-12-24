@@ -64,7 +64,7 @@ def batches(
     """The pipeline as Keras's data: `(images, labels)`, NHWC as Keras's layers
     take them, epoch after epoch (an epoch of fit() is `pipe.plan.steps()`
     of them)."""
-    for _, b in pipe:
+    for _, b in pipe.steps():
         rows.append(np.asarray(b["row"]))
         yield b["image"].permute(0, 2, 3, 1), b["label"]
 

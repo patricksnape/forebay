@@ -25,7 +25,7 @@ for step, batch in pipe.to_numpy().epoch(0):
 
 # --8<-- [start:padded]
 padded = forebay.Pipeline(plan, forebay.Tensor("atoms", pad=3)).to_numpy()
-_, batch = next(iter(padded))
+_, batch = next(padded.steps())
 print(batch["atoms"].shape, batch["atoms_len"].tolist())
 assert np.all(batch["atoms"][2, 1:] == 0)
 # --8<-- [end:padded]

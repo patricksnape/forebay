@@ -39,10 +39,10 @@ a, b = pipe(0, half), pipe(1, half)
 # create the CUDA context first: it is not a pipeline's memory
 torch.zeros(1, device="cuda")
 before = used_mb()
-ia = iter(a)
+ia = a.steps()
 (_, xa) = next(ia)
 after_a = used_mb()
-ib = iter(b)
+ib = b.steps()
 (_, xb) = next(ib)
 after_b = used_mb()
 print(

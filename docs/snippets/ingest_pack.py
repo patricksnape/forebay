@@ -26,6 +26,6 @@ print(
 # A pack iterates like any source. Its one column is the label, the number of
 # the image's class directory in sorted order. Each batch reports the crop box
 # each image drew, as with any source.
-for step, batch in pipe.to_numpy(0):
+for step, batch in pipe.to_numpy(0).steps():
     print(batch["image"].shape, batch["label"][:8], batch["crop"][0])
     break

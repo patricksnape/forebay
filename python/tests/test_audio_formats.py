@@ -60,11 +60,9 @@ def test_audio_lane_decodes(tmp_path, ext, codec):
         ),
         fb.Audio(rate=16000),
     )
-    it = iter(
-        pipe.to_numpy(0, tuning=fb.Tuning(loader=fb.tuning.Loader(threads=2)))
-        if fb.gpu_available()
-        else pipe
-    )
+    if fb.gpu_available():
+        pipe = pipe.to_numpy(0, tuning=fb.Tuning(loader=fb.tuning.Loader(threads=2)))
+    it = pipe.steps()
     _, b = next(it)
     it.close()
     a = np.asarray(b["audio"])
@@ -170,7 +168,7 @@ def test_clip_audio_ignores_rounded_container_timestamps(tmp_path):
                 decode=fb.VideoDecode.CPU, audio=fb.ClipAudio(rate=44100, mono=True, seconds=0.5)
             ),
         ).transform(fb.Resize((32, 32)))
-        it = iter(pipe.to_numpy())
+        it = pipe.to_numpy().steps()
         _, b = next(it)
         it.close()
         a = np.asarray(b["audio"])[0, 0]

@@ -23,7 +23,7 @@ for name, mx in {
         mode=forebay.MixupMode.PAIR,
     ),
 }.items():
-    _, b = next(iter(base.mixup(mx).to_torch("cuda:0")))
+    _, b = next(base.mixup(mx).to_torch("cuda:0").steps())
     print(name)
     print(
         "  label ",

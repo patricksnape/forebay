@@ -37,7 +37,7 @@ def pipeline(
 
 def get_batch(pipe_iter):  # noqa: ANN001, ANN201 (nanoGPT's get_batch shape: x, y)
     """The next `(x, y)` from a running pipeline
-    (`iter(pipeline(...).to_torch("cuda"))`)."""
+    (`pipeline(...).to_torch("cuda").steps()`)."""
     _, b = next(pipe_iter)
     t = b["tokens"]
     return t[:, :-1], t[:, 1:]

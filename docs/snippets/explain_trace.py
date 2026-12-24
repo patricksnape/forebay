@@ -12,7 +12,7 @@ pipe = (
 )
 
 with forebay.trace("data/run.json"):
-    for step, batch in pipe:
+    for step, batch in pipe.steps():
         if step == 5:
             break
 

@@ -24,7 +24,7 @@ print(
     f"{ceiling['step_ms']:.2f} ms per step = {ceiling['samples_per_s']:.0f} samples/s at most"
 )
 
-for step, batch in pipe:
+for step, batch in pipe.steps():
     train_step(batch)
     if step == 30:
         break

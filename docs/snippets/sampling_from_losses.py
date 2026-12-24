@@ -36,7 +36,7 @@ for epoch in range(4):
     # continues from a state loaded with load_state_dict, so a resumed run picks
     # up mid-epoch.
     end = plan.epoch_bounds(0)[1]
-    for step, batch in pipe:
+    for step, batch in pipe.steps():
         x = batch["image"].float().flatten(1) / 255
         losses = torch.nn.functional.cross_entropy(
             model(x), batch["label"].long(), reduction="none"

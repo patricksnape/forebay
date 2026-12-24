@@ -20,7 +20,7 @@ import forebay
 pipe = make_pipeline().to_torch("cuda:0")
 ceiling = pipe.ceiling(train_step, batches=4)   # a dict: the step's own limit, on cached batches
 print(ceiling["samples_per_s"], ceiling["step_ms"])
-for step, batch in pipe:                         # a few hundred steps of real training
+for step, batch in pipe.steps():                         # a few hundred steps of real training
     train_step(batch)
     if step == 300:
         break

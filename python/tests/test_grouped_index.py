@@ -79,7 +79,7 @@ def test_written_dataset_is_grouped_and_reads_back(tmp_path):
             lambda s: {"n": np.frombuffer(s["blob"], np.uint8)[:1].copy()}, columns=["blob"]
         ),
     )
-    it = iter(pipe.to_numpy())
+    it = pipe.to_numpy().steps()
     _, b = next(it)
     it.close()
     assert [int(x) for x in np.asarray(b["n"]).ravel()] == [i % 256 for i in range(10)]

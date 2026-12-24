@@ -48,7 +48,7 @@ def pipeline(size: int, rank: int) -> forebay.Pipeline:
 
 
 two = pipeline(1, 0).to_torch(["cuda:0", "cuda:0"])
-_, per_device = next(iter(two))
+_, per_device = next(two.steps())
 print("shapes:", [tuple(b["image"].shape) for b in per_device])
 print("rows:", [b["row"].tolist() for b in per_device])
 # --8<-- [end:devices]
@@ -63,7 +63,7 @@ it.close()
 
 resumed = pipeline(4, 1).to_torch("cuda:0")
 resumed.load_state_dict(state)
-step, batch = next(iter(resumed))
+step, batch = next(resumed.steps())
 print("global batch at step", step, rows(1, 0, step))
 print("rank 1 of 4:", batch["row"].tolist())
 assert step == 3

@@ -150,7 +150,7 @@ def test_rendered_ids_and_assistant_masks_from_a_dataset(tmp_path: Path) -> None
         units=forebay.TokenWindows(16, packing=forebay.DocumentPacking(pad_id=0)),
     )
     pipe = forebay.Pipeline(plan, forebay.Tokens(loss_mask=True)).to_numpy()
-    _, b = next(iter(pipe))
+    _, b = next(pipe.steps())
     t, lm = np.asarray(b["tokens"]), np.asarray(b["loss_mask"])
     # One document of 10 ids per sample of 17.
     assert sorted(t[:, 1:][lm == 1].tolist()) == sorted([7, 1, 8, 1] * len(t))

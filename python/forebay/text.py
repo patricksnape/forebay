@@ -17,7 +17,7 @@ pipe = forebay.Pipeline(
     ),
 ).transform(forebay.RandomResizedCrop(224), forebay.HFlip())
 # b["txt"]: list[str]; b["txt_tokens"] (forebay.keys.tokens_of("txt")): the tokenizer's output
-for step, b in pipe:
+for step, b in pipe.steps():
     ...
 ```
 

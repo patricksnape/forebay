@@ -72,7 +72,7 @@ def _batch(ds: forebay.Dataset, device: str, *ops: Any, **mask: Any) -> forebay.
     pipe = (
         pipe.to_numpy(max_failures=0) if device == "cpu" else pipe.to_torch(device, max_failures=0)
     )
-    b = next(iter(pipe))[1]
+    b = next(pipe.steps())[1]
     return {k: v.cpu().numpy() if hasattr(v, "cpu") else v for k, v in b.items()}
 
 

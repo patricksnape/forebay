@@ -2070,7 +2070,7 @@ def _check_loader(
         p: "Pipeline", n: int, keys: Sequence[str], rows_of: "NDArray"
     ) -> dict[str, dict[int, NDArray]]:
         out: dict[str, dict[int, NDArray]] = {c: {} for c in keys}
-        it = iter(p.to_numpy(device=pipe._device))
+        it = p.to_numpy(device=pipe._device).steps()
         try:
             got = 0
             for _step, b in it:

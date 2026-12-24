@@ -17,7 +17,7 @@ s1, s2 = cp.cuda.Stream(non_blocking=True), cp.cuda.Stream(non_blocking=True)
 
 # 1. Two streams. The buffer is released after the work queued on the export
 # stream, so that stream must wait for the other one before the block ends.
-for step, batch in pipe:
+for step, batch in pipe.steps():
     with batch["image"].export(s1.ptr) as v:
         # s2 starts after the batch is ready (s1 waited for it)
         s2.wait_event(s1.record())
@@ -30,7 +30,7 @@ for step, batch in pipe:
 # 2. After release the memory holds another batch. A raw pointer outlives the
 # view, nothing more.
 saved = None
-for step, batch in pipe:
+for step, batch in pipe.steps():
     if step == 0:
         with batch["image"].export(s1.ptr) as v:
             ptr, nbytes = v.ptr, v.nbytes

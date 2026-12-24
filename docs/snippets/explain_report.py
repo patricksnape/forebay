@@ -22,7 +22,7 @@ def train_step(batch: forebay.Batch) -> Any:
     return batch["image"].mean()
 
 
-for step, batch in pipe:
+for step, batch in pipe.steps():
     train_step(batch)
     if step == 30:
         break

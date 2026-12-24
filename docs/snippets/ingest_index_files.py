@@ -30,6 +30,6 @@ pipe = (
     )
     .to_numpy(0)
 )
-for step, batch in pipe:
+for step, batch in pipe.steps():
     print(step, batch["photo"].shape, sorted(batch))
     break

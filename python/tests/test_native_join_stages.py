@@ -123,7 +123,7 @@ def test_heatmaps_follow_the_moved_points(dataset_dir: str, ops: Any) -> None:
 def test_a_size_heatmaps_cannot_take_raises(dataset_dir: str) -> None:
     p = pipe(dataset_dir, POINTS).heatmaps(forebay.Heatmaps(stride=5))
     with pytest.raises(ValueError, match="not a multiple of stride 5"):
-        next(iter(p))
+        next(p.steps())
 
 
 @pytest.fixture(scope="module")
@@ -196,7 +196,7 @@ def test_leaving_a_loop_early_ends_the_thread(dataset_dir: str) -> None:
 
     p = pipe(dataset_dir, MASK)
     for _ in range(3):
-        it = iter(p)
+        it = p.steps()
         next(it)
         it.close()
     assert not [t for t in threading.enumerate() if "deliver" in t.name]

@@ -58,10 +58,10 @@ import timm.data.auto_augment as AA  # noqa: E402
 
 raw_p = L.pipeline(uri, batch=64, augment=False)
 aug_p = L.pipeline(uri, batch=64, mixup=False)
-it = iter(raw_p.to_torch("cuda:0"))
+it = raw_p.to_torch("cuda:0").steps()
 _, rb = next(it)
 it.close()
-it = iter(aug_p.to_torch("cuda:0"))
+it = aug_p.to_torch("cuda:0").steps()
 _, ab = next(it)
 it.close()
 draws = ab["draw"]
@@ -123,7 +123,7 @@ for lam, c in tm:
 d, crit = ks(np.asarray([p["lam"][0] for p in fm if p["cutmix"][0]]), np.asarray(tl))
 r.check("CutMix lambda after box correction (KS)", d < crit, ks=d, critical=crit)
 # Delivered batch: soft targets.
-it = iter(L.pipeline(uri, batch=64, num_classes=1000).to_torch("cuda:0"))
+it = L.pipeline(uri, batch=64, num_classes=1000).to_torch("cuda:0").steps()
 _, mb = next(it)
 it.close()
 r.check("delivered soft targets [B, 1000] sum to 1", tuple(mb["target"].shape) == (64, 1000)

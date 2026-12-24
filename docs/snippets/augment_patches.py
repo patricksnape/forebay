@@ -28,7 +28,7 @@ print(
     },
 )
 
-for step, batch in pipe:
+for step, batch in pipe.steps():
     print(
         "image",
         batch["image"].dtype,

@@ -79,7 +79,7 @@ def test_square_lands_where_crop_points_says(ds, mode, resize):
         p = fb.Pipeline(plan, fb.Image(resize_on=resize)).transform(
             fb.Resize(112), fb.CenterCrop(96)
         )
-    it = iter(p.to_torch("cuda:0"))
+    it = p.to_torch("cuda:0").steps()
     errs, flips = [], 0
     for k, (_, b) in enumerate(it):
         assert "crop" in b and "flip" in b
@@ -134,7 +134,7 @@ def test_bicubic_matches_pil(tmp_path, resize):
             fb.Plan(fb.Dataset(str(tmp_path)), global_batch_size=8, seed=2),
             fb.Image(dct_scaling=False, resize_on=resize),
         ).transform(fb.RandomResizedCrop(96, scale=(0.3, 1.0), interpolation=interp))
-        it = iter(p.to_torch("cuda:0"))
+        it = p.to_torch("cuda:0").steps()
         _, b = next(it)
         it.close()
         assert b["failures"] == 0
@@ -209,7 +209,7 @@ def test_area_matches_the_reference(tmp_path, resize, crop):
         fb.Plan(fb.Dataset(str(tmp_path)), global_batch_size=8, seed=2),
         fb.Image(resize_on=resize, dct_scaling=False),
     ).transform(*ops)
-    it = iter(p.to_torch("cuda:0"))
+    it = p.to_torch("cuda:0").steps()
     _, b = next(it)
     it.close()
     assert b["failures"] == 0

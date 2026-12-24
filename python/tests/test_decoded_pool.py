@@ -79,7 +79,7 @@ def test_pool_hits_follow_next_use_and_batches_do_not_change(tmp_path):
     assert not any(hit[i] for i in first.values())
 
     def batches(pool_mb):
-        it = iter(_pipe(ds, pool_mb))
+        it = _pipe(ds, pool_mb).steps()
         out = [np.asarray(next(it)[1]["audio"]).copy() for _ in range(12)]
         it.close()
         return out

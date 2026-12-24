@@ -58,7 +58,7 @@ def _epoch(p, epochs=1):
     """Every batch of the first `epochs` epochs: [(step, rows, epochs, image shape)]."""
     end = p.plan.epoch_bounds(epochs - 1)[1]
     out = []
-    it = iter(p)
+    it = p.steps()
     for step, b in it:
         out.append((step, [int(r) for r in b["row"]], list(b["epoch"]), tuple(b["image"].shape)))
         if step + 1 == end:
@@ -122,10 +122,10 @@ def test_partial_data_parallel_shares(root):
 def test_partial_torch_cpu(root):
     torch = pytest.importorskip("torch")
     got = []
-    it = iter(
-        _pipe(root, fb.Last.PARTIAL).to_torch(
-            "cpu", tuning=fb.Tuning(loader=fb.tuning.Loader(threads=2))
-        )
+    it = (
+        _pipe(root, fb.Last.PARTIAL)
+        .to_torch("cpu", tuning=fb.Tuning(loader=fb.tuning.Loader(threads=2)))
+        .steps()
     )
     for step, b in it:
         got.append(b)
@@ -140,7 +140,7 @@ def test_last_validation(root):
     with pytest.raises(TypeError, match="Last"):
         fb.Plan(fb.Dataset(root), last="partial")
     with pytest.raises(ValueError, match="whole batch"):
-        next(iter(_pipe(root, fb.Last.DROP, batch=64)))
+        next(_pipe(root, fb.Last.DROP, batch=64).steps())
 
 
 def test_plan_arguments_checked(root):
@@ -170,7 +170,7 @@ def test_partial_python_lane(root):
         fb.Python(lambda s: {"row2": s["row"] * 2}),
     ).tuned(fb.Tuning(python=fb.tuning.Python(threads=2)))
     rows, sizes = [], []
-    it = iter(p)
+    it = p.steps()
     for step, b in it:
         rows += [int(r) for r in b["row"]]
         sizes.append(len(b["row"]))
@@ -209,7 +209,7 @@ def test_python_draw_is_per_use_whatever_the_threads(root):
             fb.Python(lambda s: {"u": fb.random.uniform(s["draw"], 300, 0), "d": s["draw"]}),
         ).tuned(fb.Tuning(python=fb.tuning.Python(threads=threads)))
         out = {}
-        it = iter(p)
+        it = p.steps()
         for step, b in it:
             # The batch carries the keys too.
             assert np.array_equal(b["draw"], b["d"])
@@ -231,7 +231,7 @@ def test_python_draw_is_the_key_a_lane_gives_the_use(root):
 
     def keys(pipe_of):
         out = {}
-        it = iter(pipe_of(fb.Plan(fb.Dataset(root), global_batch_size=B, seed=5)))
+        it = pipe_of(fb.Plan(fb.Dataset(root), global_batch_size=B, seed=5)).steps()
         for step, b in it:
             out.update(zip(b["position"].tolist(), b["draw"].tolist()))
             if step == 3:

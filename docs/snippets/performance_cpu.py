@@ -15,7 +15,7 @@ pipe = (
     .to_numpy()  # or .to_torch("cpu"); neither touches CUDA
 )
 
-for step, batch in pipe:
+for step, batch in pipe.steps():
     if step == 20:
         break
 x = batch["image"]

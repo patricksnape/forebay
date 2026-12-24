@@ -30,7 +30,7 @@ ref = {}
 for k, img, txt in ((k, i, x) for kk, ii, tt in reference.loader(root, B, train=False) for k, i, x in zip(kk, ii, tt)):
     ref[k] = (img, txt)
 p = forebay_loader.pipeline(root, B, False, tok, shuffle=forebay.Shuffle.NONE)
-it = iter(p.to_torch("cuda:0"))
+it = p.to_torch("cuda:0").steps()
 seen, tok_eq, ps = [], 0, []
 n = len(source)
 for i, (_, b) in enumerate(it):
@@ -53,7 +53,7 @@ r.check("eval images close to OpenCLIP's (PSNR on normalised range ~4)", np.medi
 import open_clip  # noqa: E402
 
 names = [type(t).__name__ for t in open_clip.image_transform(224, is_train=True).transforms]
-it = iter(forebay_loader.pipeline(root, B, True, tok).to_torch("cuda:0"))
+it = forebay_loader.pipeline(root, B, True, tok).to_torch("cuda:0").steps()
 flips = np.concatenate([np.asarray(next(it)[1]["flip"]) for _ in range(10)])
 it.close()
 r.check("training images flipped as often as open_clip's (never)", not flips.any() and "RandomHorizontalFlip" not in names,
@@ -69,7 +69,7 @@ r.check("forebay.text.Tokenizer.clip() tokens == open_clip's (every caption)", s
 # Choice: uniform over each sample's captions, deterministic per draw key.
 caps = column_strings(forebay.Dataset(root), "captions")
 pc = forebay_loader.pipeline(root, B, True, None, column="captions", ops=(forebay.text.Choice("\n"),))
-it = iter(pc.to_torch("cuda:0"))
+it = pc.to_torch("cuda:0").steps()
 picks, again = [], []
 for i, (_, b) in enumerate(it):
     for j, row in enumerate(b["row"]):
@@ -83,7 +83,7 @@ h = np.bincount(picks, minlength=5) / len(picks)
 sd = float(np.sqrt(0.2 * 0.8 / len(picks)))
 r.check("Choice picks among a sample's 5 captions uniformly", np.abs(h - 0.2).max() < 4 * sd,
         shares=str(np.round(h, 3)), noise_sd=sd, n=len(picks))
-it = iter(pc.to_torch("cuda:0"))
+it = pc.to_torch("cuda:0").steps()
 for i, (_, b) in enumerate(it):
     for row, c in zip(b["row"], b["captions"]):
         alts = [a.strip() for a in caps[int(row)].split("\n") if a.strip()]

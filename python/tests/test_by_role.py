@@ -58,7 +58,7 @@ def _plan(ds: forebay.Dataset) -> forebay.Plan:
 
 
 def _first(pipe: forebay.Pipeline) -> dict:
-    _, b = next(iter(pipe.to_torch("cpu")))
+    _, b = next(pipe.to_torch("cpu").steps())
     return b
 
 

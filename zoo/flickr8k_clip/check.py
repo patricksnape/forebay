@@ -32,7 +32,7 @@ ref = reference.CLIPLanceDataset(uri, max_len=reference.Config.max_len, tokenize
 
 rows, ids_ok, mask_ok, diffs = [], 0, 0, []
 pipe = forebay_loader.pipeline(uri, tok, batch=B).to_torch("cuda:0")
-for step, b in pipe:
+for step, b in pipe.steps():
     for k, row in enumerate(b["row"]):
         img, cap = ref[row]
         rows.append(row)

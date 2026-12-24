@@ -16,7 +16,7 @@ SIMCLR = (fb.RandomScaleCrop((160, 160), scale=(0.0, 0.4)), fb.HFlip(0.5), fb.Co
 
 
 def take(p, n, start=None):
-    it, out = iter(p.steps(start) if start else p), []
+    it, out = p.steps(start), []
     for i, (_, b) in enumerate(it):
         out.append({k: (v.clone() if torch.is_tensor(v) else v) for k, v in b.items()})
         if i == n - 1:

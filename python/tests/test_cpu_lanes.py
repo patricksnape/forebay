@@ -26,7 +26,7 @@ media = pytest.mark.skipif(not shutil.which("ffmpeg"), reason="needs ffmpeg")
 
 def _take(p, n=2):
     out = []
-    it = iter(p)
+    it = p.steps()
     for _, b in it:
         out.append(b)
         if len(out) == n:
@@ -129,7 +129,7 @@ def test_video_default_is_host_numpy_without_cuda(vds):
         import forebay as fb
         p = fb.Pipeline(fb.Plan(fb.Dataset({vds!r}), global_batch_size=4, seed=1, units=fb.Clips(frames=4)),
                         fb.Video()).transform(fb.Resize((48, 64)))
-        it = iter(p)
+        it = p.steps()
         _, b = next(it)
         x = b["video"]
         assert isinstance(x, np.ndarray) and x.dtype == np.uint8 and x.shape == (4, 4, 3, 48, 64), (type(x), x.shape)
@@ -364,7 +364,7 @@ def test_audio_default_no_cuda(ads):
         import numpy as np
         import forebay as fb
         p = fb.Pipeline(fb.Plan(fb.Dataset({ads!r}), global_batch_size=4, seed=2), fb.Audio())
-        it = iter(p)
+        it = p.steps()
         for _ in range(5):
             _, b = next(it)
             assert isinstance(b["audio"], np.ndarray) and b["audio"].dtype == np.float32
@@ -490,7 +490,7 @@ def test_tensor_lane_on_cpu_failed_reads_are_replaced(tmp_path):
         fb.Tensor("t", dtype=fb.DType.FLOAT32, shape=(256, 1024)),
     ).to_numpy(tuning=tuning, max_failures=100)
     failed = 0
-    it = iter(pipe)
+    it = pipe.steps()
     # Each batch checked and released, so its slots are refilled by later batches.
     for _ in range(8):
         _, b = next(it)
@@ -514,7 +514,7 @@ def test_tensor_lane_no_cuda_and_torch_cpu(tds):
         import forebay as fb
         p = fb.Pipeline(fb.Plan(fb.Dataset({tds!r}), global_batch_size=8, seed=5),
                         fb.Tensor("f", dtype=fb.DType.FLOAT32, shape=(4, 3)))
-        it = iter(p)
+        it = p.steps()
         for _ in range(8):
             _, b = next(it)
             assert isinstance(b["f"], np.ndarray) and b["f"].shape == (8, 4, 3)
@@ -535,7 +535,7 @@ def test_tensor_lane_no_cuda_and_torch_cpu(tds):
 
 def test_tensor_lane_bfloat16_numpy_raises(tds):
     with pytest.raises(TypeError, match="NumPy has no bfloat16"):
-        iter(_tensors(tds, h=fb.DType.BFLOAT16)).__next__()
+        _tensors(tds, h=fb.DType.BFLOAT16).steps().__next__()
 
 
 @gpu
@@ -618,7 +618,7 @@ def test_patches_no_cuda(vols):
                        units=fb.Boxes(size=(24, 20, 16), per_row=2, center=fb.Foreground("label", fraction=0.5)))
         p = fb.Pipeline(plan, fb.Tensor("image", role=fb.Role.IMAGE, intensity=(-500.0, 500.0, 0.0, 1.0)),
                         fb.Tensor("label", role=fb.Role.MASK, belongs_to="image"))
-        it = iter(p)
+        it = p.steps()
         for _ in range(4):
             _, b = next(it)
             assert isinstance(b["image"], np.ndarray) and b["image"].dtype == np.float32
@@ -704,7 +704,7 @@ def test_offsets_on_cpu_numpy_without_torch(tds):
         p = fb.Pipeline(fb.Plan(fb.Dataset({tds!r}), global_batch_size=8, seed=5),
                         fb.Tensor("f", dtype=fb.DType.FLOAT32, shape=(4, 3)),
                         fb.Fields("state", rows=fb.RowOffsets([-2, 0, 3], group="episode")))
-        it = iter(p)
+        it = p.steps()
         for _ in range(5):
             _, b = next(it)
             s, pad, rows = b["state"], b["state_is_pad"], np.asarray(b["row"])
@@ -744,7 +744,7 @@ def test_offsets_follow_the_library(tds):
 
 
 def _explain(p, n=6):
-    it = iter(p)
+    it = p.steps()
     for _ in range(n):
         next(it)
     r = p.explain()

@@ -45,6 +45,6 @@ primed = (
     .transform(forebay.Resize((64, 64)))
     .to_torch("cuda:0")
 )
-for step, batch in primed:
+for step, batch in primed.steps():
     print(tuple(batch["video"].shape), batch["label"].tolist())
     break

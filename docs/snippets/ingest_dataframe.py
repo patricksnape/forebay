@@ -28,6 +28,6 @@ pipe = forebay.Pipeline(
     forebay.Image("image"),
     forebay.Fields("label", "score"),
 ).transform(forebay.Resize(64), forebay.CenterCrop(64))
-step, batch = next(iter(pipe))
+step, batch = next(pipe.steps())
 print(len(dataset), "rows;", batch["image"].shape, batch["label"].dtype)
 print(min(batch["score"]) >= 0.5)

@@ -119,7 +119,7 @@ def _check(b):
 
 
 def test_targets_follow_the_decoders_crops_on_the_cpu(ds):
-    for _, (_, b) in zip(range(3), _pipe(ds).to_numpy()):
+    for _, (_, b) in zip(range(3), _pipe(ds).to_numpy().steps()):
         _check(b)
 
 
@@ -155,13 +155,13 @@ def test_a_mask_stored_at_another_size_is_refused(tmp_path):
         fb.Image("m", role=fb.Role.MASK, belongs_to="image"),
     ).transform(fb.RandomResizedCrop(8))
     with pytest.raises(ValueError, match="stored at the same size"):
-        next(iter(p.to_numpy()))
+        next(p.to_numpy().steps())
 
 
 @gpu
 def test_targets_follow_on_the_gpu_as_on_the_cpu(ds):
-    cpu = [b for _, (_, b) in zip(range(3), _pipe(ds).to_numpy())]
-    dev = [b for _, (_, b) in zip(range(3), _pipe(ds).to_numpy(0))]
+    cpu = [b for _, (_, b) in zip(range(3), _pipe(ds).to_numpy().steps())]
+    dev = [b for _, (_, b) in zip(range(3), _pipe(ds).to_numpy(0).steps())]
     for a, b in zip(cpu, dev):
         _check(b)
         for k in ("mask", "mask_png"):

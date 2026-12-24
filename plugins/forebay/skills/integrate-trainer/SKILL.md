@@ -61,8 +61,8 @@ skill assumes the pipeline delivers the right data. It makes sure the trainer co
 
 The rules are the same in every framework. Section 3 says where each rule lands per framework.
 
-**What replaces the DataLoader.** A plain loop iterates the pipeline: `for step, batch in pipe` never ends, and
-`pipe.epoch(e)` is one epoch. A trainer that takes a data loader gets `forebay.Epochs(pipe)`, which yields one
+**What replaces the DataLoader.** A plain loop takes `pipe.steps()`, which never ends, or
+`pipe.epoch(e)`, which is one epoch. The pipeline itself is not iterable. A trainer that takes a data loader gets `forebay.Epochs(pipe)`, which yields one
 epoch's batch dicts per pass and has `len`, `set_epoch`, `state_dict` and `load_state_dict`. Never wrap a pipeline
 in a torch `DataLoader` or an `IterableDataset`. Workers would fork it, and the trainer would shard and collate it
 again.
@@ -137,7 +137,7 @@ multi-GPU guide's "Cores per rank" (https://forebay.readthedocs.io/en/latest/gui
 
 | Framework | Tested example | What goes where |
 |---|---|---|
-| Plain PyTorch loop, `torchrun` / DDP | [training-loop.md](reference/training-loop.md) (the DDP section is not run by the tests) | iterate the pipeline; `Plan(world_size=dist.get_world_size(), rank=dist.get_rank())`; `to_torch(local_rank)`; `state_dict()` in the checkpoint; evaluation counts summed with `all_reduce` |
+| Plain PyTorch loop, `torchrun` / DDP | [training-loop.md](reference/training-loop.md) (the DDP section is not run by the tests) | loop over `pipe.steps()` or `pipe.epoch(e)`; `Plan(world_size=dist.get_world_size(), rank=dist.get_rank())`; `to_torch(local_rank)`; `state_dict()` in the checkpoint; evaluation counts summed with `all_reduce` |
 | PyTorch Lightning | [frameworks.md, "PyTorch Lightning"](reference/frameworks.md#pytorch-lightning) | pipelines built in the DataModule's `setup`, from `self.trainer.world_size`, `global_rank` and `strategy.root_device`; `train_dataloader()` returns `forebay.Epochs(pipe)`; validation `Epochs(..., advance=False)`; `use_distributed_sampler=False`; Lightning saves and restores `Epochs.state_dict` itself |
 | Lightning Fabric | [frameworks.md, "Lightning Fabric"](reference/frameworks.md#lightning-fabric) | your loop over the pipeline; no `setup_dataloaders`; `fabric.save(path, {..., "pipe": pipe.state_dict()})` (the state dict, since `fabric.save` rebuilds dataclasses) |
 | Hugging Face Accelerate | [frameworks.md, "Hugging Face Accelerate"](reference/frameworks.md#hugging-face-accelerate) | `prepare` the model and optimizer only; `accelerator.register_for_checkpointing(pipe)` puts the position in `save_state`; count optimizer steps with `accelerator.sync_gradients` |

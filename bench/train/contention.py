@@ -114,7 +114,7 @@ def forebay_loader(index, batch, res, threads, num_classes, primed=None, jpeg="c
     tp = p.to_torch("cuda:0", tuning=fb.Tuning(loader=fb.tuning.Loader(threads=threads or None, prefetch=prefetch)))
 
     def gen():
-        it = iter(tp)
+        it = tp.steps()
         try:
             for _, b in it:
                 yield to_model_input(b["image"], mean, std), b["label"].long() % num_classes

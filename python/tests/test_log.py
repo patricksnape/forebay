@@ -196,7 +196,7 @@ def test_an_error_that_ends_the_loop_is_logged(tmp_path):
         raise ZeroDivisionError("in map")
 
     with pytest.raises(ZeroDivisionError):
-        next(iter(forebay.Pipeline(plan, forebay.Tensor("x")).to_numpy().map(boom)))
+        next(forebay.Pipeline(plan, forebay.Tensor("x")).to_numpy().map(boom).steps())
     forebay.log.flush()
     (r,) = [r for r in got if r.level is Level.ERROR]
     assert "ZeroDivisionError: in map" in r.message

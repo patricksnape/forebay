@@ -36,7 +36,7 @@ def make(index, primed, batch, res, threads, jpeg, num_classes=1000, reads="item
     tp = p.to_torch("cuda:0", tuning=(tuning or fb.Tuning()).with_knob("loader.threads", threads))
 
     def gen():
-        it = iter(tp)
+        it = tp.steps()
         try:
             for _, b in it:
                 yield C.to_model_input(b["image"], mean, std), b["label"].long() % num_classes

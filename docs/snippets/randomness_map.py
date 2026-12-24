@@ -31,7 +31,7 @@ pipe = (
     .map(jitter)
     .to_numpy()
 )
-step, batch = next(iter(pipe))
+step, batch = next(pipe.steps())
 again = (
     forebay.Pipeline(
         plan, forebay.Tensor("x", dtype=forebay.DType.FLOAT32, shape=(3,))
@@ -39,7 +39,7 @@ again = (
     .map(jitter)
     .to_numpy()
 )
-same = np.array_equal(batch["x"], next(iter(again))[1]["x"])
+same = np.array_equal(batch["x"], next(again.steps())[1]["x"])
 assert same
 print("the same draws on a second run:", same)
 sample = pipe.item_at(int(batch["position"][2]))

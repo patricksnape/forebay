@@ -16,7 +16,7 @@ T = 16
 def run(pool_mb, n=12):
     p = tracking.jpeg_pipeline(uri, W, batch=4, frames=T, window=fb.StorageWindow(reuse=4, pool_mb=128, block_mb=16))
     p = p.to_torch("cuda:0", tuning=fb.Tuning(loader=fb.tuning.Loader(threads=8), image=fb.tuning.Image(gpu_pool_mb=pool_mb)))
-    it, out = iter(p), []
+    it, out = p.steps(), []
     for i, (_, b) in enumerate(it):
         r = b["row"]
         out.append((r.tolist() if torch.is_tensor(r) else list(r), b["image"].clone()))

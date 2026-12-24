@@ -40,6 +40,6 @@ pipe = (
     .transform(forebay.RandomResizedCrop(32), forebay.HFlip())
     .to_numpy(0)
 )
-for step, batch in pipe:
+for step, batch in pipe.steps():
     print(batch["image"].shape, batch["label"])
     break

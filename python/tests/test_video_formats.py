@@ -53,7 +53,7 @@ def _pipe(ds: forebay.Dataset, n: int, *ops: Any, crop: Any = None, **kw: Any) -
 
 
 def _first(pipe: forebay.Pipeline) -> dict[str, Any]:
-    it = iter(pipe)
+    it = pipe.steps()
     _, b = next(it)
     it.close()
     assert int(b["failures"]) == 0
@@ -134,7 +134,7 @@ def test_the_gpu_pool_keeps_the_turn(turned: dict[int, tuple[forebay.Dataset, st
         "cuda:0", tuning=forebay.Tuning(video=forebay.tuning.Video(gpu_pool_mb=64))
     )
     plain = _pipe(ds, 1, forebay.Resize((W, H))).to_torch("cuda:0")
-    for (step, a), (_, b) in zip(pooled, plain):
+    for (step, a), (_, b) in zip(pooled.steps(), plain.steps()):
         assert np.array_equal(a["video"].cpu().numpy(), b["video"].cpu().numpy())
         if step == 3:
             break
@@ -173,7 +173,7 @@ def test_bad_videos_are_named_and_the_rest_indexed(tmp_path: Path) -> None:
     assert [int(n) for n in frames] == [32, 32, 32, 0, 32, 0]
     pipe = _pipe(ds, 6, forebay.Resize((H, W))).to_numpy(on_failure=forebay.OnFailure.ZERO)
     with pytest.warns(RuntimeWarning, match="failed"):
-        _, b = next(iter(pipe))
+        _, b = next(pipe.steps())
     valid = dict(zip(np.asarray(b["row"]).tolist(), np.asarray(b["valid"]).tolist()))
     assert valid == {0: True, 1: True, 2: True, 3: False, 4: False, 5: False}
     reasons = " ".join(str(f) for f in pipe.failed_samples())

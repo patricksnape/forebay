@@ -86,7 +86,7 @@ def test_the_sample_and_batch_are_the_run_s(ds):
 def test_batch_at_leaves_the_resume_point(ds):
     pipe = _pipe(ds)
     pipe.batch_at(9)
-    step, _ = next(iter(pipe))
+    step, _ = next(pipe.steps())
     assert step == 0
 
 
@@ -131,7 +131,7 @@ def test_draws_per_row_keep_a_row_s_augmentation_in_every_epoch(ds):
 
 def test_draws_per_use_is_the_default_and_keys_on_the_use(ds):
     pipe = _pipe(ds, weights=forebay.Weight("w"))
-    step, b = next(iter(pipe))
+    step, b = next(pipe.steps())
     draws = np.asarray(b["draw"])
     # One key per use.
     assert draws.dtype == np.int64 and len(set(draws.tolist())) == len(draws)
@@ -262,7 +262,7 @@ def test_a_budget_that_cannot_be_planned_is_refused(wavs, budget):
             units=forebay.Spans(max_seconds=0.25),
             batching=forebay.Budget(**budget, buckets=[0.18, 0.30]),
         )
-        next(iter(forebay.Pipeline(plan, forebay.Audio(rate=8000)).to_numpy()))
+        next(forebay.Pipeline(plan, forebay.Audio(rate=8000)).to_numpy().steps())
 
 
 def test_a_budgeted_epoch_over_two_ranks_counts_every_clip_once(wavs):
@@ -321,7 +321,7 @@ def test_a_steps_start_is_its_own(tmp_path):
     it = pipe.steps(start_step=3)
     # Closed before its first batch.
     it.close()
-    it = iter(pipe)
+    it = pipe.steps()
     assert next(it)[0] == 0
     it.close()
     it = pipe.steps(start_step=2)

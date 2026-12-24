@@ -128,7 +128,7 @@ def test_per_video_gops_go_through_the_shard_plan(tmp_path, monkeypatch):
         ),
         fb.Video("video"),
     ).transform(fb.Resize((64, 64)))
-    it = iter(p.to_numpy(0, tuning=fb.Tuning(loader=fb.tuning.Loader(threads=2))))
+    it = p.to_numpy(0, tuning=fb.Tuning(loader=fb.tuning.Loader(threads=2))).steps()
     _, b = next(it)
     it.close()
     assert b["video"].shape == (3, 4, 3, 64, 64) and b["video"].any()
@@ -206,7 +206,7 @@ def test_primed_pipeline_keeps_units_crop_boxes_and_buckets(tmp_path, monkeypatc
     tuning = fb.Tuning(loader=fb.tuning.Loader(threads=2))
 
     def clips(pipe, rows_of):
-        it = iter(pipe.to_numpy(0, tuning=tuning))
+        it = pipe.to_numpy(0, tuning=tuning).steps()
         out = [
             (
                 int(rows_of[int(b["row"][0])]),

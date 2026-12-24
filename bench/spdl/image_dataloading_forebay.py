@@ -29,7 +29,7 @@ def main(argv=None):
     n_max = a.max_samples or fb._forebay.ImagePlanner(a.dataset, a.batch_size).len
     t0 = time.monotonic()
     frames = batches = 0
-    for _, b in pipe:
+    for _, b in pipe.steps():
         frames += b["image"].shape[0]
         batches += 1
         if frames >= n_max:

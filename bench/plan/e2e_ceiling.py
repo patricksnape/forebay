@@ -38,7 +38,7 @@ pipe = (fb.Pipeline(fb.Plan(fb.Dataset(uri, **kw), global_batch_size=128, shuffl
 c = pipe.ceiling(step, steps=30, warmup=10)
 view = pipe.plan.view(steps=steps)
 est = view.estimate()
-it = iter(pipe)
+it = pipe.steps()
 for _ in range(10):
     step(next(it)[1])
 torch.cuda.synchronize()

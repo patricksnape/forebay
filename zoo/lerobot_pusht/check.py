@@ -38,7 +38,7 @@ with av.open(os.path.join(root, "videos/observation.image/chunk-000/file-000.mp4
     st = c.streams.video[0]
     for f in c.decode(st):
         frames[round(float(f.pts * st.time_base) * R.FPS)] = f.to_ndarray(format="rgb24")
-it = iter(pipe.to_torch("cuda:0"))
+it = pipe.to_torch("cuda:0").steps()
 tab_ok, pad_ok, pix, frame_ok, edge = True, True, [], True, 0
 for k, (_, b) in enumerate(it):
     for i, u in enumerate(b["unit"]):
@@ -82,7 +82,7 @@ p2 = (forebay.Pipeline(plan2, forebay.Video("cam_a", name="cam_a", decode=foreba
                        forebay.Video("cam_b", name="cam_b", decode=forebay.VideoDecode.CPU))
       .transform(forebay.Resize((96, 96)), columns=["cam_a", "cam_b"])
       .tuned(forebay.Tuning(video=forebay.tuning.Video(cpu_decoders=8))))
-it = iter(p2.to_torch("cuda:0"))
+it = p2.to_torch("cuda:0").steps()
 _, b2 = next(it)
 it.close()
 r.check("two cameras (video columns) in one pipeline: synchronised clips",

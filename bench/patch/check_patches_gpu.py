@@ -18,7 +18,7 @@ def pipe(dec, size, pad, seed):
 
 for size, pad, n, seed in (((96, 96, 96), 0.0, 150, 11), ((160, 160, 160), -1000.0, 40, 5), ((40, 200, 72), 0.0, 40, 5)):
     # Both pipelines in lockstep, compared batch by batch (nothing kept).
-    ia, ib = iter(pipe(fb.Decompress.CPU, size, pad, seed)), iter(pipe(fb.Decompress.GPU, size, pad, seed))
+    ia, ib = pipe(fb.Decompress.CPU, size, pad, seed).steps(), pipe(fb.Decompress.GPU, size, pad, seed).steps()
     padded = 0
     for i, ((_, x), (_, y)) in enumerate(zip(ia, ib)):
         assert list(x["row"]) == list(y["row"]), "rows differ"

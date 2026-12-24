@@ -42,7 +42,7 @@ def pipe(ds):
 
 
 def batches(p, n=3):
-    it, out = iter(p), []
+    it, out = p.steps(), []
     for i, (_, b) in enumerate(it):
         out.append(b)
         if i == n - 1:

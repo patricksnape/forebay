@@ -79,6 +79,11 @@ All notable changes to forebay are recorded here. The format follows
 - `Plan(last=)` defaults to `Last.PARTIAL` with `shuffle=forebay.Shuffle.NONE`: an evaluation in order counts every sample
   once. It filled the last batch from the next epoch. Other plans still default to `Last.WRAP`, and
   `forebay.Epochs(advance=False)` warns when that makes samples count twice.
+- A `Pipeline` is no longer iterable: `for ... in pipe` never ended, unlike a PyTorch `DataLoader`. Use `pipe.epoch(e)`
+  for one epoch, `forebay.Epochs(pipe)` for a trainer, or `pipe.steps()` for batches without end.
+- `.transform` takes `float32` images in `[0, 1]`, such as the ones a `.map` returns, as well as `uint8`. `RandAugment`
+  still needs `uint8`.
+- `.mixup` takes `uint8` images, and returns them as `float32` in `[0, 1]`.
 - Transforms, `Mosaic` and `Mixup` take their options by name: `RandomResizedCrop(224, scale=(0.2, 1.0))`. The first argument
   may stay unnamed, and so may the mean and standard deviation of `Normalize` and the four strengths of `ColorJitter`.
   `Mixup(num_classes=)` has no default: it was 1000.

@@ -30,7 +30,7 @@ def forebay_loader(uri, batch_size, threads, device_index, channels_last, dct, l
     pipe = (fb.Pipeline(fb.Plan(fb.Dataset(uri), global_batch_size=batch_size, shuffle=fb.Shuffle.NONE), fb.Image(dct_scaling=dct), fb.Fields("label"))
             .transform(fb.Resize((256, 256), fit=fb.Fit.CONTAIN if letterbox else fb.Fit.SQUASH), fb.CenterCrop(224))
             .to_torch(f"cuda:{device_index}", tuning=fb.Tuning(loader=fb.tuning.Loader(threads=threads))))
-    for _, b in pipe:
+    for _, b in pipe.steps():
         img = b["image"]
         if channels_last:  # SPDL's batches are HWC permuted to NCHW (channels-last memory)
             img = img.contiguous(memory_format=torch.channels_last)

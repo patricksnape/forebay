@@ -344,9 +344,9 @@ def test_later_epochs_are_cut_from_the_gpu_pool(vols: str) -> None:
     tuning = forebay.Tuning(pools=forebay.tuning.Pools(gpu_pool_mb=64))
     p = _patches(vols).to_torch("cuda:0", tuning=tuning)
     with pytest.raises(ValueError, match="gpu_pool_mb"):
-        next(iter(p))
+        next(p.steps())
     p = _patches(vols, decompress=forebay.Decompress.GPU).to_torch("cuda:0", tuning=tuning)
-    it = iter(p)
+    it = p.steps()
     for _ in range(30):
         next(it)
     counters = p._state["stats"]["lanes"][0].counters()

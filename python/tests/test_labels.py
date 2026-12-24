@@ -39,7 +39,7 @@ def _pipe(ds: forebay.Dataset, *fields: forebay.Fields) -> forebay.Pipeline:
 
 def _batch(pipe: forebay.Pipeline, device: str = "cpu") -> forebay.Batch:
     pipe = pipe.to_numpy() if device == "cpu" else pipe.to_torch(device)
-    return next(iter(pipe))[1]
+    return next(pipe.steps())[1]
 
 
 def _host(x: Any) -> Any:

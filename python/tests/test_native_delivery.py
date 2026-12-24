@@ -162,7 +162,7 @@ def test_a_stage_python_must_run_ends_the_native_ones(dataset_dir):
     p = p.transform(*SIZING, NORM).kernel(first).map(lambda b: b).kernel(second)
     p = p.to_torch("cuda:0")
     assert p._native_prefix() == 2
-    b = next(iter(p))[1]
+    b = next(p.steps())[1]
     assert torch.allclose(b["total"], b["scaled"].double().sum().float(), rtol=1e-3)
 
 
@@ -206,7 +206,7 @@ def test_the_state_is_that_of_the_batches_taken(dataset_dir):
 
 
 def test_held_batches_keep_their_pixels(dataset_dir):
-    it = iter(pipe(dataset_dir, NORM))
+    it = pipe(dataset_dir, NORM).steps()
     held = [next(it)[1]["image"] for _ in range(12)]
     copies = [h.clone() for h in held]
     for _ in range(12):
@@ -216,7 +216,7 @@ def test_held_batches_keep_their_pixels(dataset_dir):
 
 def test_closing_early_and_often_ends_the_thread(dataset_dir):
     for taken in range(6):
-        it = iter(pipe(dataset_dir, NORM))
+        it = pipe(dataset_dir, NORM).steps()
         for _ in range(taken):
             next(it)
         it.close()
@@ -239,7 +239,7 @@ def test_a_failed_step_raises_its_own_error(dataset_dir, tmp_path):
     errors = []
     for native in (True, False):
         with path(native), pytest.raises(Exception) as e:
-            next(iter(pipe(str(tmp_path / "ds"), NORM)))
+            next(pipe(str(tmp_path / "ds"), NORM).steps())
         errors.append((type(e.value), str(e.value)))
     assert errors[0] == errors[1]
 

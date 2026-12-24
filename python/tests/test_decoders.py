@@ -254,7 +254,7 @@ def test_npy_refuses_opaque_bytes_and_counts_a_part_row_corrupt(tmp_path: Path) 
         shuffle=forebay.Shuffle.NONE,
     )
     with pytest.warns(RuntimeWarning, match="failed to read or decode"):
-        _, b = next(iter(forebay.Pipeline(plan, forebay.Tensor("emb")).to_numpy()))
+        _, b = next(forebay.Pipeline(plan, forebay.Tensor("emb")).to_numpy().steps())
     assert b["failures"] == 1
     off = np.asarray(b[offsets_of("emb")])
     for i, r in enumerate(np.asarray(b["row"]).tolist()):

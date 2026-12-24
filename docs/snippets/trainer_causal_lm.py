@@ -50,7 +50,7 @@ def forward(batch: forebay.Batch) -> tuple[torch.Tensor, torch.Tensor]:
     return out.loss, out.logits
 
 
-step, batch = next(iter(pipe))
+step, batch = next(pipe.steps())
 loss, logits = forward(batch)
 t, mask = batch["tokens"], batch["loss_mask"]
 # The reference: cross-entropy of every target, weighted by the loss mask, over

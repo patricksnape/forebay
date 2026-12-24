@@ -58,7 +58,7 @@ def test_an_error_does_not_keep_its_sample(
     try:
         # (every sample of the step fails: replaced ones raise too, from the function's error)
         with pytest.raises((ValueError, forebay.errors.StepFailed)) as caught:
-            next(iter(pipe.to_numpy()))
+            next(pipe.to_numpy().steps())
         error = caught.value if on_error is forebay.OnError.RAISE else caught.value.__cause__
         assert isinstance(error, ValueError) and error.__traceback__ is not None
         del caught, error
@@ -87,7 +87,7 @@ def test_a_replaced_sample_is_freed_while_the_loop_runs(tmp_path: Path) -> None:
     )
     gc.collect()
     gc.disable()
-    it = iter(pipe.to_numpy())
+    it = pipe.to_numpy().steps()
     try:
         with pytest.warns(RuntimeWarning, match="bad sample"):
             for _ in range(20):

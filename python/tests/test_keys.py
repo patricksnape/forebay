@@ -45,11 +45,9 @@ def test_a_column_named_like_a_key_forebay_writes_is_refused(tmp_path: Path) -> 
 def test_keys_are_plain_strings(tmp_path: Path) -> None:
     plan = _vectors(tmp_path, ("x",))
     _, b = next(
-        iter(
-            forebay.Pipeline(
-                plan, forebay.Tensor("x", dtype=forebay.DType.FLOAT32, shape=(3,))
-            ).to_numpy()
-        )
+        forebay.Pipeline(plan, forebay.Tensor("x", dtype=forebay.DType.FLOAT32, shape=(3,)))
+        .to_numpy()
+        .steps()
     )
     assert b[Meta.ROW] is b["row"] and Meta.POSITION in b
 
@@ -62,7 +60,7 @@ def test_a_map_may_change_data_but_not_forebays_keys(tmp_path: Path) -> None:
         b["x"] = b["x"] * 2
         return b
 
-    _, b = next(iter(pipe.map(scale).to_numpy()))
+    _, b = next(pipe.map(scale).to_numpy().steps())
     assert np.asarray(b["x"]).shape == (4, 3)
 
     def drop(b: dict) -> dict:
@@ -70,11 +68,11 @@ def test_a_map_may_change_data_but_not_forebays_keys(tmp_path: Path) -> None:
         return b
 
     with pytest.raises(RuntimeError, match=r"removed batch\['position'\]"):
-        next(iter(pipe.map(drop).to_numpy()))
+        next(pipe.map(drop).to_numpy().steps())
 
     def rows(b: dict) -> dict:
         b["row"] = np.zeros_like(b["row"])
         return b
 
     with pytest.raises(RuntimeError, match=r"replaced batch\['row'\].*Meta\.ROW"):
-        next(iter(pipe.map(rows).to_numpy()))
+        next(pipe.map(rows).to_numpy().steps())

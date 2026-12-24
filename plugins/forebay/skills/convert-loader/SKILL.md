@@ -128,7 +128,7 @@ mapping the transforms. Rules that catch people:
 - The batch is a **dict**, not a tuple. If the training loop unpacks `images, labels = batch`, adapt the loop,
   not forebay.
 - No `.cuda()`, no `pin_memory`: batches are made on the device and are ready on the current CUDA stream.
-- `for step, batch in pipe` never ends; use `pipe.epoch(e)` for one epoch, or break at `plan.epoch_bounds(e)`.
+- `pipe.steps()` never ends; use `pipe.epoch(e)` for one epoch, or break at `plan.epoch_bounds(e)`.
   Step numbers are global: the step within epoch `e` is `step - plan.epoch_bounds(e)[0]` (for a "max steps"
   cap).
 - Labels arrive on the device. An evaluation loop that compared CPU predictions with CPU labels now compares on

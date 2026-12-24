@@ -46,7 +46,7 @@ for column, fmt in (
         .transform(forebay.Resize((64, 64)), columns=[column])
         .to_torch("cuda:0")
     )
-    for step, batch in pipe:
+    for step, batch in pipe.steps():
         got = batch[column].permute(0, 2, 3, 1).cpu().numpy()
         size = os.path.getsize(f"data/lossless/0.{column}")
         exact = bool((got == np.stack(src)).all())

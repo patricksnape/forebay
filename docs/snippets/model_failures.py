@@ -31,7 +31,7 @@ def run(
         .to_torch("cuda:0", on_failure=on_failure, max_failures=max_failures)
     )
     try:
-        for step, batch in pipe:
+        for step, batch in pipe.steps():
             line = f"step {step}: failures {batch['failures']}"
             if "valid" in batch:
                 line += f", valid {int(batch['valid'].sum())} of 64"

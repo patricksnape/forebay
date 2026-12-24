@@ -45,7 +45,7 @@ def test_prime_for_skips_unread_columns(tmp_path):
     # Only Arrow's framing between rows: a global shuffle primes one row per record batch (a few
     # hundred bytes of metadata; the 5,000-byte aux column would show).
     assert gaps.max() < 1024
-    step, b = next(iter(rep.pipeline.to_numpy()))
+    step, b = next(rep.pipeline.to_numpy().steps())
     assert b["image"].shape == (16, 3, 32, 32)
 
 

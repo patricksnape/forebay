@@ -45,7 +45,7 @@ def _pipe(ds, interpolation=forebay.Interpolation.AREA, center=True):
 
 
 def _images(pipe, steps=2):
-    it = iter(pipe.to_numpy())
+    it = pipe.to_numpy().steps()
     try:
         out = {}
         for _, (_s, b) in zip(range(steps), it):

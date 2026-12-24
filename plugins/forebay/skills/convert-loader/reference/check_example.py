@@ -106,7 +106,7 @@ check("evaluation pixels (mean abs diff < 2 levels, PSNR > 30 dB)", mean_d < 2 a
 # rerun with another seed before calling a difference real; a real one keeps failing and grows with n.
 sizes = [Image.open(k).size for k in keys]
 area_f, aspect_f, flips, drawn_rows = [], [], [], []
-it = iter(forebay_train(seed=int(os.environ.get("SEED", 0))).to_numpy())
+it = forebay_train(seed=int(os.environ.get("SEED", 0))).to_numpy().steps()
 for _ in range(max(1, 10_000 // 64)):
     _, b = next(it)
     for i, r in enumerate(b["row"]):

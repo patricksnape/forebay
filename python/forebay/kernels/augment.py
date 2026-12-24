@@ -148,10 +148,20 @@ def _erase(r, g, b, s, img, T, oy, ox, offs, CH, CW, box_ptr, ev_ptr, key_ptr, E
 
 
 @triton.jit
+def _unit(v):
+    """A pixel in [0, 1]: a uint8 level / 255, or a float32 pixel as it is."""
+    if v.dtype.is_floating():
+        u = v
+    else:
+        u = v.to(tl.float32) / 255.0
+    return u
+
+
+@triton.jit
 def _tap(base, plane, H, W, xi, yi, m):
     ok = m & (xi >= 0) & (xi < W) & (yi >= 0) & (yi < H)
     v = tl.load(base + plane + yi.to(tl.int64) * W + xi, mask=ok, other=0)
-    return v.to(tl.float32) / 255.0
+    return _unit(v)
 
 
 @triton.jit
@@ -247,9 +257,9 @@ def augment_main(
             g = tl.where(inside, g, tl.load(g0 + 13))
             b = tl.where(inside, b, tl.load(g0 + 14))
     else:
-        r = tl.load(base + offs, mask=m, other=0).to(tl.float32) / 255.0
-        g = tl.load(base + HW + offs, mask=m, other=0).to(tl.float32) / 255.0
-        b = tl.load(base + 2 * HW + offs, mask=m, other=0).to(tl.float32) / 255.0
+        r = _unit(tl.load(base + offs, mask=m, other=0))
+        g = _unit(tl.load(base + HW + offs, mask=m, other=0))
+        b = _unit(tl.load(base + 2 * HW + offs, mask=m, other=0))
     if CJ:
         bf = tl.load(fac_ptr + s * 4 + 0)
         cf = tl.load(fac_ptr + s * 4 + 1)

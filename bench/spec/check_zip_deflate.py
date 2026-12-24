@@ -36,7 +36,7 @@ for mode, method in (("stored", zipfile.ZIP_STORED), ("deflated", zipfile.ZIP_DE
 
 def batches(d, n=3):
     p = (fb.Pipeline(fb.Plan(fb.Dataset(d), global_batch_size=8, seed=0, shuffle=fb.Shuffle.NONE), fb.Image(column="image", dct_scaling=False), fb.Tensor("bin", dtype=fb.DType.FLOAT32, shape=(300000,)), fb.Fields("label")).transform(fb.Resize((96, 128))).to_torch("cuda:0"))
-    out, it = [], iter(p)
+    out, it = [], p.steps()
     for i, (_, b) in enumerate(it):
         out.append({k: (v.clone() if torch.is_tensor(v) else v) for k, v in b.items()})
         if i == n - 1:

@@ -96,7 +96,7 @@ def test_other_formats_index_in_place(tmp_path: Path, fmt: str) -> None:
             format=None if fmt == "datatrove" else forebay.index.TokenFormat.RAW,
         )
     plan = forebay.Plan(ix.dataset, global_batch_size=4, seed=0, shuffle=forebay.Shuffle.NONE)
-    _, b = next(iter(_tokens(plan, seq_len=10).to_numpy()))
+    _, b = next(_tokens(plan, seq_len=10).to_numpy().steps())
     np.testing.assert_array_equal(
         np.asarray(b["tokens"]), np.stack([ids[i * 10 : i * 10 + 11] for i in range(4)])
     )
@@ -402,7 +402,7 @@ def test_packing_needs_a_document_index(tmp_path: Path) -> None:
         forebay.Plan(ix.dataset, global_batch_size=2), 16, packing=forebay.DocumentPacking()
     ).to_numpy()
     with pytest.raises(ValueError, match="document index"):
-        next(iter(pipe))
+        next(pipe.steps())
 
 
 def test_int32_ids_on_request(tmp_path: Path) -> None:
@@ -410,7 +410,7 @@ def test_int32_ids_on_request(tmp_path: Path) -> None:
     np.save(tmp_path / "x.npy", ids)
     ix = forebay.index.tokens(str(tmp_path), str(tmp_path / "x.npy"))
     plan = forebay.Plan(ix.dataset, global_batch_size=4, seed=0, shuffle=forebay.Shuffle.NONE)
-    _, b = next(iter(_tokens(plan, 16, dtype=forebay.DType.INT32).to_numpy()))
+    _, b = next(_tokens(plan, 16, dtype=forebay.DType.INT32).to_numpy().steps())
     t = np.asarray(b["tokens"])
     assert t.dtype == np.int32
     np.testing.assert_array_equal(t, np.stack([ids[i * 16 : i * 16 + 17] for i in range(4)]))
@@ -592,7 +592,7 @@ def test_tokenize_again_into_the_same_directory_replaces_the_loss_mask(tmp_path:
     )
     for ix in (again, fresh):
         plan = forebay.Plan(ix.dataset, global_batch_size=2, shuffle=forebay.Shuffle.NONE)
-        _, b = next(iter(_tokens(plan, 8, loss_mask=True).to_numpy()))
+        _, b = next(_tokens(plan, 8, loss_mask=True).to_numpy().steps())
         # Pretraining text: every target counts.
         assert np.asarray(b["loss_mask"]).all()
 
@@ -606,7 +606,7 @@ def test_tokenize_widens_ids_for_a_large_eos(tmp_path: Path) -> None:
         str(tmp_path / "tok"), str(tmp_path / "src.jsonl"), _words(), eos=70000
     )
     plan = forebay.Plan(ix.dataset, global_batch_size=2, shuffle=forebay.Shuffle.NONE)
-    _, b = next(iter(_tokens(plan, 8).to_numpy()))
+    _, b = next(_tokens(plan, 8).to_numpy().steps())
     np.testing.assert_array_equal(np.asarray(b["tokens"])[0], [3, 4, 5, 70000, 3, 4, 5, 70000, 3])
     from forebay import _forebay
     from forebay.text import _tokenizer_json
@@ -667,7 +667,7 @@ def test_rows_with_a_mixture_keep_every_source(tmp_path: Path) -> None:
         if step == 30:
             break
     with pytest.raises(ValueError, match="selects no rows of corpus"):
-        next(iter(_tokens(dataclasses.replace(plan, rows=[3, 4, 5]), seq_len=16).to_numpy()))
+        next(_tokens(dataclasses.replace(plan, rows=[3, 4, 5]), seq_len=16).to_numpy().steps())
 
 
 def _documents(
@@ -931,7 +931,7 @@ def test_item_at_rebases_a_packed_samples_offsets(tmp_path: Path) -> None:
     """Two seven-input samples of two four-id documents each: offsets [0, 4, 7, 11, 14]; the
     second's are [0, 4, 7]."""
     pipe = _packed(tmp_path, [4] * 8, 7, 2, forebay.Shuffle.NONE, False)
-    _, b = next(iter(pipe))
+    _, b = next(pipe.steps())
     assert np.asarray(b["cu_seqlens"]).tolist() == [0, 4, 7, 11, 14] and b["max_seqlen"] == 4
     item = pipe.item_at(int(b["position"][1]))
     assert np.asarray(item["cu_seqlens"]).tolist() == [0, 4, 7] and item["max_seqlen"] == 4

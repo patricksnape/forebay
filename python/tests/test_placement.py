@@ -45,7 +45,7 @@ def test_threads_run_beside_the_loop(tmp_path: Path, monkeypatch: pytest.MonkeyP
     before = _threads()
     near_loop = forebay.Tuning(loader=tuning.Loader(placement=forebay.Placement.LOOP_CACHE))
     got = {}
-    it = iter(pipe.to_numpy(tuning=near_loop))
+    it = pipe.to_numpy(tuning=near_loop).steps()
     for step, b in it:
         got[step] = b["x"].copy()
         if step == 0:

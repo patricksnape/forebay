@@ -17,7 +17,7 @@ pipe = (
     .transform(forebay.Resize((64, 64)))
     .to_torch("cuda:0")
 )
-for step, batch in pipe:
+for step, batch in pipe.steps():
     print(
         "folder:",
         tuple(batch["video"].shape),
@@ -52,6 +52,6 @@ pipe = (
     .transform(forebay.Resize((64, 64)))
     .to_torch("cuda:0")
 )
-for step, batch in pipe:
+for step, batch in pipe.steps():
     print("indexed:", tuple(batch["video"].shape), batch["label"].tolist())
     break

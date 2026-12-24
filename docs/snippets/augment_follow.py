@@ -26,7 +26,7 @@ pipe = (
     )
     .to_torch("cuda:0")
 )
-_, b = next(iter(pipe))
+_, b = next(pipe.steps())
 mask = b["mask"][:, 0]  # one channel: (B, 1, H, W)
 print(
     "image",

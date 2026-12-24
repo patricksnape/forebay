@@ -16,7 +16,7 @@ def frames(clips: forebay.Clips) -> list[list[int]]:
     pipe = forebay.Pipeline(plan, forebay.Video()).transform(
         forebay.Resize((32, 32))
     )
-    _, batch = next(iter(pipe.to_torch("cuda:0")))
+    _, batch = next(pipe.to_torch("cuda:0").steps())
     return batch["frame"].tolist()
 
 

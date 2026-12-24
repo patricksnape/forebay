@@ -520,7 +520,14 @@ class MixupStage:
                 f"classes with forebay.Fields({self.mx.label!r}) in the Pipeline, or name their "
                 "key with Mixup(label=)"
             )
+        from forebay._arrays import dtype_name
+        from forebay.augment import fused
+
         out = dict(batch)
-        x, t = apply(batch[self.mx.column], batch[self.mx.label], self.mx, batch_draws(batch))
+        x, draws = batch[self.mx.column], batch_draws(batch)
+        if dtype_name(x.dtype) == "uint8":
+            # (blended values are fractions of a level)
+            x = fused(x, (), draws)
+        x, t = apply(x, batch[self.mx.label], self.mx, draws)
         out[self.mx.column], out[self.mx.key] = x, t
         return out

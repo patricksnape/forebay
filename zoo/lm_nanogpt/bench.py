@@ -25,8 +25,8 @@ def original():
 
 def forebay_run(blocks: bool):
     def gen():
-        it = iter(forebay_loader.pipeline(os.path.join(data_dir, "train"), batch=B, block_size=T,
-                                          blocks=blocks).to_torch("cuda:0"))
+        it = forebay_loader.pipeline(os.path.join(data_dir, "train"), batch=B, block_size=T,
+                                          blocks=blocks).to_torch("cuda:0").steps()
         try:
             while True:
                 yield forebay_loader.get_batch(it)

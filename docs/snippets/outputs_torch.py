@@ -21,7 +21,7 @@ model = torch.nn.Sequential(
 ).cuda()
 opt = torch.optim.SGD(model.parameters(), lr=0.1)
 
-for step, batch in pipe:
+for step, batch in pipe.steps():
     # torch tensors on cuda:0, ready on the current stream
     x, y = batch["image"], batch["label"]
     loss = torch.nn.functional.cross_entropy(model(x), y)

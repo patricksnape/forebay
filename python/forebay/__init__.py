@@ -6,7 +6,7 @@
     pipe = (forebay.Pipeline(plan, forebay.Image(), forebay.Fields("label"))
             .transform(forebay.RandomResizedCrop(224), forebay.HFlip())
             .to_torch("cuda:0"))
-    for step, batch in pipe:            # batch["image"]: uint8 [256, 3, 224, 224] on the GPU
+    for step, batch in pipe.steps():    # batch["image"]: uint8 [256, 3, 224, 224] on the GPU
         ...
     state = pipe.state_dict()            # {"step": ...}: exact resume with load_state_dict
 
@@ -37,7 +37,9 @@ from dataclasses import KW_ONLY, dataclass, field, replace
 from typing import (
     TYPE_CHECKING,
     Any,
+    ClassVar,
     NamedTuple,
+    NoReturn,
     NotRequired,
     Protocol,
     Self,
@@ -2479,8 +2481,8 @@ class Pipeline:
     the `units=` it needs.
 
     Each method returns a new pipeline and leaves the original unchanged. Nothing is read until you
-    iterate. `for step, batch in pipe` continues across epochs without end;
-    [`epoch`][forebay.Pipeline.epoch] yields one epoch.
+    iterate: [`epoch`][forebay.Pipeline.epoch] yields the batches of one epoch, and
+    [`steps`][forebay.Pipeline.steps] continues across epochs without end.
 
     Args:
         plan: The samples of each step, and this rank's share of them.
@@ -4321,8 +4323,12 @@ class Pipeline:
         | erasing | `RandomErasing`, `Occlude` |
 
         Sizing transforms, and an `HFlip` right after them, run inside the decoder. The rest run on
-        the whole batch. The result is float32 in `[0, 1]` before `Normalize`, except that a chain
-        of only sizing and geometric transforms keeps uint8 images as uint8.
+        the whole batch.
+
+        A chain of only sizing and geometric transforms keeps the images `uint8`, a quarter of the
+        size of `float32`. Any other transform makes them `float32` in `[0, 1]`, before `Normalize`.
+        `dtype=torch.float32` converts them in either case. Images that an earlier `.map` made may
+        be `uint8`, or `float32` in `[0, 1]`.
 
         Masks, boxes, points and optical flow follow the image's crop, flip and other geometric
         changes: the ones their sources declare (`role=`, `belongs_to=`), and the keys an earlier
@@ -4604,7 +4610,8 @@ class Pipeline:
         ```
 
         Adds `batch["target"]`, the soft labels `(B, num_classes)`. Add this stage after
-        `transform`. See [`Mixup`][forebay.Mixup] for the settings.
+        `transform`. `uint8` images become `float32` in `[0, 1]`. See [`Mixup`][forebay.Mixup] for
+        the settings.
 
         Args:
             mixup: The Mixup settings.
@@ -5463,7 +5470,7 @@ class Pipeline:
         )
         if progress:
             object.__setattr__(sub, "_state", self._state)
-        return sub.__iter__()
+        return sub._run()
 
     def _step_of(self, position: int) -> int:
         """The step whose batch holds `position` on this rank, from the plan.
@@ -5672,8 +5679,7 @@ class Pipeline:
     def steps(self, start_step: int | None = None) -> _Gen:
         """Iterate over steps without end, continuing from one epoch into the next.
 
-        `for step, batch in pipe` does the same. Use it when the training loop counts steps rather
-        than epochs:
+        Use it when the training loop counts steps rather than epochs:
 
         ```python
         for step, batch in pipe.steps():
@@ -5690,7 +5696,7 @@ class Pipeline:
             A generator of `(step, batch)` pairs. Closing it releases the pipeline's threads and
             buffers."""
         if start_step is None:
-            return self.__iter__()
+            return self._run()
         from_zero(start_step, "steps(start_step=)")
         return self._iter_from(start_step, progress=True)
 
@@ -6109,7 +6115,7 @@ class Pipeline:
             )
             sub._state.update({k: self._state[k] for k in kept if k in self._state})
             sub._state.update(_checked=True, _part=True)
-            it = sub.__iter__()
+            it = sub._run()
             try:
                 _, b = next(it)
             except (StepFailed, StopIteration):
@@ -6397,7 +6403,20 @@ class Pipeline:
         finally:
             steps.close()
 
-    def __iter__(self) -> _Gen:
+    if TYPE_CHECKING:
+        # (type checkers then refuse `for ... in pipe`)
+        __iter__: ClassVar[None]
+    else:
+
+        def __iter__(self) -> NoReturn:
+            raise TypeError(
+                "a forebay.Pipeline is not iterable: use pipe.epoch(e) for the batches of epoch e, "
+                "forebay.Epochs(pipe) for a loader that a trainer iterates once per epoch, or "
+                "pipe.steps() for batches without end"
+            )
+
+    def _run(self) -> _Gen:
+        """Yield the steps from the loaded one, or 0, without end."""
         g = self._iterate()
         if self._tuning is not None and self._tuning.loader.placement is Placement.LOOP_CACHE:
             g = self._placed(g)
@@ -6475,7 +6494,7 @@ class Pipeline:
             for sp in subs:
                 # The whole loop's log covers them.
                 sp._state["_part"] = True
-            its = [iter(sp) for sp in subs]
+            its = [sp._run() for sp in subs]
 
             def gen() -> _Gen:
                 while True:
@@ -8706,7 +8725,7 @@ class Pipeline:
         maps = self._maps
         object.__setattr__(self, "_maps", ())
         try:
-            gen = iter(self)
+            gen = self._run()
             # Own copies: the lane's pooled buffers go when the reader stops.
             raw = [
                 {k: lib.copy(v) if lib.is_array(v) else v for k, v in next(gen)[1].items()}

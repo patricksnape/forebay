@@ -131,7 +131,7 @@ def fit(
             f"resumed at step {ck['data']['step']} (epoch {ck['data']['step'] // steps_per_epoch})"
         )
     rows = {}
-    for step, batch in train:
+    for step, batch in train.steps():
         with torch.autocast(device.split(":")[0], dtype=amp_dtype):
             loss = F.cross_entropy(model(batch["image"]), batch["label"])
         opt.zero_grad(set_to_none=True)

@@ -181,7 +181,7 @@ def forebay_pipeline(w: Workload, threads: int):
 
 
 def forebay_batches(pipe):
-    it = iter(pipe)
+    it = pipe.steps()
     try:
         for _, b in it:
             _bench._check(b)

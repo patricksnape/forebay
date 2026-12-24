@@ -33,7 +33,7 @@ user's own pipeline-building code and only `world_size=1, rank=0` changed:
 def reference_rows(make_pipe, steps: int) -> list[np.ndarray]:
     """The global batch's rows for steps 0..steps-1: what all ranks together must train on."""
     pipe, out = make_pipe(world_size=1, rank=0), []
-    for step, batch in pipe:                   # endless stream of global steps
+    for step, batch in pipe.steps():                   # endless stream of global steps
         out.append(np.asarray(batch["row"]))
         if step + 1 == steps:
             return out

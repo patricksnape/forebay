@@ -12,7 +12,7 @@ def first(plan: forebay.Plan) -> forebay.Batch:
     pipe = forebay.Pipeline(plan, forebay.Video()).transform(
         forebay.Resize((32, 32))
     )
-    _, b = next(iter(pipe.to_torch("cuda:0")))
+    _, b = next(pipe.to_torch("cuda:0").steps())
     return b
 
 
@@ -101,7 +101,7 @@ pipe = (
     .transform(forebay.Resize((64, 64)))
     .to_torch("cuda:0")
 )
-(_, b), (_, b1) = itertools.islice(pipe, 2)
+(_, b), (_, b1) = itertools.islice(pipe.steps(), 2)
 print("multiview", plan.samples(0), "units; batch rows", b["row"].tolist())
 print(
     "  video 1 (192 x 96): clip starts",

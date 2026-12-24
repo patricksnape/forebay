@@ -18,11 +18,11 @@ def _pipe(uri: str, batch: int, threads: int | None, resize_on: str = "auto", dc
 def forebay(uri: str, batch: int = 256, threads: int | None = None, resize_on: str = "auto", dct_scaling: bool = True,
             jpeg: str = "cpu", jpeg_share: float = 0.25):
     """PyTorch. JPEGs decode on the CPU (the default); `resize_on="cpu"` keeps the crop's resize there too."""
-    for _, b in _pipe(uri, batch, threads, resize_on, dct_scaling, jpeg, jpeg_share).to_torch("cuda:0"):
+    for _, b in _pipe(uri, batch, threads, resize_on, dct_scaling, jpeg, jpeg_share).to_torch("cuda:0").steps():
         yield b["image"], b["label"]
 
 
 def forebay_jax(uri: str, batch: int = 256, threads: int | None = None, jpeg: str = "cpu"):
     """JAX: jax.Arrays on the GPU."""
-    for _, b in _pipe(uri, batch, threads, jpeg=jpeg).to_jax(0):
+    for _, b in _pipe(uri, batch, threads, jpeg=jpeg).to_jax(0).steps():
         yield b["image"], b["label"]

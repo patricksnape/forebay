@@ -395,7 +395,7 @@ def forebay_raw(uri: str, batch: int = 6, shape=(436, 1024), crop=(368, 768), sc
     h, w = shape
     pipe = (fb.Pipeline(fb.Plan(fb.Dataset(uri), global_batch_size=batch), fb.Tensor("img1", dtype=fb.DType.UINT8, shape=(h, w, 3)), fb.Tensor("img2", dtype=fb.DType.UINT8, shape=(h, w, 3)), fb.Tensor("flow", dtype=fb.DType.FLOAT32, shape=(h, w, 2))).to_torch("cuda:0"))
     g = np.random.default_rng(0)
-    for _, b in pipe:
+    for _, b in pipe.steps():
         yield (gpu_augment_batched if batched else gpu_augment)(b["img1"], b["img2"], b["flow"], g, tuple(crop),
                                                                   tuple(scale))
 
@@ -426,10 +426,10 @@ def forebay_png(uri: str, batch: int = 6, crop=(368, 768), scale=(-0.2, 0.6), au
             im = b["image"]
             return {"out": gpu_augment_triton(im[:, 0], im[:, 1], b["flow"], g, tuple(crop), tuple(scale),
                                               planar=True), "position": b["position"]}
-        for _, b in pipe.map(f):
+        for _, b in pipe.map(f).steps():
             yield b["out"]
         return
-    for _, b in pipe:
+    for _, b in pipe.steps():
         im = b["image"]
         if not augment:
             yield im[:, 0], im[:, 1], b["flow"]

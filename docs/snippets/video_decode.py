@@ -20,7 +20,7 @@ def batches(decode: forebay.VideoDecode) -> list[torch.Tensor]:
         .transform(forebay.Resize((64, 64)))
         .to_torch("cuda:0")
     )
-    return [b["video"].clone() for _, b in itertools.islice(pipe, 4)]
+    return [b["video"].clone() for _, b in itertools.islice(pipe.steps(), 4)]
 
 
 ref = batches(forebay.VideoDecode.NVDEC)

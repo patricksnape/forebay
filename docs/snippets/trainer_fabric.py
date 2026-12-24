@@ -77,7 +77,7 @@ def train(resume: str | None = None) -> list[np.ndarray]:
         # (the loop continues from the saved step)
         pipe.load_state_dict(rest["pipe"])
     rows: list[np.ndarray] = []
-    batches = iter(pipe)  # (endless: epochs follow one another)
+    batches = pipe.steps()  # (endless: epochs follow one another)
     while state["step"] < STEPS:
         for k in range(ACCUMULATE):
             _, batch = next(batches)

@@ -92,7 +92,7 @@ def test_a_batch_too_small_for_a_mosaic_raises(dataset_dir: str) -> None:
     p = pipe(dataset_dir, global_batch_size=2).mosaic(forebay.Mosaic(imgsz=S))
     assert p._native_prefix() == 2
     with pytest.raises(ValueError, match="at least 4 images"):
-        next(iter(p))
+        next(p.steps())
 
 
 def test_what_the_thread_cannot_do_runs_from_python(dataset_dir: str) -> None:

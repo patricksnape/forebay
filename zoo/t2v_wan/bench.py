@@ -84,7 +84,7 @@ def musubi(workers: int, prefetch: int, head: bool = False):
 
 def fb(pipe_of):
     def make():
-        it = iter(pipe_of().to_torch("cuda:0"))
+        it = pipe_of().to_torch("cuda:0").steps()
         try:
             yield from it
         finally:

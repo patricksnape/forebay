@@ -29,7 +29,7 @@ for name, plan in (("classic", {}), ("window", {"window": fb.StorageWindow(reuse
     p = (fb.Pipeline(fb.Plan(fb.Dataset(root), global_batch_size=20, shuffle=fb.Shuffle.NONE if not plan else fb.Shuffle.GLOBAL, **plan),
                      fb.Tensor("boxes", dtype=fb.DType.FLOAT32, shape=(None, 4), pad=10)).to_torch("cuda:0"))
     seen = fails = 0
-    for i, (_, b) in enumerate(p):
+    for i, (_, b) in enumerate(p.steps()):
         x = b["boxes"].cpu().numpy()
         for j, r in enumerate(b["row"]):
             c = int(b["boxes_len"][j])

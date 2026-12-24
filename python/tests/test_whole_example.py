@@ -212,7 +212,7 @@ def test_a_step_whose_every_example_failed_raises(images: str) -> None:
     )
     pipe = forebay.Pipeline(plan, forebay.Image()).transform(forebay.Resize((8, 8))).to_numpy()
     with pytest.raises(RuntimeError, match="every sample of step 0 failed"):
-        next(iter(pipe))
+        next(pipe.steps())
 
 
 @pytest.mark.parametrize("device", DEVICES)

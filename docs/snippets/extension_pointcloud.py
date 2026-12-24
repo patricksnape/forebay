@@ -28,7 +28,7 @@ print([(o.name, o.dtype.value, o.ragged, o.shape) for o in decoder.outputs()])
 pipe = forebay.Pipeline(
     plan, forebay.Tensor("cloud", decoder=decoder), forebay.Fields("label")
 ).to_numpy()
-step, batch = next(iter(pipe))
+step, batch = next(pipe.steps())
 offsets = batch[forebay.keys.offsets_of("cloud")]
 print(batch["cloud"].shape, offsets.tolist(), batch["label"].tolist())
 first = batch["cloud"][offsets[0] : offsets[1]]  # the first sample's points

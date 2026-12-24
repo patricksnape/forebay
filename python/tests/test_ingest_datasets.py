@@ -43,7 +43,7 @@ def _column(ix: forebay.index.Indexed, name: str) -> list[object]:
         forebay.Plan(ix.dataset, global_batch_size=ix.rows, seed=0, shuffle=forebay.Shuffle.NONE),
         forebay.Fields(name),
     )
-    _, b = next(iter(pipe.to_numpy()))
+    _, b = next(pipe.to_numpy().steps())
     return list(b[name].tolist())
 
 
@@ -76,7 +76,7 @@ def test_tensors(tmp_path: Path) -> None:
             forebay.Plan(ix.dataset, global_batch_size=3, seed=0, shuffle=forebay.Shuffle.NONE),
             forebay.Tensor("z"),
         )
-        _, b = next(iter(pipe.to_numpy()))
+        _, b = next(pipe.to_numpy().steps())
         assert b["z"].dtype == np.float32 and b["z"][:, 0, 0].tolist() == [0, 1, 2]
     with pytest.raises(ValueError, match=r"keys=\): no 'y' in .*have 'z'"):
         ingest.tensors(tmp_path / "e", tmp_path / "t", keys=["y"])
@@ -315,7 +315,7 @@ def test_video_containers_and_conversions(tmp_path: Path, monkeypatch) -> None:
             where="frames > 0",
             units=forebay.Clips(frames=4),
         )
-        _, b = next(iter(forebay.Pipeline(plan, forebay.Video("media")).to_numpy()))
+        _, b = next(forebay.Pipeline(plan, forebay.Video("media")).to_numpy().steps())
         assert b["failures"] == 0 and b["video"].std() > 0
 
 

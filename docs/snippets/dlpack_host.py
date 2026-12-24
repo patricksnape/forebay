@@ -14,7 +14,7 @@ pipe = (
     .to_dlpack(0)
 )
 
-it = iter(pipe)
+it = pipe.steps()
 t = next(it)[1]["image"]  # uint8 [16, 3, 64, 64]
 
 # A reinterpretation must keep the byte count.

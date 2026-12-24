@@ -43,7 +43,7 @@ def root(tmp_path_factory):
 def _rows(p, epochs=1):
     end = p.plan.epoch_bounds(epochs - 1)[1]
     out = []
-    it = iter(p)
+    it = p.steps()
     for step, b in it:
         out.append(([int(r) for r in b["row"]], list(b["epoch"])))
         if step + 1 == end:
@@ -98,14 +98,14 @@ def test_from_keys_and_row_keys(root):
     got = _rows(_pipe(root, fb.Order.from_keys(want * 2)), 1)
     assert got[0][0] == [7, 3, 30, 3] * 2
     with pytest.raises(KeyError, match="name no row"):
-        next(iter(_pipe(root, fb.Order.from_keys(["nope.jpg"] * 8))))
+        next(_pipe(root, fb.Order.from_keys(["nope.jpg"] * 8)).steps())
 
 
 def test_order_errors(root):
     with pytest.raises(ValueError, match="has unit 40"):
-        next(iter(_pipe(root, fb.Order([0, 40]))))
+        next(_pipe(root, fb.Order([0, 40])).steps())
     with pytest.raises(ValueError, match="non-empty"):
-        next(iter(_pipe(root, fb.Order([]))))
+        next(_pipe(root, fb.Order([])).steps())
 
     # A later epoch failing is raised on the consumer's thread, not inside a lane.
     def bad(epoch, rng, attrs):
@@ -114,7 +114,7 @@ def test_order_errors(root):
         return np.arange(N)
 
     with pytest.raises(RuntimeError, match="epoch 1 failed"):
-        for _ in _pipe(root, fb.Order(bad)):
+        for _ in _pipe(root, fb.Order(bad)).steps():
             pass
     ds = fb.Dataset(root)
     for kw in (
@@ -135,7 +135,7 @@ def test_python_lane_follows_the_order(root):
         fb.Plan(fb.Dataset(root), global_batch_size=B, order=fb.Order(list(range(0, N, 2)))),
         fb.Python(lambda s: {"r": s["row"]}),
     ).tuned(fb.Tuning(python=fb.tuning.Python(threads=2)))
-    it = iter(p)
+    it = p.steps()
     _, b = next(it)
     it.close()
     assert [int(r) for r in b["r"]] == list(range(0, 16, 2))

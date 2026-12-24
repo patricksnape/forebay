@@ -41,11 +41,10 @@ def test_index_files_records_image_sizes(tmp_path):
     ]
     # The crop box each sample drew, inside its source image, and the flip.
     _, b = next(
-        iter(
-            forebay.Pipeline(forebay.Plan(ds, global_batch_size=4, seed=0), forebay.Image())
-            .transform(forebay.RandomResizedCrop(16), forebay.HFlip())
-            .to_numpy()
-        )
+        forebay.Pipeline(forebay.Plan(ds, global_batch_size=4, seed=0), forebay.Image())
+        .transform(forebay.RandomResizedCrop(16), forebay.HFlip())
+        .to_numpy()
+        .steps()
     )
     crop = np.asarray(b["crop"])
     assert not np.isnan(crop).any() and "flip" in b
@@ -66,7 +65,7 @@ def test_a_file_that_is_no_image_leaves_the_others_their_sizes(tmp_path):
     attrs = forebay.attributes(ix.dataset)
     assert attrs["width"].tolist() == [0, 20, 0] and attrs["height"].tolist() == [0, 10, 0]
     plan = forebay.Plan(ix.dataset, global_batch_size=1, where="width > 0")
-    _, b = next(iter(forebay.Pipeline(plan, forebay.Image()).to_numpy()))
+    _, b = next(forebay.Pipeline(plan, forebay.Image()).to_numpy().steps())
     assert b["image"].shape == (1, 3, 10, 20)
 
 
@@ -235,12 +234,12 @@ def test_dataset_len_rows_and_classes(tmp_path):
         ds[3]
     # One row, decoded, as the record's docstring shows.
     _, b = next(
-        iter(
-            forebay.Pipeline(
-                forebay.Plan(ds, global_batch_size=1, rows=[2], last=forebay.Last.PARTIAL),
-                forebay.Image(),
-            ).to_numpy()
+        forebay.Pipeline(
+            forebay.Plan(ds, global_batch_size=1, rows=[2], last=forebay.Last.PARTIAL),
+            forebay.Image(),
         )
+        .to_numpy()
+        .steps()
     )
     assert b["image"].shape[-2:] == (6, 8) and list(b["row"]) == [2]
 
@@ -263,13 +262,13 @@ def test_first_failed_sample_warns_once(tmp_path):
     pipe = forebay.Pipeline(plan, forebay.Image()).transform(forebay.Resize((6, 8)))
     with warnings.catch_warnings(record=True) as rec:
         warnings.simplefilter("always")
-        loop = iter(pipe.to_numpy())
+        loop = pipe.to_numpy().steps()
         failed = sum(int(next(loop)[1]["failures"]) for _ in range(3))
         loop.close()
     ours = [w for w in rec if "failed to read or decode" in str(w.message)]
     assert failed == 3 and len(ours) == 1 and ours[0].filename == __file__
     with pytest.raises(RuntimeError, match="exceeds max_failures=0"):
-        next(iter(pipe.to_numpy(max_failures=0)))
+        next(pipe.to_numpy(max_failures=0).steps())
 
 
 def test_list_arguments_as_torchvision_takes_them(tmp_path):
@@ -281,7 +280,7 @@ def test_list_arguments_as_torchvision_takes_them(tmp_path):
         forebay.RandomResizedCrop([16, 16], scale=[0.5, 1.0]),
         forebay.Normalize([0.5, 0.5, 0.5], [0.2, 0.2, 0.2]),
     )
-    _, b = next(iter(pipe.to_numpy()))
+    _, b = next(pipe.to_numpy().steps())
     assert b["image"].shape == (4, 3, 16, 16)
     # Iterating a dataset reads its manifest once and yields every row's record.
     assert [r["source"] for r in ds] == forebay.row_keys(ds)
@@ -297,7 +296,7 @@ def test_a_user_column_named_failures_is_not_a_count(tmp_path):
         forebay.Plan(forebay.Dataset(str(tmp_path / "ds")), global_batch_size=4),
         forebay.Python(lambda s: {"failures": np.zeros(3)}),
     )
-    _, b = next(iter(pipe))
+    _, b = next(pipe.steps())
     assert b["failures"].shape == (4, 3)
 
 

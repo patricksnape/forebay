@@ -82,7 +82,7 @@ for q in (None, 30.0):
 # Delivered == planned; two ranks: each its own batch.
 pipe = L.pipeline(uri, edges, MAXD)
 v = pipe.plan.view(steps=6).samples
-it = iter(pipe.to_torch("cuda:0"))
+it = pipe.to_torch("cuda:0").steps()
 ok = True
 for k, (_, b) in enumerate(it):
     ok &= b["row"].tolist() == v["row"][v["step"] == k].tolist()

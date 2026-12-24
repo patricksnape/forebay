@@ -204,7 +204,7 @@ epoch’s bounds when you need them.
 | [`plan.steps(e)`][forebay.Plan.steps] | The number of steps in epoch `e`. `plan.steps()` gives the count for epoch 0. |
 | [`plan.samples(e)`][forebay.Plan.samples] | The number of samples in epoch `e` across all ranks |
 | [`pipe.epoch(e)`][forebay.Pipeline.epoch] | The batches for those steps, then iteration stops |
-| `for step, batch in pipe` | The same batches in a continuous stream across epochs |
+| [`pipe.steps()`][forebay.Pipeline.steps] | The same batches in a continuous stream across epochs |
 
 With `PARTIAL`, ranks can receive unequal shares of the last batch. Some
 may receive no samples at all. For accuracy, sum the correct predictions

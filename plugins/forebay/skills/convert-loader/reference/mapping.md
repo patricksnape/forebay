@@ -84,7 +84,7 @@ plan. To iterate over a particular epoch, pass its number to `pipe.epoch(e)`.
 | `len(loader)` | `plan.steps(e)`, `plan.epoch_bounds(e)`; `len(forebay.Epochs(pipe))` |
 | one pass over the data | `for step, batch in pipe.epoch(e)` |
 | `for images, labels in loader` | `for step, batch in pipe.epoch(e)`, then `batch["image"]`, `batch["label"]` |
-| `for epoch: for batch in loader` | `for step, batch in pipe` runs forever; or one `pipe.epoch(e)` per epoch |
+| `for epoch: for batch in loader` | one `pipe.epoch(e)` per epoch; or `pipe.steps()`, which never ends |
 
 ## Transforms
 
@@ -107,7 +107,7 @@ RNG. The parameters are in the [API reference](https://forebay.readthedocs.io/en
 | `RandomAffine`, `RandomRotation` | `forebay.RandomAffine` (rotation, translation, scale, shear) | same (uniform) |
 | `Normalize` | `forebay.Normalize` (`bgr=True` writes BGR) | same |
 | `RandomErasing` | `forebay.RandomErasing` | same (timm's `const` / `rand` / `pixel` modes) |
-| `ToTensor`, `ConvertImageDtype` | automatic: `.transform` writes `float32` in `[0, 1]` (or the `Normalize` range); `dtype=torch.bfloat16` | |
+| `ToTensor`, `ConvertImageDtype` | `.transform(..., dtype=torch.float32)` writes `[0, 1]`. Colour transforms and `Normalize` write `float32` without it; a chain that only resizes, crops and flips keeps `uint8` | |
 | v2 `MixUp`, `CutMix` | `.mixup(forebay.Mixup(...))` | timm's `Mixup` semantics (Beta draws, soft `batch["target"]`), not v2's `MixUp` / `CutMix` classes; the local batch must be even |
 | `RandomAdjustSharpness`, `RandomPosterize`, `RandomSolarize`, `RandomEqualize`, `RandomAutocontrast` | only inside `forebay.RandAugment`'s timm op set | not standalone |
 | `RandAugment` (torchvision) | `forebay.RandAugment` | timm's `rand-m9-mstd0.5-inc1`, not torchvision's op set |
