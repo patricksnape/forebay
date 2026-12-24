@@ -1,5 +1,4 @@
-# Read explain() as data: its findings come with a kind, in order of estimated
-# gain.
+# Print the findings in order of estimated gain.
 import forebay
 
 pipe = (
@@ -15,7 +14,7 @@ pipe = (
     .to_torch("cuda:0")
 )
 for step, batch in pipe:
-    # a training step that costs nothing, so the loader is the limit
+    # A small calculation stands in for a training step.
     batch["image"].mean()
     if step == 40:
         break
@@ -29,4 +28,3 @@ print(
 )
 for f in report.findings:
     print(f"[{f.kind.value:7}] gain {f.gain:.1f}  {f.title}")
-    print("           do:", f.do[:90])

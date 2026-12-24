@@ -144,8 +144,8 @@ acc = float(trainer.callback_metrics["val_acc"])
 print(
     f"rank {rank}: {len(model.rows)} batches of {len(model.rows[0])}, val acc {acc:.2f}"
 )
-# Again from the checkpoint at optimizer step 5 (batch 10 of this rank): the
-# same rows from there on. (reruns add -v1, -v2, ...)
+# Resume after the fifth optimiser step, nine batches into this run.
+# Compare the remaining rows with the uninterrupted run.
 step5 = max(glob.glob("ckpt/*step=5*.ckpt"), key=os.path.getmtime)
 again, resumed = fit(10, resume=step5)
 # (Optimizer steps of two batches, and one more at each epoch's odd last batch:

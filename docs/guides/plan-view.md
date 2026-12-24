@@ -1,173 +1,63 @@
 # Querying the plan
 
-Inspect which samples a run will deliver and estimate the cost of reading them. A plan view
-runs on the CPU and reads dataset metadata. For indexed data, you can inspect the following
-information before decoding any samples.
+Which images will the first batch contain? Will every class appear? How many
+requests would it take to read the files from an object store?
 
-- **Images and tensors** — source rows, labels and bytes per planned step.
-- **Audio** — source rows, duration buckets, clip lengths and padding per batch.
-- **Video** — source videos, spans, buckets and clip selections. Set `resolve=True` to consult
-  the media indexes for clip start times, decode work and read requests.
+You can answer these questions on the CPU with [`plan.view()`][forebay.Plan.view].
+It uses the index to work out what a run would read. If you have already chosen
+your sources, [`pipe.view()`][forebay.Pipeline.view] also accounts for how the
+pipeline combines reads and reuses decoded data.
 
-[`Plan.view`][forebay.Plan.view] returns a [`PlanView`][forebay.plan_view.PlanView]. It needs no pipeline: the
-plan's units say what each sample is, and every address comes from the dataset's manifest and indexes. You
-can query it with SQL, or read it as NumPy or pandas columns:
+## Preview the first two epochs
+
+Start with the `data/ds` index from [Read your first batch](../getting-started/first-pipeline.md).
+There are 256 images in four classes. At 32 images per batch, 16 steps cover
+two complete epochs.
 
 ```python
---8<-- "snippets/planview_query.py"
+--8<-- "snippets/planview_query.py:plan"
 ```
 
 ```text
-PlanView(image: /home/user/project/data/ds, shuffle=forebay.Shuffle.GLOBAL, 16 steps x 32: 1.00 GETs / sample, 0.01 MB / GET)
-[{'label': 0, 'n': 128}, {'label': 1, 'n': 128}, {'label': 2, 'n': 128}, {'label': 3, 'n': 128}]
-{'steps': 16, 'samples': 512, 'epochs': [0, 1], 'epoch_fraction': 2.0, 'distinct_units': 256, 'labels': 4, 'label_entropy_bits': 2.0, 'labels_per_batch_mean': 4.0, 'labels_missing': 0, 'gets_per_step': 32.0, 'gets_per_sample': 1.0, 'mb_per_get': 0.006, 'over_read': 0.0}
-io 533 {'io': '533', 'decode': '25000', 'train': 'inf', 'h2d': 'inf'}
-1.0
+first four rows: [243, 133, 160, 91]
+samples: 512
 ```
 
-Here 16 steps of 32 span two epochs of the 256 toy images. The files are indexed in place, so each sample
-is its own GET whatever the shuffle, and `Runs(8)` also gives 1.0. A [prime](../concepts/priming.md) is what
-makes the plan's order matter for requests. `estimate()` models the toy set as object storage at 60 ms, so
-IO is the binding stage. `train` and `h2d` are `inf` because no training step or transfer rate was given.
+The view has 512 entries because it lists each use of an image. To inspect a
+later batch, pass its step number as `start`. For example, `plan.view(start=9, steps=1)`
+shows the tenth batch.
 
 ## Tables and columns
 
-```python
-view = plan.view(steps=500)
-view.sql(
-    "SELECT label, COUNT(*) AS n FROM samples GROUP BY label ORDER BY n DESC LIMIT 10"
-)
-view.sql(
-    "SELECT step, gets, fetched / 1e6 AS mb FROM steps ORDER BY gets DESC LIMIT 5"
-)
-# plan/samples.parquet, steps, meta, estimate
-view.save("plan", estimate=view.estimate(step_ms=100))
-```
+A [`PlanView`][forebay.plan_view.PlanView] has two main tables. In `view.samples`,
+each row describes one sample. In `view.steps`, each row describes one batch.
+You can read the columns as NumPy arrays, call `view.to_pandas()` for two
+DataFrames or query the tables with SQL.
 
-Queries run on DataFusion, whose SQL is close to PostgreSQL's. The `meta` table has one row: kind,
-dataset_dir, batch, shuffle, resolved and epoch_samples, then the ceiling's and the summary's fields as
-`ceiling_step_ms`, `summary_gets_per_sample` and so on, as in `SELECT summary_gets_per_sample FROM meta`. With an
-estimate, `meta` also holds its model and per-stage rates as `estimate_*`, and the `estimate`
-table holds each step's times. The saved Parquet files open in any Parquet reader, such as DuckDB, pandas
-or Polars.
+### Count the images in each class
+
+Use the `samples` table to count how often each label appears across both epochs.
 
 ```python
-plan = forebay.Plan(
-    forebay.Dataset("s3://bucket/imagenet"),
-    global_batch_size=128,
-    shuffle=forebay.Shuffle.GLOBAL,
-)
-
-view = plan.view(steps=500)  # PlanView: numpy columns
-# per image / clip: step, slot, position, epoch, unit, row, rows, label, bytes
-view.samples
-view.steps  # per step: step, merge_group, samples, reads, bytes, gets, fetched
-# labels per batch, label entropy, bytes quantiles, GETs/sample, MB/GET
-view.summary()
-samples, steps = view.to_pandas()  # for plotting
-
-# compare another shuffle without building another plan
-plan.view(shuffle=forebay.Runs(64)).summary()
+--8<-- "snippets/planview_query.py:count"
 ```
 
-Passing another
-shuffle to `plan.view` compares other plans, and this is checked against plans built with that shuffle.
+```text
+0 128
+1 128
+2 128
+3 128
+```
 
-### The columns of each kind of sample
-
-`samples` has one entry per planned sample and `steps` one per step. Every sample has a `step`, a `slot` (its
-place in the batch), a `position` and an `epoch`. The other columns depend on what a sample is, which `view.kind` (a [`forebay.options.ViewKind`][forebay.options.ViewKind])
-names.
-
-#### Image (`forebay.options.ViewKind.IMAGE`)
-
-| samples | meaning |
-|---|---|
-| `unit`, `row` | the planned unit, and the first dataset row it reads |
-| `rows` | the rows read: more than one for clips of frames |
-| `label`, `bytes` | the label and the bytes read |
-| `copy` | in a window plan, which use of the row this is within the epoch |
-
-| steps | meaning |
-|---|---|
-| `samples`, `reads`, `bytes`, `gets` | the step's samples, reads, bytes and GET requests |
-| `merge_group` | the first step of the merge group whose GET requests also carry this step's reads |
-| `fetched` | merged GET requests divided between the steps they serve, by bytes; in a window plan, a window's block reads count at its first step |
-| `window`, `well_formed` | the window, and whether the batch satisfies the plan's rule |
-
-#### Audio (`forebay.options.ViewKind.AUDIO`)
-
-| samples | meaning |
-|---|---|
-| `row`, `bucket`, `bytes` | the row, its duration bucket and its bytes |
-| `duration` | the clip's duration in the manifest, in seconds |
-| `seconds` | the seconds delivered, after cutting to `max_seconds` or the window |
-| `pool_hit` | whether the host decoded pool served the clip |
-
-| steps | meaning |
-|---|---|
-| `bucket`, `samples`, `reads`, `bytes`, `gets`, `fetched` | as for images |
-| `batch_seconds` | the length `T` of the `[B, C, T]` batch, in seconds |
-| `audio_seconds`, `padded_seconds` | the seconds of audio, and of padding, in the batch |
-| `pool_hits` | the uses served by the host decoded pool (`Tuning(decoded_pool_mb=)`) |
-| `decoded_seconds` | the seconds of audio the step decodes: whole files for the clips the pool misses, since the decoder reads a file whole before cutting its window |
-
-#### Tensor (`forebay.options.ViewKind.TENSOR`)
-
-| samples | meaning |
-|---|---|
-| `row`, `bytes` | the row and its bytes |
-| `label` | the dataset's `label` column, or -1 without one |
-| `ok` | whether every tensor has the configured size |
-
-| steps | meaning |
-|---|---|
-| `samples`, `reads`, `bytes`, `fetched` | as for images |
-| `gets` | one GET request per `part_size` segment of each tensor, because tensors are streamed one at a time |
-
-#### Tokens (`forebay.options.ViewKind.TOKENS`)
-
-| samples | meaning |
-|---|---|
-| `source`, `source_epoch` | the window's source, and its pass over that source |
-| `window` | the window's index in its source's stream (all epochs) |
-| `token`, `row` | its first token in the source's stream, and the row (shard) that holds it |
-| `chunk`, `bytes` | the chunk it is read with, and its bytes |
-
-| steps | meaning |
-|---|---|
-| `samples` | the batch |
-| `reads`, `gets` | the chunks first read for the step, one GET each |
-| `bytes`, `fetched` | the bytes of those chunks |
-
-#### Video (`forebay.options.ViewKind.VIDEO`)
-
-| samples | meaning |
-|---|---|
-| `unit`, `row`, `copy`, `bucket` | the unit, the video's row, the use of the row, and the size bucket |
-| `lo`, `hi` | the unit's span, in seconds |
-| `draw` | the clip's draw, in `[0, 1)` |
-| `duration`, `width`, `height` | the video's |
-| `ok`, `t0`, `span` | with `resolve=True`: whether the clip can be planned, its start and its span, in seconds |
-| `frames`, `decoded`, `decoded_upper` | with `resolve=True`: the frames shown, the frames the decoder decodes, and every packet of the clip's GOP groups as an upper bound. `decoded` is exact where `decoded_exact` is set, from the clip's media, and scaled from that sample elsewhere |
-| `gets`, `bytes`, `aligned`, `short` | with `resolve=True`: GET requests, bytes, whether the clip starts on a keyframe, and whether the video is shorter than the clip |
-
-| steps | meaning |
-|---|---|
-| `bucket`, `samples` | the step's bucket and samples |
-| `decoded`, `decoded_px`, `gets`, `bytes`, `fetched` | decoded frames and pixels, GET requests and bytes; 0 unless `resolve=True` |
+Each class has 64 images, and the plan uses each image twice. All four labels
+appear 128 times. Those totals tell you how often the plan uses each class.
+To find out whether individual batches contain a mix of classes, look at
+smaller groups of steps.
 
 ### How well a plan mixes
 
-`summary()` reports `labels_missing`: the labels the plan uses that the viewed steps never reach. One view
-measures only the steps it covers, though: a plan can mix well at its start and cluster later, or on another
-rank. [`pipe.diversity()`][forebay.Pipeline.diversity] plans windows spread through the first epochs, one
-across each epoch boundary, taking the ranks in turn, and compares each window's batches with the plan's
-intended distribution after `where`, `rows` and the weights. A diversity of 1 means as many distinct
-labels per batch as i.i.d. draws. A large batch can hold every label and still be uneven, so read it with the spread:
-how much the counts of each label vary between batches, as a multiple of i.i.d. draws' (1 is a true shuffle).
-`by=` measures another attribute, such as a camera or a source; by default it is the attribute the plan's
-batch rule groups by, else the label.
+The first 64 files in `data/ds` all belong to the same class. Compare the first
+two batches in storage order with the same two steps in a shuffled epoch.
 
 ```python
 --8<-- "snippets/plan_view_diversity.py"
@@ -180,68 +70,213 @@ forebay.Shuffle.GLOBAL: first 2 steps miss 0 labels
   diversity min 1.00, median 1.00, most labels missing 0
 ```
 
-`pipe.tradeoffs()` reports the same median and lowest window for each candidate plan, with the labels missing.
+In storage order, the first two batches miss three classes. Shuffling brings
+all four into those batches. `summary()["labels_missing"]` counts labels present
+in the plan but absent from the steps you selected.
 
-A merged read can serve several steps of a merge group, because block shuffles merge reads across batches.
-Each step carries its share of the GETs, split by the bytes the read serves it. The per-step `gets` values
-are therefore fractional, and they sum to the real request count.
+[`pipe.diversity()`][forebay.Pipeline.diversity] checks several groups of steps,
+including one across an epoch boundary. It samples different ranks and accounts
+for filters and weights. A diversity of 1 means the batches contain as many
+distinct labels as you would expect from independent draws. A batch can contain
+every label and still be dominated by one class. Use the [mixing check](plan-quality.md)
+to see how much the counts vary.
 
-Audio steps carry `batch_seconds`, which is T of the `[B, C, T]` batch, along with `audio_seconds` and
-`padded_seconds`. Video steps carry the frames decoded and the decoded pixels. `estimate()` turns these into
-NVDEC time, using this machine's calibration from `forebay calibrate`, or the RTX 2060 SUPER
-defaults.
+To compare cameras or data sources, pass the column name as `by`. The default
+is the column used by the batch rule, or the label if there is no grouping
+column. `pipe.tradeoffs()` reports the median and lowest diversity for each
+candidate plan.
+
+### Compare the number of reads
+
+Use `shuffle=` on a view to try another order without changing the plan.
+Here `gets_per_sample` estimates how many GET requests an object store would
+receive per image.
+
+```python
+--8<-- "snippets/planview_query.py:compare"
+```
+
+```text
+global shuffle: 1.0
+runs of eight: 1.0
+```
+
+Both orders cost one request per image. Each JPEG lives in a separate file, so
+even eight consecutive rows need eight requests. With [packed data](../concepts/shuffle.md),
+one request can fetch several images. Check both request counts and the mix
+of labels before changing the shuffle.
 
 ## The ceiling and the estimate
 
-```python
-# IO-free limit: one cached batch, .map + your step, repeated
-pipe.ceiling(train_step)
-view = plan.view()
-# per-step io_ms / decode_ms / bound_ms, samples_per_s, binding stage
-step_ms = 30.0  # the ceiling's step_ms, or your own measurement
-view.estimate(step_ms=step_ms)
-view.estimate(
-    latency_ms=60, concurrency=32, decode_ms_per_sample=0.4, decode_threads=10, step_ms=step_ms
-)
+Suppose a request takes 60 ms to return its first byte and you can make 32
+requests at once. The following estimate assumes 1 GB/s of bandwidth and
+ten threads that each take 0.4 ms to decode an image.
 
-for _ in pipe:
-    ...  # train a while, then
-print(pipe.explain())  # loader rate vs ceiling; gains capped at the ceiling
+```python
+--8<-- "snippets/planview_query.py:estimate"
 ```
 
-[`Pipeline.ceiling`][forebay.Pipeline.ceiling] and [`Pipeline.explain`][forebay.Pipeline.explain] are
-described in [Explain and check](../concepts/explain.md#the-ceiling), which shows a run and its output
-(`step_ms`, `samples_per_s`, `batch`, `with_step` and `maps`).
+```text
+limiting stage: io
+estimated samples/s: 532
+```
 
-`estimate()` is a pipelined model, in which each step costs the slowest of three stages:
+Under these assumptions, reading the files limits the rate to about 532 images/s.
+This is a prediction for the storage settings you supplied. The example
+doesn't time the local disk.
 
-- IO: the step's GETs spread over `concurrency` streams, each paying `latency_ms`, plus its fetched bytes
-  at `bandwidth_gbps`;
-- decode, which is optional: the step's samples times `decode_ms_per_sample`, divided by `decode_threads`;
-- training: `step_ms`, which you pass: the `step_ms` that `pipe.ceiling()` measured, or your own step time.
-  Without it, training is left out.
+[`view.estimate()`][forebay.plan_view.PlanView.estimate] models stages that can
+overlap. The slowest stage limits throughput. Check `stage_samples_per_s` to
+see how fast each stage could run on its own.
 
-For object storage, the defaults are 25 ms latency, 1 GB/s and 64 streams. For local files, they are 0.1 ms,
-3 GB/s and 16 streams. `stage_samples_per_s` gives each stage's own rate, so a plot can show where speeding
-up a stage stops paying.
+| Stage | What determines the estimate |
+|---|---|
+| Reading | Request count, concurrency, latency and bytes fetched |
+| Decoding | The [work per sample](#decode-costs) and the available decoders |
+| Transfer to the GPU | Tensor bytes and host-to-device bandwidth for tensor sources |
+| Training | `step_ms`, or the measured step time if the view includes a ceiling |
 
-The model was checked on a Ryzen 5 3600 with an RTX 2060 SUPER and 32 GB, with ImageNet val from S3 (rustfs plus 20 ms), ResNet-18 at 128
-px and batch 128:
+To include your model, measure [`pipe.ceiling(train_step)`](../concepts/explain.md#the-ceiling)
+on a cached batch. Pass the measured `step_ms` to `estimate`. Without a step
+time, the estimate excludes training. Compare the prediction with
+[`pipe.explain()`](../concepts/explain.md) after a run.
+
+| Default settings | Latency | Bandwidth | Concurrent requests |
+|---|---|---|---|
+| Local files | 0.1 ms | 3 GB/s | 16 |
+| Object storage | 25 ms | 1 GB/s | 64 |
+
+### Save a view
+
+To inspect the estimates later, save the view as Parquet files. Choose an
+unused output directory for the example.
+
+```python
+--8<-- "snippets/planview_query.py:save"
+```
+
+Open the files with DuckDB, pandas or Polars. In addition to `samples` and
+`steps`, `meta` contains one row of settings and summary values such as
+`summary_gets_per_sample`. Passing `estimate` adds the per-step timings and
+the model's settings and rates. In Forebay, `view.sql` uses DataFusion SQL.
+
+### Compare estimates with measurements
+
+A ResNet-18 run on a Ryzen 5 3600 with an RTX 2060 SUPER and 32 GB of RAM
+used batches of 128 ImageNet validation images at 128 pixels. The S3-compatible
+store was rustfs with 20 ms of added latency. All rates are in images per second.
 
 | plan | ceiling | estimate | measured |
 |---|---|---|---|
 | global shuffle | 4,134 | 2,223 (IO-bound) | 2,335 |
 | runs:64 | 4,124 | 4,124 (training-bound) | 3,951 |
 
+With a global shuffle the loader waited for reads. Grouping 64 rows at a time
+brought the measured rate close to the training ceiling.
+
 ## Decode costs
 
-- **Video** costs the frames decoded times the NVDEC time per frame. The decoder skips non-reference pictures
-  that it does not show, and only the media bytes reveal which those are. With `resolve=True`, the view
-  therefore reads the media of `media_sample` clips (32 by default) for exact counts (`decoded_exact`) and
-  scales the rest. The time per frame comes from `forebay calibrate --videos FILE...`,
-  which measures NVDEC on your videos. Without it, the time comes from a synthetic 720p reference. On K400
-  at 320p on an RTX 2060 SUPER, the prediction calibrated with `--video` is 101 clips/s against 111
-  measured with random starts, and 112 against 125 with keyframe-aligned starts. With only the synthetic
-  reference, it is 84 against 111.
-- **Audio** costs `decode_ms_per_audio_second`, and `explain()` reports the measured value.
-- **Images** cost `decode_ms_per_sample`, and `explain()` reports the measured value.
+- **Images.** Use the time per sample from `explain()` for `decode_ms_per_sample`.
+- **Audio.** Use `decode_ms_per_audio_second`. Decoding a short window can require
+  decoding the whole file. Check `decoded_seconds` in the [audio table](#audio-forebayoptionsviewkindaudio).
+- **Video.** Set `resolve=True` to look up clip starts, requests and decode work.
+  Forebay reads the media indexes and samples up to `media_sample` clips
+  (32 by default) to count frames. It estimates the remaining counts from
+  those clips. `decoded_exact` marks the exact counts.
+
+Use `forebay calibrate --videos FILE...` to measure NVDEC on your own videos.
+Without calibration, Forebay uses a synthetic 720p reference. For K400 at 320p on
+an RTX 2060 SUPER, calibration improved the prediction for random starts from 84
+to 101 clips/s, compared with 111 measured. For keyframe-aligned starts it
+predicted 112 clips/s, compared with 125 measured.
+
+<a id="the-columns-of-each-engine"></a>
+
+## The columns of each kind of sample
+
+Each row of `samples` identifies the step, slot within the batch, position in the
+stream and epoch. The other fields depend on [`view.kind`][forebay.options.ViewKind].
+Use `steps` to see totals for the whole batch.
+
+For packed data, one request can serve more than one step. Forebay divides that
+request between steps in proportion to the bytes each one uses. Individual `gets`
+values can be fractional. Add them to get the total number of requests.
+
+### Image (`forebay.options.ViewKind.IMAGE`)
+
+| samples | meaning |
+|---|---|
+| `unit`, `row` | the planned unit, and the first dataset row it reads |
+| `rows` | the rows read, including all frames of an image clip |
+| `label`, `bytes` | the label and the bytes read |
+| `copy` | in a window plan, which use of the row this is within the epoch |
+
+| steps | meaning |
+|---|---|
+| `samples`, `reads`, `bytes`, `gets` | the step's samples, reads, bytes and GET requests |
+| `merge_group` | the first step of the merge group whose GET requests also carry this step's reads |
+| `fetched` | bytes fetched, including gaps between merged reads. A window plan counts block reads at the first step of a window. |
+| `window`, `well_formed` | the window, and whether the batch satisfies the plan's rule |
+
+### Audio (`forebay.options.ViewKind.AUDIO`)
+
+| samples | meaning |
+|---|---|
+| `row`, `bucket`, `bytes` | the row, its duration bucket and its bytes |
+| `duration` | the clip's duration in the manifest, in seconds |
+| `seconds` | the seconds delivered, after cutting to `max_seconds` or the window |
+| `pool_hit` | whether the host decoded pool served the clip |
+
+| steps | meaning |
+|---|---|
+| `bucket`, `samples`, `reads`, `bytes`, `gets`, `fetched` | as for images |
+| `batch_seconds` | the duration of the longest clip in the batch, in seconds |
+| `audio_seconds`, `padded_seconds` | seconds of audio and padding in the batch |
+| `pool_hits` | the uses served by the host decoded pool (`forebay.tuning.Pools(decoded_pool_mb=)`) |
+| `decoded_seconds` | seconds decoded across whole files for clips missing from the pool |
+
+### Tensor (`forebay.options.ViewKind.TENSOR`)
+
+| samples | meaning |
+|---|---|
+| `row`, `bytes` | the row and its bytes |
+| `label` | the dataset's `label` column, or -1 without one |
+| `ok` | whether every tensor has the configured size |
+
+| steps | meaning |
+|---|---|
+| `samples`, `reads`, `bytes`, `fetched` | as for images |
+| `gets` | one GET request per `part_size` segment of each tensor, because tensors are streamed one at a time |
+
+### Tokens (`forebay.options.ViewKind.TOKENS`)
+
+| samples | meaning |
+|---|---|
+| `source`, `source_epoch` | the window's source, and its pass over that source |
+| `window` | the window's index in its source's stream (all epochs) |
+| `token`, `row` | its first token in the source's stream, and the row (shard) that holds it |
+| `chunk`, `bytes` | the chunk it is read with, and its bytes |
+
+| steps | meaning |
+|---|---|
+| `samples` | the number of samples in the batch |
+| `reads`, `gets` | the chunks first read for the step, one GET each |
+| `bytes`, `fetched` | the bytes of those chunks |
+
+### Video (`forebay.options.ViewKind.VIDEO`)
+
+| samples | meaning |
+|---|---|
+| `unit`, `row`, `copy`, `bucket` | the unit, the video's row, the use of the row, and the size bucket |
+| `lo`, `hi` | the unit's span, in seconds |
+| `draw` | the clip's draw, in `[0, 1)` |
+| `duration`, `width`, `height` | the video's duration in seconds and its dimensions in pixels |
+| `ok`, `t0`, `span` | with `resolve=True`: whether the clip can be planned, its start and its span, in seconds |
+| `frames`, `decoded` | frames shown and frames decoded. `decoded_exact` marks counts measured from a clip. |
+| `decoded_upper` | upper bound counting all packets in the clip’s groups of pictures |
+| `gets`, `bytes`, `aligned`, `short` | with `resolve=True`: GET requests, bytes, whether the clip starts on a keyframe, and whether the video is shorter than the clip |
+
+| steps | meaning |
+|---|---|
+| `bucket`, `samples` | the step's bucket and samples |
+| `decoded`, `decoded_px`, `gets`, `bytes`, `fetched` | decoded frames and pixels, GET requests and bytes. These counts are zero unless `resolve=True`. |

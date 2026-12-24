@@ -1,39 +1,39 @@
+# --8<-- [start:plan]
 import forebay
 
-pipe = forebay.Pipeline(
-    forebay.Plan(forebay.Dataset("data/ds"), global_batch_size=32, seed=0),
-    forebay.Image(),
-).transform(forebay.RandomResizedCrop(224), forebay.HFlip())
+ds = forebay.Dataset("data/ds")
+plan = forebay.Plan(ds, global_batch_size=32, seed=0)
+view = plan.view(steps=16)
+print("first four rows:", view.samples["row"][:4].tolist())
+print("samples:", view.summary()["samples"])
+# --8<-- [end:plan]
 
-# what the first 16 steps read, with no IO and no GPU
-view = pipe.view(steps=16)
-print(view)
-print(
-    view.sql(
-        "SELECT label, COUNT(*) AS n FROM samples GROUP BY label ORDER BY label"
-    )
+# --8<-- [start:count]
+counts = view.sql(
+    "SELECT label, COUNT(*) AS n FROM samples GROUP BY label ORDER BY label"
 )
+for record in counts:
+    print(record["label"], record["n"])
+# --8<-- [end:count]
 
-summary = view.summary()
-print(
-    {
-        k: round(v, 3) if isinstance(v, float) else v
-        for k, v in summary.items()
-        if k != "bytes_per_sample"
-    }
+# --8<-- [start:compare]
+runs = plan.view(steps=16, shuffle=forebay.Runs(8))
+print("global shuffle:", view.summary()["gets_per_sample"])
+print("runs of eight:", runs.summary()["gets_per_sample"])
+# --8<-- [end:compare]
+
+# --8<-- [start:estimate]
+estimate = view.estimate(
+    latency_ms=60,
+    bandwidth_gbps=1,
+    concurrency=32,
+    decode_ms_per_sample=0.4,
+    decode_threads=10,
 )
+print("limiting stage:", estimate["binding"])
+print("estimated samples/s:", round(estimate["samples_per_s"]))
+# --8<-- [end:estimate]
 
-est = view.estimate(
-    latency_ms=60, concurrency=32, decode_ms_per_sample=0.4, decode_threads=10
-)
-print(
-    est["binding"],
-    round(est["samples_per_s"]),
-    {k: f"{v:.0f}" for k, v in est["stage_samples_per_s"].items()},
-)
-
-# Compare another plan for the same pipeline without changing the pipeline.
-runs = pipe.view(steps=16, shuffle=forebay.Runs(8))
-print(runs.summary()["gets_per_sample"])
-
-view.save("data/plan", estimate=est)
+# --8<-- [start:save]
+view.save("data/plan", estimate=estimate)
+# --8<-- [end:save]

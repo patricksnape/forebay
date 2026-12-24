@@ -76,6 +76,8 @@ All notable changes to forebay are recorded here. The format follows
 
 ### Changed
 
+- The guides show how to check a batch before training, compare shuffles and diagnose slow reads.
+  The multi-GPU and framework examples show how to verify the split between ranks and resume a run.
 - The functions of `forebay.index` refuse a directory that holds a dataset which `forebay.ingest`, `forebay.writer` or
   `forebay.prime` wrote, whose place the index took without a word. `overwrite=True` replaces the dataset and deletes its files,
   except those that the new manifest names. An indexed dataset gets a new version as before.

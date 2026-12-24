@@ -4,63 +4,64 @@ Extracted from "Training frameworks" (https://forebay.readthedocs.io/en/latest/g
 
 ## What every framework needs
 
-```python
-# 1. The framework's rank goes into the plan, and the batch size is the global one.
-plan = forebay.Plan(
-    ds, global_batch_size=256, seed=0, world_size=world_size, rank=rank
-)
+Suppose you train on two GPUs with 32 images per step. Set `global_batch_size=32`
+on both processes. Each receives 16 images. If the trainer splits the data again,
+you can lose samples. [Multi-GPU](https://forebay.readthedocs.io/en/latest/guides/multi-gpu/#see-which-images-each-rank-gets)
+shows how to verify the split on a CPU.
 
-# 2. The framework's device goes into the output.
-pipe = forebay.Pipeline(plan, forebay.Image(), forebay.Fields("label")).transform(*ops).to_torch(device)
+| Framework | How to pass batches | Where to save the position |
+|---|---|---|
+| [PyTorch Lightning](https://forebay.readthedocs.io/en/latest/guides/trainers/#pytorch-lightning) | Return `forebay.Epochs` from a DataModule | Lightning checkpoint |
+| [Lightning Fabric](https://forebay.readthedocs.io/en/latest/guides/trainers/#lightning-fabric) | Iterate over the pipeline | `fabric.save` |
+| [Hugging Face Accelerate](https://forebay.readthedocs.io/en/latest/guides/trainers/#hugging-face-accelerate) | Iterate over the pipeline | `accelerator.save_state` |
+| [Transformers](https://forebay.readthedocs.io/en/latest/guides/trainers/#transformers-trainer) | Return `forebay.Epochs` from the trainer's loader methods | Callback beside each checkpoint |
+| [Keras 3](https://forebay.readthedocs.io/en/latest/guides/trainers/#keras-3) | Pass a generator to `fit` | Callback at the end of each epoch |
+| [JAX and Flax](https://forebay.readthedocs.io/en/latest/guides/trainers/#jax-and-flax) | Combine the batches into a sharded array | Alongside the model and optimiser state |
 
-# 3. A trainer that expects a DataLoader gets a forebay.Epochs.
-train_loader = forebay.Epochs(pipe)
-val_loader = forebay.Epochs(val_pipe, advance=False)
+### Connect a PyTorch trainer
 
-# 4. The pipeline's position is saved with the model.
-checkpoint = {"model": model.state_dict(), "data": pipe.state_dict()}
-```
+1. Pass the framework's `world_size` and `rank` to `forebay.Plan`.
+2. Pass its device to `.to_torch()`. Let Forebay divide each batch once.
+3. If the trainer expects a loader with a length, wrap the pipeline in
+   `forebay.Epochs`. For a loop you control, `pipe.epoch(e)`
+   gives you one pass through epoch `e`.
+4. Save the pipeline state after an optimiser step. If you accumulate gradients,
+   saving between steps can advance the data past batches whose gradients
+   you have yet to apply.
 
-1. **Let Forebay divide the data.** Turn off the framework's own sharding, and do not pass the pipeline to a call that
-   wraps data loaders, such as `accelerator.prepare`.
-2. **Deliver to the right device.** Batches then arrive on the GPU, and the framework has nothing to move.
-3. **Wrap the pipeline only if the trainer needs it.** `forebay.Epochs` yields one epoch per pass and has
-   the methods that trainers call. If you write the loop yourself, iterate `pipe.epoch(e)`.
-4. **Save the position at an optimizer step.** Between two optimizer steps, some batches have been consumed whose gradients
-   are not yet applied.
-
-Evaluation uses its own pipeline, whose plan has `last=forebay.Last.PARTIAL`, so that every sample is seen once.
-
-These are the names each framework uses:
-
-| framework | rank and number of processes | device | turn off its sharding with |
+| Framework | Rank and world size | Device | How to avoid splitting twice |
 |---|---|---|---|
-| Lightning | `trainer.global_rank`, `trainer.world_size` | `trainer.strategy.root_device` | `use_distributed_sampler=False` |
-| Fabric | `fabric.global_rank`, `fabric.world_size` | `fabric.device` | no call to `fabric.setup_dataloaders` |
-| Accelerate | `accelerator.process_index`, `accelerator.num_processes` | `accelerator.device` | no data loader in `accelerator.prepare` |
-| Transformers | `args.process_index`, `args.world_size` | `args.device` | overriding `get_train_dataloader` |
+| Lightning | `trainer.global_rank`, `trainer.world_size` | `trainer.strategy.root_device` | Set `use_distributed_sampler=False`. |
+| Fabric | `fabric.global_rank`, `fabric.world_size` | `fabric.device` | Skip `fabric.setup_dataloaders`. |
+| Accelerate | `accelerator.process_index`, `accelerator.num_processes` | `accelerator.device` | Leave the pipeline out of `accelerator.prepare`. |
+| Transformers | `args.process_index`, `args.world_size` | `args.device` | Override `get_train_dataloader`. |
 
-After resuming in the middle of an epoch, trainers disagree on what `len()` of a loader means. Lightning expects the
-length of the whole epoch, which is the default. The Transformers `Trainer` expects the steps that remain: pass
-`forebay.Epochs(pipe, length=forebay.EpochLength.LEFT)`.
+For validation, set `last=forebay.Last.PARTIAL` to count every sample once.
+Use `forebay.Epochs(val_pipe, advance=False)` to repeat the same validation
+pass after each training epoch.
 
-The sections below show the details:
+### Run the image examples
 
-| framework | how batches go in | where the position is saved | several processes |
-|---|---|---|---|
-| [PyTorch Lightning](https://forebay.readthedocs.io/en/latest/guides/trainers/#pytorch-lightning) | `forebay.Epochs`, from the DataModule | Lightning's checkpoint | `devices=N` |
-| [Lightning Fabric](https://forebay.readthedocs.io/en/latest/guides/trainers/#lightning-fabric) | your loop | `fabric.save` | `devices=N` |
-| [Accelerate](https://forebay.readthedocs.io/en/latest/guides/trainers/#hugging-face-accelerate) | your loop | `accelerator.save_state` | `accelerate launch`, `torchrun` |
-| [Transformers `Trainer`](https://forebay.readthedocs.io/en/latest/guides/trainers/#transformers-trainer) | `forebay.Epochs`, from `get_train_dataloader` | a callback, next to each checkpoint | `torchrun` |
-| [Causal language models](https://forebay.readthedocs.io/en/latest/guides/trainers/#causal-language-models) | a plain loop, the `Trainer` or TRL's `SFTTrainer` | as above | as above |
-| [Keras 3](https://forebay.readthedocs.io/en/latest/guides/trainers/#keras-3) | a generator for `fit` | a callback, at the end of an epoch | one process |
-| [JAX and Flax](https://forebay.readthedocs.io/en/latest/guides/trainers/#jax-and-flax) | your loop | your checkpoint | `jax.distributed` |
+Create `data/images` with [Read your first batch](https://forebay.readthedocs.io/en/latest/getting-started/first-pipeline/).
+Choose your framework below, expand the script and save it under the name
+shown. Run it from the directory that contains `data/`. The examples create
+indexes and checkpoints there, so use a fresh directory for a new experiment.
+
+Each example uses a global training batch of 32. Check the row numbers after
+a restart. The reported losses and accuracies can vary with the device.
 
 ## PyTorch Lightning
 
-The pipelines are built in the DataModule's `setup`, where the trainer's rank and device are known. A
-`forebay.Epochs` wraps each one: one epoch per pass, batch dicts, and the epoch and position as state. Lightning
-calls `state_dict` when it saves a checkpoint and `load_state_dict` when it resumes.
+Build the pipelines in the DataModule's `setup` method, where Lightning knows
+its rank and device. Wrap each pipeline in `forebay.Epochs`. Lightning saves
+the loader's `state_dict()` and calls `load_state_dict()` on restart. It expects
+`len(loader)` to give the length of the whole epoch, the default for `Epochs`.
+
+Run `python trainer_lightning.py` on one GPU. Add `--devices 4` for four GPUs
+or `--devices 2 --cpu` to check the split using two CPU processes.
+
+<details markdown="1">
+<summary>Show trainer_lightning.py</summary>
 
 ```python
 import argparse
@@ -209,8 +210,8 @@ acc = float(trainer.callback_metrics["val_acc"])
 print(
     f"rank {rank}: {len(model.rows)} batches of {len(model.rows[0])}, val acc {acc:.2f}"
 )
-# Again from the checkpoint at optimizer step 5 (batch 10 of this rank): the
-# same rows from there on. (reruns add -v1, -v2, ...)
+# Resume after the fifth optimiser step, nine batches into this run.
+# Compare the remaining rows with the uninterrupted run.
 step5 = max(glob.glob("ckpt/*step=5*.ckpt"), key=os.path.getmtime)
 again, resumed = fit(10, resume=step5)
 # (Optimizer steps of two batches, and one more at each epoch's odd last batch:
@@ -237,23 +238,29 @@ if rank == 0:
     )
 ```
 
-`python trainer_lightning.py` trains on one GPU, `--devices 4` on four, and `--devices 2 --cpu` on two CPU
-processes:
+</details>
 
 ```text
-rank 0: 18 batches of 32, val acc 0.50
+rank 0: 18 batches of 32, val acc 0.53
 rank 0: resumed after batch 9, the same rows as the first run: True
 world size 1: no row is in two ranks' shares of a step: True
 ```
 
-`max_steps` counts optimizer steps. With `accumulate_grad_batches=2` and 7 batches an epoch, Lightning also
-steps at each epoch's odd last batch, so optimizer step 5 comes after batch 9.
+Why does the checkpoint at optimiser step 5 come after nine batches? With
+`accumulate_grad_batches=2`, the first six batches give three updates. Lightning
+also applies an update for the seventh and final batch of the epoch. The first
+two batches of the next epoch bring the total to five updates.
 
 ## Lightning Fabric
 
-The loop is yours, so the pipeline needs no wrapper: the loop iterates it, and the checkpoint holds its
-`state_dict()`. Put the state dict in the checkpoint, not the pipeline itself: `fabric.save` rebuilds
-dataclasses, and a `Pipeline` is a frozen one.
+Fabric lets you write the loop. Iterate over the pipeline directly and include
+`pipe.state_dict()` in the dictionary you pass to `fabric.save`. Fabric rebuilds
+dataclasses when saving, so passing the frozen `Pipeline` object itself can fail.
+
+Run `python trainer_fabric.py`. Add `--devices 2 --cpu` to try two processes.
+
+<details markdown="1">
+<summary>Show trainer_fabric.py</summary>
 
 ```python
 import argparse
@@ -381,6 +388,8 @@ if fabric.global_rank == 0:
     )
 ```
 
+</details>
+
 ```text
 rank 0: 20 batches of 32; resumed at batch 10, same rows: True
 world size 1: no row is in two ranks' shares of a step: True
@@ -388,9 +397,21 @@ world size 1: no row is in two ranks' shares of a step: True
 
 ## Hugging Face Accelerate
 
-`accelerator.prepare` takes the model and the optimizer. `accelerator.register_for_checkpointing(pipe)`
-puts the pipeline's position into every `save_state` and restores it in `load_state`. An `Accelerator`
-keeps every object registered with it, so resume in a new process, as a real resume is:
+Pass the model and optimiser to `accelerator.prepare`. Register the pipeline
+with `accelerator.register_for_checkpointing(pipe)` so that `save_state` and
+`load_state` include its position.
+
+Use a fresh process for the restart. The accelerator retains the objects
+you register with it. The first command saves the checkpoint and the second
+compares the remaining rows with the original run.
+
+```bash
+python trainer_accelerate.py --cpu
+python trainer_accelerate.py --cpu --resume ckpt-accelerate/step5
+```
+
+<details markdown="1">
+<summary>Show trainer_accelerate.py</summary>
 
 ```python
 import argparse
@@ -514,33 +535,46 @@ else:
     )
 ```
 
+</details>
+
 ```text
 rank 0: 20 batches of 32, state saved at optimizer step 5 (batch 10)
 world size 1: no row is in two ranks' shares of a step: True
+rank 0: resumed at batch 10, the same rows as the first run: True
 ```
 
-Several GPUs: `accelerate launch --multi_gpu --num_processes 4 trainer_accelerate.py`, or `torchrun`.
+For several GPUs, launch the same script with `torchrun` or
+`accelerate launch --multi_gpu --num_processes 4 trainer_accelerate.py`.
 
 ## Transformers `Trainer`
 
-A `Trainer` subclass returns the pipelines from `get_train_dataloader` and `get_eval_dataloader`, and
-computes the loss from Forebay's batch dict. On resume, the pipeline continues from its saved step, so the
-Trainer must not read and discard the epoch's batches up to the checkpoint:
+Override `get_train_dataloader` and `get_eval_dataloader` to return the
+Forebay loaders. In `compute_loss`, read the images and labels from the batch
+dictionary. Set `label_names=["label"]` so evaluation calls `compute_loss`,
+and supply the validation pipeline as `eval_dataset`.
 
-- Transformers 5 counts the batches already trained and asks `get_resumed_dataloader` for a loader that
-  skips them. The subclass returns the pipeline as it is, already at that batch, after checking that the
-  two counts agree. The Trainer's own count of the epoch's batches then stays right, which decides where each
-  gradient accumulation step ends.
-- Transformers 4 has no such method. There, `ignore_data_skip=True` tells the Trainer there is nothing to skip.
+A callback saves the loader state beside the model checkpoint. On restart the
+trainer measures the full epoch before the callback restores that state.
+Afterwards it expects `len(loader)` to count only the remaining batches.
+Use `forebay.Epochs(pipe, length=forebay.EpochLength.LEFT)`.
 
-The example sets `ignore_data_skip` for whichever version is installed. Two more `TrainingArguments` matter:
+The restored pipeline already points at the next batch. To keep the trainer
+from advancing it again, the script checks which interface is available.
 
-- `label_names=["label"]`, Forebay's key, so evaluation goes through `compute_loss`.
-- `eval_dataset` must be set for evaluation during training. The pipeline serves as one.
+- With `get_resumed_dataloader`, the subclass checks the trainer's batch count
+  against the pipeline's position and returns the restored loader. This keeps
+  the trainer's gradient accumulation aligned with the epoch.
+- With older releases that lack this method, it sets `ignore_data_skip=True`.
 
-A callback saves the position next to each checkpoint and restores it when training begins. The Trainer
-measures the epoch's length before that, so it plans with the whole epoch. `Epochs.set_epoch` follows the
-Trainer's epochs, and after a resume its length is the steps left in that epoch.
+Try a restart in a single process.
+
+```bash
+python trainer_transformers.py --cpu
+python trainer_transformers.py --cpu --resume ckpt-hf/checkpoint-5
+```
+
+<details markdown="1">
+<summary>Show trainer_transformers.py</summary>
 
 ```python
 import argparse
@@ -772,16 +806,29 @@ else:
     )
 ```
 
+</details>
+
 ```text
 rank 0: 18 batches of 32, eval loss 1.10, checkpoint at step 5
 world size 1: no row is in two ranks' shares of a step: True
+rank 0: resumed after batch 9, the same rows as the first run: True
 ```
 
-Several GPUs: `torchrun --nproc_per_node 4 trainer_transformers.py`.
+Use `torchrun --nproc-per-node=4 trainer_transformers.py` to check that four
+GPUs receive distinct samples.
 
 ## Causal language models
 
-A batch of tokens has shape `(B, seq_len + 1)`. The inputs are all tokens but the last, and the targets all but the first:
+For next-token prediction, the target at each position is the next token
+in the sequence. Forebay supplies `seq_len + 1` tokens per row. The
+[language model guide](https://forebay.readthedocs.io/en/latest/guides/language-models/#supervised-fine-tuning) illustrates
+how a loss mask selects the response.
+
+### Shift the targets once
+
+The following excerpt assumes a model that accepts `shift_labels` and a batch
+with `loss_mask` and `position_ids`. The input slice drops the last token.
+The target slice drops the first token and replaces ignored targets with `-100`.
 
 ```python
 tokens = batch["tokens"]
@@ -797,20 +844,25 @@ out = model(
 )
 ```
 
-!!! warning "Pass `shift_labels` to Hugging Face models"
-    A Hugging Face causal LM shifts its `labels` by one before it computes the loss. Forebay's targets are already shifted,
-    so `labels=targets` alone would train the model to predict two tokens ahead. `shift_labels` tells it that they are
-    shifted. `labels` is still needed, because the model computes a loss only when it is given.
+A Hugging Face causal model normally shifts `labels` internally. If you give
+it these targets as `labels` alone, it can learn to predict two tokens ahead.
+Pass `shift_labels=targets` to use the existing shift and `labels=targets` to
+request a loss. Check that your model forwards `shift_labels` to its loss
+function.
 
-`shift_labels` works for models whose `forward` passes extra arguments on to their loss. That includes Llama, Qwen, Mistral
-and most others in Transformers 4.57 and 5. Check the `forward` of the model you use.
+When you pack several documents together, also check attention at document
+boundaries. The Transformers examples use `position_ids` without an attention
+mask or a cache (`use_cache=False`) for SDPA or eager attention. For a
+variable-length FlashAttention kernel, use [`cu_seqlens`](https://forebay.readthedocs.io/en/latest/guides/language-models/#document-boundaries).
 
-For packed documents, attention must stay within each document. Transformers' SDPA and eager attention read the documents
-from `position_ids`, but only without an attention mask and without a cache, hence `use_cache=False`. FlashAttention takes
-`batch["cu_seqlens"]` instead.
+### Prepare the example data
 
-The three scripts below train a small Llama from scratch on packed prompts and responses. Each checks its loss against a
-cross-entropy computed separately. This script makes their data, `data/lm-tok`, and its tokenizer:
+Run `python make_toy_lm.py` once in a fresh directory. It creates
+`data/lm-tok` and `data/lm-tokenizer.json` from short questions and answers.
+The next three scripts train a small Llama model from scratch using those files.
+
+<details markdown="1">
+<summary>Show make_toy_lm.py</summary>
 
 ```python
 # A toy supervised fine-tuning set, tokenized into data/lm-tok: prompt /
@@ -864,11 +916,16 @@ forebay.ingest.tokenize(
 )
 ```
 
+</details>
+
 ### A plain loop
 
-The loss the model computes from `labels` and `shift_labels` equals the masked cross-entropy of the targets. The
-script also checks that the packed documents train as they would apart: the summed loss of a packed batch equals
-the summed loss of its documents run one at a time.
+Run `python trainer_causal_lm.py` on a CUDA GPU. The script checks the model's
+loss against a masked cross-entropy calculation. It then compares the summed
+loss for packed documents with the sum for documents processed separately.
+
+<details markdown="1">
+<summary>Show trainer_causal_lm.py</summary>
 
 ```python
 import torch
@@ -965,6 +1022,8 @@ for step, batch in pipe.steps():
 print(f"loss after 100 steps: {loss.item():.3f}")
 ```
 
+</details>
+
 ```text
 loss 2.4985 = explicit cross-entropy 2.4985
 summed loss of the packed documents: 209.878, the same as apart
@@ -973,15 +1032,17 @@ loss after 100 steps: 0.045
 
 ### The Transformers `Trainer`
 
-A `.map` function adds the keys that the `Trainer` reads: `input_ids`, and `labels` with -100 where a target does not
-count.
+Use `.map` to supply `input_ids` and `labels`. Set ignored targets to `-100`.
+When accumulating gradients, the trainer uses `labels` to count supervised
+targets across the micro-batches and ranks in each optimiser step. Dividing
+the summed loss by that count gives every supervised token equal weight.
 
-`labels` matters for gradient accumulation. The `Trainer` counts the targets of all micro-batches and ranks in an optimizer
-step, and divides the summed loss by that count. Without `labels`, it would give every micro-batch the same weight,
-however many targets it has.
+Run `python trainer_transformers_lm.py`. The script takes four optimiser
+steps of two micro-batches each. It compares the final weights with a plain
+loop and with a run [resumed from a checkpoint](https://forebay.readthedocs.io/en/latest/guides/trainers/#transformers-trainer).
 
-`compute_loss` passes the model only the arguments it knows, with `shift_labels` and `use_cache=False`. Resuming works as
-for [any `Trainer`](https://forebay.readthedocs.io/en/latest/guides/trainers/#transformers-trainer).
+<details markdown="1">
+<summary>Show trainer_transformers_lm.py</summary>
 
 ```python
 from typing import Any
@@ -1169,25 +1230,26 @@ print(
 )
 ```
 
+</details>
+
 ```text
 Trainer and the explicit loss trained the same weights
 resumed from step 2: the same weights as the run that was not interrupted
 ```
 
-The script trains four optimizer steps of two micro-batches each. It checks that a plain loop gives the same weights, and
-so does a run that resumes from step 2.
-
 ### TRL's `SFTTrainer`
 
-`SFTTrainer` is a `Trainer` subclass, and the same keys serve it. Three settings differ:
+Forebay already tokenised and packed the documents. Set
+`SFTConfig(dataset_kwargs={"skip_prepare_dataset": True})` to skip TRL's
+preparation and supply a one-row placeholder for the required `train_dataset`.
 
-- `SFTConfig(dataset_kwargs={"skip_prepare_dataset": True})` turns off TRL's tokenizing and packing, which Forebay
-  does. `SFTTrainer` still requires a `train_dataset`, so a one-row placeholder stands in.
-- TRL's loss reads `labels` and accepts already shifted targets as `shift_labels`, which it scores without shifting.
-  It divides the summed loss by `num_items_in_batch`, as the `Trainer` does.
-- `SFTConfig` trains in bfloat16 by default; the script sets `bf16=False` to compare with a float32 reference.
+TRL uses `labels` and `shift_labels` and divides the summed loss by
+`num_items_in_batch`. The script sets `bf16=False` for comparison with a
+float32 reference. Run `python trainer_trl.py`. The script selects the CPU
+if the GPU lacks the compute capability needed by TRL's loss kernel.
 
-TRL's GPU loss kernel needs compute capability 8.0 or higher, so on an older GPU the script trains on the CPU.
+<details markdown="1">
+<summary>Show trainer_trl.py</summary>
 
 ```python
 from typing import Any
@@ -1346,15 +1408,24 @@ for (name, a), b in zip(trained.named_parameters(), reference.parameters()):
 print("SFTTrainer and the explicit loss trained the same weights")
 ```
 
+</details>
+
 ```text
 SFTTrainer and the explicit loss trained the same weights
 ```
 
 ## Keras 3
 
-With the PyTorch backend, Forebay's tensors are Keras's tensors. `fit` takes a generator, with
-`steps_per_epoch` equal to Forebay's epoch length. `fit` resumes only at an epoch's start
-(`initial_epoch`), so the pipeline's position is saved at an epoch's end.
+Use the PyTorch backend so that Keras can consume the tensors directly.
+Pass `fit` a generator and set `steps_per_epoch` to the length of a Forebay
+epoch. The script saves the pipeline position at an epoch boundary because
+`initial_epoch` restarts training at the beginning of an epoch.
+
+Run `python trainer_keras.py`. After restarting at epoch 1, the script
+compares the last two epochs with the original three-epoch run.
+
+<details markdown="1">
+<summary>Show trainer_keras.py</summary>
 
 ```python
 import glob
@@ -1511,6 +1582,8 @@ print(
 )
 ```
 
+</details>
+
 ```text
 21 batches of 32, val accuracy 0.88
 resumed after epoch 0: 14 more batches, the same rows as the first run: True
@@ -1518,12 +1591,18 @@ resumed after epoch 0: 14 more batches, the same rows as the first run: True
 
 ## JAX and Flax
 
-`to_jax(device)` delivers each process's share of the global batch on its device, and
-`jax.make_array_from_process_local_data` joins the shares into one global `jax.Array`, sharded over the
-mesh's `data` axis. The mesh's axes are `Auto`: with explicit sharding, JAX cannot tell how a weight's
-gradient, summed over the sharded batch, should be sharded. The checkpoint here is the model and optimizer
-state as host arrays with `pipe.state_dict()`; with Orbax, save the pipeline's state dict next to the
-arrays.
+`to_jax(device)` delivers each process's share of the batch.
+`jax.make_array_from_process_local_data` combines those shares into a global
+`jax.Array` distributed over the mesh's `data` axis. The example uses `Auto`
+mesh axes so JAX can choose how to distribute the gradients.
+
+Run `python trainer_jax.py --cpu` for one process. To try two on the same
+machine, run the script in separate terminals with `--cpu --processes 2` and
+a different `--process-id` (0 or 1) in each. For several hosts, replace
+`localhost` in `jax.distributed.initialize` with the first host's address.
+
+<details markdown="1">
+<summary>Show trainer_jax.py</summary>
 
 ```python
 import argparse
@@ -1684,13 +1763,16 @@ if jax.process_index() == 0:
     )
 ```
 
+</details>
+
 ```text
 process 0: 20 batches of 32; resumed after batch 10, same rows: True
 world size 1: no row is in two ranks' shares of a step: True
 ```
 
-On several hosts, run the script on each with `--processes N --process-id i`, and the first host's address
-in `jax.distributed.initialize`.
+The checkpoint stores the model and optimiser as host arrays alongside
+`pipe.state_dict()`. With Orbax, save the same pipeline state alongside the
+arrays.
 
 ## How these are checked
 

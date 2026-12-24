@@ -1,102 +1,157 @@
 # Before you train
 
-A Forebay plan is a function of its arguments and the step, and every random draw comes from the seed and the
-sample ([The model](../concepts/model.md#the-plan-is-a-function)). So the whole run is known before it starts:
-which rows each step reads, how each sample will be cropped and augmented, and what the pipeline will hold. You can
-ask about any of it, at any step, before the first one runs. None of these calls trains or reads more than the
-manifest and media indexes, except `item_at` and `batch_at`, which make the one batch you ask for.
+You can check the data, estimate how much memory a pipeline needs and preview a batch
+before you build a model. If a training run later produces an unexpected loss, you can
+also [rebuild the batch from the step number](#from-a-loss-spike-back-to-its-samples).
 
-| question | call | what it reads |
-|---|---|---|
-| Can the data meet the plan? | [`Pipeline.check`][forebay.Pipeline.check] | the manifest |
-| Is the order as good as a true shuffle? | [`Plan.quality`][forebay.Plan.quality] ([guide](plan-quality.md)) | the manifest |
-| What will each step read: labels, repeats, requests, bytes? | [`Plan.view`][forebay.Plan.view] | the manifest (video: and the media indexes) |
-| What would another shuffle or window cost? | [`Pipeline.tradeoffs`][forebay.Pipeline.tradeoffs] | the manifest |
-| How much host, pinned and GPU memory will it hold, and is that more than the machine has? | [`Pipeline.resources`][forebay.Pipeline.resources] | the manifest |
-| Where will a given row be delivered? | [`Pipeline.positions_of`][forebay.Pipeline.positions_of] | nothing |
-| What will that sample look like there? | [`Pipeline.item_at`][forebay.Pipeline.item_at] | its batch |
-| What exactly was the batch at step `s`? | [`Pipeline.batch_at`][forebay.Pipeline.batch_at] | that batch |
+## Choose a check { #what-this-is-for }
 
-One plan and its pipeline, all of them:
+| What do you want to know? | Where to start |
+|---|---|
+| Can the pipeline read the columns and make the batches I asked for? | [`pipe.check()`](#check-the-pipeline) |
+| How much memory should I allow? | [`pipe.resources()`](#estimate-memory-use) |
+| Does each batch contain a good mix of labels? | [`plan.quality()`](plan-quality.md) |
+| Which files will I read, and how often? | [`plan.view()`](plan-view.md) |
+| Would another shuffle save reads? | [`pipe.tradeoffs()`](../concepts/shuffle.md) |
+| How will this image look in a particular epoch? | [`pipe.positions_of()` and `pipe.item_at()`](#positions-and-steps) |
+| What did the model see at a particular step? | [`pipe.batch_at()`](#preview-a-batch) |
+
+## Check the pipeline
+
+Use the `data/ds` index from [Read your first batch](../getting-started/first-pipeline.md).
+The following examples run in one Python session with PyTorch on a GPU or CPU.
 
 ```python
---8<-- "snippets/before_training.py"
+--8<-- "snippets/before_training.py:check"
 ```
 
 ```text
 check: no problems found
-[{'label': 0, 'n': 128}, {'label': 1, 'n': 128}, {'label': 2, 'n': 128}, {'label': 3, 'n': 128}]
-host 134 MB, gpu 25 MB
-position 22911 step 357 row 5 (3, 64, 64)
-step 1234 rows [42, 116, 56, 147] same pixels again: True
 ```
 
-This is the toy data on a workstation with an RTX 2060 SUPER.
+[`check()`][forebay.Pipeline.check] inspects the plan and dataset metadata. Pass
+`raise_on=None` to read all the findings together. A clean report means the checks
+passed. An individual JPEG could still fail to decode when you read it.
 
-## What this is for
+## Estimate memory use
 
-- **Check an augmentation policy on the examples you care about.** Pick the rows (a rare class, a hard case, an
-  annotation you doubt), find their positions, and look at each sample as training will see it, in the first
-  epoch or the last.
-- **Debug a loss spike.** A log that records the step is enough to rebuild that batch exactly, rows and pixels,
-  on any machine, without replaying the run up to it.
-- **Size a container before the job queues.** `resources()` says which allocation takes the memory and which
-  setting shrinks it, against what the machine has free.
-- **Compare sampling plans by their numbers.** `plan.view` and `tradeoffs` show class balance, repeats, requests
-  per sample and their cost for each candidate, before any of them reads a byte.
-- **Decide what repeats look like.** `Plan(draws=)` chooses whether a row's repeats are augmented afresh,
-  exact within an epoch, or exact in every epoch ([Which uses look the same](../concepts/randomness.md#which-uses-look-the-same)).
-
-## From a loss spike back to its samples
-
-A training log that records each step's loss is enough to go back to the samples behind a spike, on any machine,
-without replaying the run. The example stands a batch's brightness in for its loss:
+[`resources()`][forebay.Pipeline.resources] estimates how much memory the pipeline
+will allocate. On a Ryzen 5 3600 with an RTX 2060 SUPER, the example reported the
+following totals.
 
 ```python
---8<-- "snippets/debug_spike.py"
+--8<-- "snippets/before_training.py:memory"
 ```
 
 ```text
-step 9 loss 130.2 rebuilt: 130.2
-brightest sample: row 251 ['owl', '059.jpg'] flipped: False
-planned rows match: True bytes read: 382930
+host memory (MB): 134
+GPU memory (MB): 23
 ```
 
-1. `batch_at(step)` rebuilds the batch exactly as training received it: the same rows, and the same crops, flips
-   and augmentation draws, since each comes from the seed and the sample. Feed it to the checkpoint saved just
-   before the spike to reproduce the loss.
-2. `batch["row"]` names each sample's dataset row, and `forebay.row_keys` maps a row to the file or URL it was
-   indexed from. The batch also carries each sample's draws (`crop`, `flip`), so a bad crop shows as one.
-3. `plan.view(steps=1, start=step)` shows what the plan read for that step, from the manifest alone: its rows, and
-   their bytes and requests. A spike from a slow or failing read shows in `batch["failures"]` and `explain()`.
-
-The toy data has no real losses; in a run, log the step next to the loss and keep the seed and the pipeline's
-arguments with the checkpoint.
+On a CPU, the example prints only the host estimate. Leave room for the model,
+optimiser and any batches your loop keeps. If the total is too high, inspect the
+[individual allocations](../concepts/memory.md#before-training-what-a-pipeline-will-hold)
+to see which settings affect them.
 
 ## Positions and steps
 
-Two indices address what training receives. A sample's **position** is its absolute index in the plan's stream
-of samples, all ranks together: `batch["position"]`, and what `state_dict()` saves. A batch's **step** is its
-index. In a plain plan, a position's step is `position // plan.global_batch_size`; duration buckets and budgets regroup
-positions. `positions_of(row, epochs=)` returns positions, `item_at(position)` takes one, and `batch_at(step)` takes a step. With several ranks, `batch_at` gives this rank's part of the batch, and `item_at`
-names the rank that delivers a position another rank holds.
+Suppose you want to check the crop of image 5 in the last epoch of a 90-epoch run.
+You know its **row** in the dataset. Find its **position** in the stream of samples,
+then ask for the image at that position. Epochs start at zero, so the last one is 89.
 
-`positions_of` computes a row's positions by inverting the plan's shuffle and weights, so finding a row in epoch
-89 does not walk the 89 epochs before it. Window plans, duration buckets and budgets make their batches their own
-way, regrouping positions into steps of their own; for those it walks the plan, and `item_at` finds a position's
-step there too. `item_at` returns the sample whose position you asked for, or raises an error saying why its
-batch does not hold it.
+```python
+--8<-- "snippets/before_training.py:item"
+```
+
+```text
+position 22911 step 357 row 5
+image shape: (3, 64, 64)
+```
+
+The same row can appear at many positions, each with its own [random draws](../concepts/randomness.md).
+[`positions_of`][forebay.Pipeline.positions_of] returns a list. Here the row appears once
+in epoch 89, so the example uses the first result.
+
+A **step** identifies a batch. With 64 images per step, position 22911 falls in step
+`22911 // 64 = 357`. Use `item["step"]` when a plan groups samples into duration buckets
+or batches by budget. For these plans and window plans, finding a position can require
+walking the plan.
+
+## Preview a batch
+
+If you already know the step, use [`batch_at`][forebay.Pipeline.batch_at]. It reads one
+batch and leaves your training loop at its current position.
+
+```python
+--8<-- "snippets/before_training.py:batch"
+```
+
+```text
+first four rows: [42, 116, 56, 147]
+same pixels again: True
+```
+
+Each call starts the sources again. For several consecutive batches, iterate
+`pipe.steps(start_step=1234)`. In a [distributed run](multi-gpu.md), `batch_at` returns
+the current rank's share. [`item_at`][forebay.Pipeline.item_at] raises an error if the
+position belongs to another rank.
+
+## From a loss spike back to its samples
+
+Log the step number alongside each loss. Keep the dataset version, seed and pipeline settings
+with the checkpoint. That gives you a way to inspect a surprising batch later.
+
+Try it with NumPy on the CPU. This example logs the mean brightness of each batch in place
+of a loss and finds the brightest of the first twelve batches.
+
+```python
+--8<-- "snippets/debug_spike.py:log"
+```
+
+Rebuild that batch and compare its brightness with the value in the log.
+
+```python
+--8<-- "snippets/debug_spike.py:replay"
+```
+
+```text
+step 9 brightness 130.2 rebuilt: 130.2
+```
+
+Which file contributed the brightest image? Find its slot in the batch, look up the
+corresponding dataset row and use [`forebay.row_keys`][forebay.row_keys] to recover the path.
+
+```python
+--8<-- "snippets/debug_spike.py:file"
+```
+
+```text
+brightest sample: row 251 ['owl', '059.jpg'] flipped: False
+```
+
+The image came from `owl/059.jpg`. You can inspect `again["crop"][brightest]` to
+see which region the model saw. To check the rows against the plan, request a
+[view of that one step](plan-view.md).
+
+```python
+--8<-- "snippets/debug_spike.py:verify"
+```
+
+```text
+planned rows match: True planned bytes: 382930
+```
+
+The byte count comes from the plan. For actual read failures, check the
+[batch's failure counters](../concepts/model.md#samples-that-cannot-be-read).
 
 ## What can differ
 
-A sample is the same wherever you ask for it, with three exceptions:
+- **Decoding.** CPU and GPU decoders can produce slightly different pixels. Rebuild
+  the batch with the same pipeline and device settings you used for training.
+- **Unreadable samples.** If the loader substituted another image, `item_at` raises
+  an error for the original position.
+- **Custom transforms.** For reproducible randomness in `.map` or `forebay.Python`,
+  use the sample's [draw key](../concepts/randomness.md).
 
-- **A failed read.** A sample that cannot be read is replaced by another of its batch, so `item_at` raises an error for its
-  position. No other sample moves.
-- **CPU and GPU decoding.** Pixels can differ slightly between them, so ask the pipeline that trains, with its
-  output call.
-- **User randomness.** A `.map` or `forebay.Python` function that draws its own random numbers is outside the rule unless
-  it draws them from the batch's `draw` keys.
-
-`item_at` and `batch_at` start the sources for one batch, which costs a start-up. To look at many consecutive
-steps, iterate `Pipeline.steps(start_step=)`.
+Reproducing a loss also requires the model state and any randomness used by the
+training step. The batch alone lets you investigate the inputs.
