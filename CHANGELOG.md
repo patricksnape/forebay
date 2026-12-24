@@ -76,6 +76,8 @@ All notable changes to forebay are recorded here. The format follows
 
 ### Changed
 
+- `forebay.tune` stops a trial after about a second unless the value is ahead, and repeats only values that stay ahead.
+  Before it keeps a value, it measures the settings it would replace once more.
 - The example pages, the guides to custom loaders, formats, kernels, raw pointers and logging, the introductions of the API
   reference and the development pages are rewritten to start from what you want to do. No heading link changes.
 - The data guides show how to filter annotated rows, pair captions with images, read clips and audio,
@@ -285,6 +287,8 @@ All notable changes to forebay are recorded here. The format follows
 
 ### Fixed
 
+- A second pass over one pipeline with `weights=`, a batch rule or a window runs as fast as the first. It composed the
+  epoch's plan again for every batch: 6 batches/s instead of 46 with `Balance` and `PerBatch` on 500 classes.
 - `forebay.index.lance` reads blob columns with nulls, as empty values, and names a blob column of an older kind that it
   cannot read. Both failed with an error of pyarrow's or a `KeyError`.
 - A CSV file that starts with a byte order mark, as Excel writes, had it in its first column's name.

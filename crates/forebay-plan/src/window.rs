@@ -225,6 +225,21 @@ struct Progress {
     done: bool,
 }
 
+impl Progress {
+    /// Free the uses of the batches before `k`; false if `k` is behind what was released already.
+    fn release(&mut self, k: usize) -> bool {
+        if k < self.released {
+            return false;
+        }
+        let k = k.min(self.batches.len());
+        for b in &mut self.batches[self.released.min(k)..k] {
+            b.1 = Vec::new();
+        }
+        self.released = self.released.max(k);
+        true
+    }
+}
+
 /// Composed batches (with their well-formed flag), the uses left over, and the uses added as fill.
 type Composed = (Vec<(Vec<Use>, bool)>, Vec<Use>, u64);
 
@@ -237,6 +252,8 @@ pub struct WindowPlan {
     /// The epochs being composed, newest last: readers of one epoch (the consumer) and read-ahead into the next
     /// (the IO task) share them; one slot made each evict the other's epoch, which was then composed again.
     cache: Mutex<std::collections::VecDeque<(u32, Arc<Epoch>)>>,
+    /// The epoch of a second pass, composed again from its start: its reader asks for steps that `cache` released.
+    replay: Mutex<Option<(u32, Arc<Epoch>)>>,
     last: Last,
 }
 
@@ -288,6 +305,7 @@ impl WindowPlan {
             repeats,
             starts: Mutex::new(vec![0]),
             cache: Mutex::new(std::collections::VecDeque::new()),
+            replay: Mutex::new(None),
             last: Last::Wrap,
         }
     }
@@ -397,21 +415,41 @@ impl WindowPlan {
         ep
     }
 
+    /// Epoch `e` composed again, for a reader of step `k`, which `cache` released. One is kept, so that a second
+    /// pass composes the epoch once and not for every step.
+    fn replayed(&self, e: u32, k: usize) -> Arc<Epoch> {
+        let mut r = self.replay.lock().unwrap();
+        if let Some((re, ep)) = &*r
+            && *re == e
+            && k >= ep.progress.lock().unwrap().released
+        {
+            return ep.clone();
+        }
+        let ep = Arc::new(self.prologue(e));
+        *r = Some((e, ep.clone()));
+        ep
+    }
+
     /// Free the uses of the batches before step `s`, and the epochs before its own: every step before `s` has been
     /// delivered, so only a replay asks for them again (and recomposes them). Keeps a long epoch's memory to the
     /// steps between delivery and read-ahead instead of all of its batches.
     pub fn release_before(&self, s: u64) {
         let (e, k) = self.locate(s);
-        let mut c = self.cache.lock().unwrap();
-        c.retain(|(ce, _)| *ce >= e);
-        if let Some((_, ep)) = c.iter().find(|(ce, _)| *ce == e) {
-            let mut p = ep.progress.lock().unwrap();
-            let k = (k as usize).min(p.batches.len());
-            let from = p.released.min(k);
-            for b in &mut p.batches[from..k] {
-                b.1 = Vec::new();
-            }
-            p.released = p.released.max(k);
+        let k = k as usize;
+        let ep = {
+            let mut c = self.cache.lock().unwrap();
+            c.retain(|(ce, _)| *ce >= e);
+            c.iter().find(|(ce, _)| *ce == e).map(|(_, ep)| ep.clone())
+        };
+        let Some(ep) = ep else { return };
+        if ep.progress.lock().unwrap().release(k) {
+            return;
+        }
+        // (behind what was released already: the reader of a second pass)
+        if let Some((re, ep)) = &*self.replay.lock().unwrap()
+            && *re == e
+        {
+            ep.progress.lock().unwrap().release(k);
         }
     }
 
@@ -423,10 +461,10 @@ impl WindowPlan {
         let (window, uses, well_formed, real) = loop {
             let mut p = ep.progress.lock().unwrap();
             if (k as usize) < p.released {
-                // (a released step asked for again: composed anew, on an epoch of its own; the
-                // check and the read are under one lock, so a release cannot come between them)
+                // (a released step asked for again; the check and the read are under one lock, so a
+                // release cannot come between them)
                 drop(p);
-                ep = Arc::new(self.prologue(e));
+                ep = self.replayed(e, k as usize);
                 continue;
             }
             assert!(
@@ -1338,6 +1376,36 @@ mod tests {
         for s in [0, 5, n / 2] {
             assert_eq!(p.batch(s).uses, want[s as usize], "step {s} after release");
         }
+    }
+
+    /// A second pass composes the epoch again once, not for every step, and frees what it delivered.
+    #[test]
+    fn a_second_pass_composes_the_epoch_once() {
+        let p = plan(3000, 40, None, 2, 64, Rule::None);
+        let n = p.epoch_steps(0);
+        assert!(n > 20);
+        let first: Vec<_> = (0..n)
+            .map(|s| {
+                p.release_before(s);
+                p.batch(s).uses
+            })
+            .collect();
+        let replay = || p.replay.lock().unwrap().as_ref().map(|(_, ep)| ep.clone());
+        assert!(replay().is_none());
+        assert_eq!(p.batch(0).uses, first[0]);
+        let ep = replay().expect("the second pass has an epoch of its own");
+        for s in 1..n - 1 {
+            p.release_before(s);
+            assert_eq!(p.batch(s).uses, first[s as usize], "step {s}");
+            assert!(
+                Arc::ptr_eq(&ep, &replay().unwrap()),
+                "composed again at step {s}"
+            );
+        }
+        assert!(ep.progress.lock().unwrap().released > 10);
+        // A third pass starts behind the second.
+        assert_eq!(p.batch(0).uses, first[0]);
+        assert!(!Arc::ptr_eq(&ep, &replay().unwrap()));
     }
 
     /// Every use of a batch was read in its window or the one before (the reader keeps two).
