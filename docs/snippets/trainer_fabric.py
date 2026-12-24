@@ -99,14 +99,6 @@ def train(resume: str | None = None) -> list[np.ndarray]:
 
 
 first = train()
-resumed = train(resume="ckpt-fabric/step5.ckpt")
-same = all(
-    np.array_equal(a, b) for a, b in zip(first[10:], resumed, strict=True)
-)
-assert same
-print(
-    f"rank {fabric.global_rank}: {len(first)} batches of {len(first[0])}; resumed at batch 10, same rows: {same}"
-)
 mine = np.concatenate(first)
 # (every rank's rows, stacked)
 everyone = fabric.all_gather(torch.as_tensor(mine))
@@ -121,3 +113,11 @@ if fabric.global_rank == 0:
     print(
         f"world size {fabric.world_size}: no row is in two ranks' shares of a step: {disjoint}"
     )
+resumed = train(resume="ckpt-fabric/step5.ckpt")
+same = all(
+    np.array_equal(a, b) for a, b in zip(first[10:], resumed, strict=True)
+)
+assert same
+print(
+    f"rank {fabric.global_rank}: {len(first)} batches of {len(first[0])}; resumed at batch 10, same rows: {same}"
+)

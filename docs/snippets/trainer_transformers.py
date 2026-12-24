@@ -202,17 +202,14 @@ if not args.resume:
     print(
         f"rank {rank}: {len(rows)} batches of {rows.shape[1]}, eval loss {loss:.2f}, checkpoint at step 5"
     )
-    # (every process's rows)
-    everyone = trainer.accelerator.gather(
-        torch.as_tensor(rows, device=targs.device)
-    )
+    trainer.accelerator.wait_for_everyone()
     if trainer.is_world_process_zero():
-        steps = (
-            everyone.reshape(targs.world_size, len(rows), -1)
-            .permute(1, 0, 2)
-            .flatten(1)
+        # (every process's rows: one array of ranks x batches x rows)
+        everyone = np.stack(
+            [np.load(f"ckpt-hf/rows-{r}.npy") for r in range(targs.world_size)]
         )
-        disjoint = all(len(s.unique()) == len(s) for s in steps)
+        steps = everyone.swapaxes(0, 1)
+        disjoint = all(len(np.unique(s)) == s.size for s in steps)
         assert disjoint
         print(
             f"world size {targs.world_size}: no row is in two ranks' shares of a step: {disjoint}"

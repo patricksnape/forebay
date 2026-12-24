@@ -103,8 +103,8 @@ Run `python trainer_fabric.py`. Add `--devices 2 --cpu` to try two processes.
 </details>
 
 ```text
-rank 0: 20 batches of 32; resumed at batch 10, same rows: True
 world size 1: no row is in two ranks' shares of a step: True
+rank 0: 20 batches of 32; resumed at batch 10, same rows: True
 ```
 
 ## Hugging Face Accelerate

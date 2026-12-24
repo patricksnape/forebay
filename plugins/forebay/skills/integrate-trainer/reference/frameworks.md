@@ -364,14 +364,6 @@ def train(resume: str | None = None) -> list[np.ndarray]:
 
 
 first = train()
-resumed = train(resume="ckpt-fabric/step5.ckpt")
-same = all(
-    np.array_equal(a, b) for a, b in zip(first[10:], resumed, strict=True)
-)
-assert same
-print(
-    f"rank {fabric.global_rank}: {len(first)} batches of {len(first[0])}; resumed at batch 10, same rows: {same}"
-)
 mine = np.concatenate(first)
 # (every rank's rows, stacked)
 everyone = fabric.all_gather(torch.as_tensor(mine))
@@ -386,13 +378,21 @@ if fabric.global_rank == 0:
     print(
         f"world size {fabric.world_size}: no row is in two ranks' shares of a step: {disjoint}"
     )
+resumed = train(resume="ckpt-fabric/step5.ckpt")
+same = all(
+    np.array_equal(a, b) for a, b in zip(first[10:], resumed, strict=True)
+)
+assert same
+print(
+    f"rank {fabric.global_rank}: {len(first)} batches of {len(first[0])}; resumed at batch 10, same rows: {same}"
+)
 ```
 
 </details>
 
 ```text
-rank 0: 20 batches of 32; resumed at batch 10, same rows: True
 world size 1: no row is in two ranks' shares of a step: True
+rank 0: 20 batches of 32; resumed at batch 10, same rows: True
 ```
 
 ## Hugging Face Accelerate
@@ -510,15 +510,17 @@ if not args.resume:
     print(
         f"rank {rank}: {len(rows)} batches of {len(rows[0])}, state saved at optimizer step 5 (batch 10)"
     )
-    # (every process's rows, stacked)
-    everyone = accelerator.gather(torch.as_tensor(np.stack(rows)))
+    accelerator.wait_for_everyone()
     if accelerator.is_main_process:
-        steps = (
-            everyone.reshape(accelerator.num_processes, len(rows), -1)
-            .permute(1, 0, 2)
-            .flatten(1)
+        # (every process's rows: one array of ranks x batches x rows)
+        everyone = np.stack(
+            [
+                np.load(f"ckpt-accelerate/rows-{r}.npy")
+                for r in range(accelerator.num_processes)
+            ]
         )
-        disjoint = all(len(s.unique()) == len(s) for s in steps)
+        steps = everyone.swapaxes(0, 1)
+        disjoint = all(len(np.unique(s)) == s.size for s in steps)
         assert disjoint
         print(
             f"world size {accelerator.num_processes}: no row is in two ranks' shares of a step: "
@@ -782,17 +784,14 @@ if not args.resume:
     print(
         f"rank {rank}: {len(rows)} batches of {rows.shape[1]}, eval loss {loss:.2f}, checkpoint at step 5"
     )
-    # (every process's rows)
-    everyone = trainer.accelerator.gather(
-        torch.as_tensor(rows, device=targs.device)
-    )
+    trainer.accelerator.wait_for_everyone()
     if trainer.is_world_process_zero():
-        steps = (
-            everyone.reshape(targs.world_size, len(rows), -1)
-            .permute(1, 0, 2)
-            .flatten(1)
+        # (every process's rows: one array of ranks x batches x rows)
+        everyone = np.stack(
+            [np.load(f"ckpt-hf/rows-{r}.npy") for r in range(targs.world_size)]
         )
-        disjoint = all(len(s.unique()) == len(s) for s in steps)
+        steps = everyone.swapaxes(0, 1)
+        disjoint = all(len(np.unique(s)) == s.size for s in steps)
         assert disjoint
         print(
             f"world size {targs.world_size}: no row is in two ranks' shares of a step: {disjoint}"

@@ -94,15 +94,17 @@ if not args.resume:
     print(
         f"rank {rank}: {len(rows)} batches of {len(rows[0])}, state saved at optimizer step 5 (batch 10)"
     )
-    # (every process's rows, stacked)
-    everyone = accelerator.gather(torch.as_tensor(np.stack(rows)))
+    accelerator.wait_for_everyone()
     if accelerator.is_main_process:
-        steps = (
-            everyone.reshape(accelerator.num_processes, len(rows), -1)
-            .permute(1, 0, 2)
-            .flatten(1)
+        # (every process's rows: one array of ranks x batches x rows)
+        everyone = np.stack(
+            [
+                np.load(f"ckpt-accelerate/rows-{r}.npy")
+                for r in range(accelerator.num_processes)
+            ]
         )
-        disjoint = all(len(s.unique()) == len(s) for s in steps)
+        steps = everyone.swapaxes(0, 1)
+        disjoint = all(len(np.unique(s)) == s.size for s in steps)
         assert disjoint
         print(
             f"world size {accelerator.num_processes}: no row is in two ranks' shares of a step: "
