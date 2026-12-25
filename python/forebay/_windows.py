@@ -1,9 +1,9 @@
 """Windows over a chunked array.
 
-Covers `forebay.index.zarr`, `Plan(units=forebay.Grid(...))` and `forebay.Tensor(<array>)`.
+Covers `forebay.index.zarr`, `Plan(units=forebay.Patches(...))` and `forebay.Tensor(<array>)`.
 
 A Zarr v3 array is indexed in place: the index records its chunk grid, codecs and each chunk's byte
-range, and copies nothing. The plan's `forebay.Grid` cuts it into windows, each a sample with its
+range, and copies nothing. The plan's `forebay.Patches` cut it into windows, each a sample with its
 origin, so the plan shuffles, shards and resumes windows as it does rows, and another window size is
 another plan, not another index. The engine reads each step's chunks once, keeps decoded chunks for
 later steps in a pool (`forebay.tuning.Pools(decoded_pool_mb=)`), and cuts every window from them on
@@ -28,7 +28,7 @@ from forebay.options import DType
 
 if TYPE_CHECKING:
     from forebay import Pipeline, _Lane
-    from forebay.units import Grid
+    from forebay.units import Patches
     from forebay._outputs import Output
 
 #: The index's description of its array, beside the manifest.
@@ -37,36 +37,47 @@ SIDECAR = "_forebay_zarr.json"
 CHUNKS = "_forebay_zarr_chunks.npy"
 
 
-def grid_windows(side: Mapping[str, Any], grid: Grid) -> tuple[list[int], list[int], list[int]]:
-    """The (size, stride, origin count) per axis of `grid` over the array `side` describes.
+def array_name(dataset: Any) -> str | None:
+    """The array `dataset` indexes in place (`forebay.index.zarr`), or `None` for other datasets."""
+    try:
+        with open(os.path.join(dataset._root, SIDECAR)) as f:
+            return str(json.load(f)["name"])
+    except (OSError, AttributeError):
+        return None
+
+
+def grid_windows(
+    side: Mapping[str, Any], patches: Patches
+) -> tuple[list[int], list[int], list[int]]:
+    """The (size, stride, origin count) per axis of `patches` over the array `side` describes.
 
     Raises:
-        ValueError: `size` or `stride` does not have one entry per axis, an entry is not positive,
-            or a window does not fit the array."""
+        ValueError: The patches are not a grid, their size or stride does not have one entry per
+            axis, or a patch does not fit the array."""
+    from forebay.units import Grid
+
     names, shape, name = list(side["dims"]), [int(n) for n in side["shape"]], side["name"]
     axes = f"{len(shape)} axes ({', '.join(names)})"
-    if len(grid.size) != len(shape):
+    if not isinstance(patches.at, Grid):
         raise ValueError(
-            f"Grid({grid.column!r}): size has {len(grid.size)} entries but {name} has {axes}"
+            f"Patches({patches.size}): windows of the array {name!r} are placed on a grid: "
+            "at=forebay.Grid()"
         )
-    if grid.stride is not None and len(grid.stride) != len(shape):
-        raise ValueError(
-            f"Grid({grid.column!r}): stride has {len(grid.stride)} entries but {name} has {axes}"
-        )
+    sizes = patches.size if isinstance(patches.size, tuple) else (patches.size,) * len(shape)
+    given = patches.at.stride
+    strides = given if isinstance(given, tuple) else (given,) * len(shape)
+    if len(sizes) != len(shape):
+        raise ValueError(f"Patches({patches.size}): {len(sizes)} sizes, but {name!r} has {axes}")
+    if len(strides) != len(shape):
+        raise ValueError(f"Grid(stride={given}): {len(strides)} entries, but {name!r} has {axes}")
     size, stride, counts = [], [], []
     for k, (d, n) in enumerate(zip(names, shape)):
-        want = grid.size[k]
+        want, step = sizes[k], strides[k]
         s = n if want is None else int(want)
-        step = None if grid.stride is None else grid.stride[k]
         st = s if step is None else int(step)
-        if s <= 0 or st <= 0:
-            raise ValueError(
-                f"Grid({grid.column!r}): axis {d!r} has size {s} and stride {st}: "
-                "both must be positive"
-            )
         if s > n:
             raise ValueError(
-                f"Grid({grid.column!r}): a window of {s} along {d!r} does not fit the array's {n}"
+                f"Patches({patches.size}): a patch of {s} along {d!r} does not fit the array's {n}"
             )
         size.append(s)
         stride.append(st)
@@ -74,15 +85,14 @@ def grid_windows(side: Mapping[str, Any], grid: Grid) -> tuple[list[int], list[i
     return size, stride, counts
 
 
-def grid_index(dataset: Any, grid: Grid) -> Any:
-    """The dataset of `grid`'s windows over the array `dataset` indexes: one row per window.
+def grid_index(dataset: Any, patches: Patches) -> Any:
+    """The dataset of `patches`' windows over the array `dataset` indexes: one row per window.
 
     Each row holds its origin per axis as a column `origin_<axis>`. The dataset is built once beside
     the index, from the manifest alone, and reused.
 
     Raises:
-        ValueError: `dataset` is not an index of `forebay.index.zarr` of `grid.column`, or as
-            `grid_windows`."""
+        ValueError: As `grid_windows`."""
     import hashlib
     import shutil
     import tempfile
@@ -93,19 +103,9 @@ def grid_index(dataset: Any, grid: Grid) -> Any:
     from forebay.index._files import index_table
 
     uri = dataset._root
-    try:
-        with open(os.path.join(uri, SIDECAR)) as f:
-            side: dict[str, Any] = json.load(f)
-    except FileNotFoundError:
-        raise ValueError(
-            f"forebay.Grid({grid.column!r}) cuts an array indexed by forebay.index.zarr "
-            f"({uri} has no {SIDECAR})"
-        ) from None
-    if side["name"] != grid.column:
-        raise ValueError(
-            f"forebay.Grid({grid.column!r}): the dataset indexes the array {side['name']!r}"
-        )
-    size, stride, counts = grid_windows(side, grid)
+    with open(os.path.join(uri, SIDECAR)) as f:
+        side: dict[str, Any] = json.load(f)
+    size, stride, counts = grid_windows(side, patches)
     key = hashlib.sha1(json.dumps([side["array"], size, stride]).encode()).hexdigest()[:16]
     dest = os.path.join(uri, "_grid", key)
     if not os.path.exists(os.path.join(dest, SIDECAR)):
@@ -124,7 +124,7 @@ def grid_index(dataset: Any, grid: Grid) -> Any:
             {
                 side["name"]: Kind(
                     Codec.ZARR,
-                    dtype=dtype_of(np.dtype(side["dtype"]), "Grid"),
+                    dtype=dtype_of(np.dtype(side["dtype"]), "Patches"),
                     shape=tuple(int(x) for x in side["shape"]),
                 )
             },

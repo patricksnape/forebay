@@ -426,8 +426,8 @@ as the Medical Segmentation Decathlon. Call
 Decathlon.
 
 Each volume is stored as a grid of independently compressed FBZC chunks, so a
-[`forebay.Tensor`][forebay.Tensor] source under `Plan(units=forebay.Boxes(...))` reads only the chunks a box
-touches. The ingest also stores a per-label voxel index, so that box centres are drawn at planning time. Orientation, resampling
+[`forebay.Tensor`][forebay.Tensor] source under `Plan(units=forebay.Patches(...))` reads only the chunks a patch
+touches. The ingest also stores a per-label voxel index, so that patch centres are drawn at planning time. Orientation, resampling
 and intensity windows belong in the preprocess function, which primes them in once. See
 [`zoo/medical_monai`](../examples/medical_monai.md).
 

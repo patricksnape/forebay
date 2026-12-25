@@ -43,7 +43,7 @@ one video, so which *clips* are drawn is a second question. The plan's `units` a
 | `forebay.Clips(frames, group=col, tile=forebay.Tile(frames=n, stride=k))` | a window of `n` frame rows every `k` rows of each run of `col` ([frames stored as rows](../guides/clips.md)) | every pair of consecutive frames (optical flow) |
 | `forebay.Clips(frames, per_row=k, align=forebay.Align.EVEN, views=forebay.ThreeViews(short))` | `k` evenly placed clips per video, times three spatial views | test-time multi-view |
 
-Audio windows ([`forebay.Spans`][forebay.Spans]), boxes of volumes ([`forebay.Boxes`][forebay.Boxes]) and
+Audio windows ([`forebay.Spans`][forebay.Spans]), patches of images, volumes and arrays ([`forebay.Patches`][forebay.Patches]) and
 token windows ([`forebay.TokenWindows`][forebay.TokenWindows]) are units in the same way.
 
 With units, `where`, `weights` and `rule` apply to *units*. A unit has its video's attributes, its

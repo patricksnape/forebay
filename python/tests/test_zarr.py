@@ -1,4 +1,4 @@
-"""Windows over a Zarr v3 array: forebay.index.zarr and Plan(units=forebay.Grid) against xarray's
+"""Windows over a Zarr v3 array: forebay.index.zarr and Plan(units=forebay.Patches) against xarray's
 (dask) selection, reads shared by overlapping windows and reused through the decoded pool, codecs
 refused at index time, and a corrupt chunk replacing its windows whole. Skipped without zarr,
 numcodecs, xarray and dask."""
@@ -23,7 +23,7 @@ pytest.importorskip("numcodecs")
 
 SHAPE = (40, 33, 30)
 CHUNKS = (8, 16, 16)
-GRID = forebay.Grid("t2m", size=(8, 10, 12), stride=(4, 5, 6))
+GRID = forebay.Patches((8, 10, 12), at=forebay.Grid(stride=(4, 5, 6)))
 
 
 def _values() -> np.ndarray:
@@ -65,7 +65,7 @@ def _codecs() -> dict[str, Any]:
 
 
 def _pipe(
-    ds: forebay.Dataset, batch: int = 8, pool_mb: int = 0, grid: forebay.Grid = GRID, **plan: Any
+    ds: forebay.Dataset, batch: int = 8, pool_mb: int = 0, grid: forebay.Patches = GRID, **plan: Any
 ) -> forebay.Pipeline:
     tuning = (
         forebay.Tuning(pools=forebay.tuning.Pools(decoded_pool_mb=pool_mb)) if pool_mb else None
@@ -167,13 +167,13 @@ def test_codecs_the_lane_does_not_decode_are_refused_at_index_time(tmp_path: Pat
         with pytest.raises(ValueError, match=why):
             forebay.index.zarr(str(tmp_path / "w"), store, "t2m")
     ix = forebay.index.zarr(str(tmp_path / "w"), _store(tmp_path), "t2m")
-    with pytest.raises(
-        ValueError, match=r"size has 2 entries but t2m has 3 axes \(time, lat, lon\)"
-    ):
-        forebay.Plan(ix.dataset, units=forebay.Grid("t2m", size=(2, 2))).samples()
+    with pytest.raises(ValueError, match=r"2 sizes, but 't2m' has 3 axes \(time, lat, lon\)"):
+        forebay.Plan(ix.dataset, units=forebay.Patches((2, 2), at=forebay.Grid())).samples()
     with pytest.raises(ValueError, match="does not fit"):
-        forebay.Plan(ix.dataset, units=forebay.Grid("t2m", size=(80, None, None))).samples()
-    with pytest.raises(ValueError, match=r"use Plan\(units=forebay.Grid\('t2m'"):
+        forebay.Plan(
+            ix.dataset, units=forebay.Patches((80, None, None), at=forebay.Grid())
+        ).samples()
+    with pytest.raises(ValueError, match=r"use Plan\(units=forebay.Patches\(\("):
         forebay.Pipeline(forebay.Plan(ix.dataset), forebay.Tensor("t2m"))
 
 
@@ -184,7 +184,9 @@ def test_a_corrupt_chunk_replaces_its_windows_whole(tmp_path: Path) -> None:
     chunk = Path(store) / "t2m" / "c" / "1" / "0" / "0"
     chunk.write_bytes(b"\0" * chunk.stat().st_size)
     failures = 0
-    for _, b in _pipe(ix.dataset, batch=4, grid=forebay.Grid("t2m", size=(8, 16, 16))).epoch(0):
+    for _, b in _pipe(
+        ix.dataset, batch=4, grid=forebay.Patches((8, 16, 16), at=forebay.Grid())
+    ).epoch(0):
         failures += int(b["failures"])
         for i in range(len(b["row"])):
             t, la, lo = int(b["origin_time"][i]), int(b["origin_lat"][i]), int(b["origin_lon"][i])
@@ -207,7 +209,7 @@ def test_a_window_lost_whole_is_delivered_zeroed_and_not_valid(tmp_path: Path) -
         ix.dataset,
         global_batch_size=1,
         seed=0,
-        units=forebay.Grid("t2m", size=(8, 16, 16)),
+        units=forebay.Patches((8, 16, 16), at=forebay.Grid()),
         shuffle=forebay.Shuffle.NONE,
     )
     pipe = forebay.Pipeline(

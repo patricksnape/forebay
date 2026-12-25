@@ -188,6 +188,35 @@ pub enum CropMode {
     /// on a batch canvas of the largest such size in the batch rounded up to `divisibility`, zeros
     /// elsewhere; flipped with the lane's `flip` (the image stays top-left). Window plans only.
     ShortEdge(ShortEdge),
+    /// The output's size cut at a uniformly random whole pixel, at the image's own resolution; no flip.
+    Patch,
+    /// The patches of a grid with steps of (down, across) pixels, each the output's size at the image's own
+    /// resolution: use `k` of an image in an epoch is its patch `k`, row by row; no flip.
+    Grid(u32, u32),
+}
+
+impl CropMode {
+    /// What an item's crop is drawn from: its draw key, or for a grid the use's number among its row's uses
+    /// (the low 24 bits, as `forebay_plan::MAX_COPY`; the row above them keeps the keys apart).
+    fn key(self, draw: u64, row: u64, copy: u32) -> u64 {
+        match self {
+            CropMode::Grid(..) => row << 24 | copy as u64,
+            _ => draw,
+        }
+    }
+
+    /// Whether the crop lies inside the image, so that a decoder may read its part alone.
+    fn inside(self) -> bool {
+        matches!(
+            self,
+            CropMode::RandomResized | CropMode::Patch | CropMode::Grid(..)
+        )
+    }
+}
+
+/// Patches of `patch` pixels along a side of `side`, `step` apart: how many fit (at least one).
+fn grid_count(side: u32, patch: u32, step: u32) -> u64 {
+    (side.saturating_sub(patch) / step.max(1)) as u64 + 1
 }
 
 /// ResizeShortestEdge settings (sample_style "choice").
@@ -315,6 +344,23 @@ fn item_crop(aug: &Aug, w: u32, h: u32, rng: &mut Rng) -> (forebay_codec::image:
         CropMode::RandomResized => {
             let c = random_resized_crop(w, h, aug.scale, aug.ratio, || rng.f());
             (c, (aug.flip && rng.f() < 0.5) as i32)
+        }
+        CropMode::Patch => {
+            let mut at = |side: f64, n: f64| (rng.f() * ((side - n).max(0.0) + 1.0)).floor();
+            let (x, y) = (at(wf, ow), at(hf, oh));
+            (forebay_codec::image::Rect { x, y, w: ow, h: oh }, 0)
+        }
+        CropMode::Grid(dy, dx) => {
+            // (the stream's state is the use's key: Aug::rng)
+            let across = grid_count(w, aug.out.1, dx);
+            let k = (rng.0 & 0xFF_FFFF) % (across * grid_count(h, aug.out.0, dy));
+            let r = forebay_codec::image::Rect {
+                x: (k % across * dx as u64) as f64,
+                y: (k / across * dy as u64) as f64,
+                w: ow,
+                h: oh,
+            };
+            (r, 0)
         }
         CropMode::Whole => (
             forebay_codec::image::Rect {
@@ -835,6 +881,8 @@ struct Batch {
     positions: Vec<u64>,
     /// Each slot's draw key (Job::draw).
     draws: Vec<u64>,
+    /// What the items' crops are drawn from ([`CropMode::key`]).
+    keys: Vec<u64>,
     rows: Vec<u64>,
     /// Slots whose decode failed (CPU resize: their bytes are copied from another slot).
     failed: Mutex<Vec<bool>>,
@@ -1329,9 +1377,12 @@ struct Aug {
 }
 
 impl Aug {
-    /// The stream of an item's crop and flip draws, from its draw key.
+    /// The stream of an item's crop and flip draws, from its key ([`CropMode::key`]).
     fn rng(&self, draw: u64) -> Rng {
-        Rng::new(self.crop_seed(), draw)
+        match self.crop {
+            CropMode::Grid(..) => Rng(draw),
+            _ => Rng::new(self.crop_seed(), draw),
+        }
     }
 
     fn crop_seed(&self) -> u64 {
@@ -2145,7 +2196,7 @@ fn crop_box_region(
     fixed: Option<[f32; 4]>,
     aug: Aug,
 ) -> Option<([u32; 4], RegionCrop)> {
-    if fixed.is_some() || aug.crop != CropMode::RandomResized {
+    if fixed.is_some() || !aug.crop.inside() {
         return None;
     }
     let mut rng = aug.rng(position);
@@ -2176,7 +2227,7 @@ fn crop_region(
     fixed: Option<[f32; 4]>,
     aug: Aug,
 ) -> Option<(Planes, [u32; 4], RegionCrop)> {
-    if fixed.is_some() || aug.crop != CropMode::RandomResized {
+    if fixed.is_some() || !aug.crop.inside() {
         return None;
     }
     // (The same draws as lossless_desc makes for the whole image.)
@@ -4955,6 +5006,26 @@ where
                         _ => size,
                     };
                     let aug = Aug { out: bout, ..aug };
+                    let draws: Vec<u64> = b
+                        .uses
+                        .iter()
+                        .enumerate()
+                        .map(|(i, x)| {
+                            forebay_plan::draw_key(
+                                draws_mode,
+                                aug.seed,
+                                x.unit,
+                                b.epoch,
+                                pos0 + i as u64,
+                            )
+                        })
+                        .collect();
+                    let keys: Vec<u64> = b
+                        .uses
+                        .iter()
+                        .zip(&draws)
+                        .map(|(x, &d)| aug.crop.key(d, x.unit, x.copy))
+                        .collect();
                     let (roles, descs0): (Vec<Option<Role>>, Vec<CropDesc>) = match &mut placement {
                         Some(pl) => {
                             pl.enter(b.epoch, b.window);
@@ -5000,20 +5071,9 @@ where
                                 .iter()
                                 .enumerate()
                                 .map(|(i, r)| match r {
-                                    Some(Role::Hit(off, w, h, _)) => lossless_desc(
-                                        *w,
-                                        *h,
-                                        pool_base + off,
-                                        forebay_plan::draw_key(
-                                            draws_mode,
-                                            aug.seed,
-                                            b.uses[i].unit,
-                                            b.epoch,
-                                            pos0 + i as u64,
-                                        ),
-                                        None,
-                                        aug,
-                                    ),
+                                    Some(Role::Hit(off, w, h, _)) => {
+                                        lossless_desc(*w, *h, pool_base + off, keys[i], None, aug)
+                                    }
                                     _ => zero_desc(),
                                 })
                                 .collect();
@@ -5044,20 +5104,8 @@ where
                         left: AtomicUsize::new(jobs),
                         fails: AtomicUsize::new(0),
                         positions: (pos0..pos0 + k as u64).collect(),
-                        draws: b
-                            .uses
-                            .iter()
-                            .enumerate()
-                            .map(|(i, x)| {
-                                forebay_plan::draw_key(
-                                    draws_mode,
-                                    aug.seed,
-                                    x.unit,
-                                    b.epoch,
-                                    pos0 + i as u64,
-                                )
-                            })
-                            .collect(),
+                        draws,
+                        keys: keys.clone(),
                         rows: b.uses.iter().map(|x| x.unit).collect(),
                         failed: Mutex::new(vec![false; k]),
                         zeroed: Mutex::default(),
@@ -5088,13 +5136,7 @@ where
                             batch: bt.clone(),
                             slot,
                             jpeg: buf,
-                            draw: forebay_plan::draw_key(
-                                draws_mode,
-                                aug.seed,
-                                b.uses[slot].unit,
-                                b.epoch,
-                                pos0 + slot as u64,
-                            ),
+                            draw: keys[slot],
                             crop: None,
                             extra: None,
                         };
@@ -5319,6 +5361,7 @@ where
                         fails: AtomicUsize::new(0),
                         positions: pos.clone(),
                         draws: draws.clone(),
+                        keys: draws.clone(),
                         rows: rows.clone(),
                         failed: Mutex::new(vec![false; k]),
                         zeroed: Mutex::default(),
@@ -5555,6 +5598,7 @@ where
                         fails: AtomicUsize::new(0),
                         positions: items.iter().map(|it| it.position).collect(),
                         draws: items.iter().map(|it| it.draw).collect(),
+                        keys: items.iter().map(|it| aug.crop.key(it.draw, it.row, it.copy)).collect(),
                         rows: items.iter().map(|it| it.row).collect(),
                         failed: Mutex::new(vec![false; batch]),
                         zeroed: Mutex::default(),
@@ -5576,7 +5620,7 @@ where
                             batch: b.clone(),
                             slot,
                             jpeg: buf.map_err(|w| b.log.record(b.step, it.row, w)).ok(),
-                            draw: it.draw,
+                            draw: b.keys[slot],
                             crop: None,
                             extra: None,
                         };
@@ -6622,6 +6666,7 @@ impl ImageLane {
         let rows = forebay_source::example::gather(&b.rows, ex);
         let positions = forebay_source::example::gather(&b.positions, ex);
         let draws = forebay_source::example::gather(&b.draws, ex);
+        let keys = forebay_source::example::gather(&b.keys, ex);
         let loaded: Vec<u64> = b.sizes.iter().map(|s| s.load(Relaxed)).collect();
         let loaded = forebay_source::example::gather(&loaded, ex);
         self.planner.delivered(b.step);
@@ -6642,7 +6687,7 @@ impl ImageLane {
         // (each output's crop and flip of every image: NaN and false for those of unknown size)
         let drawn = |aug: Aug| -> (Vec<[f32; 4]>, Vec<bool>) {
             let known: Vec<(u32, u32)> = sizes.iter().map(|s| s.unwrap_or((0, 0))).collect();
-            Self::crops_of(aug, &known, &draws)
+            Self::crops_of(aug, &known, &keys)
                 .into_iter()
                 .zip(&sizes)
                 .map(|(c, s)| s.map_or(([f32::NAN; 4], false), |_| c))

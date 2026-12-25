@@ -149,4 +149,4 @@ of a sequence with 50 feature vectors per second. The
 [video guide](video.md#features-with-the-clip) shows both in one batch.
 Use uncompressed columns for tensors attached to video.
 
-For spatial crops of a 3D scan, see [Boxes of volumes](augment.md#boxes-of-volumes-3d).
+For spatial crops of a 3D scan, see [Patches of volumes](augment.md#patches-of-volumes-3d).

@@ -339,6 +339,39 @@ The images of one column are decoded once, so their decoding options (`format`, 
 must be equal, and the JPEG, JPEG 2000 and TIFF decoders on the GPU cannot be used with them. Neither can aspect buckets,
 `forebay.ResizeShortestEdge` and clips. A JPEG is decoded at the resolution that the most detailed crop needs.
 
+## Patches of an image
+
+Satellite scenes, microscope slides and image restoration need detail that resizing would remove. Make a patch the
+plan's sample instead, with [`forebay.Patches`][forebay.Patches], and the pixels arrive as they are stored.
+
+```python
+--8<-- "snippets/images_patches.py"
+```
+
+```text
+(8, 3, 64, 64) torch.uint8
+patch of item 0: [14, 162, 64, 64]
+14173 patches of 256 images
+```
+
+`per_row` random patches are cut from each image in every epoch, each at a uniformly random place inside it. With
+`at=forebay.Grid()` the samples are instead all the patches of a grid, side by side or `stride` pixels apart, which
+suits inference over whole images. A grid leaves out the strip at the right and bottom edges where no whole patch fits.
+
+Every image of the pipeline is cut by the same patch: an image, its mask
+(`forebay.Image("mask", role=forebay.Role.MASK, belongs_to="image")`) and a one-channel image
+(`pixels=forebay.Pixels(channels=1)`) stay aligned, so the images of a row must have the same size. `batch["crop"]` holds
+each patch as `[x, y, width, height]`. Flips and colour transforms follow as usual, but no resize, since the patch is
+the size.
+
+The plan places patches by the images' sizes, so the dataset needs `width` and `height` columns, and every image it reads
+must be at least as large as the patch. Leave smaller images out with `Plan(where="width >= 64 and height >= 64")`.
+Points and boxes with a role follow the patch, and those outside it keep their coordinates.
+
+Each patch reads and decodes its image again. `Plan(window=forebay.StorageWindow(reuse=n))` reads an image once for `n` of
+its patches, and [priming](../concepts/priming.md) keeps the images at their own size. Patches of [volumes](augment.md#patches-of-volumes-3d) and
+[arrays](arrays.md) use the same unit.
+
 ## Limits
 
 - `forebay.Image` yields channels first: `uint8` `[B, 3, H, W]` RGB by default, or the `[B, C, H, W]` of

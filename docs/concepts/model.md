@@ -104,8 +104,7 @@ the samples without decoding them.
 | [`forebay.Rows()`][forebay.Rows] (default) | a row, or a region of one (`Rows(within=, crop=)`) |
 | [`forebay.Clips(...)`][forebay.Clips] | a window along a row's time axis: a clip of a video, or of frames stored as image rows |
 | [`forebay.Spans(...)`][forebay.Spans] | a window of a row's audio |
-| [`forebay.Boxes(...)`][forebay.Boxes] | a box of a row's volume |
-| [`forebay.Grid(...)`][forebay.Grid] | a window of a grid over an array |
+| [`forebay.Patches(...)`][forebay.Patches] | a patch of a row's image, volume or array, at random or on a grid |
 | [`forebay.TokenWindows(n)`][forebay.TokenWindows] | a window of the token stream, or whole documents packed into one |
 
 The plan also decides how to group samples. Use [`Buckets`][forebay.Buckets]
@@ -345,7 +344,7 @@ The table lists common batch keys for each source.
 | `forebay.Video` | `video`, `start`, `frame`, `crop`, `unit`, `bucket`, `short`, `failures`, `replaced`. With `audio=`: `audio`; with a [`forebay.Tensor`](../guides/video.md#features-with-the-clip) beside it: each tensor with its `<name>_len` |
 | `forebay.Audio` | `audio`, `length`, `bucket`, `failures`, `replaced` |
 | `forebay.Fields` | each column you name, such as `label` |
-| `forebay.Tensor` | each column, `failures`. With `pad=`: `<name>_len`. Under `Boxes`: `class`, `centre`, `start`, `replaced` |
+| `forebay.Tensor` | each column, `failures`. With `pad=`: `<name>_len`. Under `Patches` of volumes: `class`, `centre`, `start`, `replaced` |
 | `forebay.Python` | what your function returns |
 
 ## Samples that cannot be read

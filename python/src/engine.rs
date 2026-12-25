@@ -1946,9 +1946,11 @@ fn parse_crop(
         ("center", Some([h, w])) => CM::Center(CR::Squash(*h, *w)),
         ("center", None) => CM::Center(CR::Short(size.0.max(size.1) * 8 / 7)),
         ("cover", _) => CM::Center(CR::Cover),
+        ("patch", _) => CM::Patch,
+        ("grid", Some([dy, dx])) => CM::Grid(*dy, *dx),
         _ => {
             return Err(PyValueError::new_err(
-                "crop: 'random_resized', 'center' (crop_resize = short side or (h, w)), 'cover' or 'none'",
+                "crop: 'random_resized', 'center' (crop_resize = short side or (h, w)), 'cover', 'patch', 'grid' (crop_resize = the steps) or 'none'",
             ));
         }
     })

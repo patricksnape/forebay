@@ -252,9 +252,7 @@ def test_fields_come_with_patches_by_row(tmp_path: Any) -> None:
         for r in range(4)
     ]
     ds = forebay.ingest.volumes(str(tmp_path / "vols"), cases, chunk=4)
-    units = forebay.Boxes(
-        size=(4, 4, 4), per_row=2, center=forebay.Foreground("label", fraction=0.5)
-    )
+    units = forebay.Patches((4, 4, 4), per_row=2, at=forebay.Foreground("label", fraction=0.5))
     plan = forebay.Plan(ds.dataset, global_batch_size=4, seed=0, units=units)
     pipe = forebay.Pipeline(
         plan,

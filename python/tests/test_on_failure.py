@@ -482,9 +482,7 @@ CASES: dict[str, Case] = {
         [],
         [],
         inject=BAD,
-        units=forebay.Boxes(
-            size=(8, 8, 8), per_row=1, center=forebay.Foreground("label", fraction=0.5)
-        ),
+        units=forebay.Patches((8, 8, 8), per_row=1, at=forebay.Foreground("label", fraction=0.5)),
     ),
 }
 MEDIA = {"audio", "video", "video+features", "cameras", "cameras+companions"}

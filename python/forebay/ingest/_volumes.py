@@ -1,4 +1,4 @@
-"""`forebay.ingest.volumes`: 3D images with label maps as a dataset of chunks, for `forebay.Boxes`.
+"""`forebay.ingest.volumes`: 3D images with label maps as chunks, for `forebay.Patches`.
 
 One row per case. Blob columns:
 - `image`: the volume ([C,] D, H, W) as a grid of chunk^3 chunks (edge chunks their real size),
@@ -214,11 +214,11 @@ def volumes(
     endpoint: str | None = None,
     overwrite: bool = False,
 ) -> Indexed:
-    """Write a dataset of 3D images with label maps, for `Plan(units=forebay.Boxes(...))`.
+    """Write a dataset of 3D images with label maps, for `Plan(units=forebay.Patches(...))`.
 
-    Each volume is stored as a grid of chunks, compressed one by one without loss, so a box reads
-    only the chunks it touches. The positions of each label's voxels are stored too, so boxes can be
-    centered on a label when they are planned.
+    Each volume is stored as a grid of chunks, compressed one by one without loss, so a patch
+    reads only the chunks it touches. The positions of each label's voxels are stored too, so
+    patches can be centered on a label when they are planned.
     `forebay.log` has a line for each case at level debug.
 
     ```python
@@ -237,7 +237,7 @@ def volumes(
         level: The Zstandard compression level.
         frame_kb: The size of a chunk's compression frames, in KiB. Small frames decompress faster
             on a GPU.
-        image_threshold: Center the boxes of the background only where the image is above this
+        image_threshold: Center the patches of the background only where the image is above this
             value, so that none is centered in air. `None` uses all of the background.
         rows_per_batch: How many volumes are held in memory at a time.
         endpoint: The URL of an S3-compatible service. `None` uses AWS.

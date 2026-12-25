@@ -83,7 +83,7 @@ def _patches(
     **plan: Any,
 ) -> forebay.Pipeline:
     """Boxes of the volumes (half centred on the foreground), and `sources` beside them."""
-    units = forebay.Boxes(size=SIZE, per_row=2, center=forebay.Foreground("label", fraction=0.5))
+    units = forebay.Patches(SIZE, per_row=2, at=forebay.Foreground("label", fraction=0.5))
     p = forebay.Plan(forebay.Dataset(ds), global_batch_size=batch, seed=3, units=units, **plan)
     return forebay.Pipeline(
         p,
@@ -304,7 +304,7 @@ def _windows(ds: str, *sources: Any, batch: int = 4, **plan: Any) -> forebay.Pip
         forebay.Dataset(ds),
         global_batch_size=batch,
         seed=2,
-        units=forebay.Grid("v", size=(4, 6, 5), stride=(2, 3, 5)),
+        units=forebay.Patches((4, 6, 5), at=forebay.Grid(stride=(2, 3, 5))),
         **plan,
     )
     return forebay.Pipeline(p, forebay.Tensor("v"), *sources)

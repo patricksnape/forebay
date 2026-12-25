@@ -36,7 +36,7 @@ def crop(a, start, pad):
 
 
 def pipe(start=0, **plan):
-    boxes = fb.Boxes(size=SIZE, per_row=S, center=fb.Foreground("label", fraction=0.5))
+    boxes = fb.Patches(SIZE, per_row=S, at=fb.Foreground("label", fraction=0.5))
     p = (fb.Pipeline(fb.Plan(fb.Dataset(uri, **kw), global_batch_size=B, units=boxes, **plan), fb.Tensor("image", role=fb.Role.IMAGE),
                      fb.Tensor("label", role=fb.Role.MASK, belongs_to="image"))
          .to_torch("cuda:0", tuning=fb.Tuning(loader=fb.tuning.Loader(threads=8, lookahead=4))))

@@ -1,7 +1,7 @@
 # Sample 3D medical image patches { #medical-3d-patches-monai-randcropbyposneglabeld-msd-spleen }
 
 A CT scan is often too large to train on whole, and the organ you care about may fill a
-small part of it. A common answer is to cut small boxes, half of them centred on the
+small part of it. A common answer is to cut small patches, half of them centred on the
 organ. This example does this for the spleen, on the Medical Segmentation Decathlon, with
 the sampling rule of MONAI's `RandCropByPosNegLabeld`.
 
@@ -41,12 +41,12 @@ x 51 needs 854 KB for its list, and training draws from it uniformly.
 --8<-- "zoo/medical_monai/forebay_loader.py"
 ```
 
-[`forebay.Boxes`][forebay.Boxes] takes four boxes of 96 x 96 x 96 voxels from each volume.
+[`forebay.Patches`][forebay.Patches] takes four patches of 96 x 96 x 96 voxels from each volume.
 [`Foreground("label", fraction=0.5)`][forebay.Foreground] centres half of them on the
 foreground, like MONAI's `pos=1, neg=1`.
 
 Two [`forebay.Tensor`][forebay.Tensor] sources read the image and its label map, and the
-same box cuts both. `intensity=(-57, 164, 0, 1)` scales and clips the image on the GPU.
+same patch cuts both. `intensity=(-57, 164, 0, 1)` scales and clips the image on the GPU.
 
 ## Checked against the original loader { #checked-against-the-canonical-loader }
 
@@ -62,12 +62,12 @@ same box cuts both. `intensity=(-57, 164, 0, 1)` scales and clips the image on t
 | patch voxels vs scaled raw crop | | max 6e-8 |
 
 A *drawn* centre is the voxel that was picked. A *corrected* centre is where it ends up
-after moving the box inside the volume, which can be in air or off the organ. TV is the
+after moving the patch inside the volume, which can be in air or off the organ. TV is the
 total variation distance between two distributions, and is 0 when they are identical.
 
 ## Throughput
 
-The workload is the spleen task with 4 boxes of 96 x 96 x 96 per volume, in batches of 8.
+The workload is the spleen task with 4 patches of 96 x 96 x 96 per volume, in batches of 8.
 Rates are samples per second in steady state, each the median of alternating runs. The
 machine had an A100-SXM4-80GB, 16 CPU cores and 64 GiB of RAM (Modal), and the data was in
 the page cache. [Performance](../performance/index.md) describes the method.
@@ -79,13 +79,13 @@ the page cache. [Performance](../performance/index.md) describes the method.
 | Forebay + window plan | 1,906/s | x65.5 | 3.1 GB | 0.8 GB | 1.46 s |
 
 The GPU sets the pace for both Forebay rows. It is 93% to 94% busy decompressing chunks
-with nvCOMP and gathering the boxes. When the volumes are in the page cache, the plain
+with nvCOMP and gathering the patches. When the volumes are in the page cache, the plain
 plan is faster than the window plan.
 
 ## Caveats
 
 - **Resample before you train.** MONAI pipelines usually run `Spacingd` and `Orientationd`
-  first. Forebay cuts boxes from the volumes as you stored them. Pass a `preprocess`
+  first. Forebay cuts patches from the volumes as you stored them. Pass a `preprocess`
   function to `forebay.ingest.volumes` to do this once.
 - **Short axes are padded.** If an axis is shorter than the box, Forebay fills the rest
   with a pad value. MONAI's `allow_smaller` returns a smaller crop.

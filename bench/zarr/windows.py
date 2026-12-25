@@ -69,7 +69,7 @@ def _forebay(data: Path, codec: str, seconds: float, pool_mb: int, threads: int)
     tuning = forebay.Tuning(python=forebay.tuning.Python(threads=threads, lookahead=8),
                             pools=forebay.tuning.Pools(decoded_pool_mb=pool_mb))
     plan = forebay.Plan(forebay.Dataset(str(data / f"index-{codec}")), global_batch_size=BATCH, seed=0,
-                        units=forebay.Grid("t2m", size=GRID_SIZE, stride=GRID_STRIDE))
+                        units=forebay.Patches(GRID_SIZE, at=forebay.Grid(stride=GRID_STRIDE)))
     pipe = forebay.Pipeline(plan, forebay.Tensor("t2m")).to_numpy(tuning=tuning)
     it = pipe.steps()
     for _ in range(10):
@@ -96,7 +96,7 @@ def _origins(data: Path, codec: str) -> list[list[tuple[int, int, int]]]:
     import forebay
 
     plan = forebay.Plan(forebay.Dataset(str(data / f"index-{codec}")), global_batch_size=BATCH, seed=0,
-                        units=forebay.Grid("t2m", size=GRID_SIZE, stride=GRID_STRIDE))
+                        units=forebay.Patches(GRID_SIZE, at=forebay.Grid(stride=GRID_STRIDE)))
     pipe = forebay.Pipeline(plan, forebay.Fields("origin_time", "origin_lat", "origin_lon")).to_numpy()
     out = []
     for _, b in pipe.epoch(0):
@@ -132,7 +132,7 @@ def _check(data: Path, codec: str) -> None:
 
     da = xr.open_zarr(str(data / f"era5-{codec}.zarr"), chunks={}, consolidated=False)["t2m"]
     plan = forebay.Plan(forebay.Dataset(str(data / f"index-{codec}")), global_batch_size=BATCH, seed=0,
-                        units=forebay.Grid("t2m", size=GRID_SIZE, stride=GRID_STRIDE))
+                        units=forebay.Patches(GRID_SIZE, at=forebay.Grid(stride=GRID_STRIDE)))
     pipe = forebay.Pipeline(plan, forebay.Tensor("t2m"), forebay.Fields("origin_time", "origin_lat", "origin_lon")).to_numpy()
     for _, (_, b) in zip(range(3), pipe.steps()):
         for i in range(len(b["row"])):

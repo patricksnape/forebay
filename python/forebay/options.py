@@ -496,6 +496,10 @@ class Crop(Option):
     NONE = "none"
     """`Resize((h, w))`: the whole image stretched, or with `fit=Fit.CONTAIN` fitted inside with
     black bars."""
+    PATCH = "patch"
+    """`Plan(units=Patches(size))`: the output's size at a random place, never resized."""
+    GRID = "grid"
+    """`Plan(units=Patches(size, at=Grid()))`: a sample's patch of the grid, never resized."""
     SHORT_EDGE = "short_edge"
     """`ResizeShortestEdge`: the short side resized, the long side capped, placed top-left on a
     padded batch canvas (detectron2 ResizeShortestEdge + ImageList)."""
@@ -876,7 +880,7 @@ class Codec(Option):
     """Byte-shuffled zstd (image-clip extras: e.g. float32 optical flow)."""
     VOLUME = "volume"
     """One array of a volume dataset (`forebay.ingest.volumes`): 3-D chunks compressed one by
-    one, located by the row's chunk index. It is read box by box (`Boxes`), never whole."""
+    one, located by the row's chunk index. It is read patch by patch (`Patches`), never whole."""
     ZARR = "zarr"
     """A Zarr v3 array indexed in place (`forebay.index.zarr`): read window by window
     (`forebay.Tensor(<array>)`), never whole."""
@@ -1083,7 +1087,7 @@ class ViewKind(Option):
     TENSOR = "tensor"
     """Rows of tensors (`forebay.Tensor`)."""
     PATCHES = "patch"
-    """Boxes of volumes (`forebay.Boxes`)."""
+    """Patches of volumes and arrays (`forebay.Patches`)."""
     TOKENS = "tokens"
     """Token windows (`forebay.TokenWindows`)."""
     ROWS = "rows"

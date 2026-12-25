@@ -54,7 +54,7 @@ Pass one of these as `Plan(units=)` to say what one sample is.
     options:
       heading_level: 3
 
-::: forebay.Boxes
+::: forebay.Patches
     options:
       heading_level: 3
 

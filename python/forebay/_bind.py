@@ -20,8 +20,10 @@ from forebay._paths import path_str
 from forebay.options import (
     Align,
     Codec,
+    Crop,
     Decompress,
     DType,
+    Interpolation,
     Jpeg,
     Jpeg2000,
     Last,
@@ -50,10 +52,10 @@ from forebay.units import (
     Budget,
     Buckets,
     ByClass,
-    Boxes,
     Clips,
     Foreground,
     Grid,
+    Patches,
     Rows,
     Spans,
     TokenWindows,
@@ -65,14 +67,14 @@ if TYPE_CHECKING:
 
 #: The units each source reads, for the bind check's message.
 READS: dict[type, tuple[type, ...]] = {
-    Image: (Rows, Clips),
+    Image: (Rows, Clips, Patches),
     Video: (Clips,),
     Audio: (Rows, Spans),
     Tokens: (TokenWindows,),
-    Text: (Rows, Clips, Spans, Boxes, Grid),
-    Tensor: (Rows, Clips, Spans, Boxes, Grid),
-    Fields: (Rows, Clips, Spans, Boxes, Grid, TokenWindows),
-    Bytes: (Rows, Spans, Boxes),
+    Text: (Rows, Clips, Spans, Patches),
+    Tensor: (Rows, Clips, Spans, Patches),
+    Fields: (Rows, Clips, Spans, Patches, TokenWindows),
+    Bytes: (Rows, Spans, Patches),
     Python: (Rows,),
 }
 
@@ -81,8 +83,7 @@ _SUGGEST: dict[type, str] = {
     Rows: "forebay.Rows()",
     Clips: "forebay.Clips(frames=16)",
     Spans: "forebay.Spans(seconds=4.0)",
-    Boxes: "forebay.Boxes(size=(96, 96, 96))",
-    Grid: "forebay.Grid(array, size=(...))",
+    Patches: "forebay.Patches((96, 96, 96))",
     TokenWindows: "forebay.TokenWindows(1024)",
 }
 
@@ -90,8 +91,8 @@ _SUGGEST: dict[type, str] = {
 def _unit_repr(u: Any) -> str:
     if isinstance(u, TokenWindows):
         return f"TokenWindows({u.n})"
-    if isinstance(u, Grid):
-        return f"Grid({u.column!r}, size={u.size})"
+    if isinstance(u, Patches):
+        return f"Patches({u.size})"
     return f"{type(u).__name__}()" if u == type(u)() else repr(u)
 
 
@@ -478,6 +479,8 @@ def _image_clips(p: Pipeline, plan: Plan, src: Image, sources: Sequence[Any]) ->
         if u.crop is None:
             return None
         return FrameClips(1, _units.clip_units(plan.dataset, u), jitter=u.jitter)
+    if isinstance(u, Patches):
+        return None
     assert isinstance(u, Clips)
     if u.group is None:
         raise ValueError(
@@ -520,6 +523,51 @@ def _image_clips(p: Pipeline, plan: Plan, src: Image, sources: Sequence[Any]) ->
         extra=extra,
         window_stride=u.tiers[0] if u.cover else None,
     )
+
+
+def _patched(p: Pipeline, u: Patches, sources: Sequence[Any]) -> Pipeline:
+    """`p` with its images cut to the plan's patches, and their targets moved with them.
+
+    Raises:
+        ValueError: As `_units.image_patches`, or several images read one column."""
+    from forebay import _units
+
+    images = [s for s in sources if isinstance(s, Image)]
+    columns = [s.column for s in images]
+    twice = next((c for c in columns if columns.count(c) > 1), None)
+    if twice is not None:
+        raise ValueError(
+            f"Pipeline: Plan(units=forebay.Patches(...)) cuts one patch of each image, and several "
+            f"images read column {twice!r}"
+        )
+    grid = isinstance(u.at, Grid)
+    uses = [_units.image_patches(p, u, im.column) for im in images]
+    other = next((im for im, n in zip(images, uses) if not np.array_equal(n, uses[0])), None)
+    if other is not None:
+        raise ValueError(
+            f"Pipeline: columns {images[0].column!r} and {other.column!r} hold images of different "
+            "sizes, and one grid of patches cuts both"
+        )
+    given: dict[str, Any] = {
+        "size": u.image(),
+        "crop": Crop.GRID if grid else Crop.PATCH,
+        "crop_resize": _units.grid_steps(u) if grid else None,
+        "sized": True,
+        "sized_by": "Patches",
+    }
+
+    def cut(im: Any) -> Any:
+        by = Interpolation.NEAREST if im.mask else im.interpolation
+        return replace(im, interpolation=by, **given)
+
+    p = replace(
+        p,
+        _image=cut(p._image),
+        _more_images=tuple(cut(m) for m in p._more_images),
+        _box_uses=uses[0],
+    )
+    targets = {d.column: d.role for d in p._declarations()}
+    return p._following({c: r for c, r in targets.items() if isinstance(r, Role)})
 
 
 def _image(p: Pipeline, plan: Plan, src: Image, first: bool, sources: Sequence[Any]) -> Pipeline:
@@ -654,7 +702,7 @@ def _tensor(p: Pipeline, plan: Plan, t: Tensor, has_video: bool) -> Pipeline:
             if not plan.__dict__.get("_grid"):
                 raise ValueError(
                     f"Pipeline: {_name(t)} is a Zarr array, read window by window: use Plan(units="
-                    f"forebay.Grid({t.column!r}, size=(...)))"
+                    "forebay.Patches((...), at=forebay.Grid()))"
                 )
             if p._windowed() is None:
                 p = p._add_windows()
@@ -663,14 +711,16 @@ def _tensor(p: Pipeline, plan: Plan, t: Tensor, has_video: bool) -> Pipeline:
                 dtype=t.dtype or k.dtype or DType.FLOAT32,
                 shape=[int(x) for x in (t.shape or k.shape or ()) if x is not None],
             )
-        if not isinstance(u, Boxes):
+        if not isinstance(u, Patches):
             raise ValueError(
-                f"Pipeline: {_name(t)} is a chunked volume, read box by box: use Plan(units="
-                "forebay.Boxes(size=(96, 96, 96)))"
+                f"Pipeline: {_name(t)} is a chunked volume, read patch by patch: use Plan(units="
+                "forebay.Patches((96, 96, 96)))"
             )
         if t.column == "image":
             return p
-        return p._add_tensor(t.column, dtype=t.dtype or k.dtype or DType.UINT8, shape=list(u.shape))
+        return p._add_tensor(
+            t.column, dtype=t.dtype or k.dtype or DType.UINT8, shape=list(u.volume())
+        )
     if k is not None and k.shape is not None and None in k.shape[1:] and t.shape is None:
         raise ValueError(
             f"Pipeline: {_name(t)} varies past its first axis {k.shape}: batches of one shape need "
@@ -768,9 +818,9 @@ def _manifest_list_dtype(plan: Plan, column: str) -> str:
     return _WIDER.get(name, name)
 
 
-def _boxes(p: Pipeline, plan: Plan, sources: Sequence[Any]) -> Pipeline:
+def _volume_patches(p: Pipeline, plan: Plan, sources: Sequence[Any]) -> Pipeline:
     u = plan.units
-    assert isinstance(u, Boxes)
+    assert isinstance(u, Patches)
     arrays = [
         t
         for t in sources
@@ -780,12 +830,18 @@ def _boxes(p: Pipeline, plan: Plan, sources: Sequence[Any]) -> Pipeline:
     ]
     if not arrays:
         raise ValueError(
-            "Pipeline: Plan(units=forebay.Boxes(...)) cuts boxes of a volume dataset's arrays: "
-            "read them with forebay.Tensor('image') (and forebay.Tensor('label', "
-            "role=forebay.Role.MASK, belongs_to='image'))"
+            "Pipeline: Plan(units=forebay.Patches(...)) cuts images (forebay.Image), a Zarr array "
+            "(forebay.index.zarr) or a volume dataset's arrays: read volumes with "
+            "forebay.Tensor('image') (and forebay.Tensor('label', role=forebay.Role.MASK, "
+            "belongs_to='image'))"
         )
     main = next((t for t in arrays if t.column == "image"), arrays[0])
-    c = u.center
+    c = u.at
+    if isinstance(c, Grid):
+        raise ValueError(
+            "Pipeline: Patches(at=forebay.Grid()) cuts images and Zarr arrays; patches of volumes "
+            "are random: at=forebay.Anywhere(), forebay.Foreground(...) or forebay.ByClass(...)"
+        )
     pos = neg = 1.0
     ratios = None
     uniform = isinstance(c, Anywhere)
@@ -794,7 +850,7 @@ def _boxes(p: Pipeline, plan: Plan, sources: Sequence[Any]) -> Pipeline:
     elif isinstance(c, ByClass):
         ratios = list(c.weights)
     return p._add_patches(
-        size=u.shape,
+        size=u.volume(),
         samples=u.per_row,
         pos=pos,
         neg=neg,
@@ -910,22 +966,24 @@ def bind(pipe: Pipeline, sources: Sequence[Any]) -> Pipeline:
     Raises:
         TypeError: A source is not a forebay source.
         ValueError: A source cannot read the plan's unit, or the sources cannot be combined."""
-    from forebay import _units
+    from forebay import _units, _windows
 
     plan = pipe.plan
     check(plan, sources)
     if is_media(plan):
         return _media(pipe, plan, sources)
-    if isinstance(plan.units, Grid):
+    array = _windows.array_name(plan.dataset) if isinstance(plan.units, Patches) else None
+    if array is not None:
         # (the windows: a dataset of one row per window beside the array's index, the engine's rows)
-        from forebay._windows import grid_index
-
-        if not any(isinstance(s, Tensor) and s.column == plan.units.column for s in sources):
+        assert isinstance(plan.units, Patches)
+        if not any(isinstance(s, Tensor) and s.column == array for s in sources):
             raise ValueError(
-                f"Pipeline: Plan(units=forebay.Grid({plan.units.column!r}, ...)) reads windows of "
-                f"that array: give forebay.Tensor({plan.units.column!r})"
+                "Pipeline: Plan(units=forebay.Patches(...)) reads windows of the array "
+                f"{array!r}: "
+                f"give forebay.Tensor({array!r})"
             )
-        plan = replace(plan, dataset=grid_index(plan.dataset, plan.units), units=Rows())
+        windows = _windows.grid_index(plan.dataset, plan.units)
+        plan = replace(plan, dataset=windows, units=Rows())
         object.__setattr__(plan, "_grid", True)
         pipe = replace(pipe, plan=plan)
     u = plan.units
@@ -949,8 +1007,8 @@ def bind(pipe: Pipeline, sources: Sequence[Any]) -> Pipeline:
             p = _audio(p, plan, s)
         elif isinstance(s, Tokens):
             p = _tokens(p, plan, s)
-    if isinstance(u, Boxes):
-        p = _boxes(p, plan, sources)
+    if isinstance(u, Patches) and not images:
+        p = _volume_patches(p, plan, sources)
     for s in sources:
         if isinstance(s, Tensor):
             p = _tensor(p, plan, s, bool(videos))
@@ -1001,6 +1059,8 @@ def bind(pipe: Pipeline, sources: Sequence[Any]) -> Pipeline:
             "forebay.Image or forebay.Video"
         )
     p = replace(p, _names=names(p, sources))
+    if isinstance(u, Patches) and images:
+        p = _patched(p, u, sources)
     p._check_lanes()
     check_derived(p)
     return p
@@ -1165,7 +1225,8 @@ def addressed(plan: Plan) -> tuple[Any, ...]:
 
     Rows of images: the dataset's image column (`"image"`, else the first column of images), else
     the rows alone; clips: the video column (or the frames stored as image rows); spans: the audio
-    column; boxes: the volume's image array; token windows: the token column."""
+    column; patches: the image column, the volume's image array or the Zarr array; token windows:
+    the token column."""
     from forebay.kinds import IMAGE_CODECS
 
     u = plan.units
@@ -1175,10 +1236,14 @@ def addressed(plan: Plan) -> tuple[Any, ...]:
         return (Video(u.column),)
     if isinstance(u, Spans):
         return (Audio(),)
-    if isinstance(u, Boxes):
-        return (Tensor("image"),)
-    if isinstance(u, Grid):
-        return (Tensor(u.column),)
+    if isinstance(u, Patches):
+        from forebay._windows import array_name
+
+        array = array_name(plan.dataset)
+        if array is not None:
+            return (Tensor(array),)
+        images = _image_column(plan, IMAGE_CODECS)
+        return (Tensor("image") if images is None else Image(images),)
     if isinstance(u, TokenWindows):
         return (Tokens(),)
     audio = _image_column(plan, (Codec.FLAC, Codec.WAV, Codec.AAC))

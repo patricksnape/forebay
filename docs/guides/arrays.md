@@ -51,9 +51,9 @@ and shares six steps with the first. The last starts at 36.
 There are 7 × 4 × 4 combinations. `plan.samples(0)` can count them
 before Forebay reads a single chunk.
 
-Omit `stride` for non-overlapping windows. Use `None` in `size` to take
-a whole axis. To try a different size or stride, build a new
-[`Grid`][forebay.Grid] using the same index.
+Omit `stride` for non-overlapping windows. Use `None` in the size to take
+a whole axis. To try a different size or stride, build new
+[`Patches`][forebay.Patches] over the same index.
 
 ### Read a batch and check its coordinates
 

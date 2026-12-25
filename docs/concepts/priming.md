@@ -142,7 +142,7 @@ GPU unless you give it with `frames=`.
 
 `prime_for` primes only the media columns the pipeline reads. A row's columns sit side by side, so a column
 the pipeline skips would otherwise sit between every row's bytes; it stays in the source instead. A `Tensor`
-source under `Boxes`, or a `forebay.Python` source that does not name its columns, primes every column. Pass `columns=` to choose them
+source under `Patches`, or a `forebay.Python` source that does not name its columns, primes every column. Pass `columns=` to choose them
 yourself.
 
 So rows that are adjacent in the plan are adjacent on disk, and a run of them is one byte range that covers

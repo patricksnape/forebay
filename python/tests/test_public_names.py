@@ -137,7 +137,7 @@ UNITS = (
     "Rows",
     "Clips",
     "Spans",
-    "Boxes",
+    "Patches",
     "Grid",
     "TokenWindows",
     "Tile",

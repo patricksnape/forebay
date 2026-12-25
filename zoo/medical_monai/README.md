@@ -10,7 +10,7 @@ num_samples 4, image_key image, image_threshold 0).
 
 ## Forebay pipeline
 
-`forebay.Plan(units=forebay.Boxes(size=(96,)*3, per_row=4, center=forebay.Foreground("label",
+`forebay.Plan(units=forebay.Patches((96,)*3, per_row=4, at=forebay.Foreground("label",
 fraction=0.5)))` with `forebay.Tensor("image", role=forebay.Role.IMAGE, intensity=(-57, 164, 0, 1))` and
 `forebay.Tensor("label", role=forebay.Role.MASK, belongs_to="image")`.
 

@@ -489,19 +489,20 @@ User kernels (`.kernel`) are Triton code and need a GPU. The throughputs below a
 | `.mosaic` 640 (+ perspective, HSV) | 49 | 380 | 15,400 |
 | `.heatmaps`, 17 points, 256 → 64 | 32,000 | 117,000 | 108,000 |
 
-## Boxes of volumes (3D)
+## Patches of volumes (3D)
 
-For volumes, boxes are the plan's units, not an augmentation: `Plan(units=forebay.Boxes(size, per_row=n,
-center=...))` samples boxes the way MONAI's `RandCropByPosNegLabeld` does. With
-`center=forebay.Foreground("label", fraction=f)`, a share `f` of the boxes is centred on a foreground voxel and
+For volumes, patches are the plan's units, not an augmentation: `Plan(units=forebay.Patches(size, per_row=n,
+at=...))` samples them the way MONAI's `RandCropByPosNegLabeld` does. With
+`at=forebay.Foreground("label", fraction=f)`, a share `f` of the patches is centred on a foreground voxel and
 the rest on a background voxel, then shifted to lie inside the volume (`fraction=0.5` is MONAI's
-`pos=1, neg=1`). `center=forebay.ByClass("label", weights=...)` picks the centre's class from per-class weights,
-as `RandCropByLabelClasses` does, and the default, `forebay.Anywhere()`, centres boxes on uniform random voxels.
+`pos=1, neg=1`). `at=forebay.ByClass("label", weights=...)` picks the centre's class from per-class weights,
+as `RandCropByLabelClasses` does, and the default, `forebay.Anywhere()`, centres patches on uniform random voxels.
 The volumes are `forebay.Tensor` sources: `forebay.Tensor("image", role=forebay.Role.IMAGE)` and
-`forebay.Tensor("label", role=forebay.Role.MASK, belongs_to="image")`, both cut by the same box.
+`forebay.Tensor("label", role=forebay.Role.MASK, belongs_to="image")`, both cut by the same patch.
+[Patches of 2D images](images.md#patches-of-an-image) use the same unit.
 
-The centres are drawn **when planning**, so `plan.view()` lists every box, with its row, class, centre
-and start, before a byte is read. A box reads only the chunks it touches. Volumes come from
+The centres are drawn **when planning**, so `plan.view()` lists every patch, with its row, class, centre
+and start, before a byte is read. A patch reads only the chunks it touches. Volumes come from
 `forebay.ingest.volumes`, and `docs/snippets/make_toy_volumes.py` makes six small ones.
 
 ```python
@@ -516,13 +517,13 @@ class [0, 1, 1, 0]  foreground share 0.00 0.13 0.25 0.04
 
 An intensity range, `forebay.Tensor("image", intensity=(a_min, a_max, b_min, b_max))`, applies MONAI's
 `ScaleIntensityRange` and makes the image `float32`. Without it, the stored dtype is kept.
-`Plan(window=forebay.StorageWindow(reuse=n))` reads a volume whole once and serves all its `n` boxes from it.
+`Plan(window=forebay.StorageWindow(reuse=n))` reads a volume whole once and serves all its `n` patches from it.
 
-The zoo's `medical_monai` entry trains on MSD spleen with four `96^3` boxes per volume and batch 8. As
-ingested, it runs at 1,227 boxes/s on a Ryzen 5 3600 with an RTX 2060 SUPER and 32 GB, against
+The zoo's `medical_monai` entry trains on MSD spleen with four `96^3` patches per volume and batch 8. As
+ingested, it runs at 1,227 patches/s on a Ryzen 5 3600 with an RTX 2060 SUPER and 32 GB, against
 33/s for MONAI's `CacheDataset` with 4 workers. With nvCOMP, `forebay.Tensor(decompress=forebay.Decompress.GPU)`
 decompresses a batch's chunks in one call.
 
 There are **no 3D augmentation ops**. The ops above take 2D images and video clips (`[B, T, 3, H, W]`), not
-`[B, C, D, H, W]`. Put flips, rotations and intensity shifts of boxes in a
+`[B, C, D, H, W]`. Put flips, rotations and intensity shifts of patches in a
 [`.map`][forebay.Pipeline.map] stage or a [custom kernel](kernels.md).

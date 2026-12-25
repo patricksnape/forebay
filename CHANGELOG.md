@@ -9,6 +9,9 @@ All notable changes to forebay are recorded here. The format follows
 
 ### Added
 
+- `Plan(units=forebay.Patches((height, width)))` cuts patches of 2D images at their own resolution, at random
+  (`per_row=` of each image) or on a grid (`at=forebay.Grid(stride=)`). Masks, one-channel images,
+  points and boxes follow the patch.
 - Several `forebay.Image` sources may read one column, each with a `name` and transforms of its own. The image is read and
   decoded once. `forebay.Image(random_group=)` is a label for its random choices: images with different labels crop, flip
   and change colour independently, as the multi-crop of DINO needs.
@@ -90,6 +93,10 @@ All notable changes to forebay are recorded here. The format follows
 
 ### Changed
 
+- `forebay.Patches(size, per_row=, at=)` replaces `forebay.Boxes(size=, per_row=, center=)` and
+  `forebay.Grid(column, size=, stride=)`. `at=` takes `forebay.Anywhere()`, `Foreground`, `ByClass` or
+  `forebay.Grid(stride=)`, which now describes only the spacing: `Grid("t2m", size=s, stride=t)` is
+  `Patches(s, at=Grid(stride=t))`.
 - `.transform` moves only the masks, boxes and points that belong to the images it transforms (`belongs_to=`). With
   several images, a chain on one of them moved the others' too. Transforms that size an image may now follow the
   transforms of another image.
@@ -226,7 +233,7 @@ All notable changes to forebay are recorded here. The format follows
   into `forebay.Plan`, and `.rows` is the number of rows they returned before.
 - The clip views are `forebay.CenterView(short)` (was `CentreCrop`, one letter from the transform `CenterCrop`) and
   `forebay.ThreeViews(short)` (was `ThreeCrop`).
-- Public names have US spelling: `forebay.Boxes(center=)`, `forebay.Occlude(centered=)`, `batch["center"]` of a pipeline of
+- Public names have US spelling: `forebay.Occlude(centered=)`, `batch["center"]` of a pipeline of
   boxes (`forebay.keys.PatchKey.CENTER`), its plan view's columns `center_d`, `center_h` and `center_w`, and the measure
   `plan.quality()["neighbors"]`. Each had `centre` or `neighbours`.
 - Every indexer takes where to write first: `forebay.index.shards(manifest_dir, shards_dir)` and

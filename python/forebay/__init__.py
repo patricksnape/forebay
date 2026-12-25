@@ -133,9 +133,9 @@ from forebay.units import (
     ByClass,
     CenterView,
     Clips,
-    Boxes,
     Foreground,
     Grid,
+    Patches,
     RowAt,
     RowOffsets,
     Rows,
@@ -390,7 +390,7 @@ __all__ = [
     "Rows",
     "Clips",
     "Spans",
-    "Boxes",
+    "Patches",
     "Grid",
     "TokenWindows",
     "Tile",
@@ -1734,7 +1734,7 @@ class Plan:
         rank: This process's data-parallel rank, from 0 to `world_size - 1`.
         units: What one sample is, and which piece of which row it reads: [`Rows`][forebay.Rows]
             (the default), [`Clips`][forebay.Clips], [`Spans`][forebay.Spans],
-            [`Boxes`][forebay.Boxes], [`Grid`][forebay.Grid] or
+            [`Patches`][forebay.Patches] or
             [`TokenWindows`][forebay.TokenWindows]. A unit inherits its row's attributes.
         batching: How samples are grouped into batches: [`Buckets`][forebay.Buckets] of similar
             shapes or lengths, or a [`Budget`][forebay.Budget] of audio seconds. `None`:
@@ -1776,9 +1776,7 @@ class Plan:
     shuffle: "Shuffle | Runs | Blocks" = Shuffle.GLOBAL
     world_size: int = _ONE_RANK
     rank: int = 0
-    units: "Rows | Clips | Spans | Boxes | Grid | TokenWindows" = field(
-        default_factory=lambda: Rows()
-    )
+    units: "Rows | Clips | Spans | Patches | TokenWindows" = field(default_factory=lambda: Rows())
     batching: "Buckets | Budget | None" = None
     weights: "Sequence[float] | Term | None" = None
     window: "StorageWindow | None" = None
@@ -1993,7 +1991,7 @@ class Plan:
             ValueError: A name in `columns` does not exist."""
         pipe = self._pipeline()
         # A window's address is its origin on each axis.
-        if isinstance(self.units, Grid):
+        if isinstance(self.units, Patches):
             origins = [
                 c for c in pipe._attributes().keys() if c.startswith("origin_") and c not in columns
             ]
@@ -2049,8 +2047,9 @@ class Plan:
         The dataset's columns and annotations, one value per row
         ([`forebay.attributes`][forebay.attributes]); for clips of an annotation set's spans
         (`Clips(within=)`, with or without `tile=`), one value per span, with its video's `row` and
-        its `start` and `end` in seconds; for a [`Grid`][forebay.Grid], one value per window, with
-        its origin on each axis (`origin_<axis>`). These are what `where=`, weights and rules see.
+        its `start` and `end` in seconds; for [`Patches`][forebay.Patches] of an array, one value
+        per window, with its origin on each axis (`origin_<axis>`). These are what `where=`, weights
+        and rules see.
 
         Returns:
             The attributes. Index them by name for a NumPy array."""
@@ -2567,8 +2566,9 @@ class Pipeline:
     _window_columns: tuple[str, ...] | None = None
     #: The window plan shared by a join's one-lane pipelines and by step-resumed copies.
     _window_plan: _forebay.WindowPlan | None = None
-    #: Uses per row per epoch from `.patches(samples=)`, so every lane of a box join plans them.
-    _box_uses: int = 1
+    #: Uses per row per epoch (`Patches(per_row=)`, or each row's patches of a grid), which every
+    #: lane of a join plans.
+    _box_uses: int | NDArray = 1
     #: The token plan shared by the planners, the lane and step-resumed copies.
     _token_plan: _forebay.TokenPlan | None = None
     #: prime.block_plan's choice for a primed pipeline: (Window, its tradeoffs row), or None.
@@ -3549,7 +3549,7 @@ class Pipeline:
         decompress: Decompress = Decompress.AUTO,
         uniform: bool = False,
     ) -> Pipeline:
-        """Cut boxes of a volume dataset's arrays (`forebay.Boxes` with `forebay.Tensor`)."""
+        """Cut patches of a volume dataset's arrays (`forebay.Patches` with `forebay.Tensor`)."""
         decompress = Decompress.of(decompress, "Tensor(decompress=)")
         sz = (size,) * 3 if isinstance(size, int) else tuple(int(x) for x in size)
         if len(sz) != 3:
@@ -7047,7 +7047,7 @@ class Pipeline:
             _window_columns=wc,
             _failure_log=self._state.get("_failures"),
             _window_plan=shared,
-            _box_uses=self._patches.samples if self._patches is not None else 1,
+            _box_uses=self._box_uses if self._patches is None else self._patches.samples,
         )
         images = ([self._image] if self._image is not None else []) + list(self._more_images)
         videos = {
@@ -8351,13 +8351,13 @@ class Pipeline:
         p = self.plan
         weights, rule, policy, groups = self._spec()
         uses = self._box_uses
-        if uses > 1:
-            # Every lane of a box pipeline uses each row `samples` times per epoch.
+        if not isinstance(uses, int) or uses > 1:
+            # Every lane of a pipeline of patches uses each row `per_row` times per epoch.
             if not isinstance(p.dataset, Dataset):
-                raise ValueError("forebay: Boxes reads a forebay.Dataset of volumes")
+                raise ValueError("Plan(units=forebay.Patches(...)) reads a forebay.Dataset")
             weights = (
                 np.ones(len(p.dataset)) if weights is None else np.asarray(weights, np.float64)
-            ) * float(uses)
+            ) * uses
         kw: _LaneKw = {}
         if self._tuning is not None:
             kw["tuning"] = self._tuning.as_kw()

@@ -543,7 +543,7 @@ def _patches(name: str, data: Path, tokens: Path, tokens_small: Path) -> Any:
     # replaced, whole, in its batch)
     forebay._forebay.inject_failures(decode_rows=list(range(3, 32, 8)) if name == "patches-replace" else [])
     plan = forebay.Plan(forebay.Dataset(str(data / "volumes")), global_batch_size=8, seed=0,
-                        units=forebay.Boxes(size=(64, 64, 64), per_row=4, center=forebay.Foreground("label", fraction=0.5)))
+                        units=forebay.Patches((64, 64, 64), per_row=4, at=forebay.Foreground("label", fraction=0.5)))
     return (forebay.Pipeline(plan, forebay.Tensor("image", role=forebay.Role.IMAGE),
                              forebay.Tensor("label", role=forebay.Role.MASK, belongs_to="image"))
             .to_torch("cuda:0", **_lost_steps(forebay)))
@@ -565,7 +565,7 @@ def _zarr(name: str, data: Path, tokens: Path, tokens_small: Path) -> Any:
 
     # (overlapping windows of a Zarr v3 array, the decoded pool at 256 MiB)
     plan = forebay.Plan(forebay.Dataset(str(data / "zarr" / "index")), global_batch_size=32, seed=0,
-                        units=forebay.Grid("t2m", size=(24, 64, 64), stride=(12, 32, 32)))
+                        units=forebay.Patches((24, 64, 64), at=forebay.Grid(stride=(12, 32, 32))))
     return forebay.Pipeline(plan, forebay.Tensor("t2m")).to_numpy(
         tuning=forebay.Tuning(pools=forebay.tuning.Pools(decoded_pool_mb=256)))
 
@@ -744,7 +744,7 @@ def _patches_cpu(name: str, data: Path, tokens: Path, tokens_small: Path) -> Any
     # (patches on a CPU pipeline)
     forebay._forebay.inject_failures(decode_rows=[])
     plan = forebay.Plan(forebay.Dataset(str(data / "volumes")), global_batch_size=8, seed=0,
-                        units=forebay.Boxes(size=(64, 64, 64), per_row=4, center=forebay.Foreground("label", fraction=0.5)))
+                        units=forebay.Patches((64, 64, 64), per_row=4, at=forebay.Foreground("label", fraction=0.5)))
     return forebay.Pipeline(plan, forebay.Tensor("image", role=forebay.Role.IMAGE),
                             forebay.Tensor("label", role=forebay.Role.MASK, belongs_to="image")).to_numpy()
 

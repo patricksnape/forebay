@@ -2,8 +2,8 @@
 engine.
 
 `forebay.ingest.volumes` records `Codec.VOLUME` for a volume's image and label, and
-`forebay.index.zarr` records `Codec.ZARR` for the array it indexes. Under `forebay.Boxes`, or over a
-Zarr array's windows, a `forebay.Tensor` of such a column is the box engine's box of it, checked
+`forebay.index.zarr` records `Codec.ZARR` for the array it indexes. Under `forebay.Patches`, or over
+a Zarr array's windows, a `forebay.Tensor` of such a column is the box engine's box of it, checked
 against the volume or array cut by hand; a tensor of any other kind is read whole per row by the
 tensor engine, beside it. Without the marker (a volume written with the plain writer), the same
 column is a per-row tensor."""
@@ -45,7 +45,7 @@ def _box_of(vol: np.ndarray, image: np.ndarray) -> tuple[int, int, int]:
     return int(z), int(y), int(x)
 
 
-BOXES = forebay.Boxes(size=SIZE, per_row=2, center=forebay.Foreground("label"))
+BOXES = forebay.Patches(SIZE, per_row=2, at=forebay.Foreground("label"))
 IMAGE = forebay.Tensor("image", role=forebay.Role.IMAGE)
 LABEL = forebay.Tensor("label", role=forebay.Role.MASK, belongs_to="image")
 
@@ -181,7 +181,7 @@ def test_zarr_array_on_its_grid(tmp_path: Path) -> None:
     )
     a[:] = v
     ix = forebay.index.zarr(str(tmp_path / "w"), path, "t2m")
-    grid = forebay.Grid("t2m", size=(4, 5, 6), stride=(4, 4, None))
+    grid = forebay.Patches((4, 5, 6), at=forebay.Grid(stride=(4, 4, None)))
     k = kinds(ix.dataset)["t2m"]
     assert (k.codec, k.dtype, k.shape) == (forebay.Codec.ZARR, forebay.DType.FLOAT32, shape)
     plan = forebay.Plan(
@@ -201,7 +201,7 @@ def test_zarr_array_on_its_grid(tmp_path: Path) -> None:
             n += 1
     assert n == plan.samples(0) == 5 * 4 * 2
     forebay.kinds.set_kinds(ix.dataset, {"other": Kind(forebay.Codec.ZARR)})
-    with pytest.raises(ValueError, match="reads windows of that array"):
+    with pytest.raises(ValueError, match="reads windows of the array"):
         forebay.Pipeline(
             forebay.Plan(ix.dataset, global_batch_size=8, seed=0, units=grid),
             forebay.Fields("source"),
@@ -215,7 +215,7 @@ def test_anywhere_centres_boxes_on_any_voxel(vols: str) -> None:
         forebay.Dataset(vols),
         global_batch_size=4,
         seed=3,
-        units=forebay.Boxes(size=SIZE, per_row=8, center=forebay.Anywhere()),
+        units=forebay.Patches(SIZE, per_row=8, at=forebay.Anywhere()),
     )
     v = plan.view(steps=plan.steps(0)).samples
     classes = set()

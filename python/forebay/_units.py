@@ -16,10 +16,22 @@ from typing import TYPE_CHECKING, Any
 import numpy as np
 
 from forebay.options import Align
-from forebay.units import CenterView, Clips, RowAt, RowOffsets, Rows, ThreeViews, Tile, box_columns
+from forebay.units import (
+    Anywhere,
+    CenterView,
+    Clips,
+    Grid,
+    Patches,
+    RowAt,
+    RowOffsets,
+    Rows,
+    ThreeViews,
+    Tile,
+    box_columns,
+)
 
 if TYPE_CHECKING:
-    from forebay import Dataset, Pack, _UnitTable
+    from forebay import Dataset, Pack, Pipeline, _UnitTable
     from forebay._typing import NDArray
     from forebay._clips import ClipUnits
     from forebay._offsets import Offsets
@@ -222,6 +234,70 @@ def clip_units(ds: Dataset | Pack, rows: Rows) -> ClipUnits:
         first = np.asarray(it["row"], np.int64)
         boxes = _boxes(it, rows.crop, np.arange(len(first)), f"annotation set {rows.within!r}")
     return ClipUnits(first=first, rows=np.ones(len(first), np.int64), box=boxes)
+
+
+def image_patches(p: Pipeline, u: Patches, column: str) -> int | NDArray:
+    """How many patches `u` each image of `column` gives an epoch: one number, or one per row.
+
+    Raises:
+        ValueError: `at` places patches by a label index, the plan samples a grid's rows unevenly,
+            the dataset records no image sizes, or an image the plan reads is smaller than the
+            patch."""
+    from forebay import _forebay
+
+    if not isinstance(u.at, (Anywhere, Grid)):
+        raise ValueError(
+            f"Pipeline: Patches(at=forebay.{type(u.at).__name__}(...)) centres patches of volumes; "
+            "patches of images take forebay.Anywhere() or forebay.Grid()"
+        )
+    h, w = u.image()
+    uneven = [
+        f"{n}="
+        for n in ("weights", "epoch_size", "order")
+        if isinstance(u.at, Grid) and getattr(p.plan, n) is not None
+    ]
+    if uneven:
+        raise ValueError(
+            f"Pipeline: Patches(at=forebay.Grid()) gives every patch once, so Plan({uneven[0]}) "
+            "does not apply: choose rows with where= or rows=, or use random patches"
+        )
+    attrs = p._attributes()
+    names = _forebay.size_columns(column, list(attrs.keys()))
+    if names is None:
+        raise ValueError(
+            f"Pipeline: patches of images are planned by the images' sizes, and the dataset has "
+            f"none for column {column!r}: give it columns width and height"
+        )
+    wide, high = (np.asarray(attrs[n], np.int64) for n in names)
+    small = (wide < w) | (high < h)
+    weights = p._spec()[0]
+    if weights is not None:
+        small &= np.asarray(weights) > 0
+    if small.any():
+        i = int(small.argmax())
+        raise ValueError(
+            f"Pipeline: {int(small.sum()):,} images are smaller than the patch (height {h}, width "
+            f"{w}), such as row {i} (height {high[i]}, width {wide[i]}): leave them out with "
+            f"Plan(where='{names[0]} >= {w} and {names[1]} >= {h}')"
+        )
+    if isinstance(u.at, Anywhere):
+        return u.per_row
+    dy, dx = grid_steps(u)
+    counts: NDArray = (np.maximum(high - h, 0) // dy + 1) * (np.maximum(wide - w, 0) // dx + 1)
+    return counts
+
+
+def grid_steps(u: Patches) -> tuple[int, int]:
+    """The steps `(down, across)` of a grid `u` over images.
+
+    Raises:
+        ValueError: `stride` does not have two entries."""
+    assert isinstance(u.at, Grid)
+    h, w = u.image()
+    stride = u.at.stride if isinstance(u.at.stride, tuple) else (u.at.stride,) * 2
+    if len(stride) != 2:
+        raise ValueError(f"Grid(stride={u.at.stride}): patches of images take 2 strides")
+    return stride[0] or h, stride[1] or w
 
 
 def logical_order(

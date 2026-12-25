@@ -229,6 +229,7 @@ __all__ = [
     "decoder_outputs",
     "Column",
     "DecodeLane",
+    "Solarize",
 ]
 
 # ---------------------------------------------------------------------------------------------
@@ -346,6 +347,7 @@ class DrawOp:
     BoxBlur: ClassVar[DrawOp]
     Noise: ClassVar[DrawOp]
     Solarize: ClassVar[DrawOp]
+    BlockMask: ClassVar[DrawOp]
     RandAugment: ClassVar[DrawOp]
     Mixup: ClassVar[DrawOp]
     MixupBeta: ClassVar[DrawOp]

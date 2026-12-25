@@ -11,13 +11,13 @@ centres follow MONAI's.
 import forebay
 
 #: 4 patches of 96^3 per volume, half centred on foreground (MONAI's pos=1, neg=1).
-BOXES = forebay.Boxes(
-    size=(96, 96, 96),
+BOXES = forebay.Patches(
+    (96, 96, 96),
     per_row=4,
-    center=forebay.Foreground("label", fraction=0.5),
+    at=forebay.Foreground("label", fraction=0.5),
 )
 #: The CT volume scaled as ScaleIntensityRange(-57, 164, 0, 1), and its label
-#: cut by the same boxes.
+#: cut by the same patches.
 SOURCES = (
     forebay.Tensor(
         "image", role=forebay.Role.IMAGE, intensity=(-57.0, 164.0, 0.0, 1.0)

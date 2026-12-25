@@ -1495,6 +1495,8 @@ def plan_prime(
                     f"{im.interpolation.value}; "
                     "interpolation=forebay.Interpolation.AREA matches)"
                 )
+        elif im.crop in (Crop.PATCH, Crop.GRID):
+            spec, why = writer.Image(col_codec, quality=95), " (patches: the images' own size)"
         else:
             spec = writer.Image(col_codec, short_side=side, quality=95)
             why = f" (random crops: short side {side})"

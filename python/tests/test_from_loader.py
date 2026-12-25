@@ -283,9 +283,7 @@ def test_volume_columns_write_a_patch_dataset(tmp_path: Path) -> None:
         ix.dataset,
         global_batch_size=4,
         seed=0,
-        units=forebay.Boxes(
-            size=(8, 8, 8), per_row=2, center=forebay.Foreground("label", fraction=0.5)
-        ),
+        units=forebay.Patches((8, 8, 8), per_row=2, at=forebay.Foreground("label", fraction=0.5)),
     )
     pipe = forebay.Pipeline(
         plan,

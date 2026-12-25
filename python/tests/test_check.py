@@ -31,6 +31,7 @@ class _Plan:
 class _Pipe:
     _patches = None
     _video = None
+    _box_uses = 1
 
     def __init__(self, plan, weights=None, groups=None):
         self.plan, self.w, self.g = plan, weights, groups

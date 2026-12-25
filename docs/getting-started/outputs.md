@@ -73,10 +73,10 @@ Streams stored tensors, such as latents or embeddings, into the batch unchanged.
 </div>
 
 <div class="fb-card" markdown>
-**[`forebay.Tensor`][forebay.Tensor] with [`Boxes`][forebay.Boxes]** <span class="fb-badge fb-same">vs GPU: identical</span>
+**[`forebay.Tensor`][forebay.Tensor] with [`Patches`][forebay.Patches]** <span class="fb-badge fb-same">vs GPU: identical</span>
 
 Decompresses the [chunks](../guides/ingest.md#volumes) of 3D volumes and assembles each
-[box](../guides/augment.md#boxes-of-volumes-3d) from them.
+[patch](../guides/augment.md#patches-of-volumes-3d) from them.
 </div>
 
 <div class="fb-card" markdown>

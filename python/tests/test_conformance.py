@@ -498,11 +498,11 @@ EXECUTORS: dict[str, tuple[str, Make, list[Callable[[dict[str, Any]], None]], in
 }
 #: The plan's units of each case (rows otherwise).
 UNITS: dict[str, Any] = {
-    "zarr": forebay.Grid("v", size=(4, 3, 4), stride=(1, 3, 4)),
+    "zarr": forebay.Patches((4, 3, 4), at=forebay.Grid(stride=(1, 3, 4))),
     "tokens": forebay.TokenWindows(16),
     "audio": forebay.Spans(seconds=0.25),
     "video": forebay.Clips(frames=2),
-    "patches": forebay.Boxes(size=(8, 8, 8), per_row=1, center=forebay.Foreground("label")),
+    "patches": forebay.Patches((8, 8, 8), per_row=1, at=forebay.Foreground("label")),
 }
 MEDIA = {"audio", "video"}
 CASES = [

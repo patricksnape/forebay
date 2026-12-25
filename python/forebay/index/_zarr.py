@@ -108,15 +108,15 @@ def index_zarr(
 ) -> Indexed:
     """Index a Zarr v3 array in place: one dataset row, the array.
 
-    It is read window by window under `forebay.Grid`. The index records the array's chunk grid, data
-    type, codecs and each chunk's byte range beside the manifest, and copies nothing. The array is a
-    column named after it, of kind `Kind(Codec.ZARR, dtype, shape)`. Its windows are the plan's:
-    `Plan(units=forebay.Grid(array, size=(...)))`.
+    It is read window by window under `forebay.Patches`. The index records the array's chunk grid,
+    data type, codecs and each chunk's byte range beside the manifest, and copies nothing. The array
+    is a column named after it, of kind `Kind(Codec.ZARR, dtype, shape)`. Its windows are the
+    plan's: `Plan(units=forebay.Patches((...), at=forebay.Grid()))`.
 
     ```python
     indexed = forebay.index.zarr("data/era5-index", "data/era5.zarr", "t2m")
     plan = forebay.Plan(indexed.dataset, global_batch_size=16, seed=0,
-                        units=forebay.Grid("t2m", size=(24, 64, 64)))
+                        units=forebay.Patches((24, 64, 64), at=forebay.Grid()))
     ```
 
     Args:

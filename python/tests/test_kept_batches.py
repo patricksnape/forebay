@@ -242,7 +242,7 @@ def test_patch_lane(tmp_path: Any, device: str) -> None:
     fb.ingest.volumes(
         str(tmp_path / "vols"), [(img, lab, "case0"), (img[::-1].copy(), lab, "case1")], chunk=16
     )
-    units = fb.Boxes(size=(8, 8, 8), per_row=1, center=fb.Foreground("label", fraction=0.5))
+    units = fb.Patches((8, 8, 8), per_row=1, at=fb.Foreground("label", fraction=0.5))
     _keep(
         fb.Pipeline(
             _plan(str(tmp_path / "vols"), units=units),

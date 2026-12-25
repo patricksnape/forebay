@@ -25,7 +25,7 @@ indexed = forebay.index.zarr("data/climate-index", "data/climate.zarr", "t2m")
 # --8<-- [start:grid]
 # Windows of 12 steps x 16 x 16, overlapping: a new window every 6 steps and
 # every 8 cells. The sizes follow the array's axes: (time, lat, lon).
-grid = forebay.Grid("t2m", size=(12, 16, 16), stride=(6, 8, 8))
+grid = forebay.Patches((12, 16, 16), at=forebay.Grid(stride=(6, 8, 8)))
 plan = forebay.Plan(indexed.dataset, global_batch_size=8, seed=0, units=grid)
 print(plan.samples(0), "windows")
 # --8<-- [end:grid]

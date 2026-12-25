@@ -103,7 +103,7 @@ for step, batch in pipe.epoch(0):
 ```
 
 What one sample is belongs to the plan: `Plan(units=forebay.Rows())` (the default), `forebay.Clips(...)` (video
-clips), `forebay.Spans(...)` (audio), `forebay.Boxes(...)` (boxes of 3D volumes) or `forebay.TokenWindows(n)`, and
+clips), `forebay.Spans(...)` (audio), `forebay.Patches(size, at=...)` (random or grid patches of images, 3D volumes and Zarr arrays) or `forebay.TokenWindows(n)`, and
 `Plan(batching=forebay.Buckets(...) | forebay.Budget(...))` groups samples by shape or duration. Sources, given to
 `forebay.Pipeline(plan, *sources)`: `forebay.Image`, `Video`, `Audio`, `Tokens`, `Text` (captions, ops and a
 tokenizer), `Tensor`, `Fields("col", ...)` (extra dataset columns), `Bytes`, and `forebay.Python(fn)` for any

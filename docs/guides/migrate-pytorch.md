@@ -516,7 +516,7 @@ pipelines are checked to deliver the same batches as their original loaders.
 - **Per-batch collate functions for built-in sources**, `worker_init_fn`, `get_worker_info`, `timeout` and
   `multiprocessing_context`. There are no worker processes.
 - **Ops not in the table.** These include `AutoAugment`, `TrivialAugment`, `AugMix`, elastic and optical
-  distortions, and 3D augmentation ops. Volumes come through [`forebay.Boxes`](augment.md#boxes-of-volumes-3d) without
+  distortions, and 3D augmentation ops. Volumes come through [`forebay.Patches`](augment.md#patches-of-volumes-3d) without
   them.
 - **Arbitrary decoders.** The sources decode JPEG, PNG, WebP, AVIF, TIFF, JPEG 2000, FBZC, H.264, HEVC, AV1, VP9,
   VP8, MPEG-4 Part 2, FLAC, WAV, AAC and raw tensors ([Getting data in](ingest.md#blobs-codecs-and-kinds)). Other formats are `OPAQUE` bytes for

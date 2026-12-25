@@ -252,7 +252,7 @@ indexes a capture came from survive a new index of the data.
 | `audio-budget` | `forebay.Audio` under `forebay.Spans(max_seconds=8.0)` with `forebay.Budget(seconds=60, buckets=(2, 4, 6))` and `forebay.Last.PARTIAL` |
 | `audio-replace` | `audio-budget` with every 50th clip undecodable, replaced whole; failed steps delivered |
 | `audio-cpu` | `audio-budget` on a CPU pipeline |
-| `patches` | `forebay.Boxes(size=(64, 64, 64), per_row=4, center=forebay.Foreground("label", fraction=0.5))` of int16 volumes |
+| `patches` | `forebay.Patches((64, 64, 64), per_row=4, at=forebay.Foreground("label", fraction=0.5))` of int16 volumes |
 | `patches-replace` | `patches` with every 8th volume failing (injected), replaced whole |
 | `patches-cpu` | `patches` on a CPU pipeline |
 | `zarr` | `forebay.Tensor` of a Zarr v3 array's windows, decoded pool at 256 MiB, host |

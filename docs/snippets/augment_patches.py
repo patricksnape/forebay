@@ -1,14 +1,14 @@
 import forebay
 
-# Four 32^3 boxes per volume, half centred on foreground labels.
+# Four 32^3 patches per volume, half centred on foreground labels.
 plan = forebay.Plan(
     forebay.Dataset("data/volumes"),
     global_batch_size=4,
     seed=0,
-    units=forebay.Boxes(
-        size=(32, 32, 32),
+    units=forebay.Patches(
+        (32, 32, 32),
         per_row=4,
-        center=forebay.Foreground("label", fraction=0.5),
+        at=forebay.Foreground("label", fraction=0.5),
     ),
 )
 pipe = forebay.Pipeline(

@@ -384,7 +384,7 @@ class Audio:
 
 @dataclass(frozen=True)
 class Volume:
-    """A column of 3D volumes, for [`Boxes`][forebay.Boxes].
+    """A column of 3D volumes, for [`Patches`][forebay.Patches].
 
     Each value is an array `(D, H, W)` or `(C, D, H, W)`. A dataset needs two such columns, `image`
     and `label`:

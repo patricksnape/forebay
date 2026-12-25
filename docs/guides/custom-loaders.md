@@ -71,7 +71,7 @@ Two kinds of data have layouts of their own.
 
 - **Volumes.** An `image` column of [`writer.Volume()`][forebay.writer.Volume] and a
   `label` column of `writer.Volume(label=True)` write a dataset for
-  [`forebay.Boxes`][forebay.Boxes].
+  [`forebay.Patches`][forebay.Patches].
 - **Tokens.** A [`writer.Tokens()`][forebay.writer.Tokens] column writes each sample as
   one document of Megatron shards, for [`forebay.Tokens`][forebay.Tokens]. You can add a
   [`writer.LossMask()`][forebay.writer.LossMask].

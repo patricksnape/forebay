@@ -591,7 +591,7 @@ def _patches(uri, **kw):
         fb.Dataset(uri),
         global_batch_size=4,
         seed=3,
-        units=fb.Boxes(size=(24, 20, 16), per_row=2, center=fb.Foreground("label", fraction=0.5)),
+        units=fb.Patches((24, 20, 16), per_row=2, at=fb.Foreground("label", fraction=0.5)),
     )
     return fb.Pipeline(
         plan,
@@ -631,7 +631,7 @@ def test_patches_no_cuda(vols):
         import numpy as np
         import forebay as fb
         plan = fb.Plan(fb.Dataset({uri!r}), global_batch_size=4, seed=3,
-                       units=fb.Boxes(size=(24, 20, 16), per_row=2, center=fb.Foreground("label", fraction=0.5)))
+                       units=fb.Patches((24, 20, 16), per_row=2, at=fb.Foreground("label", fraction=0.5)))
         p = fb.Pipeline(plan, fb.Tensor("image", role=fb.Role.IMAGE, intensity=(-500.0, 500.0, 0.0, 1.0)),
                         fb.Tensor("label", role=fb.Role.MASK, belongs_to="image"))
         it = p.steps()

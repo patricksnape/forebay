@@ -1,9 +1,9 @@
 """What one sample of a plan is (`Plan(units=)`), and how samples are batched (`Plan(batching=)`).
 
 The plan owns each sample's address: its row, plus where in the row it is (a clip's frames, a span
-of audio, a box of an array, a token window). Every address is computed from the dataset's manifest
-and indexes alone (video durations and keyframes, volume label indexes, array shapes, document token
-counts), so a plan can be counted and inspected before any source exists:
+of audio, a patch of an array, a token window). Every address is computed from the dataset's
+manifest and indexes alone (video durations and keyframes, volume label indexes, array shapes,
+document token counts), so a plan can be counted and inspected before any source exists:
 
 ```python
 plan = forebay.Plan(ds, global_batch_size=8, seed=0, units=forebay.Clips(frames=16, fps=8))
@@ -16,8 +16,7 @@ plan.view(steps=100).sql("SELECT row, COUNT(*) FROM samples GROUP BY row")
 | [`Rows`][forebay.Rows] (default) | a row, or a region of one | any |
 | [`Clips`][forebay.Clips] | a window along a row's time | `Video`, `Image` (frame rows), `Tensor` |
 | [`Spans`][forebay.Spans] | a window of audio | `Audio` |
-| [`Boxes`][forebay.Boxes] | n-d boxes in a row's volume | `Tensor` |
-| [`Grid`][forebay.Grid] | each window of a grid over an array | `Tensor` |
+| [`Patches`][forebay.Patches] | a patch of an image, volume or array | `Image`, `Tensor` |
 | [`TokenWindows`][forebay.TokenWindows] | a token-stream window, or packed documents | `Tokens` |
 
 `batching=` takes [`Buckets`][forebay.Buckets] or a [`Budget`][forebay.Budget].
@@ -431,20 +430,22 @@ class Spans:
 
 @dataclass(frozen=True)
 class Anywhere:
-    """Centre each box on a uniform random voxel, for `Boxes(center=)` (the default)."""
+    """Place patches uniformly at random, for `Patches(at=)` (the default).
+
+    A patch lies wholly inside an image. In a volume it is centred on a random voxel."""
 
 
 @dataclass(frozen=True)
 class Foreground:
-    """Centre a share of the boxes on the foreground of a label column, for `Boxes(center=)`.
+    """Centre a share of the patches on the foreground of a label column, for `Patches(at=)`.
 
-    `fraction` of the boxes are centred on a voxel whose label is above 0 and the rest on background
-    (MONAI's `RandCropByPosNegLabel`: its `pos=1, neg=1` is `fraction=0.5`). The centres are drawn
-    from the label index written at ingest, so no volume is read to place them.
+    `fraction` of the patches are centred on a voxel whose label is above 0 and the rest on
+    background (MONAI's `RandCropByPosNegLabel`: its `pos=1, neg=1` is `fraction=0.5`). The centres
+    are drawn from the label index written at ingest, so no volume is read to place them.
 
     Args:
         column: The label column.
-        fraction: The share of boxes centred on foreground.
+        fraction: The share of patches centred on foreground.
 
     Raises:
         ValueError: `fraction` is outside `[0, 1]`."""
@@ -460,7 +461,7 @@ class Foreground:
 
 @dataclass(frozen=True)
 class ByClass:
-    """Centre boxes on the classes of a label column, drawn with weights, for `Boxes(center=)`.
+    """Centre patches on the classes of a label column, drawn by weight, for `Patches(at=)`.
 
     A class is drawn with `weights`, indexed by label value (0 = background), then a voxel of that
     class (MONAI's `RandCropByLabelClasses` with `ratios=`). Classes a volume lacks are left out.
@@ -482,54 +483,121 @@ class ByClass:
             raise ValueError("ByClass(weights=): one weight of at least 0 per label value")
 
 
-Center: TypeAlias = "Anywhere | Foreground | ByClass"
+@dataclass(frozen=True)
+class Grid:
+    """Place patches on a regular grid, for `Patches(at=)`: every patch once per epoch.
+
+    Along each axis the patches start at `0, stride, 2 * stride, ...` while they fit.
+
+    Args:
+        stride: The step between patches, one entry per axis or one number for all. `None` (or a
+            `None` entry) is the patch's size: patches side by side, without overlap.
+
+    Raises:
+        ValueError: An entry is below 1."""
+
+    _: KW_ONLY
+    stride: tuple[int | None, ...] | int | None = None
+
+    def __post_init__(self) -> None:
+        st = self.stride
+        if isinstance(st, Sequence):
+            st = tuple(None if x is None else int(x) for x in st)
+            object.__setattr__(self, "stride", st)
+        if any(x is not None and x < 1 for x in (st if isinstance(st, tuple) else (st,))):
+            raise ValueError(f"Grid(stride={self.stride}): entries of at least 1")
 
 
 @dataclass(frozen=True)
-class Boxes:
-    """Boxes cut from each row's volume: `per_row` boxes of `size` voxels.
+class Patches:
+    """Patches cut from each row's image, volume or array: each patch a sample.
 
     ```python
-    plan = forebay.Plan(ds, global_batch_size=8, seed=0,
-                        units=forebay.Boxes(size=(96, 96, 96), per_row=4,
-                                            center=forebay.Foreground("label", fraction=0.5)))
-    plan.view(steps=10).sql("SELECT row, center_d, center_h, center_w, class FROM samples")
+    # Four random 256 x 256 patches of every image, at its own resolution.
+    units = forebay.Patches((256, 256), per_row=4)
+    # Boxes of a volume, half of them centred on foreground.
+    units = forebay.Patches((96, 96, 96), per_row=4, at=forebay.Foreground("label", fraction=0.5))
+    # Every overlapping window of an array of (time, lat, lon).
+    units = forebay.Patches((24, 64, 64), at=forebay.Grid(stride=(12, 32, 32)))
+    plan = forebay.Plan(ds, global_batch_size=8, units=units)
     ```
 
-    Each box is a sample. Its centre is drawn when planning, from the label index written at ingest,
-    so `plan.view()` lists every box before any volume is read. Every `Tensor` of the pipeline is
-    cut by the same box, decoding only the chunks the box touches.
+    `at` says where the patches are, and what it takes depends on the data:
+
+    - Images, read by [`Image`][forebay.Image]: `Anywhere` or `Grid`.
+    - Volumes ([`forebay.ingest.volumes`][forebay.ingest.volumes]), read by
+      [`Tensor`][forebay.Tensor]: `Anywhere`, `Foreground` or `ByClass`.
+    - A Zarr array ([`forebay.index.zarr`][forebay.index.zarr]), read by `Tensor`: `Grid`.
+
+    Every image or array of the pipeline is cut by the same patch, so a mask matches its image. Only
+    the part of the file a patch needs is decoded, where the format allows it.
+
+    The patches of a volume, and the windows of an array, are placed when planning, so
+    `plan.view()` lists them before any data is read: a volume's centres as `center_d`, `center_h`
+    and `center_w`, and a window's origin on each axis as `origin_<axis>`, named after the array's
+    dimensions. `where=`, weights and `forebay.Fields` read the origins too.
 
     Args:
-        size: The box, one entry per axis in the order of the volume's shape (depth, height, width),
-            or one number for a cube.
-        per_row: Boxes per row in each epoch.
-        center: Where boxes are centered: [`Anywhere`][forebay.Anywhere],
-            [`Foreground`][forebay.Foreground] or [`ByClass`][forebay.ByClass].
+        size: The patch, one entry per axis in the order of the data's shape: `(height, width)`,
+            `(depth, height, width)`, or the array's axes. One number is a square or a cube. With
+            `Grid` over an array, `None` takes an axis whole.
+        per_row: Random patches per row in each epoch.
+        at: [`Anywhere`][forebay.Anywhere], [`Foreground`][forebay.Foreground],
+            [`ByClass`][forebay.ByClass] or [`Grid`][forebay.Grid].
 
     Raises:
-        ValueError: The size does not have 3 entries, or a count is below 1."""
+        ValueError: An entry of `size`, or `per_row`, is below 1, or `per_row` is given with a
+            `Grid`."""
 
-    size: tuple[int, ...] | int = (96, 96, 96)
+    size: tuple[int | None, ...] | int
     _: KW_ONLY
-    per_row: int = 4
-    center: Anywhere | Foreground | ByClass = field(default_factory=Anywhere)
+    per_row: int = 1
+    at: Anywhere | Foreground | ByClass | Grid = field(default_factory=Anywhere)
 
     def __post_init__(self) -> None:
-        sz = (self.size,) * 3 if isinstance(self.size, int) else tuple(int(x) for x in self.size)
-        object.__setattr__(self, "size", sz)
-        check_option(self.center, (Anywhere, Foreground, ByClass), "Boxes(center=)")
-        if len(sz) != 3 or min(sz) < 1 or self.per_row < 1:
+        check_option(self.at, (Anywhere, Foreground, ByClass, Grid), "Patches(at=)")
+        if isinstance(self.size, Sequence):
+            size = tuple(None if x is None else int(x) for x in self.size)
+            object.__setattr__(self, "size", size)
+        size = self.size if isinstance(self.size, tuple) else (self.size,)
+        if not size or any(x is not None and x < 1 for x in size):
+            raise ValueError(f"Patches({self.size}): sizes of at least 1")
+        if self.per_row < 1:
+            raise ValueError(f"Patches(per_row={self.per_row}): at least 1")
+        if isinstance(self.at, Grid) and self.per_row != 1:
             raise ValueError(
-                f"Boxes(size={self.size}, per_row={self.per_row}): "
-                "three sizes and a count, at least 1"
+                f"Patches(per_row={self.per_row}): a Grid gives every patch once; per_row counts "
+                "random patches"
             )
+        if None in size and not isinstance(self.at, Grid):
+            raise ValueError(f"Patches({self.size}): None takes an axis whole, with at=Grid()")
 
-    @property
-    def shape(self) -> tuple[int, int, int]:
-        """The box, `(depth, height, width)`."""
-        d, h, w = self.size if isinstance(self.size, tuple) else (self.size,) * 3
-        return int(d), int(h), int(w)
+    def _over(self, axes: int, what: str) -> tuple[int, ...]:
+        """The patch over `what`, data of `axes` axes.
+
+        Raises:
+            ValueError: `size` has another number of entries, or takes an axis whole."""
+        size = self.size if isinstance(self.size, tuple) else (self.size,) * axes
+        out = tuple(int(x) for x in size if x is not None)
+        if len(size) != axes or len(out) != axes:
+            raise ValueError(f"Patches({self.size}): {what} takes {axes} sizes")
+        return out
+
+    def image(self) -> tuple[int, int]:
+        """The `(height, width)` of patches of images.
+
+        Raises:
+            ValueError: `size` is not one."""
+        h, w = self._over(2, "an image")
+        return h, w
+
+    def volume(self) -> tuple[int, int, int]:
+        """The `(depth, height, width)` of patches of volumes.
+
+        Raises:
+            ValueError: `size` is not one."""
+        d, h, w = self._over(3, "a volume")
+        return d, h, w
 
 
 @dataclass(frozen=True)
@@ -574,52 +642,8 @@ class TokenWindows:
             )
 
 
-@dataclass(frozen=True)
-class Grid:
-    """Every window of a grid over an array: each window a sample.
-
-    ```python
-    forebay.Grid("t2m", size=(24, 64, 64))  # t2m: (time, lat, lon)
-    forebay.Grid("t2m", size=(24, 64, 64), stride=(12, 32, 32))  # overlapping windows
-    forebay.Grid("ta", size=(24, None, 64, 64))  # ta: (time, level, lat, lon), every level
-    ```
-
-    The array is a column of a dataset of `forebay.index.zarr`. The windows lie wholly inside it:
-    along an axis the origins are `0, stride, 2 * stride, ...` while the window fits. Each window's
-    origin is a column per axis, `origin_<axis>` named after the array's dimension names
-    (`origin_0`, ... without them), which `where=`, weights, `forebay.Fields` and `plan.view()`
-    read. Another window size is another plan, not another index.
-
-    Args:
-        column: The array.
-        size: The window, one entry per axis in the order of the array's shape; `None` takes an axis
-            whole.
-        stride: The step between origins, in the same form. `None` (or a `None` entry) is the
-            window's size: windows that tile the array without overlap.
-
-    Raises:
-        ValueError: An entry is below 1."""
-
-    column: str
-    _: KW_ONLY
-    size: tuple[int | None, ...] = ()
-    stride: tuple[int | None, ...] | None = None
-
-    def __post_init__(self) -> None:
-        object.__setattr__(self, "size", tuple(None if x is None else int(x) for x in self.size))
-        if self.stride is not None:
-            object.__setattr__(
-                self, "stride", tuple(None if x is None else int(x) for x in self.stride)
-            )
-        if any(x is not None and x < 1 for x in (*self.size, *(self.stride or ()))):
-            raise ValueError(
-                f"Grid({self.column!r}, size={self.size}, stride={self.stride}): "
-                "entries of at least 1"
-            )
-
-
 #: What `Plan(units=)` takes.
-Unit: TypeAlias = "Rows | Clips | Spans | Boxes | Grid | TokenWindows"
+Unit: TypeAlias = "Rows | Clips | Spans | Patches | TokenWindows"
 
 
 class BucketMetric(Enum):
@@ -768,13 +792,13 @@ class Budget:
 Batching: TypeAlias = "Buckets | Budget"
 
 #: Every unit type, for checks.
-UNITS = (Rows, Clips, Spans, Boxes, Grid, TokenWindows)
+UNITS = (Rows, Clips, Spans, Patches, TokenWindows)
 
 __all__ = [
     "Rows",
     "Clips",
     "Spans",
-    "Boxes",
+    "Patches",
     "Grid",
     "TokenWindows",
     "Tile",

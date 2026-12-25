@@ -542,6 +542,18 @@ def _spec_checks(pipe: Pipeline) -> list[Issue]:
                     "(forebay.tuning.Image(gpu_pool_mb=0))",
                 )
             )
+    cut = 1 if pipe._patches is not None else pipe._box_uses
+    most = cut if isinstance(cut, int) else int(cut.max(initial=1))
+    if most > 1 and win is None:
+        out.append(
+            Issue(
+                Severity.INFO,
+                "patches re-read their image",
+                f"up to {most} patches per image, each reading and decoding its file",
+                f"Plan(window=forebay.StorageWindow(reuse={min(most, 8)})) reads an image once for "
+                "several of them",
+            )
+        )
     if pipe._patches is not None and pipe._patches.samples > 1 and win is None:
         out.append(
             Issue(
