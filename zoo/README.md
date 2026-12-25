@@ -19,7 +19,8 @@ Each entry `<entry>/` has:
 - `workers.json`: the best worker and prefetch counts of the two torch loaders on each machine the bench ran on.
 
 Run a check with `python zoo/<entry>/check.py <dataset> [...]` (each README gives the data). The language-model entries
-need the packages in `requirements-llm.txt`, in an environment of their own.
+need the packages in `requirements-llm.txt`, in an environment of their own, and `vlm_llamafactory` those in
+`requirements-llamafactory.txt`, in another.
 
 ## Entries
 
@@ -31,7 +32,7 @@ need the packages in `requirements-llm.txt`, in an environment of their own.
 | [ssl_dinov2](ssl_dinov2/README.md) | DINOv2 multi-crop transform, block masks and collate | ten `Image` sources on one column with a `random_group` each, `block_masks` |
 | [detection_lvis](detection_lvis/README.md) | detectron2 RepeatFactor + aspect grouping + ResizeShortestEdge / pad | `RepeatFactor`, `Homogeneous`, `ResizeShortestEdge` on a per-batch canvas, instance boxes and polygons |
 | [clip_wds](clip_wds/README.md) | open_clip webdataset | tar shards in place, `forebay.Text` with text ops and a tokenizer |
-| [medical_monai](medical_monai/README.md) | MONAI RandCropByPosNegLabeld | `Boxes` with `Foreground`, background above an image threshold |
+| [medical_monai](medical_monai/README.md) | MONAI RandCropByPosNegLabeld | `Patches` with `Foreground`, background above an image threshold |
 | [flow_raft](flow_raft/README.md) | RAFT FlowAugmentor | asymmetric `ColorJitter`, `Occlude`, vector-field targets |
 | [video_multiview](video_multiview/README.md) | mmaction2 5 clips x 3 crops | `Clips(per_row=, align=EVEN, views=ThreeViews)` |
 | [image_cls_timm](image_cls_timm/README.md) | timm RandAugment + RandomErasing + Mixup | `RandAugment` with PIL's arithmetic, `RandomErasing`, `Mixup` |
@@ -49,6 +50,7 @@ need the packages in `requirements-llm.txt`, in an environment of their own.
 | [lm_nanogpt](lm_nanogpt/README.md) | nanoGPT `get_batch` (TinyStories, GPT-2) | `TokenWindows` and `Tokens` on `train.bin` in place |
 | [lm_megatron](lm_megatron/README.md) | Megatron-Core `GPTDataset` | a Megatron shard in place, `Documents` position ids, the end-of-document loss mask |
 | [sft_trl](sft_trl/README.md) | TRL `SFTTrainer` (BFD packing, completion-only loss) | `forebay.ingest.tokenize` with completion masks, `DocumentPacking` |
+| [vlm_llamafactory](vlm_llamafactory/README.md) | LlamaFactory fine-tuning data for Qwen2.5-VL | `forebay.ingest.tokenize` on conversations with images, their uint8 patches, grids and position ids |
 
 ## Benchmarks
 
@@ -82,5 +84,5 @@ on a Modal GPU, and `python bench/modal/zoo_tables.py RUN_DIR` prints a run's re
 what limits each path. They compare Forebay with each project's own loader. They have no optimized torch row, so they do
 not show how Forebay compares with the best loader PyTorch could run.
 
-Eighteen entries were measured on an A100. `t2v_wan`, `mnist_from_loader`, `lm_nanogpt`, `lm_megatron` and `sft_trl`
-were measured on a desktop with a Ryzen 5 3600 and an RTX 2060 SUPER; their READMEs have the figures.
+Eighteen entries were measured on an A100. `t2v_wan`, `mnist_from_loader`, `lm_nanogpt`, `lm_megatron`, `sft_trl` and
+`vlm_llamafactory` were measured on a desktop with a Ryzen 5 3600 and an RTX 2060 SUPER; their READMEs have the figures.

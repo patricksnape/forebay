@@ -57,7 +57,8 @@ V = str(VOLS)                                    # the Volume itself (network st
 sys.path.insert(0, ZOO)
 import entries as _entries  # noqa: E402  (zoo/entries.py: the one list of entries and their arguments)
 
-ZOO_ALL = {name: _entries.args(name, S) for name in _entries.ENTRIES}
+# (vlm_llamafactory needs a third environment, which the image does not have)
+ZOO_ALL = {name: _entries.args(name, S) for name in _entries.ENTRIES if name != "vlm_llamafactory"}
 if os.environ.get("RUNBOOK_ENTRIES"):   # (a comma list: run only these zoo entries, e.g. for a smoke test)
     ZOO_ALL = {n: ZOO_ALL[n] for n in os.environ["RUNBOOK_ENTRIES"].split(",")}
 ZOO_REMOTE = {   # read straight from the Volume (no local copy)

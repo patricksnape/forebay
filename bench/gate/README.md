@@ -309,7 +309,7 @@ starts with `image`, and so on.
 | `forebay-source` `lib.rs` (`Engine`, `Feed`, `Start`, `Stop`: the lanes started from a feed) | `tokens*`, `tensor-*`, `image*`, `patches*`, `zarr` |
 | `forebay-runtime` `group.rs` (`GroupPlan`, `RowGroups`) | `tokens*`, `tensor-*`, `image-tensor`, `image-geometric`, `fields*`, `npy*`, `pointcloud`, `vlm`, `patches*`, `zarr` |
 | `forebay._decode`; `DecodeLane`; `forebay-runtime` `decode.rs` (`ItemEngine<D>`); `forebay-source` `decoder.rs` | `npy*`, `pointcloud`, `vlm` |
-| `forebay-tensor` `npy.rs` / `forebay-image` `decode/tiles.rs` / `forebay-pointcloud` | `npy*` / `vlm` / `pointcloud` |
+| `forebay-tensor` `npy.rs` / `forebay-image` `decode/chat_images.rs` / `forebay-pointcloud` | `npy*` / `vlm` / `pointcloud` |
 | `forebay.windows` (`window_lane`) | `zarr` |
 | `forebay-runtime` `window_io.rs`; plan `window.rs` (window and rule plans) | `image-window`, `image-rule` |
 | plan rules (`forebay.PerBatch` and the other `forebay.types.Rule`s) | `image-rule` |

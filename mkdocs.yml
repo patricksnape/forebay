@@ -157,6 +157,7 @@ nav:
       - Cut multiple crops for DINOv2: examples/ssl_dinov2.md
       - Bucket images for diffusion training: examples/sd_kohya.md
       - Pack fine-tuning records with TRL: examples/sft_trl.md
+      - Fine-tune Qwen2.5-VL on conversations: examples/vlm_llamafactory.md
       - Evaluate multiple views of a video: examples/video_multiview.md
   - Performance:
       - performance/index.md

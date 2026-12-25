@@ -496,6 +496,29 @@ ENTRIES: dict[str, Upstream] = {
         differs=[
             "persistent workers where the sweep picks any",
         ]),
+    "vlm_llamafactory": Upstream(
+        "hiyouga/LLaMA-Factory", "6f0ec85c4aca070985c00aaf9f4984f6d84bc759",
+        release="commit of 2026-12-11",
+        runs="its argument parser, `get_dataset` and collator, imported from a clone",
+        defaults="4 workers and batches of 1, accumulated 8 times, in its Qwen-VL example",
+        links=[
+            Link("tokenizing", "src/llamafactory/data/processor/supervised.py", 51, 113,
+                 "class SupervisedDatasetProcessor(DatasetProcessor):"),
+            Link("image size limits", "src/llamafactory/data/mm_plugin.py", 219, 236,
+                 "def _preprocess_image("),
+            Link("collator: images, positions", "src/llamafactory/data/collator.py", 340, 503,
+                 "def __call__(self, features: list[dict[str, Any]])"),
+            Link("dataset and collator set up", "src/llamafactory/train/sft/workflow.py", 49, 72,
+                 "tokenizer_module = load_tokenizer(model_args)"),
+            Link("example settings", "examples/train_lora/qwen3vl_lora_sft.yaml", 1, 36,
+                 "### model"),
+        ],
+        differs=[
+            "batches of 8 conversations, where the example accumulates 8 batches of 1",
+            "`image_max_pixels` is LlamaFactory's default, 768 x 768; the example lowers it to 262,144",
+            "the model is made without weights: the collator needs only its position function",
+            "persistent workers",
+        ]),
     "t2v_wan": Upstream(
         "kohya-ss/musubi-tuner", "f8a1b03794a49239a3539015075f5123d6c07d66",
         release="v0.3.6",

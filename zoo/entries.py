@@ -53,6 +53,8 @@ ENTRIES: dict[str, list[str]] = {
     "lm_nanogpt": ["{root}/datasets/zoo/tinystories-gpt2"],
     "lm_megatron": ["{root}/datasets/zoo/tinystories-gpt2"],
     "sft_trl": ["{root}/datasets/zoo/tldr/tldr", "{root}/datasets/zoo/tldr/gpt2", "{root}/datasets/zoo/tldr-gpt2"],
+    # (its own environment: zoo/requirements-llamafactory.txt)
+    "vlm_llamafactory": ["{root}/datasets/zoo/coco-chat", "{root}/qwen2.5-vl-3b", "{root}/llamafactory-upstream"],
 }
 
 PRIMED: dict[str, int] = {"image_cls_timm": 2, "clip_wds": 1, "metric_learning": 2, "ssl_dinov2": 2, "cinic10_lance": 1,
