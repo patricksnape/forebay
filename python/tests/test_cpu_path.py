@@ -245,6 +245,44 @@ def test_cuda_device_without_gpu_raises(root):
     assert "RuntimeError" in out
 
 
+@pytest.mark.parametrize("filt", [fb.Interpolation.BILINEAR, fb.Interpolation.NEAREST])
+@pytest.mark.parametrize("size", [96, 32], ids=["mild", "strong"])
+@pytest.mark.parametrize("op", ["random", "centre"])
+def test_a_jpeg_crops_as_its_decoded_pixels_do(tmp_path, op, size, filt):
+    """A crop of a JPEG, of which only a region is decoded, equals the crop of a PNG of the whole
+    decoded image, in the outer two pixels as inside (test_item_crops.py covers the GPU lane)."""
+    from PIL import Image
+
+    rng = np.random.default_rng(6)
+    rows = {"jpg": [], "png": []}
+    for i in range(8):
+        h, w = int(rng.integers(180, 240)), int(rng.integers(250, 300))
+        blocks = rng.normal(128, 60, (h // 4 + 1, w // 4 + 1, 3))
+        a = np.clip(np.kron(blocks, np.ones((4, 4, 1)))[:h, :w], 0, 255).astype(np.uint8)
+        jpg, png = tmp_path / f"{i}.jpg", tmp_path / f"{i}.png"
+        Image.fromarray(a).save(jpg, quality=95, subsampling="4:2:0" if i % 2 else "4:4:4")
+        Image.open(jpg).convert("RGB").save(png)
+        for kind, p in (("jpg", jpg), ("png", png)):
+            rows[kind].append({"image": str(p), "label": i, "width": w, "height": h})
+    if op == "random":
+        ops = (fb.RandomResizedCrop(size, scale=(0.2, 0.9), interpolation=filt),)
+    else:  # (a crop that touches the image's top and bottom)
+        ops = (fb.Resize(size, interpolation=filt), fb.CenterCrop(size))
+    got = {}
+    for kind, r in rows.items():
+        out = str(tmp_path / kind)
+        fb.index.table(out, r, file_columns={"image": fb.index.File()})
+        it = _pipe(out, ops=ops, dct_scaling=False).to_numpy(max_failures=0).steps()
+        _, b = next(it)
+        got[kind] = b["image"].astype(int), b["crop"].copy()
+        it.close()
+    np.testing.assert_array_equal(got["jpg"][1], got["png"][1])
+    off = np.abs(got["jpg"][0] - got["png"][0])
+    inside = off[..., 2:-2, 2:-2].max()
+    off[..., 2:-2, 2:-2] = 0
+    assert off.max() <= 1 and inside <= 1, (off.max(), inside)
+
+
 def test_documented_cpu_examples(tmp_path):
     snippets = Path(__file__).resolve().parents[2] / "docs" / "snippets"
     env = {**os.environ, "CUDA_VISIBLE_DEVICES": ""}
