@@ -1,6 +1,5 @@
 [workspace]
 resolver = "3"
-exclude = ["bench/spikes"]
 members = [
     "crates/forebay-core",
     "crates/forebay-io",
