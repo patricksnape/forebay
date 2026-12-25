@@ -1,7 +1,7 @@
-//! Crop + resize: the CUDA C kernel (crop_resize.cu, NVRTC) vs its Triton port (image_crop_resize,
+//! Crop + resize: a CUDA C kernel (crop_resize.cu, NVRTC) vs the Triton one (image_crop_resize,
 //! compiled ahead of time by
 //! `forebay kernels compile DIR`), both launched from Rust on the same synthetic batch:
-//! outputs compared, throughput timed with CUDA events.
+//! throughput timed with CUDA events. Their filters differ, and so do their outputs.
 //!
 //!     cargo run --release -p forebay-gpu --example triton_vs_cuda -- DIR [batch] [iters]
 use std::sync::Arc;

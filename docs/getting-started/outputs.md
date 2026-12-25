@@ -43,10 +43,10 @@ channel value.
 <div class="fb-cards" markdown>
 
 <div class="fb-card" markdown>
-**[`forebay.Image`][forebay.Image]** <span class="fb-badge">vs GPU: mean &lt; 1 level</span>
+**[`forebay.Image`][forebay.Image]** <span class="fb-badge">vs GPU: mean &lt; 0.01 level</span>
 
-Decodes, crops and resizes images. In fine texture a few pixels differ by up to
-about 20 levels ([Images](../guides/images.md#decoding-and-resizing)). A GPU pipeline with the same CPU decoder and
+Decodes, crops and resizes images. The CPU and the GPU resize with the same filters, and differ only in rounding
+([Images](../guides/images.md#decoding-and-resizing)). A GPU pipeline with the same CPU decoder and
 CPU resizing gives the same pixels. [Images](../guides/images.md) covers crops,
 letterboxing and aspect buckets.
 </div>
@@ -55,7 +55,8 @@ letterboxing and aspect buckets.
 **[`forebay.Video`][forebay.Video]** <span class="fb-badge">vs GPU: ≤ 1 level</span>
 
 Decodes H.264, HEVC, AV1, VP9, VP8 and MPEG-4 Part 2 clips, converts them to RGB
-and uses the same resizing algorithm as the GPU
+and uses the same resizing algorithm as the GPU: bilinear sampling, without the
+antialiasing that images get
 ([Video](../guides/video.md#decode-paths)).
 </div>
 

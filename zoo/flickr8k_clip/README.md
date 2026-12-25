@@ -40,8 +40,6 @@ cost. [Performance](../../docs/performance/index.md) has the results.
 
 ## Differences
 
-- Forebay's bilinear resize on the GPU averages over each output pixel's footprint and differs from torchvision's by 1.4
-  levels on average, so this loader resizes on the CPU to match the recipe.
 - The recipe's loader needs `pylance`; Forebay reads the dataset with its own Lance support.
 
 ## Upstream

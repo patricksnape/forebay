@@ -29,7 +29,7 @@ which layouts work.
 
 **To match the pixels**, [`forebay.Image`][forebay.Image] uses two options.
 `dct_scaling=False` decodes each image at full size. `resize_on=forebay.ResizeOn.CPU`
-resizes it on the CPU threads, whose filter is torchvision's antialiased bilinear.
+resizes it on the CPU threads. The filter is torchvision's antialiased bilinear, there and on the GPU.
 
 **To match the tokens**, [`forebay.Text`][forebay.Text] reads the list of captions and
 [`forebay.text.Longest`][forebay.text.Longest] keeps the longest.
@@ -73,10 +73,6 @@ images at 128 x 128. In a profiled run, 3 cores and a GPU that was 7% busy then 
 
 ## Caveats
 
-- **GPU resizing gives different pixels.** Forebay's bilinear filter on the GPU averages
-  over each output pixel's footprint. It differs from torchvision's by 1.4 levels on
-  average. This loader resizes on the CPU to match the recipe. If you do not need
-  torchvision's exact pixels, you can resize on the GPU.
 - The recipe's loader needs `pylance`. Forebay reads this dataset with its own Lance
   support.
 

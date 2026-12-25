@@ -576,8 +576,7 @@ class Interpolation(Option):
     """Choose a sizing transform's resampling filter, such as `forebay.Resize(interpolation=)`."""
 
     BILINEAR = "bilinear"
-    """Bilinear, averaged over the source area of each output pixel, so downscaled images do not
-    alias."""
+    """Antialiased bilinear, as in PIL and torchvision."""
     BICUBIC = "bicubic"
     """Antialiased bicubic, as in PIL and torchvision. OpenCLIP uses it."""
     AREA = "area"

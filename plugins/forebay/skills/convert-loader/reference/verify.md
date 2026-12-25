@@ -45,11 +45,10 @@ check is for and how to adapt it.
 ## 2. Pixels: within a tolerance
 
 Turn the random ops off on both sides and compare image by image, in 0-255 units after undoing `Normalize`:
-mean absolute difference, maximum, and PSNR. Resampling filters differ, so expect about one level of mean
+mean absolute difference, maximum, and PSNR. JPEG decoders and rounding differ, so expect up to about one level of mean
 difference, not zero. To match torchvision's antialiased PIL resize closely, use `dct_scaling=False` (no
-reduced-scale JPEG decode) and `resize_on=forebay.ResizeOn.CPU`, and match the filter of the sizing transform
-(`interpolation=forebay.Interpolation.BICUBIC` for PIL bicubic). On the GPU path the bilinear filter is footprint-averaged and
-lands within one to two levels of PIL's.
+reduced-scale JPEG decode), and match the filter of the sizing transform
+(`interpolation=forebay.Interpolation.BICUBIC` for PIL bicubic). The CPU and the GPU resize with the same filters.
 
 Good results: mean under 2 levels, PSNR above 30 dB on every image. A mean of 5 or more levels means a different
 crop, resize size, channel order or normalisation, not a filter difference: look at the worst image side by side.
@@ -61,10 +60,9 @@ shift by up to half an output pixel, which leaves a mean near 2.4 levels and som
 reported box (`batch["crop"]`, source pixels) with PIL and compare: that isolates the filter (0.16 levels on the
 same data). Report the shift as a known difference; it does not matter for accuracy.
 
-**Which path to compare.** Compare on the CPU path (`dct_scaling=False`, `resize_on=forebay.ResizeOn.CPU`), where the
-filter matches PIL closely. The default fast path (reduced-scale JPEG decode, GPU resize) is also fine for
-training and evaluation: it lands within about two levels. Pick the production setting for speed, and keep the
-check on the CPU path.
+**Which path to compare.** Compare with `dct_scaling=False`, whose pixels match PIL's closely wherever the resize runs. The
+default (reduced-scale JPEG decode) is also fine for training and evaluation: it lands within about two levels. Pick the
+production setting for speed, and keep the check on full-size decodes.
 
 ## 3. Random choices: by distribution
 

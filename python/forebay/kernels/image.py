@@ -1,14 +1,15 @@
 """The image engine's kernels.
 
-image_crop_resize: batched crop + resize (the Triton port of forebay-gpu's crop_resize.cu): packed
-RGB images of different sizes in one staging buffer -> planar uint8 [B, 3, dh, dw]. MODE 0:
-downscaling averages n x n bilinear samples over the output pixel's footprint (n = ceil(scale),
-capped at 4); MODE 1: PIL / torchvision antialiased bicubic (a = -0.5, support 2 x the downscale,
-normalised weights); MODE 2: area averaging (OpenCV's INTER_AREA): every source pixel under the
-footprint, weighted by its overlap, over the footprint's area (past the image: black where the crop
-pads, the edge pixel where it clamps); MODE 3: nearest, the source pixel under the output pixel's
-centre, floor(c0 + (u + 1/2) s) in float32 with one fused multiply-add (the CPU path computes
-the same), so values such as mask labels never blend.
+image_crop_resize: batched crop + resize: packed RGB images of different sizes in one staging buffer
+-> planar uint8 [B, 3, dh, dw]. MODE 0: PIL's antialiased bilinear (a triangle, support the
+downscale, normalised weights); MODE 1: PIL's antialiased bicubic (a = -0.5, support 2 x the
+downscale). Past the image both repeat the edge pixel where the crop clamps and are black where it
+pads, a pixel on the edge weighted by the share of its footprint inside. MODE 2: area averaging
+(OpenCV's INTER_AREA): every source pixel under the footprint, weighted by its overlap, over the
+footprint's area (past the image: black where the crop pads, the edge pixel where it clamps). MODE
+3: nearest, the source pixel under the output pixel's centre, floor(c0 + (u + 1/2) s) in float32
+with one fused multiply-add (the CPU path computes the same), so values such as mask labels never
+blend.
 
 descs: the CropDesc array (40 bytes each: u64 offset; i32 width, height; f32 x, y, w, h; i32 flip),
 passed three times as int64 / int32 / float32 views."""
@@ -29,24 +30,54 @@ def _cubic(x):
 
 
 @triton.jit
-def _add(c0, c1, c2, wgt, p, take, RGB: tl.constexpr):
-    """Add wgt x the source pixels at `p` to the channels' sums (the first alone without RGB)."""
-    c0 += wgt * tl.load(p, mask=take, other=0).to(tl.float32)
-    if RGB:
-        c1 += wgt * tl.load(p + 1, mask=take, other=0).to(tl.float32)
-        c2 += wgt * tl.load(p + 2, mask=take, other=0).to(tl.float32)
-    return c0, c1, c2
+def _weight(x, MODE):
+    """The filter at x, a distance in downscaled source pixels: a triangle, or Keys' cubic."""
+    if MODE == 0:
+        w = tl.maximum(1.0 - tl.abs(x), 0.0)
+    else:
+        w = _cubic(x)
+    return w
 
 
 @triton.jit
-def _bilinear(pa, pb, pc, pd, fx, fy, take):
-    """The bilinear sample between the four pixels, 0 where not `take`."""
-    a = tl.load(pa, mask=take, other=0).to(tl.float32)
-    b = tl.load(pb, mask=take, other=0).to(tl.float32)
-    c = tl.load(pc, mask=take, other=0).to(tl.float32)
-    d = tl.load(pd, mask=take, other=0).to(tl.float32)
-    v = (a * (1.0 - fx) + b * fx) * (1.0 - fy) + (c * (1.0 - fx) + d * fx) * fy
-    return tl.where(take, v, 0.0)
+def _pass(v, U8: tl.constexpr):
+    """What one of PIL's passes (rows, then columns) stores: 8-bit images rounded and clipped.
+
+    Exact halves are common, and round up whatever the float32 error (the 2^-12 past 0.5)."""
+    if U8:
+        v = tl.minimum(tl.maximum(libdevice.floor(v + 0.500244140625), 0.0), 255.0)
+    return v
+
+
+@triton.jit
+def _covered(c0, s, u, n):
+    """The share of an output pixel's footprint inside [0, n]: of clamp(ceil(s), 1, 4) samples."""
+    k = tl.minimum(4, tl.maximum(1, tl.ceil(s).to(tl.int32)))
+    inside = tl.zeros(u.shape, tl.float32)
+    for i in range(0, k):
+        x = c0 + (u + (i + 0.5) / k) * s
+        inside += tl.where((x >= 0.0) & (x <= n), 1.0, 0.0)
+    return inside / k
+
+
+@triton.jit
+def _load(p, take):
+    """The samples at `p`, 0 where `take` is false (None: all, faster if few are skipped)."""
+    if take is None:
+        v = tl.load(p)
+    else:
+        v = tl.load(p, mask=take, other=0)
+    return v.to(tl.float32)
+
+
+@triton.jit
+def _add(c0, c1, c2, wgt, p, take, RGB: tl.constexpr):
+    """Add wgt x the source pixels at `p` to the channels' sums (the first alone without RGB)."""
+    c0 += wgt * _load(p, take)
+    if RGB:
+        c1 += wgt * _load(p + 1, take)
+        c2 += wgt * _load(p + 2, take)
+    return c0, c1, c2
 
 
 @triton.jit
@@ -74,6 +105,7 @@ def _crop_resize(
     live = offs < dw * dh
     dy = offs // dw
     dx = offs % dw
+    U8: tl.constexpr = staging.dtype.element_ty == tl.uint8
     esz = staging.dtype.element_ty.primitive_bitwidth // 8
     base = tl.load(d64 + b * 5) // esz
     w = tl.load(d32 + b * 10 + 2)
@@ -85,8 +117,6 @@ def _crop_resize(
     flip = tl.load(d32 + b * 10 + 8)
     sx = cw / dw.to(tl.float32)
     sy = chh / dh.to(tl.float32)
-    nx = tl.minimum(4, tl.maximum(1, tl.ceil(sx).to(tl.int32)))
-    ny = tl.minimum(4, tl.maximum(1, tl.ceil(sy).to(tl.int32)))
     ox = tl.where((flip & 1) != 0, dw - 1 - dx, dx)
     pad = (flip & 2) != 0
     img = staging + base + k
@@ -95,41 +125,72 @@ def _crop_resize(
     c2 = tl.zeros([BLOCK], tl.float32)
     wf = w.to(tl.float32)
     hf = h.to(tl.float32)
-    if MODE == 1:
-        # PIL / torchvision antialiased bicubic: taps within support x the downscale around the
-        # output pixel's centre, weights normalised over the taps inside the image (per item: the
-        # tap counts are this program's scalars).
+    if MODE <= 1:
+        # The taps within support x the downscale of the output pixel's centre, their weights
+        # normalised over the image (per item: the tap counts are this program's scalars).
+        support = tl.where(MODE == 0, 1.0, 2.0)
         fsx = tl.maximum(sx, 1.0)
         fsy = tl.maximum(sy, 1.0)
-        # (taps [floor(c - 2f + 0.5), floor(c + 2f + 0.5)): never more than ceil(4f))
-        ntx = tl.minimum(tl.ceil(4.0 * fsx).to(tl.int32), 24)
-        nty = tl.minimum(tl.ceil(4.0 * fsy).to(tl.int32), 24)
-        ccx = cx + (ox.to(tl.float32) + 0.5) * sx
-        ccy = cy + (dy.to(tl.float32) + 0.5) * sy
-        bx0 = tl.maximum(libdevice.floor(ccx - 2.0 * fsx + 0.5), 0.0)
-        by0 = tl.maximum(libdevice.floor(ccy - 2.0 * fsy + 0.5), 0.0)
-        bx1 = tl.minimum(libdevice.floor(ccx + 2.0 * fsx + 0.5), wf)
-        by1 = tl.minimum(libdevice.floor(ccy + 2.0 * fsy + 0.5), hf)
-        inside = live
+        ifx = 1.0 / fsx
+        ify = 1.0 / fsy
+        rx = support * fsx
+        ry = support * fsy
+        # (taps [floor(c - r + 0.5), floor(c + r + 0.5)): never more than ceil(2r))
+        ntx = tl.ceil(2.0 * rx).to(tl.int32)
+        nty = tl.ceil(2.0 * ry).to(tl.int32)
+        ux = ox.to(tl.float32)
+        uy = dy.to(tl.float32)
+        ccx = cx + (ux + 0.5) * sx
+        ccy = cy + (uy + 0.5) * sy
+        # The pixels there are: the image, extended to the box by its edge pixels where it clamps.
+        lx = 0.0
+        ly = 0.0
+        hx = wf
+        hy = hf
+        cover = tl.zeros([BLOCK], tl.float32) + 1.0
         if pad:
-            inside = live & (ccx >= 0.0) & (ccy >= 0.0) & (ccx <= wf) & (ccy <= hf)
+            if MODE == 0:
+                cover = _covered(cx, sx, ux, wf) * _covered(cy, sy, uy, hf)
+            else:
+                centre = (ccx >= 0.0) & (ccy >= 0.0) & (ccx <= wf) & (ccy <= hf)
+                cover = tl.where(centre, 1.0, 0.0)
+        else:
+            lx = tl.minimum(tl.floor(cx), 0.0)
+            ly = tl.minimum(tl.floor(cy), 0.0)
+            hx = tl.maximum(tl.ceil(cx + cw), wf)
+            hy = tl.maximum(tl.ceil(cy + chh), hf)
+        bx0 = tl.maximum(libdevice.floor(ccx - rx + 0.5), lx)
+        by0 = tl.maximum(libdevice.floor(ccy - ry + 0.5), ly)
+        bx1 = tl.minimum(libdevice.floor(ccx + rx + 0.5), hx)
+        by1 = tl.minimum(libdevice.floor(ccy + ry + 0.5), hy)
         sumx = tl.zeros([BLOCK], tl.float32)
         for i in range(0, ntx):
             xx = bx0 + i
-            sumx += tl.where(xx < bx1, _cubic((xx - ccx + 0.5) / fsx), 0.0)
+            sumx += tl.where(xx < bx1, _weight((xx - ccx + 0.5) * ifx, MODE), 0.0)
+        nx = tl.where(tl.abs(sumx) > 1e-6, 1.0 / sumx, 0.0)
         sumy = tl.zeros([BLOCK], tl.float32)
         for j in range(0, nty):
             yy = by0 + j
-            wy = tl.where(yy < by1, _cubic((yy - ccy + 0.5) / fsy), 0.0)
+            wy = tl.where(yy < by1, _weight((yy - ccy + 0.5) * ify, MODE), 0.0)
             sumy += wy
+            yi = tl.minimum(tl.maximum(yy.to(tl.int32), 0), h - 1)
+            r0 = tl.zeros([BLOCK], tl.float32)
+            r1 = tl.zeros([BLOCK], tl.float32)
+            r2 = tl.zeros([BLOCK], tl.float32)
             for i in range(0, ntx):
                 xx = bx0 + i
-                wgt = wy * tl.where(xx < bx1, _cubic((xx - ccx + 0.5) / fsx), 0.0)
-                take = inside & (xx < bx1) & (yy < by1)
-                pp = img + (yy.to(tl.int32) * w + xx.to(tl.int32)).to(tl.int64) * C
-                c0, c1, c2 = _add(c0, c1, c2, wgt, pp, take, RGB)
-        norm = tl.where(inside, 1.0 / tl.maximum(sumx * sumy, 1e-12), 0.0)
-        c0, c1, c2 = c0 * norm, c1 * norm, c2 * norm
+                wx = tl.where(xx < bx1, _weight((xx - ccx + 0.5) * ifx, MODE), 0.0)
+                xi = tl.minimum(tl.maximum(xx.to(tl.int32), 0), w - 1)
+                pp = img + (yi * w + xi).to(tl.int64) * C
+                r0, r1, r2 = _add(r0, r1, r2, wx, pp, None, RGB)
+            c0 += wy * _pass(r0 * nx, U8)
+            if RGB:
+                c1 += wy * _pass(r1 * nx, U8)
+                c2 += wy * _pass(r2 * nx, U8)
+        norm = tl.where(tl.abs(sumy) > 1e-6, cover / sumy, 0.0)
+        c0 = _pass(c0 * norm, U8)
+        c1 = _pass(c1 * norm, U8)
+        c2 = _pass(c2 * norm, U8)
     if MODE == 2:
         # Area averaging: each source pixel in [x0, x0 + sx) x [y0, y0 + sy) weighs its overlap.
         fx0 = cx + ox.to(tl.float32) * sx
@@ -142,12 +203,12 @@ def _crop_resize(
             yy = ay0 + j
             wy = tl.maximum(tl.minimum(yy + 1.0, fy0 + sy) - tl.maximum(yy, fy0), 0.0)
             yin = (yy >= 0.0) & (yy < hf)
-            yi = tl.minimum(tl.maximum(yy, 0.0), hf - 1.0).to(tl.int32)
+            yi = tl.minimum(tl.maximum(yy.to(tl.int32), 0), h - 1)
             for i in range(0, ntx):
                 xx = ax0 + i
                 wx = tl.maximum(tl.minimum(xx + 1.0, fx0 + sx) - tl.maximum(xx, fx0), 0.0)
                 xin = (xx >= 0.0) & (xx < wf)
-                xi = tl.minimum(tl.maximum(xx, 0.0), wf - 1.0).to(tl.int32)
+                xi = tl.minimum(tl.maximum(xx.to(tl.int32), 0), w - 1)
                 take = live & (wx * wy > 0.0)
                 if pad:
                     # Padded: black outside the image.
@@ -164,42 +225,16 @@ def _crop_resize(
         take = live
         if pad:
             take = live & (xx >= 0.0) & (xx < wf) & (yy >= 0.0) & (yy < hf)
-        xi = tl.minimum(tl.maximum(xx, 0.0), wf - 1.0).to(tl.int32)
-        yi = tl.minimum(tl.maximum(yy, 0.0), hf - 1.0).to(tl.int32)
+        xi = tl.minimum(tl.maximum(xx.to(tl.int32), 0), w - 1)
+        yi = tl.minimum(tl.maximum(yy.to(tl.int32), 0), h - 1)
         pp = img + (yi * w + xi).to(tl.int64) * C
         c0, c1, c2 = _add(c0, c1, c2, 1.0, pp, take, RGB)
-    # Bilinear footprint average.
-    nyb = tl.where(MODE == 0, ny, 0)
-    for j in range(0, nyb):
-        for i in range(0, nx):
-            x = cx + (ox.to(tl.float32) + (i + 0.5) / nx) * sx - 0.5
-            y = cy + (dy.to(tl.float32) + (j + 0.5) / ny) * sy - 0.5
-            take = live
-            if pad:
-                take = live & ~((x < -0.5) | (y < -0.5) | (x > wf - 0.5) | (y > hf - 0.5))
-            xc = tl.minimum(tl.maximum(x, 0.0), wf - 1)
-            yc = tl.minimum(tl.maximum(y, 0.0), hf - 1)
-            x0 = xc.to(tl.int32)
-            y0 = yc.to(tl.int32)
-            x1 = tl.minimum(x0 + 1, w - 1)
-            y1 = tl.minimum(y0 + 1, h - 1)
-            fx = xc - x0.to(tl.float32)
-            fy = yc - y0.to(tl.float32)
-            pa = img + (y0 * w + x0).to(tl.int64) * C
-            pb = img + (y0 * w + x1).to(tl.int64) * C
-            pc = img + (y1 * w + x0).to(tl.int64) * C
-            pd = img + (y1 * w + x1).to(tl.int64) * C
-            c0 += _bilinear(pa, pb, pc, pd, fx, fy, take)
-            if RGB:
-                c1 += _bilinear(pa + 1, pb + 1, pc + 1, pd + 1, fx, fy, take)
-                c2 += _bilinear(pa + 2, pb + 2, pc + 2, pd + 2, fx, fy, take)
-    inv = tl.where(MODE == 0, 1.0 / (nx * ny).to(tl.float32), 1.0)
     plane = (dw * dh).to(tl.int64)
     o = out + (b.to(tl.int64) * C + k) * plane + offs
-    _store(o, c0 * inv, live)
+    _store(o, c0, live)
     if RGB:
-        _store(o + plane, c1 * inv, live)
-        _store(o + 2 * plane, c2 * inv, live)
+        _store(o + plane, c1, live)
+        _store(o + 2 * plane, c2, live)
 
 
 @triton.jit

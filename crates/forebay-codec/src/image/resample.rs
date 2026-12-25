@@ -11,7 +11,7 @@ use super::native::{Depth, Pixels};
 /// How an output pixel weighs the source pixels.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Filter {
-    /// The mean of `n` bilinear samples spread over the output pixel's footprint, `n = clamp(ceil(scale), 1, 4)`.
+    /// PIL's antialiased bilinear (a triangle as wide as the downscale), normalised over the image.
     Bilinear = 0,
     /// PIL's antialiased bicubic (Keys, a = -0.5), normalised over the image.
     Bicubic,
@@ -59,6 +59,8 @@ struct Taps {
     at: Vec<usize>,
     index: Vec<usize>,
     weight: Vec<f32>,
+    /// The share of each output pixel that is inside the image, where the box pads (else empty).
+    cover: Vec<f32>,
 }
 
 impl Taps {
@@ -97,7 +99,7 @@ impl Taps {
             let u = if flip { out - 1 - u } else { u };
             match filter {
                 Filter::Area => t.area(c0, size, n, (u, out), pad, round),
-                _ => t.point(filter, c0 as f32, size as f32 / out as f32, n, u, pad),
+                _ => t.point(filter, (c0 as f32, size as f32), n, (u, out), pad),
             }
             t.at.push(t.index.len());
         }
@@ -128,49 +130,68 @@ impl Taps {
     }
 
     /// The other filters, in the kernel's float32 arithmetic.
-    fn point(&mut self, filter: Filter, c0: f32, s: f32, n: usize, u: usize, pad: bool) {
-        let (u, nf) = (u as f32, n as f32);
-        match filter {
-            Filter::Nearest => {
-                let x = (u + 0.5).mul_add(s, c0).floor();
-                if !pad || (0.0..nf).contains(&x) {
-                    self.add(x.clamp(0.0, nf - 1.0) as usize, 1.0);
-                }
+    fn point(
+        &mut self,
+        filter: Filter,
+        (c0, size): (f32, f32),
+        n: usize,
+        (u, out): (usize, usize),
+        pad: bool,
+    ) {
+        let (s, u, nf) = (size / out as f32, u as f32, n as f32);
+        let clamped = |x: f32| x.clamp(0.0, nf - 1.0) as usize;
+        if filter == Filter::Nearest {
+            let x = (u + 0.5).mul_add(s, c0).floor();
+            if !pad || (0.0..nf).contains(&x) {
+                self.add(clamped(x), 1.0);
             }
-            Filter::Bicubic => {
-                let f = s.max(1.0);
-                let c = c0 + (u + 0.5) * s;
-                if pad && !(0.0..=nf).contains(&c) {
-                    return;
-                }
-                let from = (c - 2.0 * f + 0.5).floor().max(0.0);
-                let to = (c + 2.0 * f + 0.5).floor().min(nf);
-                let taps = ((4.0 * f).ceil() as usize).min(24);
-                let weight = |x: f32| cubic((x - c + 0.5) / f);
-                let xs = || (0..taps).map(|i| from + i as f32).take_while(|&x| x < to);
-                let sum: f32 = xs().map(weight).sum();
-                if sum.abs() < 1e-6 {
-                    return; // (nothing to normalise: black)
-                }
-                for x in xs() {
-                    self.index.push(x as usize);
-                    self.weight.push(weight(x) / sum);
-                }
+            return;
+        }
+        let f = s.max(1.0);
+        let c = c0 + (u + 0.5) * s;
+        let bicubic = filter == Filter::Bicubic;
+        let reach = if bicubic { 2.0 * f } else { f };
+        // The pixels there are: the image, extended to the box by its edge pixels where it clamps.
+        let (lo, hi) = match pad {
+            true => (0.0, nf),
+            false => (c0.floor().min(0.0), (c0 + size).ceil().max(nf)),
+        };
+        // Where the box pads, the share of the pixel inside the image.
+        let inside = |x: &f32| (0.0..=nf).contains(x);
+        let cover = if !pad {
+            1.0
+        } else if bicubic {
+            inside(&c) as u32 as f32
+        } else {
+            let k = (s.ceil() as usize).clamp(1, 4);
+            let at = |i: usize| c0 + (u + (i as f32 + 0.5) / k as f32) * s;
+            (0..k).map(at).filter(inside).count() as f32 / k as f32
+        };
+        let from = (c - reach + 0.5).floor().max(lo);
+        let to = (c + reach + 0.5).floor().min(hi);
+        let per = 1.0 / f;
+        let weight = |x: f32| {
+            let x = (x - c + 0.5) * per;
+            if bicubic {
+                cubic(x)
+            } else {
+                (1.0 - x.abs()).max(0.0)
             }
-            _ => {
-                let k = (s.ceil() as usize).clamp(1, 4);
-                for i in 0..k {
-                    let x = c0 + (u + (i as f32 + 0.5) / k as f32) * s - 0.5;
-                    if pad && !(-0.5..=nf - 0.5).contains(&x) {
-                        continue;
-                    }
-                    let x = x.clamp(0.0, nf - 1.0);
-                    let x0 = x as usize;
-                    let f = x - x0 as f32;
-                    self.add(x0, (1.0 - f) / k as f32);
-                    self.add((x0 + 1).min(n - 1), f / k as f32);
-                }
-            }
+        };
+        let xs = || {
+            (0..(2.0 * reach).ceil() as usize)
+                .map(|i| from + i as f32)
+                .take_while(|&x| x < to)
+        };
+        let sum: f32 = xs().map(weight).sum();
+        if pad {
+            self.cover.push(cover);
+        }
+        if cover == 0.0 || sum.abs() < 1e-6 {
+            return; // (black)
+        }
+        for x in xs() {
+            self.add(clamped(x), weight(x) / sum);
         }
     }
 
@@ -220,6 +241,8 @@ struct Job<'a> {
     /// Output (height, width).
     out: (usize, usize),
     layout: Layout,
+    /// Whether each pass (rows, then columns) rounds half up and clips to 8 bits, as PIL's do for 8-bit images.
+    pil_rounding: bool,
 }
 
 impl Resampler {
@@ -255,6 +278,7 @@ impl Resampler {
             y: Taps::new(filter, (crop.y, crop.h), h, oh, pad, false, round),
             out: (oh, ow),
             layout,
+            pil_rounding: px.depth == Depth::U8 && filter != Filter::Area,
         };
         match (px.depth, filter) {
             (Depth::U8, Filter::Nearest) => pick::<1>(&job, out),
@@ -282,6 +306,20 @@ fn level(v: f32, hi: f32) -> i32 {
     let r = (v.max(0.0).min(hi) + MAGIC) - MAGIC;
     // SAFETY: r is an integer in [0, 65535] (max returns 0 for NaN).
     unsafe { r.to_int_unchecked::<i32>() }
+}
+
+/// `v` rounded half up and clamped to [0, 255]. Exact halves are common (weights are often multiples of 1/(2 x size)):
+/// the 2^-12 more than a half rounds them up whatever the float32 error, here and in the GPU kernel.
+#[inline(always)]
+#[allow(clippy::manual_clamp)] // (max / min vectorise)
+fn half_up(v: f32) -> f32 {
+    // SAFETY: the value is in [0, 255] (max returns 0 for NaN).
+    unsafe {
+        (v + 0.500_244_14)
+            .max(0.0)
+            .min(255.0)
+            .to_int_unchecked::<i32>() as f32
+    }
 }
 
 impl Sample<1> for u8 {
@@ -389,6 +427,9 @@ fn blend_body<T: Sample<B>, const B: usize>(r: &mut Resampler, job: &Job<'_>, ou
                         *v += l * t;
                     }
                 }
+                if job.pil_rounding {
+                    v = v.map(half_up);
+                }
                 for (o, v) in out[x..].iter_mut().step_by(ow).zip(v) {
                     *o = v;
                 }
@@ -402,6 +443,16 @@ fn blend_body<T: Sample<B>, const B: usize>(r: &mut Resampler, job: &Job<'_>, ou
                 let p = r.place[i];
                 for (a, &v) in acc.iter_mut().zip(&r.rows[p * ow..(p + 1) * ow]) {
                     *a += v * t;
+                }
+            }
+            if let Some(cy) = job.y.cover.get(y) {
+                for (a, cx) in acc.iter_mut().zip(&job.x.cover) {
+                    *a *= cx * cy;
+                }
+            }
+            if job.pil_rounding {
+                for a in acc.iter_mut() {
+                    *a = half_up(*a);
                 }
             }
             let (at, step) = job.place(y, k);
@@ -524,11 +575,7 @@ mod tests {
                 Layout::Planar,
                 &mut out,
             );
-            // (the bicubic kernel has no taps far past the image: only a padding box reaches there)
-            assert!(
-                f == Filter::Bicubic || out.iter().all(|&v| v == 200),
-                "{f:?}"
-            );
+            assert!(out.iter().all(|&v| v == 200), "{f:?}");
             r.run(
                 &src,
                 (w, h),
@@ -548,8 +595,7 @@ mod tests {
     }
 
     #[test]
-    fn bicubic_past_a_clamped_image_stays_finite() {
-        // Centres from inside the image to where no tap is left: some pixels' taps all weigh 0.
+    fn bicubic_past_a_clamped_image_repeats_its_edge() {
         let src: Vec<u8> = [1f32; 4].iter().flat_map(|v| v.to_ne_bytes()).collect();
         let mut r = Resampler::default();
         for i in 0..40 {
@@ -573,10 +619,8 @@ mod tests {
                 Layout::Planar,
                 &mut out,
             );
-            assert!(
-                f32::from_ne_bytes(out.try_into().unwrap()).is_finite(),
-                "{x}"
-            );
+            let v = f32::from_ne_bytes(out.try_into().unwrap());
+            assert!((v - 1.0).abs() < 1e-6, "{x}: {v}");
         }
     }
 
@@ -593,28 +637,41 @@ mod tests {
             let (u, mf) = (u as f64, m as f64);
             let clamp = |x: f64| x.clamp(0.0, mf - 1.0) as usize;
             match f {
-                Filter::Bilinear => {
-                    let k = s.ceil().clamp(1.0, 4.0);
-                    (0..k as usize)
-                        .map(|i| c0 + (u + (i as f64 + 0.5) / k) * s - 0.5)
-                        .filter(|&x| !pad || (x >= -0.5 && x <= mf - 0.5))
-                        .flat_map(|x| {
-                            let x = x.clamp(0.0, mf - 1.0);
-                            let t = x - x.floor();
-                            [(clamp(x), (1.0 - t) / k), (clamp(x.floor() + 1.0), t / k)]
-                        })
-                        .collect()
-                }
-                Filter::Bicubic => {
+                Filter::Bilinear | Filter::Bicubic => {
+                    let bicubic = f == Filter::Bicubic;
                     let (g, x) = (s.max(1.0), c0 + (u + 0.5) * s);
-                    if pad && !(0.0..=mf).contains(&x) {
-                        return vec![];
-                    }
-                    let all: Vec<_> = (0..m)
-                        .map(|i| (i, cubic(((i as f64 + 0.5 - x) / g) as f32) as f64))
+                    let k = if bicubic {
+                        1.0
+                    } else {
+                        s.ceil().clamp(1.0, 4.0)
+                    };
+                    let at = |i: usize| c0 + (u + (i as f64 + 0.5) / k) * s;
+                    let inside = |x: &f64| !pad || (0.0..=mf).contains(x);
+                    let cover = (0..k as usize).map(at).filter(inside).count() as f64 / k;
+                    // (a clamping box: the edge pixels repeat as far as the box reaches)
+                    let (lo, hi) = match pad {
+                        true => (0, m as i64),
+                        false => (
+                            c0.floor().min(0.0) as i64,
+                            (c0 + s * n as f64).ceil().max(mf) as i64,
+                        ),
+                    };
+                    let all: Vec<_> = (lo..hi)
+                        .map(|i| {
+                            let d = (i as f64 + 0.5 - x) / g;
+                            let t = if bicubic {
+                                cubic(d as f32) as f64
+                            } else {
+                                (1.0 - d.abs()).max(0.0)
+                            };
+                            (clamp(i as f64), t)
+                        })
                         .collect();
                     let sum: f64 = all.iter().map(|t| t.1).sum();
-                    all.into_iter().map(|(i, t)| (i, t / sum)).collect()
+                    if cover == 0.0 {
+                        return vec![];
+                    }
+                    all.into_iter().map(|(i, t)| (i, t * cover / sum)).collect()
                 }
                 Filter::Area => {
                     let (a, b) = (c0 + u * s, c0 + (u + 1.0) * s);

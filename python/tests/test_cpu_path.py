@@ -357,13 +357,12 @@ def test_cpu_lane_equals_gpu_lane_cpu_resize(root, ops):
 
 @gpu
 def test_cpu_lane_close_to_gpu_resize(root):
-    # The GPU crop_resize kernel (footprint bilinear) differs from the CPU's antialiased
-    # convolution: pixels within a few levels (RTX 2060 SUPER: mean 0.81, p99 6, max 30).
+    # The same filter on both: they differ by rounding.
     cpu = np.concatenate([b["image"] for b in _take(_pipe(root), 4)]).astype(np.int16)
     dev = np.concatenate([b["image"] for b in _take(_pipe(root).to_numpy(0), 4)]).astype(np.int16)
     d = np.abs(cpu - dev)
     print(f"cpu vs gpu resize: mean {d.mean():.3f} p99 {np.percentile(d, 99):.1f} max {d.max()}")
-    assert d.mean() < 2.0 and np.percentile(d, 99) <= 12
+    assert d.max() <= 1
 
 
 # Image-lane options on the CPU: letterbox, aspect buckets, detection canvases, clips (+ extras).
@@ -603,7 +602,7 @@ def test_image_modes_cpu_equals_gpu_cpu_resize_and_close_to_gpu(sized, mode):
         f"{mode}: cpu vs gpu resize: mean {d.mean():.3f} "
         f"p99 {np.percentile(d, 99):.1f} max {d.max()}"
     )
-    assert d.mean() < 2.0 and np.percentile(d, 99) <= 12
+    assert d.max() <= 1
     # The padding (letterbox bars, the canvas past each image) is the same pixels on both.
     for a, c in zip(cpu, dev):
         za, zc = a["image"].max(1) == 0, c["image"].max(1) == 0
@@ -627,7 +626,7 @@ def test_clips_cpu_equals_gpu_cpu_resize_and_close_to_gpu(clipds, fmt):
         f"clips: cpu vs gpu resize: mean {d.mean():.3f} "
         f"p99 {np.percentile(d, 99):.1f} max {d.max()}"
     )
-    assert d.mean() < 2.0 and np.percentile(d, 99) <= 12
+    assert d.max() <= 1
 
 
 def test_explain_reports_the_cpu_path(root):

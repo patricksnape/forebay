@@ -156,7 +156,8 @@ A pipeline can also run without a GPU, with `to_numpy()`, `to_torch("cpu")` or n
 ([Outputs](../getting-started/outputs.md)). The CPU decode threads then also convert each frame to RGB and
 resize it straight into the host batch. They use the GPU kernel's maths: bilinear sampling at pixel
 centres, chroma at its own resolution, the stream's BT.601, BT.709 or BT.2020 matrix, crops, fit and pad.
-The result is at most one level from the GPU path, on a few pixels. The conversion is vectorised, with
+The result is at most one level from the GPU path, on a few pixels. Neither path averages over the source pixels under an
+output pixel, as the filters of [images](images.md#decoding-and-resizing) do. The conversion is vectorised, with
 AVX2 where the CPU has it, and converts 7,400 frames/s per thread from 320p 4:2:0 to 224². Decoding
 therefore dominates. K400 val (320p, 16 frames at 224², batch 8) runs at about 495 clips/s on a 6-core
 Ryzen 5 3600 with its 12 threads. Several video columns, offsets, spans, buckets and the clip's audio work

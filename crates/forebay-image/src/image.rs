@@ -880,10 +880,6 @@ struct GpuDecode {
 
 const REGION_PAD: usize = 256;
 
-/// Resize::Cpu: largest edge-extended frame (pixels) a clip box past the frame is resized over
-/// (larger boxes fail the item).
-const MAX_EXTENDED_PX: usize = 64 << 20;
-
 /// Resize::Cpu: where the finished planar batch starts in a staging region (after the zero pixel,
 /// aligned for the host consumers a CPU lane hands the region to).
 const CPU_OUT: usize = 64;
@@ -2235,53 +2231,17 @@ struct CpuResize {
     lossless: Vec<u8>,
     rs: fast_image_resize::Resizer,
     dst: fast_image_resize::images::Image<'static>,
-    /// The resized part of a box that reaches past the image (packed RGB), reused.
-    part: Vec<u8>,
-    /// Area and nearest resizes, and every filter of the layouts other than 8-bit RGB.
+    /// The source rows used, resized along x (packed RGB).
+    mid: Vec<u8>,
+    /// Every resize but the bilinear and bicubic ones of 8-bit RGB inside the image.
     exact: Resampler,
-}
-
-/// One axis of a source box `[c0, c0 + n_out s)` over an image of `n_src` pixels, resized to
-/// `n_out` output pixels of `s` source pixels each: the output range `[a, b)` whose footprints lie
-/// inside the image, and each output pixel's weight where the box pads (1 inside, 0 past the
-/// image, partial at its edges): as the GPU kernel weighs them, the share of the footprint's
-/// n = clamp(ceil(s), 1, 4) samples inside the image (bilinear), or whether its centre is
-/// (`bicubic`, whose taps are normalised over the image).
-struct Axis {
-    a: usize,
-    b: usize,
-    cover: Vec<f32>,
-}
-
-impl Axis {
-    fn of(c0: f64, s: f64, n_src: u32, n_out: u32, bicubic: bool) -> Axis {
-        let n = n_src as f64;
-        // (1e-6: a box ending exactly at the image edge keeps its last pixel.)
-        let a = ((-c0 / s - 1e-6).ceil().max(0.0) as usize).min(n_out as usize);
-        let b = (((n - c0) / s + 1e-6).floor().max(0.0) as usize).clamp(a, n_out as usize);
-        let k = (s.ceil() as usize).clamp(1, 4);
-        let cover = (0..n_out as usize)
-            .map(|u| {
-                let inside = |f: f64| (0.0..=n).contains(&(c0 + (u as f64 + f) * s));
-                if bicubic {
-                    inside(0.5) as u32 as f32
-                } else {
-                    (0..k)
-                        .filter(|&i| inside((i as f64 + 0.5) / k as f64))
-                        .count() as f32
-                        / k as f32
-                }
-            })
-            .collect();
-        Axis { a, b, cover }
-    }
 }
 
 /// Decode an item and lay it out at its slot: resized, flipped, planar. The box is the item's crop
 /// draw (`fixed`: a clip's box). A box reaching past the image is black there where the crop mode
-/// pads (letterbox bars, detection canvases: the part inside the image is resized, edge pixels
-/// weighted by their coverage as the GPU kernel's footprint average does), and repeats the image's
-/// edge pixels otherwise (clip boxes past the frame, as the kernel clamps its samples).
+/// pads (letterbox bars, detection canvases: edge pixels weighted by the share of them inside the
+/// image), and repeats the image's edge pixels otherwise (clip boxes past the frame), as the GPU
+/// kernel does.
 #[allow(clippy::too_many_arguments)]
 fn decode_one_cpu(
     dec: &mut Decoder,
@@ -2380,7 +2340,6 @@ fn decode_one_cpu(
         (d.width, d.height, plan.bytes(), full, flags)
     };
     let (flip, pad) = (flags & 1 != 0, flags & 2 != 0);
-    let bicubic = aug.interp == Interp::Bicubic;
     let (h, w) = (aug.out.0 as usize, aug.out.1 as usize);
     let plane = h * w;
     // SAFETY: slot `slot` owns [CPU_OUT + slot * 3 * plane, + 3 * plane) of the staging region (sized
@@ -2391,112 +2350,48 @@ fn decode_one_cpu(
             3 * plane,
         )
     };
-    if matches!(aug.interp, Interp::Nearest | Interp::Area) {
-        cr.exact.run(
-            &cr.scratch[..n],
-            (dw as usize, dh as usize),
-            Pixels::RGB8,
-            crop,
-            aug.interp,
-            (pad, flip),
-            (h, w),
-            Layout::Planar,
-            out,
-        );
-        return Some(());
-    }
-    let alg = ResizeAlg::Convolution(match aug.interp {
-        Interp::Bilinear | Interp::Area | Interp::Nearest => FilterType::Bilinear,
-        Interp::Bicubic => FilterType::CatmullRom, // (Keys a = -0.5: PIL's bicubic)
-    });
-    let src = ImageRef::new(dw, dh, &cr.scratch[..n], PixelType::U8x3).ok()?;
     let inside = crop.x >= 0.0
         && crop.y >= 0.0
         && crop.x + crop.w <= dw as f64
         && crop.y + crop.h <= dh as f64;
-    if inside || !pad {
-        let opt = ResizeOptions::new().resize_alg(alg);
-        if inside {
-            let opt = opt.crop(crop.x, crop.y, crop.w, crop.h);
-            cr.rs.resize(&src, &mut cr.dst, &opt).ok()?;
-        } else {
-            // A clip box past the frame: the frame's edge pixels repeat outside it (as the GPU
-            // kernel clamps its samples), so resize the box over the edge-extended frame.
-            let (ex0, ey0) = (crop.x.min(0.0).floor(), crop.y.min(0.0).floor());
-            let ex1 = (crop.x + crop.w).max(dw as f64).ceil();
-            let ey1 = (crop.y + crop.h).max(dh as f64).ceil();
-            let (ew, eh) = ((ex1 - ex0) as usize, (ey1 - ey0) as usize);
-            if ew * eh > MAX_EXTENDED_PX {
-                return None;
-            }
-            let (ox, oy) = (-ex0 as usize, -ey0 as usize);
-            cr.part.resize(ew * eh * 3, 0);
-            let (sw, img) = (dw as usize, &cr.scratch[..n]);
-            for (y, row) in cr.part.chunks_exact_mut(ew * 3).enumerate() {
-                let sy = y.saturating_sub(oy).min(dh as usize - 1);
-                let line = &img[sy * sw * 3..(sy + 1) * sw * 3];
-                let (left, rest) = row.split_at_mut(ox * 3);
-                let (mid, right) = rest.split_at_mut(sw * 3);
-                mid.copy_from_slice(line);
-                for p in left.as_chunks_mut::<3>().0 {
-                    p.copy_from_slice(&line[..3]);
-                }
-                for p in right.as_chunks_mut::<3>().0 {
-                    p.copy_from_slice(&line[(sw - 1) * 3..]);
-                }
-            }
-            let ext = ImageRef::new(ew as u32, eh as u32, &cr.part, PixelType::U8x3).ok()?;
-            let (cx, cy) = (crop.x - ex0, crop.y - ey0);
-            let opt = opt.crop(
-                cx,
-                cy,
-                crop.w.min(ew as f64 - cx),
-                crop.h.min(eh as f64 - cy),
-            );
-            cr.rs.resize(&ext, &mut cr.dst, &opt).ok()?;
-        }
+    let fir = match aug.interp {
+        Interp::Bilinear => Some((FilterType::Bilinear, 1.0)),
+        Interp::Bicubic => Some((FilterType::CatmullRom, 2.0)), // (Keys a = -0.5: PIL's bicubic)
+        Interp::Area | Interp::Nearest => None,
+    };
+    if let (Some((filter, support)), true) = (fir, inside) {
+        // 8-bit convolutions: the fastest. As PIL and the GPU kernel do, the rows first (of the source rows the
+        // columns' taps reach), then the columns: an 8-bit result between them makes the order show.
+        let reach = support * (crop.h / h as f64).max(1.0) + 1.0;
+        let y0 = (crop.y - reach).floor().max(0.0);
+        let y1 = (crop.y + crop.h + reach).ceil().min(dh as f64);
+        let mut mid = std::mem::take(&mut cr.mid);
+        mid.resize(w * (y1 - y0) as usize * 3, 0);
+        let mut mid = Image::from_vec_u8(w as u32, (y1 - y0) as u32, mid, PixelType::U8x3).ok()?;
+        let src = ImageRef::new(dw, dh, &cr.scratch[..n], PixelType::U8x3).ok()?;
+        let opt = ResizeOptions::new().resize_alg(ResizeAlg::Convolution(filter));
+        let rows = opt.crop(crop.x, y0, crop.w, y1 - y0);
+        // (the shift by y0 rounds: a box that ends on the image's last row must not end past it)
+        let top = crop.y - y0;
+        let columns = opt.crop(0.0, top, w as f64, crop.h.min(y1 - y0 - top));
+        let ok = cr.rs.resize(&src, &mut mid, &rows).is_ok()
+            && cr.rs.resize(&mid, &mut cr.dst, &columns).is_ok();
+        cr.mid = mid.into_vec();
         to_planar(cr.dst.buffer(), w, out, (w, h), flip);
-        return Some(());
+        return ok.then_some(());
     }
-    // The box reaches past the image and pads it: resize the output pixels whose footprints lie
-    // inside it, black around them (edge pixels weighted as the GPU kernel's samples are).
-    let (sx, sy) = (crop.w / w as f64, crop.h / h as f64);
-    let (ax, ay) = (
-        Axis::of(crop.x, sx, dw, w as u32, bicubic),
-        Axis::of(crop.y, sy, dh, h as u32, bicubic),
+    cr.exact.run(
+        &cr.scratch[..n],
+        (dw as usize, dh as usize),
+        Pixels::RGB8,
+        crop,
+        aug.interp,
+        (pad, flip),
+        (h, w),
+        Layout::Planar,
+        out,
     );
-    let (pw, ph) = (ax.b - ax.a, ay.b - ay.a);
-    if pw == 0 || ph == 0 {
-        // (Less than one output pixel of image: black.)
-        out.fill(0);
-        return Some(());
-    }
-    let x0 = (crop.x + ax.a as f64 * sx).clamp(0.0, dw as f64);
-    let y0 = (crop.y + ay.a as f64 * sy).clamp(0.0, dh as f64);
-    let cw = (pw as f64 * sx).min(dw as f64 - x0);
-    let ch = (ph as f64 * sy).min(dh as f64 - y0);
-    let mut buf = std::mem::take(&mut cr.part);
-    buf.resize(pw * ph * 3, 0);
-    let mut part = Image::from_vec_u8(pw as u32, ph as u32, buf, PixelType::U8x3).ok()?;
-    let opt = ResizeOptions::new().crop(x0, y0, cw, ch).resize_alg(alg);
-    let ok = cr.rs.resize(&src, &mut part, &opt).is_ok();
-    let px = part.buffer();
-    for y in 0..h {
-        let (yy, cy) = (y.clamp(ay.a, ay.b - 1) - ay.a, ay.cover[y]);
-        for x in 0..w {
-            let ux = if flip { w - 1 - x } else { x };
-            let xx = ux.clamp(ax.a, ax.b - 1) - ax.a;
-            let s = (yy * pw + xx) * 3;
-            let o = y * w + x;
-            let c = cy * ax.cover[ux];
-            let v = |p: u8| (p as f32 * c).round() as u8;
-            out[o] = v(px[s]);
-            out[plane + o] = v(px[s + 1]);
-            out[2 * plane + o] = v(px[s + 2]);
-        }
-    }
-    cr.part = part.into_vec();
-    ok.then_some(())
+    Some(())
 }
 
 fn decode_worker(
@@ -2533,7 +2428,7 @@ fn decode_worker(
             aug.out.0,
             fast_image_resize::PixelType::U8x3,
         ),
-        part: Vec::new(),
+        mid: Vec::new(),
         exact: Resampler::default(),
     };
     // Layouts other than 8-bit RGB: their JPEG decoder (forebay_codec::image::native).

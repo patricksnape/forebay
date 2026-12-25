@@ -200,6 +200,58 @@ def test_a_jpeg_crops_as_its_decoded_pixels_do(tmp_path, resize, subsampling, op
     )
 
 
+def _textured(rng, h, w):
+    """Noise, stripes one and two pixels wide and hard edges: what a wrong filter gets wrong."""
+    im = rng.normal(128, 40, (h, w, 3))
+    im[: h // 3, ::2] += 90
+    im[h // 3 : h // 2, (np.arange(w) // 2) % 2 == 0] -= 90
+    im[:, w // 2 :] = 255 - im[:, w // 2 :]
+    return np.clip(im, 0, 255).astype(np.uint8)
+
+
+@pytest.mark.parametrize("filt", ["BILINEAR", "BICUBIC"])
+@pytest.mark.parametrize("size", [224, 40, 600], ids=["mild", "strong", "upscale"])
+@pytest.mark.parametrize("op", ["resize", "crop"])
+def test_resizes_are_pils(tmp_path, op, size, filt):
+    """The CPU's and the GPU's resizes of textured images: PIL's and each other's, to rounding."""
+    rng = np.random.default_rng(5)
+    rows, ims = [], []
+    for i in range(6):
+        # (wide: PIL 13 resizes tall images' columns first)
+        h, w = int(rng.integers(300, 420)), int(rng.integers(420, 480))
+        ims.append(PIL.fromarray(_textured(rng, h, w)))
+        p = tmp_path / f"{i:03d}.png"
+        ims[-1].save(p)
+        rows.append({"image": str(p), "label": 0, "width": w, "height": h})
+    fb.index.table(str(tmp_path), rows, file_columns={"image": fb.index.File()})
+    interp = fb.Interpolation[filt]
+    if op == "resize":
+        sizing = fb.Resize((size, size), interpolation=interp)
+    else:
+        sizing = fb.RandomResizedCrop(size, scale=(0.3, 1.0), interpolation=interp)
+    got = {}
+    for resize in (fb.ResizeOn.CPU, fb.ResizeOn.GPU):
+        plan = fb.Plan(fb.Dataset(str(tmp_path)), global_batch_size=6, seed=2)
+        pipe = fb.Pipeline(plan, fb.Image(resize_on=resize)).transform(sizing)
+        it = pipe.to_torch("cuda:0").steps()
+        _, b = next(it)
+        assert b["failures"] == 0
+        got[resize] = b["image"].permute(0, 2, 3, 1).cpu().numpy().astype(int)
+        crops, order = np.asarray(b["crop"]), np.asarray(b["row"])
+        it.close()
+    want = []
+    for (x, y, cw, ch), r in zip(crops.tolist(), order):
+        box = (x, y, x + cw, y + ch)
+        want.append(np.asarray(ims[r].resize((size, size), PIL.Resampling[filt], box=box)))
+    want = np.stack(want).astype(int)
+    cpu, gpu = got[fb.ResizeOn.CPU], got[fb.ResizeOn.GPU]
+    pairs = {"cpu": (cpu, want), "gpu": (gpu, want), "cpu against gpu": (cpu, gpu)}
+    for name, (a, b) in pairs.items():
+        # (2 levels: both passes rounded a sum near a half the other way, a few in a million)
+        d = np.abs(a - b)
+        assert d.max() <= 2 and (d > 1).mean() < 1e-5, (name, d.max(), (d > 1).mean())
+
+
 def _area(img, box, size, pad):
     """Area averaging of the box (x, y, w, h) of an HWC image to size x size.
 

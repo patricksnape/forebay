@@ -368,9 +368,9 @@ GOLDEN: dict[str, str] = {
     "fields-wrap": "8b03a6b24451ec02",
     "fields-drop": "c573985e93a33ef2",
     "fields-partial": "76c602e13d7446a5",
-    "image-wrap": "daf024a0a32970e3",
-    "image-drop": "c1f86e66595654e1",
-    "image-partial": "1f2719270f41d92d",
+    "image-wrap": "5c5c7ae554e79671",
+    "image-drop": "55da3b9015e556b2",
+    "image-partial": "2286ae3af884033b",
     "tokens-global-packed-partial-rank1": "78b76d2ee29df2b4",
     "tensor-raw-global-wrap-failures": "d4f7708ef418d11b",
     "tensor-fbzc-global-wrap-failures": "d4f7708ef418d11b",
@@ -558,7 +558,7 @@ def test_the_gpu_image_path_delivers_the_cpu_paths_samples(data: Data, last: str
         assert sa == sb
         _same(a, b, ["row", "position", "epoch", "draw", "label"])
         assert a["image"].shape == b["image"].shape
-        assert np.abs(a["image"].astype(np.int16) - b["image"].astype(np.int16)).mean() < 8
+        assert np.abs(a["image"].astype(np.int16) - b["image"].astype(np.int16)).max() <= 1
 
 
 if __name__ == "__main__":

@@ -83,6 +83,14 @@ All notable changes to forebay are recorded here. The format follows
   and holds one more float32 batch on the GPU while it runs.
 - RandAugment's rotations, shears and translations of images use float32 too: about 2 times faster on a consumer GPU with
   the default settings. An op's result may differ from PIL's by one level of 255, in under 1% of the pixels.
+- **The default GPU resize gives different pixels.** `BILINEAR` on the GPU is now the antialiased filter of PIL and
+  torchvision, as it already was on the CPU, and `BICUBIC` keeps every weight at strong downscales. With the default
+  settings, in 64 photos resized to 224 x 224, bilinear pixels from the GPU moved by 1.3 levels on average and by at
+  most 53, and now match the CPU's to 1 level. `BICUBIC` pixels moved by 0.2 levels on average and by at most 16 on the
+  CPU, whose passes now run in PIL's order, and 14 on the GPU. A model trained on the old GPU pixels sees slightly
+  different images. Pipelines ran at the same speed to within 2%, except bilinear resizes of 1600 x 1200 JPEGs decoded
+  with nvJPEG, which are 3.9% slower. Letterboxed JPEGs resize 1.6 times faster on the CPU. Video keeps its own bilinear
+  sampling on both devices.
 - Images of layouts other than 8-bit RGB (masks, 16-bit and floating-point images) load much faster: on a 6-core CPU, 3 to
   17 times where the CPU resizes them, and 1.2 to 5.8 times where the GPU does. `AREA` resizes of 8-bit RGB on the
   CPU are 1.8 times faster and `NEAREST` ones 1.2 times. A 16-bit sample resized on the CPU may differ from before by

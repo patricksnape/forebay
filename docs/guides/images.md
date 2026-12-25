@@ -104,7 +104,7 @@ small amount.
 | | `GPU` | the decode threads decode only the crop, and a kernel resizes it on the source's stream |
 | | `CPU` | the decode threads also resize, flip and lay out the image, and the GPU receives a copy (on the CPU path there is no copy). Every sizing chain works: letterbox bars and `ResizeShortestEdge` canvases are black where the box leaves the image, with its edge pixels weighted as the GPU kernel weighs them, and clip boxes past the frame repeat its edge |
 | `dct_scaling=` | `True` (default) | the CPU decode uses 1/2 to 1/8 IDCT scaling when the crop is much larger than the output |
-| `interpolation=` of the sizing transform ([`forebay.Interpolation`][forebay.Interpolation]) | `BILINEAR` (default) | Forebay's footprint-averaged bilinear |
+| `interpolation=` of the sizing transform ([`forebay.Interpolation`][forebay.Interpolation]) | `BILINEAR` (default) | PIL and torchvision antialiased bilinear |
 | | `BICUBIC` | PIL and torchvision antialiased bicubic, the default of open_clip and torchvision |
 | | `AREA` | OpenCV's `INTER_AREA`: each output pixel averages the source pixels under it, weighted by overlap. It is how `forebay.prime` downscales, and the downscale of albumentations and many OpenCV pipelines |
 
@@ -124,21 +124,26 @@ The example compares every variant against the defaults on one batch:
 
 ```text
 variant                    max |diff|  mean |diff|   (levels of 255, against the defaults)
-jpeg=GPU (nvJPEG)                   2        0.183
-jpeg=HARDWARE, share 0.5            2        0.114
-resize_on=CPU                       1        0.179
-dct_scaling=False                   2        0.178
-BICUBIC                             1        0.094
-AREA                                1        0.063
+jpeg=GPU (nvJPEG)                   2        0.286
+jpeg=HARDWARE, share 0.5            2        0.180
+resize_on=CPU                       1        0.001
+dct_scaling=False                   2        0.283
+BICUBIC                             2        0.136
+AREA                                1        0.158
 ```
 
 The toy images are smooth gradients, so this table shows decoder rounding rather than the real difference
-between the filters. In 64 textured images resized to 224 x 224, the CPU and the GPU with the default settings
-differed by 0.27 levels on average and by at most 21, with 0.14% of the pixels more than 3 levels apart.
+between them. In 64 COCO photos resized to 224 x 224 with the default settings, resizing on the CPU and on the
+GPU gave the same pixels to within 1 level. Random `BICUBIC` crops, and either filter on synthetic noise and stripes,
+reach 2 levels in up to 3 samples in a million. With `BILINEAR`, both differed from PIL by 0.5 levels on
+average and by at most 43, and 3.4% of the samples were more than 3 levels apart.
 
-To match a model trained with PIL's resize, turn DCT scaling off. On the same images `BICUBIC` with
-`dct_scaling=False` stayed within 3 levels of PIL on the GPU, and `BILINEAR` with `resize_on=CPU` and
-`dct_scaling=False` within 1.
+DCT scaling is the main cause of that difference: libjpeg-turbo shrinks a large JPEG while decoding it, and PIL decodes
+it whole. To match a model trained with PIL's resize, turn it off with `forebay.Image(dct_scaling=False)`. On the same
+photos `BILINEAR` then stayed within 1 level of PIL on both devices, and within 2 with nvJPEG, which never scales while
+decoding. `BICUBIC` stayed within 1 level in all but about 0.01% of the samples, and those differed by up to 9.
+
+Video frames are resized by another filter, [plain bilinear sampling](video.md), on both devices.
 
 EXIF orientation is not applied, as in PIL: rotate such images before you index them.
 
