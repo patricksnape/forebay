@@ -147,9 +147,13 @@ class _QwenRule:
     def __init__(self, ip: Any) -> None:
         self.ip = ip
         self.tile, self.merge = int(ip.patch_size), int(ip.merge_size)
+        # transformers 4 resizes by these two where both are set, and by `size` otherwise. Its
+        # count of an image's patches reads `size` alone unless it is given them.
+        limits = {k: getattr(ip, k, None) for k in ("min_pixels", "max_pixels")}
+        self.limits = {} if None in limits.values() else limits
         size = ip.size
-        self.least = int(size.get("shortest_edge") or ip.min_pixels)
-        self.most = int(size.get("longest_edge") or ip.max_pixels)
+        self.least = int(self.limits.get("min_pixels") or size["shortest_edge"])
+        self.most = int(self.limits.get("max_pixels") or size["longest_edge"])
         self.filter = _filter(ip)
         if not getattr(ip, "do_resize", True):
             raise ValueError("forebay.ingest.Chat(images=): the image processor must resize images")
@@ -176,8 +180,7 @@ class _QwenRule:
             by = math.sqrt(self.least / (h * w))
             h1, w1 = (math.ceil(x * by / f) * f for x in (h, w))
         rows, cols = h1 // self.tile, w1 // self.tile
-        # (transformers 4 takes no None for the third argument)
-        theirs = int(self.ip.get_number_of_image_patches(h, w, {}))
+        theirs = int(self.ip.get_number_of_image_patches(h, w, self.limits))
         if theirs != rows * cols:
             raise ValueError(
                 f"forebay.ingest.Chat(images=): the image processor {type(self.ip).__name__} cuts "

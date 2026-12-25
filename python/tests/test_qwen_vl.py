@@ -4,6 +4,7 @@ transformers, torch and the tokenizer (from the Hugging Face hub or its cache)."
 
 from __future__ import annotations
 
+import inspect
 import json
 import sys
 from pathlib import Path
@@ -43,8 +44,10 @@ def processor(request: pytest.FixtureRequest) -> Any:
     except OSError as e:
         # No network and not in the cache.
         pytest.skip(str(e))
-    size = {"shortest_edge": 56 * 56, "longest_edge": 448 * 448}
-    images = transformers.Qwen2VLImageProcessor(size=size, patch_size=request.param)
+    # As from_pretrained(max_pixels=) makes it from the hub's settings.
+    hub = {"min_pixels": 56 * 56, "max_pixels": 28 * 28 * 16384, "patch_size": request.param}
+    kind = getattr(transformers, "Qwen2VLImageProcessorFast", transformers.Qwen2VLImageProcessor)
+    images = kind.from_dict(hub, max_pixels=448 * 448)
     videos = transformers.Qwen2VLVideoProcessor()
     return models.Qwen2_5_VLProcessor(images, tokenizer, videos, chat_template=TEMPLATE)
 
@@ -153,14 +156,14 @@ def test_ids_pixels_grids_and_positions_are_the_processors(tmp_path: Path, proce
     assert got["pixel_values"].shape == pixels.shape
     assert float((got["pixel_values"] - pixels).abs().max()) < 0.02 / 255 / 0.28
     model = _model(processor).model
-    want = [
-        model.get_rope_index(
-            r["input_ids"],
-            (r["input_ids"] == model.config.image_token_id).int(),
-            r.get("image_grid_thw"),
-        )[0][:, 0]
-        for r in refs
-    ]
+    # (transformers 4 finds the images by itself)
+    kinds = "mm_token_type_ids" in inspect.signature(model.get_rope_index).parameters
+    want = []
+    for r in refs:
+        kw = {"input_ids": r["input_ids"], "image_grid_thw": r.get("image_grid_thw")}
+        if kinds:
+            kw["mm_token_type_ids"] = (r["input_ids"] == model.config.image_token_id).int()
+        want.append(model.get_rope_index(**kw)[0][:, 0])
     assert torch.equal(got["position_ids"][1:, 0], torch.cat(want, 1))
     # The batch's own columns: each image's first id, and its patches.
     starts = batch["image_starts"]
