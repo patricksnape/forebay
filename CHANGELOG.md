@@ -9,6 +9,11 @@ All notable changes to forebay are recorded here. The format follows
 
 ### Added
 
+- Several `forebay.Image` sources may read one column, each with a `name` and transforms of its own. The image is read and
+  decoded once. `forebay.Image(random_group=)` is a label for its random choices: images with different labels crop, flip
+  and change colour independently, as the multi-crop of DINO needs.
+- `Pipeline.block_masks(forebay.BlockMasks(grid, ratio=, p=))` draws block masks of each image's patches, as BEiT, iBOT and
+  DINOv2 do, with the number of masked patches in host memory.
 - `forebay.RandomSolarize(threshold, p=)` inverts the bright values of an image, as torchvision's `RandomSolarize`.
 - `forebay.Grayscale()` converts images to one grey channel after the colour transforms, as torchvision's `Grayscale`.
   `Normalize` then takes one mean and one standard deviation.
@@ -85,6 +90,9 @@ All notable changes to forebay are recorded here. The format follows
 
 ### Changed
 
+- `.transform` moves only the masks, boxes and points that belong to the images it transforms (`belongs_to=`). With
+  several images, a chain on one of them moved the others' too. Transforms that size an image may now follow the
+  transforms of another image.
 - `forebay.Pixels(channels=1)` converts colour images to grey. They failed to decode. JPEGs read as one 8-bit channel
   decode only their brightness, and only the crop, with DCT scaling as RGB ones do.
 - `batch["start"]` of `forebay.Audio` is in seconds, as it is for video. `batch["start_sample"]` is the same position in

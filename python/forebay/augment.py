@@ -34,9 +34,9 @@ batches are the same for any rank layout, thread count or resume. `reference()` 
 draws through torchvision op by op (the correctness oracle: allclose to the fused path).
 
 Ops apply in this order (pass them in it): geometric ops, ColorJitter, RandomGrayscale,
-RandomGamma, GaussianBlur, RandomSolarize, Grayscale, Normalize, RandomErasing. Other spatial targets of the
-batch (masks, depth, flow, points, boxes by forebay.kinds) get the geometric ops through
-forebay.geometric with the same draws; photometric ops touch only the augmented columns.
+RandomGamma, GaussianBlur, RandomSolarize, Grayscale, Normalize, RandomErasing. Other spatial
+targets of the batch (masks, depth, flow, points, boxes by forebay.kinds) get the geometric ops
+through forebay.geometric with the same draws; photometric ops touch only the augmented columns.
 """
 
 from __future__ import annotations
@@ -73,7 +73,7 @@ from forebay.geometric import (
     VFlip,
     _targets_of,
 )
-from forebay.random import batch_draws, uniform
+from forebay.random import batch_draws, salted, uniform
 from forebay.geometric import params_reference as _geometric_params_reference
 
 if TYPE_CHECKING:
@@ -626,9 +626,7 @@ def _native_aug(ops: Sequence[AugOp]) -> _forebay.AugSpec:
         if bl is None
         else F.Blur(sigma=f2(bl.sigma), p=float(bl.p), kernel_size=int(bl.kernel_size)),
         box_blur=None if bb is None else F.BoxBlur(size=f2(bb.size), p=float(bb.p)),
-        solarize=None
-        if so is None
-        else F.Solarize(threshold=so.threshold / 255, p=float(so.p)),
+        solarize=None if so is None else F.Solarize(threshold=so.threshold / 255, p=float(so.p)),
         noise=None
         if nz is None
         else F.Noise(
@@ -730,8 +728,8 @@ def params_reference(
 
     Returns `geometric` ([`forebay.geometric.params_reference`][forebay.geometric.params_reference],
     or `None`), ColorJitter factors `[n, 4]` and order codes `[n, 4]`, grayscale `[n]`, gamma
-    `[n]`, blur on / sigma `[n]`, solarize threshold `[n]` (2: none), erase box `[n, 4]` (i, j, h, w; h = 0: none), occlusion boxes,
-    output size `(ch, cw)`.
+    `[n]`, blur on / sigma `[n]`, solarize threshold `[n]` (2: none), erase box
+    `[n, 4]` (i, j, h, w; h = 0: none), occlusion boxes, output size `(ch, cw)`.
 
     Args:
         ops: Augment ops, in the order `Pipeline.transform` requires.
@@ -1252,6 +1250,7 @@ class Augment:
         targets: `{column: role}` for the other spatial targets, as the sources and stages declare
             them. `None`: none.
         dtype: The output dtype of the augmented columns. `None` means float32.
+        salt: Mixed into the draw keys: the images' random group's (0: the samples' own draws).
 
     Raises:
         TypeError: An op is not an augmentation op.
@@ -1265,8 +1264,10 @@ class Augment:
         columns: Iterable[str],
         targets: Mapping[str, Role | str] | None = None,
         dtype: DTypeArg | None = None,
+        salt: int = 0,
     ) -> None:
         _check(ops)
+        self.salt = salt
         self.ops, self.columns, self.dtype = tuple(ops), tuple(columns), dtype
         self.targets = targets
         # (what moves the targets: RandAugment's rotations, shears and translations do too)
@@ -1311,10 +1312,10 @@ class Augment:
             if c not in self.columns and r is not Role.NONE and c in columns
         ]
         if not moved:
-            return _forebay.DeliveryStage.augment(ex, images)
+            return _forebay.DeliveryStage.augment(ex, images, salt=self.salt)
         geo = geometric_exec(self._geo, device)
         assert geo is not None
-        return _forebay.DeliveryStage.augment(ex, images, (geo, moved))
+        return _forebay.DeliveryStage.augment(ex, images, (geo, moved), salt=self.salt)
 
     def _others(self, batch: Batch) -> dict[str, Role]:
         if self.targets is None:
@@ -1337,7 +1338,7 @@ class Augment:
         """
         out = dict(batch)
         cols = [c for c in self.columns if c in batch]
-        pos = np.asarray(batch_draws(batch), np.int64)
+        pos = salted(batch_draws(batch), self.salt)
         lead = (
             cols
             and batch[cols[0]].ndim == 5

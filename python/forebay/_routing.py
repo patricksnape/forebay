@@ -138,7 +138,8 @@ OWN_WINDOWS: frozenset[Engine] = frozenset({Engine.AUDIO, Engine.VIDEO})
 class Source:
     """One source of a pipeline: what it is, the columns it reads, and the unit it reads.
 
-    `name` tells apart sources of one engine that read one column (two decoders of it)."""
+    `name` tells apart sources of one engine that read one column (two decoders of it), and is the
+    first image's of a column that several images read."""
 
     content: Content
     columns: tuple[str, ...]
@@ -225,13 +226,17 @@ def sources(pipe: Pipeline) -> list[Source]:
         out.append(Source(Content.ARRAY, (), Unit.GRID))
     for vd in ([pipe._video] if pipe._video is not None else []) + list(pipe._more_videos):
         out.append(Source(Content.VIDEO, (vd.column,), unit if unit is Unit.MEDIA else Unit.CLIPS))
+    # (the images of one column: one engine, which reads and decodes it once)
+    first = {im.column: im for im in reversed(images)}
     out.extend(
         Source(
             Content.IMAGE,
             (im.column,),
             unit if unit is Unit.MEDIA else Unit.CLIPS if im.clips is not None else Unit.ROWS,
+            im.name,
         )
         for im in images
+        if first[im.column] is im
     )
     if pipe._tensors:
         chunked = _chunked(pipe, unit, fn)

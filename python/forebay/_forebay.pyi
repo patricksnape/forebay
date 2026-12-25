@@ -72,6 +72,8 @@ __all__ = [
     "DrawOp",
     "MixupMode",
     "MixupSpec",
+    "BlockMaskSpec",
+    "block_masks",
     "ExprKind",
     "ExprOp",
     "ShapeItem",
@@ -811,6 +813,28 @@ class RaSpec:
     def translate_pct(self) -> float: ...
 
 @final
+class BlockMaskSpec:
+    def __new__(
+        cls,
+        *,
+        grid: tuple[int, int],
+        ratio: tuple[float, float],
+        p: float,
+        min_patches: int,
+        aspect: float,
+    ) -> Self: ...
+    @property
+    def grid(self) -> tuple[int, int]: ...
+    @property
+    def ratio(self) -> tuple[float, float]: ...
+    @property
+    def p(self) -> float: ...
+    @property
+    def min_patches(self) -> int: ...
+    @property
+    def aspect(self) -> float: ...
+
+@final
 class MixupSpec:
     def __new__(
         cls,
@@ -956,6 +980,9 @@ def augment_draws(
 ) -> dict[str, _DrawValue]: ...
 def randaugment_draws(spec: RaSpec, draws: _Ints) -> tuple[_Arr, _Arr]: ...
 def mixup_draws(spec: MixupSpec, draws: _Ints, h: int, w: int) -> dict[str, _Arr]: ...
+
+#: (bool [B, patches], int64 [B] masked patches), as bytes.
+def block_masks(spec: BlockMaskSpec, draws: _Ints) -> tuple[bytearray, bytearray]: ...
 def mosaic_tables(
     spec: MosaicSpec, draws: _Ints, sizes: _Ints, boxes: Sequence[_Floats], cls: Sequence[_Ints]
 ) -> tuple[dict[str, _Arr], _PackedBoxes]: ...
@@ -1404,7 +1431,8 @@ _Settled: TypeAlias = tuple[list[tuple[int, int]], list[int]]
 #: ImageLane.next: (step, images, positions, (rows, failures, crops (float32 x, y, w, h per image,
 #: as bytes), flips (one byte per image; empty when not drawn), extra, units, epochs, valid items),
 #: [(field, tensor)], short-edge (height, width) per item (empty otherwise), failed examples
-#: (`_Settled`)); positions, rows, units, epochs and sizes as int64 buffers.
+#: (`_Settled`)), each further output's (images, crops, flips); positions, rows, units, epochs and
+#: sizes as int64 buffers.
 _NextBatch: TypeAlias = tuple[
     int,
     GpuTensor | HostTensor,
@@ -1424,6 +1452,19 @@ _NextBatch: TypeAlias = tuple[
     _Settled,
     bytearray | None,
     list[tuple[str, bytearray, list[int]]],
+    list[tuple[GpuTensor | HostTensor, bytes, bytes]],
+]
+#: A further output of an image engine: its name, size, scale, ratio, flip, crop (mode, resize,
+#: letterbox), interpolation and draw salt.
+_ImageOutput: TypeAlias = tuple[
+    str,
+    tuple[int, int],
+    tuple[float, float],
+    tuple[float, float],
+    bool,
+    tuple[str, list[int] | None, bool],
+    str,
+    int,
 ]
 #: VideoLane.next: (step, frames, audio, rows, positions, starts, (failures, failed examples
 #: (`_Settled`), bucket, short, frame index, crop rects, units, feature windows and their rows,
@@ -1519,6 +1560,7 @@ class DeliveryStage:
         images: list[tuple[tuple[int | None, str | None], bool]],
         followers: tuple[GeometricExec, list[tuple[Role, tuple[int | None, str | None]]]]
         | None = None,
+        salt: int = ...,
     ) -> DeliveryStage: ...
     @staticmethod
     def follow_crops(
@@ -1527,6 +1569,11 @@ class DeliveryStage:
         masks: list[tuple[str, tuple[int | None, str | None]]],
         targets: list[tuple[Role, tuple[int | None, str | None]]],
         host: list[tuple[int | None, str | None]],
+    ) -> DeliveryStage: ...
+    #: images: (column, draw salt, the masks' key, their counts' key).
+    @staticmethod
+    def block_masks(
+        spec: BlockMaskSpec, images: list[tuple[tuple[int | None, str | None], int, str, str]]
     ) -> DeliveryStage: ...
     @staticmethod
     def mixup(
@@ -1631,6 +1678,8 @@ class ImageLane:
         failure_log: FailureLog | None = ...,
         feed: JoinFeed | None = ...,
         media: MediaFeed | None = ...,
+        draw_salt: int = ...,
+        more: Sequence[_ImageOutput] = ...,
     ) -> Self: ...
     @property
     def len(self) -> int: ...
@@ -1641,8 +1690,9 @@ class ImageLane:
     def step(self) -> int: ...
     def counters(self) -> dict[str, int]: ...
     #: (float32 [n x 4] crop bytes, uint8 [n] flip bytes).
+    #: output: 0 for the first, then `more`'s.
     def item_crops(
-        self, out: tuple[int, int], widths: _Ints, heights: _Ints, draws: _Ints
+        self, out: tuple[int, int], widths: _Ints, heights: _Ints, draws: _Ints, output: int
     ) -> tuple[bytes, bytes]: ...
     def deliver(
         self, stages: list[DeliveryStage], *, draws: str, seed: int, trim: bool, depth: int
@@ -1722,6 +1772,8 @@ class ImagePlanner:
         gpu_pool_mb: int = ...,
         pool_sizes: Sequence[tuple[int, int]] | None = ...,
         pixels: tuple[int, str, bool] | None = ...,
+        draw_salt: int = ...,
+        more: Sequence[_ImageOutput] = ...,
     ) -> Self: ...
     @property
     def len(self) -> int: ...

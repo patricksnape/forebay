@@ -1156,6 +1156,8 @@ pub(crate) type NextBatch<'py> = (
     Settled,
     Option<Bound<'py, PyByteArray>>,
     Vec<(String, Bound<'py, PyByteArray>, Vec<usize>)>,
+    // (each further output's images, crops and flips)
+    Vec<(LaneTensor, Bound<'py, PyBytes>, Bound<'py, PyBytes>)>,
 );
 /// A lane batch's tensor as Python receives it: a GpuTensor, or a HostTensor from a CPU lane.
 #[derive(IntoPyObject)]
@@ -1526,7 +1528,7 @@ impl ImageLane {
         kind="manifest", resize="gpu", clip_frames=0, clip_units=None,
         clip_jitter=(0.0, 0.0), clip_extra=None, staging_mb=0, clip_extra_rows=None, format="auto", gpu_decompress=false, nvcomp_lib=None, merge_batches=0, window_reuse=0,
         window_pool_mb=256, window_block_mb=16, rule="none", rule_policy="carry", weights=None, mixture=None, last="wrap", draws="per-use", order=None,
-        groups=None, gpu_pool_mb=0, crop_mode="random_resized", crop_resize=None, letterbox=false, buckets=None, sample_buckets=None, blob="image", tuning=None, window_columns=None, window_plan=None, jpeg_decode="cpu", jpeg_share=0.25, nvjpeg_lib=None, short_edge=None, item_sizes=None, interpolation="bilinear", fields=None, pixels=None, jpeg2000="cpu", nvjpeg2k_lib=None, tiff="cpu", nvtiff_lib=None, pool_sizes=None, on_failure="replace", report_failures=false, failure_log=None, feed=None, media=None))]
+        groups=None, gpu_pool_mb=0, crop_mode="random_resized", crop_resize=None, letterbox=false, buckets=None, sample_buckets=None, blob="image", tuning=None, window_columns=None, window_plan=None, jpeg_decode="cpu", jpeg_share=0.25, nvjpeg_lib=None, short_edge=None, item_sizes=None, interpolation="bilinear", fields=None, pixels=None, jpeg2000="cpu", nvjpeg2k_lib=None, tiff="cpu", nvtiff_lib=None, pool_sizes=None, on_failure="replace", report_failures=false, failure_log=None, feed=None, media=None, draw_salt=0, more=Vec::new()))]
     #[allow(clippy::too_many_arguments)]
     fn new(
         py: Python<'_>,
@@ -1600,6 +1602,8 @@ impl ImageLane {
         failure_log: Option<PyRef<'_, crate::failures::FailureLog>>,
         feed: Option<Bound<'_, crate::join::JoinFeed>>,
         media: Option<PyRef<'_, crate::media::MediaFeed>>,
+        draw_salt: u64,
+        more: Vec<OutputArg>,
     ) -> PyResult<Self> {
         let weights = weights.map(|v| v.0); // (read through the buffer protocol)
         let groups = groups.map(|v| v.0); // (read through the buffer protocol)
@@ -1655,6 +1659,8 @@ impl ImageLane {
             order,
             groups,
         )?;
+        cfg.draw_salt = draw_salt;
+        cfg.more = parse_outputs(more)?;
         cfg.pixels = parse_pixels(pixels)?;
         cfg.fields = field_columns(fields.unwrap_or_default())?;
         cfg.failures = Policy::parse(on_failure, report_failures).map_err(err)?;
@@ -1697,55 +1703,25 @@ impl ImageLane {
             }
         };
         cfg.nvtiff_lib = nvtiff_lib;
-        cfg.interpolation = match interpolation {
-            "bilinear" => forebay_image::image::Interp::Bilinear,
-            "bicubic" => forebay_image::image::Interp::Bicubic,
-            "area" => forebay_image::image::Interp::Area,
-            "nearest" => forebay_image::image::Interp::Nearest,
-            _ => {
-                return Err(PyValueError::new_err(
-                    "interpolation: 'bilinear', 'bicubic', 'area' or 'nearest'",
-                ));
-            }
-        };
+        cfg.interpolation = parse_interpolation(interpolation)?;
         cfg.gpu_pool_bytes = gpu_pool_mb << 20;
         cfg.pool_sizes = pool_sizes.map(std::sync::Arc::new);
-        use forebay_image::image::{CenterResize as CR, CropMode as CM};
-        cfg.crop = match (crop_mode, crop_resize.as_deref()) {
-            ("random_resized", _) => CM::RandomResized,
-            ("none", _) if letterbox => CM::Letterbox,
-            ("none", _) => CM::Whole,
-            ("center", Some([h, w])) if letterbox => CM::Center(CR::Letterbox(*h, *w)),
-            ("center", Some([n])) => forebay_image::image::CropMode::Center(
-                forebay_image::image::CenterResize::Short(*n),
-            ),
-            ("center", Some([h, w])) => forebay_image::image::CropMode::Center(
-                forebay_image::image::CenterResize::Squash(*h, *w),
-            ),
-            ("center", None) => forebay_image::image::CropMode::Center(
-                forebay_image::image::CenterResize::Short(size.0.max(size.1) * 8 / 7),
-            ),
-            ("cover", _) => CM::Center(CR::Cover),
-            ("short_edge", _) => {
-                let Some((choices, max_size, div)) = &short_edge else {
-                    return Err(PyValueError::new_err(
-                        "crop='short_edge' needs short_edge=(choices, max_size, divisibility)",
-                    ));
-                };
-                if item_sizes.is_none() {
-                    return Err(PyValueError::new_err(
-                        "crop='short_edge' needs item_sizes (the rows' width, height)",
-                    ));
-                }
-                CM::ShortEdge(forebay_image::image::ShortEdge::new(
-                    choices, *max_size, *div,
-                ))
-            }
-            _ => {
+        cfg.crop = if crop_mode == "short_edge" {
+            let Some((choices, max_size, div)) = &short_edge else {
                 return Err(PyValueError::new_err(
-                    "crop: 'random_resized', 'center' (crop_resize = short side or (h, w)), 'cover' or 'none'",
+                    "crop='short_edge' needs short_edge=(choices, max_size, divisibility)",
+                ));
+            };
+            if item_sizes.is_none() {
+                return Err(PyValueError::new_err(
+                    "crop='short_edge' needs item_sizes (the rows' width, height)",
                 ));
             }
+            forebay_image::image::CropMode::ShortEdge(forebay_image::image::ShortEdge::new(
+                choices, *max_size, *div,
+            ))
+        } else {
+            parse_crop(crop_mode, crop_resize.as_deref(), letterbox, size)?
         };
         cfg.item_sizes = item_sizes.map(std::sync::Arc::new);
         cfg.blob = blob.into();
@@ -1870,6 +1846,7 @@ impl ImageLane {
         widths: Values<i64>,
         heights: Values<i64>,
         draws: Values<i64>,
+        output: usize,
     ) -> PyResult<(
         Bound<'py, pyo3::types::PyBytes>,
         Bound<'py, pyo3::types::PyBytes>,
@@ -1882,17 +1859,10 @@ impl ImageLane {
             .collect();
         let draws: Vec<u64> = draws.0.into_iter().map(|p| p as u64).collect();
         let got = open_lane(py, &self.lane, "image", |l| {
-            l.item_crops(out, &sizes, &draws)
+            l.item_crops(output, out, &sizes, &draws)
         })?;
-        let crops: Vec<u8> = got
-            .iter()
-            .flat_map(|(c, _)| c.iter().flat_map(|v| v.to_le_bytes()))
-            .collect();
-        let flips: Vec<u8> = got.iter().map(|(_, f)| *f as u8).collect();
-        Ok((
-            pyo3::types::PyBytes::new(py, &crops),
-            pyo3::types::PyBytes::new(py, &flips),
-        ))
+        let (crops, flips): (Vec<_>, Vec<_>) = got.into_iter().unzip();
+        Ok(drawn_bytes(py, &crops, &flips))
     }
 
     /// Next batch ([`NextBatch`]). The GIL is released while waiting.
@@ -1959,6 +1929,92 @@ impl ImageLane {
     }
 }
 
+/// The crop of the settings `mode`, `resize` and `letterbox` for outputs of `size`.
+fn parse_crop(
+    mode: &str,
+    resize: Option<&[u32]>,
+    letterbox: bool,
+    size: (u32, u32),
+) -> PyResult<forebay_image::image::CropMode> {
+    use forebay_image::image::{CenterResize as CR, CropMode as CM};
+    Ok(match (mode, resize) {
+        ("random_resized", _) => CM::RandomResized,
+        ("none", _) if letterbox => CM::Letterbox,
+        ("none", _) => CM::Whole,
+        ("center", Some([h, w])) if letterbox => CM::Center(CR::Letterbox(*h, *w)),
+        ("center", Some([n])) => CM::Center(CR::Short(*n)),
+        ("center", Some([h, w])) => CM::Center(CR::Squash(*h, *w)),
+        ("center", None) => CM::Center(CR::Short(size.0.max(size.1) * 8 / 7)),
+        ("cover", _) => CM::Center(CR::Cover),
+        _ => {
+            return Err(PyValueError::new_err(
+                "crop: 'random_resized', 'center' (crop_resize = short side or (h, w)), 'cover' or 'none'",
+            ));
+        }
+    })
+}
+
+fn parse_interpolation(name: &str) -> PyResult<forebay_image::image::Interp> {
+    use forebay_image::image::Interp;
+    Ok(match name {
+        "bilinear" => Interp::Bilinear,
+        "bicubic" => Interp::Bicubic,
+        "area" => Interp::Area,
+        "nearest" => Interp::Nearest,
+        _ => {
+            return Err(PyValueError::new_err(
+                "interpolation: 'bilinear', 'bicubic', 'area' or 'nearest'",
+            ));
+        }
+    })
+}
+
+/// A further output of an image engine (`ImageLane`'s `more`), as [`forebay_image::image::Output`]: the crop as
+/// (mode, resize, letterbox).
+type OutputArg = (
+    String,
+    (u32, u32),
+    (f64, f64),
+    (f64, f64),
+    bool,
+    (String, Option<Vec<u32>>, bool),
+    String,
+    u64,
+);
+
+fn parse_outputs(args: Vec<OutputArg>) -> PyResult<Vec<forebay_image::image::Output>> {
+    args.into_iter()
+        .map(
+            |(name, size, scale, ratio, flip, (mode, resize, letterbox), interpolation, salt)| {
+                Ok(forebay_image::image::Output {
+                    name,
+                    size,
+                    scale,
+                    ratio,
+                    flip,
+                    crop: parse_crop(&mode, resize.as_deref(), letterbox, size)?,
+                    interpolation: parse_interpolation(&interpolation)?,
+                    draw_salt: salt,
+                })
+            },
+        )
+        .collect()
+}
+
+/// Crops and flips as bytes: one buffer each, not a Python object per value.
+fn drawn_bytes<'py>(
+    py: Python<'py>,
+    crops: &[[f32; 4]],
+    flips: &[bool],
+) -> (Bound<'py, PyBytes>, Bound<'py, PyBytes>) {
+    let crops: Vec<u8> = crops
+        .iter()
+        .flat_map(|c| c.iter().flat_map(|v| v.to_le_bytes()))
+        .collect();
+    let flips: Vec<u8> = flips.iter().map(|&f| f as u8).collect();
+    (PyBytes::new(py, &crops), PyBytes::new(py, &flips))
+}
+
 /// An image batch as Python receives it ([`NextBatch`]).
 pub(crate) fn image_next(
     py: Python<'_>,
@@ -1966,13 +2022,7 @@ pub(crate) fn image_next(
     draws: Option<Vec<u64>>,
     kept: Vec<crate::delivery::Kept>,
 ) -> NextBatch<'_> {
-    // (crops and flips as bytes: one buffer each, not a Python object per value)
-    let crops: Vec<u8> = b
-        .crops
-        .iter()
-        .flat_map(|c| c.iter().flat_map(|v| v.to_le_bytes()))
-        .collect();
-    let flips: Vec<u8> = b.flips.iter().map(|&f| f as u8).collect();
+    let (crops, flips) = drawn_bytes(py, &b.crops, &b.flips);
     (
         b.step,
         LaneTensor::from(b.images),
@@ -1980,8 +2030,8 @@ pub(crate) fn image_next(
         (
             i64_buffer(py, b.rows.iter().map(|&r| r as i64)),
             b.failures,
-            PyBytes::new(py, &crops),
-            PyBytes::new(py, &flips),
+            crops,
+            flips,
             b.extra.map(LaneTensor::from),
             i64_buffer(py, b.units.iter().map(|&u| u as i64)),
             i64_buffer(py, b.epochs.iter().map(|&e| e as i64)),
@@ -2001,6 +2051,13 @@ pub(crate) fn image_next(
                     i64_buffer(py, k.from.into_iter().flatten()),
                     k.counts,
                 )
+            })
+            .collect(),
+        b.more
+            .into_iter()
+            .map(|o| {
+                let (crops, flips) = drawn_bytes(py, &o.crops, &o.flips);
+                (LaneTensor::from(o.images), crops, flips)
             })
             .collect(),
     )
@@ -2095,7 +2152,7 @@ impl ImagePlanner {
         kind="manifest", resize="gpu", clip_frames=0, clip_units=None,
         clip_jitter=(0.0, 0.0), clip_extra=None, staging_mb=0, clip_extra_rows=None, format="auto", gpu_decompress=false, nvcomp_lib=None, merge_batches=0, window_reuse=0,
         window_pool_mb=256, window_block_mb=16, rule="none", rule_policy="carry", weights=None, mixture=None, last="wrap", draws="per-use", order=None,
-        groups=None, blob="image", tuning=None, window_columns=None, window_plan=None, gpu_pool_mb=0, pool_sizes=None, pixels=None))]
+        groups=None, blob="image", tuning=None, window_columns=None, window_plan=None, gpu_pool_mb=0, pool_sizes=None, pixels=None, draw_salt=0, more=Vec::new()))]
     #[allow(clippy::too_many_arguments)]
     #[allow(unused_variables)]
     fn new(
@@ -2149,6 +2206,8 @@ impl ImagePlanner {
         gpu_pool_mb: usize,
         pool_sizes: Option<Vec<(u32, u32)>>,
         pixels: Option<(u32, String, bool)>,
+        draw_salt: u64,
+        more: Vec<OutputArg>,
     ) -> PyResult<Self> {
         let weights = weights.map(|v| v.0); // (read through the buffer protocol)
         let groups = groups.map(|v| v.0); // (read through the buffer protocol)
@@ -2202,6 +2261,8 @@ impl ImagePlanner {
         cfg.gpu_pool_bytes = gpu_pool_mb << 20;
         cfg.pool_sizes = pool_sizes.map(std::sync::Arc::new);
         cfg.pixels = parse_pixels(pixels)?;
+        cfg.draw_salt = draw_salt;
+        cfg.more = parse_outputs(more)?;
         let planner = py
             .detach(|| forebay_image::image::ImagePlanner::new(cfg))
             .map_err(err)?;

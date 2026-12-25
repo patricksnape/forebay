@@ -85,7 +85,7 @@ PyTorch pipeline and leaves `pipe` available for inspecting NumPy arrays.
 | Part | Options |
 |---|---|
 | Sources | [`Image`][forebay.Image], [`Video`][forebay.Video], [`Audio`][forebay.Audio], [`Tokens`][forebay.Tokens], [`Text`][forebay.Text], [`Tensor`][forebay.Tensor], [`Fields`][forebay.Fields], [`Bytes`][forebay.Bytes], [`Python`][forebay.Python] |
-| Stages | [`.transform`][forebay.Pipeline.transform], [`.mosaic`][forebay.Pipeline.mosaic], [`.mixup`][forebay.Pipeline.mixup], [`.kernel`][forebay.Pipeline.kernel], [`.heatmaps`][forebay.Pipeline.heatmaps], [`.map`][forebay.Pipeline.map] |
+| Stages | [`.transform`][forebay.Pipeline.transform], [`.mosaic`][forebay.Pipeline.mosaic], [`.mixup`][forebay.Pipeline.mixup], [`.kernel`][forebay.Pipeline.kernel], [`.heatmaps`][forebay.Pipeline.heatmaps], [`.block_masks`][forebay.Pipeline.block_masks], [`.map`][forebay.Pipeline.map] |
 | Outputs | [`.to_numpy`][forebay.Pipeline.to_numpy], [`.to_torch`][forebay.Pipeline.to_torch], [`.to_jax`][forebay.Pipeline.to_jax], [`.to_dlpack`][forebay.Pipeline.to_dlpack] |
 
 If your samples pair data from different tables, [combine them into one dataset](../guides/ingest.md)
@@ -333,7 +333,7 @@ stays exact. The text column `kind` arrives as integer codes. The last line
 of output lists the names in code order. For example, code 2 means `fox`.
 
 Stages can change or add entries. For example, `.transform` changes `image`,
-`.mixup` adds `target` and `.heatmaps` adds `heatmap`. Forebay checks for
+`.mixup` adds `target`, `.heatmaps` adds `heatmap` and `.block_masks` adds `image_mask`. Forebay checks for
 [reserved names][forebay.keys] when you build the pipeline. Leave these
 entries intact in your own `.map` functions.
 

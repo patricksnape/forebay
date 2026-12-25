@@ -117,6 +117,10 @@ them.
     options:
       heading_level: 3
 
+::: forebay.Pipeline.block_masks
+    options:
+      heading_level: 3
+
 ::: forebay.Pipeline.mixup
     options:
       heading_level: 3

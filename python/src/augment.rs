@@ -187,6 +187,20 @@ fn mixup_draws<'py>(
     Ok(out)
 }
 
+/// The block masks (forebay.masks): bool [B, rows * columns], and how many patches each masks, int64 [B].
+#[pyfunction]
+fn block_masks<'py>(
+    py: Python<'py>,
+    spec: plan::BlockMaskSpec,
+    draws: Values<i64>,
+) -> PyResult<(Bound<'py, PyAny>, Bound<'py, PyAny>)> {
+    let keys: Vec<u64> = draws.0.iter().map(|&d| d as u64).collect();
+    let (masks, counts) = py.detach(|| plan::block_masks(&spec, &keys));
+    let masks = pyo3::types::PyByteArray::new(py, &masks).into_any();
+    let counts: Vec<u8> = counts.iter().flat_map(|c| c.to_le_bytes()).collect();
+    Ok((masks, pyo3::types::PyByteArray::new(py, &counts).into_any()))
+}
+
 /// A batch's output boxes and classes, packed: (boxes float32 [m, 4] bytes, classes int64 [m] bytes, the
 /// boxes per image), writable.
 pub(crate) type PackedBoxes<'py> = (
@@ -297,6 +311,8 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<plan::DrawOp>()?;
     m.add_class::<plan::MixupMode>()?;
     m.add_class::<plan::MixupSpec>()?;
+    m.add_class::<plan::BlockMaskSpec>()?;
+    m.add_function(wrap_pyfunction!(block_masks, m)?)?;
     {
         use forebay_plan::kernel as k;
         m.add_class::<k::ExprKind>()?;

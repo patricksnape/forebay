@@ -40,6 +40,8 @@ pub enum DrawOp {
     Noise = 23,
     Solarize = 24,
     RandAugment = 32,
+    /// Block masks of an image's patches ([`block_masks`]).
+    BlockMask = 40,
     /// Mixup's decision, switch, box and Beta's X gamma.
     Mixup = 48,
     /// Beta's Y gamma.
@@ -1136,6 +1138,73 @@ pub fn augment_params(spec: &AugSpec, draws: &[u64], ch: u32, cw: u32, column: u
 
 // ---------------------------------------------------------------------------------------------
 // Mixup / CutMix (forebay.mixup): timm's decisions on keyed draws.
+
+spec! {
+    /// Block masks of an image's patches (forebay.masks.BlockMasks), as BEiT and iBOT draw them: the grid (rows,
+    /// columns); the masked share, uniform in `ratio`; the chance `p` that an image is masked at all; the least area a
+    /// block is drawn with; and its least height / width (the greatest: its inverse), drawn log-uniformly.
+    BlockMaskSpec {
+        grid: (u32, u32),
+        ratio: (f64, f64),
+        p: f64,
+        min_patches: u32,
+        aspect: f64,
+    }
+}
+
+/// Each draw key's mask (one byte per patch, row by row: 1 masked) and how many patches it masks.
+pub fn block_masks(spec: &BlockMaskSpec, draws: &[u64]) -> (Vec<u8>, Vec<i64>) {
+    let n = (spec.grid.0 * spec.grid.1) as usize;
+    let mut masks = vec![0; draws.len() * n];
+    let counts = draws
+        .iter()
+        .enumerate()
+        .map(|(i, &d)| block_mask(spec, d, &mut masks[i * n..][..n]))
+        .collect();
+    (masks, counts)
+}
+
+/// Add blocks to the empty `mask` until it holds the drawn share of the patches, or ten blocks in a row fit nowhere.
+fn block_mask(spec: &BlockMaskSpec, draw: u64, mask: &mut [u8]) -> i64 {
+    const OP: u32 = DrawOp::BlockMask as u32;
+    const TRIES: u32 = 10;
+    if uniform(draw, OP, 0) >= spec.p {
+        return 0;
+    }
+    let (rows, cols) = (spec.grid.0 as usize, spec.grid.1 as usize);
+    let (lo, hi) = spec.ratio;
+    let goal = (mask.len() as f64 * (lo + (hi - lo) * uniform(draw, OP, 1))) as i64;
+    let (log_lo, log_hi) = (spec.aspect.ln(), -spec.aspect.ln());
+    let min = spec.min_patches as f64;
+    let (mut held, mut tries, mut failed) = (0, 0u64, 0);
+    while held < goal && failed < TRIES {
+        // (a key of each try's own)
+        let key = mix(draw ^ mix(tries));
+        let u = |k: u32| uniform(key, OP, 2 + k);
+        tries += 1;
+        failed += 1;
+        let room = goal - held;
+        let area = min + (room as f64 - min) * u(0);
+        let aspect = (log_lo + (log_hi - log_lo) * u(1)).exp();
+        let h = (area * aspect).sqrt().round_ties_even() as usize;
+        let w = (area / aspect).sqrt().round_ties_even() as usize;
+        if h >= rows || w >= cols {
+            continue;
+        }
+        let top = ((rows - h + 1) as f64 * u(2)) as usize;
+        let left = ((cols - w + 1) as f64 * u(3)) as usize;
+        let block = |r: usize| r * cols + left..r * cols + left + w;
+        let new: i64 = (top..top + h)
+            .map(|r| mask[block(r)].iter().filter(|&&m| m == 0).count() as i64)
+            .sum();
+        if new > 0 && new <= room {
+            (top..top + h).for_each(|r| mask[block(r)].fill(1));
+            held += new;
+            failed = 0;
+        }
+    }
+    held
+}
 
 /// timm Mixup's modes (Python: forebay._forebay.MixupMode; Mixup.mode names them).
 #[repr(u8)]

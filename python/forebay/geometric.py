@@ -39,7 +39,7 @@ from forebay._typing import F64, Array, Batch, DLPack, NDArray
 from forebay._arrays import pinned_copy
 from forebay.options import Coords, Dist, Role
 from forebay.randaugment import RandAugment, _native_ra, maps_reference
-from forebay.random import batch_draws, normal, uniform
+from forebay.random import batch_draws, normal, salted, uniform
 from forebay.keys import ImageKey, Meta, meta_of
 
 if TYPE_CHECKING:
@@ -1065,6 +1065,7 @@ class Geometric:
         targets: `{column: role}`, as the sources and stages declare them; `None`: the images alone.
         images: The transformed image columns (`image` too when the batch has it and nothing else is
             named).
+        salt: Mixed into the draw keys: the images' random group's (0: the samples' own draws).
     """
 
     def __init__(
@@ -1072,8 +1073,9 @@ class Geometric:
         ops: Sequence[GeometricOp],
         targets: Mapping[str, Role | str] | None,
         images: Sequence[str] = (),
+        salt: int = 0,
     ) -> None:
-        self.ops, self.targets = tuple(ops), targets
+        self.ops, self.targets, self.salt = tuple(ops), targets, salt
         self.images = tuple(images)
 
     def _targets(self, batch: Batch) -> dict[str, Role]:
@@ -1099,7 +1101,7 @@ class Geometric:
         Returns:
             A new batch with the transformed columns.
         """
-        return apply(batch, self.ops, self._targets(batch))
+        return apply(batch, self.ops, self._targets(batch), salted(batch_draws(batch), self.salt))
 
 
 class FollowCrops:

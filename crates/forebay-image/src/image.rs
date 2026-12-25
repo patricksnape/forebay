@@ -428,6 +428,21 @@ pub enum JpegDecode {
     Hardware { share: f32 },
 }
 
+/// A further output of an image lane ([`ImageConfig::more`]): its crops, drawn and resized its own way.
+#[derive(Debug, Clone)]
+pub struct Output {
+    /// Its column in the batch.
+    pub name: String,
+    /// (height, width).
+    pub size: (u32, u32),
+    pub scale: (f64, f64),
+    pub ratio: (f64, f64),
+    pub flip: bool,
+    pub crop: CropMode,
+    pub interpolation: Interp,
+    pub draw_salt: u64,
+}
+
 #[derive(Debug, Clone)]
 pub struct ImageConfig {
     /// What items' random draws are keyed on (forebay_plan::Draws): which uses of a row look the same.
@@ -514,6 +529,12 @@ pub struct ImageConfig {
     pub item_sizes: Option<Arc<Vec<(u32, u32)>>>,
     /// Item mode: training random resized crops, or an evaluation crop.
     pub crop: CropMode,
+    /// Mixed into the key of the crops' and flips' draws, so that sources of different random groups draw apart
+    /// (0: the sample's own draws).
+    pub draw_salt: u64,
+    /// Further outputs cut from each image, which is read and decoded once. They need the CPU decoders and one
+    /// `size`: no clips, decoded pool, buckets or `CropMode::ShortEdge`.
+    pub more: Vec<Output>,
     /// Blob column of the manifest holding the images (default "image").
     pub blob: String,
     /// Variable-size batches: output (height, width) per bucket; every batch is one bucket (window
@@ -581,6 +602,8 @@ impl ImageConfig {
             pool_sizes: None,
             item_sizes: None,
             crop: CropMode::RandomResized,
+            draw_salt: 0,
+            more: Vec::new(),
             buckets: Vec::new(),
             sample_buckets: None,
             bucket_batch: Vec::new(),
@@ -749,6 +772,16 @@ pub struct ImageBatch {
     /// `CropMode::ShortEdge`: each item's resized (height, width) inside the padded canvas, from the draw its decode
     /// used (empty otherwise).
     pub image_sizes: Vec<[i64; 2]>,
+    /// The further outputs ([`ImageConfig::more`]), in their order.
+    pub more: Vec<OutputBatch>,
+}
+
+/// A further output's images, with the crops and flips they drew (as `ImageBatch::crops` and `flips`).
+pub struct OutputBatch {
+    pub name: String,
+    pub images: BatchTensor,
+    pub crops: Vec<[f32; 4]>,
+    pub flips: Vec<bool>,
 }
 
 /// A batch's per-slot source sizes (see `Batch::sizes`): decoded-pool hits know theirs, the rest
@@ -795,6 +828,7 @@ struct Batch {
     top: AtomicUsize,
     /// End of the highest successful data reservation (`used` also counts failed ones).
     data_end: AtomicUsize,
+    /// Every slot's crop, one output's slots after another's.
     descs: Mutex<Vec<CropDesc>>,
     left: AtomicUsize,
     fails: AtomicUsize,
@@ -1288,6 +1322,26 @@ struct Aug {
     cpu_extra: usize,
     /// The output's sample layout (ImageConfig::pixels).
     px: Pixels,
+    /// ImageConfig::draw_salt.
+    salt: u64,
+    /// Resize::Cpu: where the output's planar batch starts in a staging region.
+    cpu_out: usize,
+}
+
+impl Aug {
+    /// The stream of an item's crop and flip draws, from its draw key.
+    fn rng(&self, draw: u64) -> Rng {
+        Rng::new(self.crop_seed(), draw)
+    }
+
+    fn crop_seed(&self) -> u64 {
+        self.seed ^ self.salt
+    }
+
+    /// Bytes of one image of the output.
+    fn slot_bytes(&self) -> usize {
+        self.px.bytes() * (self.out.0 * self.out.1) as usize
+    }
 }
 
 /// Whether the decode threads decode `img` for the layout `px` as they do for 8-bit RGB: a JPEG read as one 8-bit
@@ -1408,10 +1462,11 @@ fn decode_px_cpu(
     grow(&mut cr.scratch, bytes);
     px_decode(img, aug.px, w, h, &mut cr.scratch[..bytes], jpeg)?;
     let d = lossless_desc(w, h, 0, position, fixed, aug);
-    let n = aug.px.bytes() * (aug.out.0 * aug.out.1) as usize;
-    // SAFETY: slot `slot` owns [CPU_OUT + slot * n, + n) of the staging region (sized for the batch's slots).
-    let out =
-        unsafe { std::slice::from_raw_parts_mut(b.staging.as_ptr().add(CPU_OUT + slot * n), n) };
+    let n = aug.slot_bytes();
+    // SAFETY: slot `slot` owns [cpu_out + slot * n, + n) of the staging region (sized for the batch's slots).
+    let out = unsafe {
+        std::slice::from_raw_parts_mut(b.staging.as_ptr().add(aug.cpu_out + slot * n), n)
+    };
     let crop = forebay_codec::image::Rect {
         x: d.x as f64,
         y: d.y as f64,
@@ -1455,7 +1510,7 @@ fn decode_one(
     fixed: Option<[f32; 4]>,
     aug: Aug,
 ) -> Option<CropDesc> {
-    let mut rng = Rng::new(aug.seed, position);
+    let mut rng = aug.rng(position);
     if forebay_codec::image::is_lossless(jpeg, aug.format) {
         return decode_png(b, jpeg, position, fixed, aug);
     }
@@ -2093,7 +2148,7 @@ fn crop_box_region(
     if fixed.is_some() || aug.crop != CropMode::RandomResized {
         return None;
     }
-    let mut rng = Rng::new(aug.seed, position);
+    let mut rng = aug.rng(position);
     let (c, flip) = item_crop(&aug, w, h, &mut rng);
     let reach = |box_: f64, out: u32| (2.0 * (box_ / out.max(1) as f64).max(1.0)).ceil() + 1.0;
     let (rx, ry) = (reach(c.w, aug.out.1), reach(c.h, aug.out.0));
@@ -2125,7 +2180,7 @@ fn crop_region(
         return None;
     }
     // (The same draws as lossless_desc makes for the whole image.)
-    let mut rng = Rng::new(aug.seed, position);
+    let mut rng = aug.rng(position);
     let (c, flip) = item_crop(&aug, p.w, p.h, &mut rng);
     // The crop kernel's taps reach past the box (antialiased bicubic: 2 x the downscale), so the region covers
     // them too and the output is the whole image's.
@@ -2193,7 +2248,7 @@ fn lossless_desc(
     fixed: Option<[f32; 4]>,
     aug: Aug,
 ) -> CropDesc {
-    let mut rng = Rng::new(aug.seed, position);
+    let mut rng = aug.rng(position);
     let (r, flags) = match fixed {
         Some(r) => (r, 0),
         None => {
@@ -2255,7 +2310,8 @@ struct CpuResize {
     /// Lossless decoders' own scratch (PNG rows, FBZC chunks).
     lossless: Vec<u8>,
     rs: fast_image_resize::Resizer,
-    dst: fast_image_resize::images::Image<'static>,
+    /// Per output: its resized image.
+    dst: Vec<fast_image_resize::images::Image<'static>>,
     /// The source rows used, resized along x (packed).
     mid: Vec<u8>,
     /// Every resize but the bilinear and bicubic ones of 8-bit RGB inside the image.
@@ -2278,9 +2334,7 @@ fn decode_one_cpu(
     fixed: Option<[f32; 4]>,
     aug: Aug,
 ) -> Option<()> {
-    use fast_image_resize::images::{Image, ImageRef};
-    use fast_image_resize::{FilterType, ResizeAlg, ResizeOptions};
-    let mut rng = Rng::new(aug.seed, position);
+    let mut rng = aug.rng(position);
     let rect = |r: [f32; 4]| forebay_codec::image::Rect {
         x: r[0] as f64,
         y: r[1] as f64,
@@ -2365,14 +2419,30 @@ fn decode_one_cpu(
         let full = if within { d.crop } else { full };
         (d.width, d.height, plan.bytes(), full, flags)
     };
+    resize_cpu(cr, b, 0, slot, (dw, dh, n), (crop, flags), aug)
+}
+
+/// Resize the box `crop` of `cr`'s scratch, which holds `n` bytes of 8-bit pixels (`dw` x `dh`), into output `k`'s slot
+/// `slot`: flipped, planar.
+fn resize_cpu(
+    cr: &mut CpuResize,
+    b: &Batch,
+    k: usize,
+    slot: usize,
+    (dw, dh, n): (u32, u32, usize),
+    (crop, flags): (forebay_codec::image::Rect, i32),
+    aug: Aug,
+) -> Option<()> {
+    use fast_image_resize::images::{Image, ImageRef};
+    use fast_image_resize::{FilterType, ResizeAlg, ResizeOptions};
     let (flip, pad) = (flags & 1 != 0, flags & 2 != 0);
     let (h, w) = (aug.out.0 as usize, aug.out.1 as usize);
     let (channels, kind) = (aug.px.channels as usize, pixel_type(aug.px));
     let item = channels * h * w;
-    // SAFETY: slot `slot` owns [CPU_OUT + slot * item, + item) of the staging region (sized
+    // SAFETY: slot `slot` owns [cpu_out + slot * item, + item) of the staging region (sized
     // for the batch in CPU mode); no other item writes there.
     let out = unsafe {
-        std::slice::from_raw_parts_mut(b.staging.as_ptr().add(CPU_OUT + slot * item), item)
+        std::slice::from_raw_parts_mut(b.staging.as_ptr().add(aug.cpu_out + slot * item), item)
     };
     let inside = crop.x >= 0.0
         && crop.y >= 0.0
@@ -2399,15 +2469,15 @@ fn decode_one_cpu(
         let top = crop.y - y0;
         let columns = opt.crop(0.0, top, w as f64, crop.h.min(y1 - y0 - top));
         let ok = cr.rs.resize(&src, &mut mid, &rows).is_ok()
-            && cr.rs.resize(&mid, &mut cr.dst, &columns).is_ok();
+            && cr.rs.resize(&mid, &mut cr.dst[k], &columns).is_ok();
         cr.mid = mid.into_vec();
         if channels == 1 {
-            out.copy_from_slice(&cr.dst.buffer()[..item]);
+            out.copy_from_slice(&cr.dst[k].buffer()[..item]);
             if flip {
                 out.chunks_exact_mut(w).for_each(<[u8]>::reverse);
             }
         } else {
-            to_planar(cr.dst.buffer(), w, out, (w, h), flip);
+            to_planar(cr.dst[k].buffer(), w, out, (w, h), flip);
         }
         return ok.then_some(());
     }
@@ -2425,10 +2495,225 @@ fn decode_one_cpu(
     Some(())
 }
 
+/// Where an image decoded for several outputs lies: its pixel (x, y) is pixel (s x + ox, s y + oy) of the decode, which
+/// is `width` x `height` at `offset`.
+#[derive(Clone, Copy)]
+struct Placed {
+    offset: usize,
+    width: u32,
+    height: u32,
+    image: (u32, u32),
+    s: f64,
+    ox: f64,
+    oy: f64,
+}
+
+impl Placed {
+    fn whole(offset: usize, image: (u32, u32)) -> Self {
+        Placed {
+            offset,
+            width: image.0,
+            height: image.1,
+            image,
+            s: 1.0,
+            ox: 0.0,
+            oy: 0.0,
+        }
+    }
+
+    /// `aug`'s crop of the image in decoded pixels, and its flags ([`item_crop`]).
+    fn crop(&self, aug: &Aug, draw: u64) -> (forebay_codec::image::Rect, i32) {
+        let (c, flags) = item_crop(aug, self.image.0, self.image.1, &mut aug.rng(draw));
+        let r = forebay_codec::image::Rect {
+            x: c.x * self.s + self.ox,
+            y: c.y * self.s + self.oy,
+            w: c.w * self.s,
+            h: c.h * self.s,
+        };
+        (r, flags)
+    }
+
+    fn desc(&self, aug: &Aug, draw: u64) -> CropDesc {
+        let (c, flip) = self.crop(aug, draw);
+        CropDesc {
+            offset: self.offset as u64,
+            width: self.width as i32,
+            height: self.height as i32,
+            x: c.x as f32,
+            y: c.y as f32,
+            w: c.w as f32,
+            h: c.h as f32,
+            flip,
+        }
+    }
+}
+
+/// How `img` is decoded for all of `augs`' outputs at once: a JPEG as [`decode_one`] does, but the region that holds
+/// every output's crop, and every other image whole. Returns the decode's plan (None: whole) and its size in bytes.
+fn shared_plan(
+    dec: &mut Decoder,
+    img: &[u8],
+    draw: u64,
+    augs: &[Aug],
+) -> Option<(Placed, Option<CropPlan>, usize)> {
+    let px = augs[0].px;
+    let whole = |(w, h): (u32, u32), bytes: usize| {
+        let n = w as usize * h as usize * bytes;
+        Some((Placed::whole(0, (w, h)), None, n))
+    };
+    if px != Pixels::RGB8 && !grey_jpeg(img, px) {
+        return whole(px_size(img)?, px.bytes());
+    }
+    if forebay_codec::image::is_lossless(img, augs[0].format) {
+        return whole(
+            forebay_codec::image::lossless_size(img, augs[0].format).ok()?,
+            3,
+        );
+    }
+    let hd = dec.header(img).ok()?;
+    let cuts: Vec<_> = augs
+        .iter()
+        .map(|a| forebay_codec::image::Cut {
+            crop: item_crop(a, hd.width, hd.height, &mut a.rng(draw)).0,
+            out: (a.out.1, a.out.0),
+            scale: a.dct,
+            filter: a.interp,
+        })
+        .collect();
+    let plan = plan_for(CropPlan::for_outputs(hd, &cuts), px);
+    let at = Placed {
+        offset: 0,
+        width: plan.width,
+        height: plan.height,
+        image: (hd.width, hd.height),
+        s: plan.eighths as f64 / 8.0,
+        ox: -plan.x as f64,
+        oy: -plan.y as f64,
+    };
+    Some((at, Some(plan), plan.bytes()))
+}
+
+/// Decode `img` into `out` as [`shared_plan`] planned.
+fn shared_decode(
+    dec: &mut Decoder,
+    native: &mut Option<Decoder>,
+    lossless: &mut Vec<u8>,
+    img: &[u8],
+    (at, plan): (&Placed, Option<&CropPlan>),
+    aug: &Aug,
+    out: &mut [u8],
+) -> Option<()> {
+    if let Some(plan) = plan {
+        dec.decode_into(img, plan, out).ok()?;
+    } else if aug.px != Pixels::RGB8 {
+        px_decode(img, aug.px, at.width, at.height, out, native)?;
+    } else if aug.format == forebay_codec::image::Format::Auto
+        && forebay_codec::image::avif::is_avif(img)
+    {
+        forebay_codec::libav::decode_avif_rgb(img, out).ok()?;
+    } else {
+        forebay_codec::image::lossless_decode_rgb(img, aug.format, out, lossless).ok()?;
+    }
+    Some(())
+}
+
+/// Decode an item once for all of `augs`' outputs, resized on the GPU: the decode in staging, and each output's crop.
+fn decode_shared(
+    dec: &mut Decoder,
+    native: &mut Option<Decoder>,
+    lossless: &mut Vec<u8>,
+    job: &Job,
+    img: &[u8],
+    augs: &[Aug],
+) -> Option<Placed> {
+    let b = &job.batch;
+    let (mut at, plan, n) = shared_plan(dec, img, job.draw, augs)?;
+    // (image_crop_resize_px reads 16-byte aligned images)
+    let held = if augs[0].px == Pixels::RGB8 {
+        n
+    } else {
+        n.next_multiple_of(16)
+    };
+    let mut res = reserve(b, held)?;
+    let out = &mut res.buf(b, held)[..n];
+    shared_decode(
+        dec,
+        native,
+        lossless,
+        img,
+        (&at, plan.as_ref()),
+        &augs[0],
+        out,
+    )?;
+    at.offset = res.done(b);
+    Some(at)
+}
+
+/// Decode an item once for all of `augs`' outputs, each resized into its slot on the CPU.
+fn decode_shared_cpu(
+    dec: &mut Decoder,
+    native: &mut Option<Decoder>,
+    cr: &mut CpuResize,
+    job: &Job,
+    img: &[u8],
+    augs: &[Aug],
+) -> Option<()> {
+    let b = &job.batch;
+    let (at, plan, n) = shared_plan(dec, img, job.draw, augs)?;
+    grow(&mut cr.scratch, n);
+    shared_decode(
+        dec,
+        native,
+        &mut cr.lossless,
+        img,
+        (&at, plan.as_ref()),
+        &augs[0],
+        &mut cr.scratch[..n],
+    )?;
+    let bytes = plan.is_some() || augs[0].px == Pixels::RGB8;
+    for (k, aug) in augs.iter().enumerate() {
+        let (crop, flags) = at.crop(aug, job.draw);
+        if bytes {
+            resize_cpu(
+                cr,
+                b,
+                k,
+                job.slot,
+                (at.width, at.height, n),
+                (crop, flags),
+                *aug,
+            )?;
+            continue;
+        }
+        let item = aug.slot_bytes();
+        // SAFETY: slot `job.slot` owns [cpu_out + slot * item, + item) of the staging region (sized for the slots of
+        // every output).
+        let out = unsafe {
+            std::slice::from_raw_parts_mut(
+                b.staging.as_ptr().add(aug.cpu_out + job.slot * item),
+                item,
+            )
+        };
+        cr.exact.run(
+            &cr.scratch[..n],
+            (at.width as usize, at.height as usize),
+            aug.px,
+            crop,
+            aug.interp,
+            (flags & 2 != 0, flags & 1 != 0),
+            (aug.out.0 as usize, aug.out.1 as usize),
+            Layout::Planar,
+            out,
+        );
+    }
+    Some(())
+}
+
+/// A decode thread. `augs`: the lane's outputs, all cut from one decode of each image.
 fn decode_worker(
     jobs: Arc<Mutex<Receiver<Job>>>,
     done: SyncSender<Arc<Batch>>,
-    aug: Aug,
+    augs: Arc<[Aug]>,
     extra: Option<Extra>,
     stats: Arc<ImageStats>,
     gpu_jpeg: Option<GpuLibs>,
@@ -2450,11 +2735,13 @@ fn decode_worker(
         gpu: None,
     });
     let Ok(mut dec) = Decoder::new() else { return };
+    let aug = augs[0];
+    let shared = augs.len() > 1;
     let mut cr = CpuResize {
         scratch: Vec::new(),
         lossless: Vec::new(),
         rs: fast_image_resize::Resizer::new(),
-        dst: cpu_dst(aug.out, aug.px),
+        dst: augs.iter().map(|a| cpu_dst(a.out, a.px)).collect(),
         mid: Vec::new(),
         exact: Resampler::default(),
     };
@@ -2481,8 +2768,8 @@ fn decode_worker(
         let b = &job.batch;
         // This batch's output shape (variable-size batches).
         let aug = Aug { out: b.out, ..aug };
-        if aug.cpu_resize && (cr.dst.width(), cr.dst.height()) != (b.out.1, b.out.0) {
-            cr.dst = cpu_dst(b.out, aug.px);
+        if aug.cpu_resize && (cr.dst[0].width(), cr.dst[0].height()) != (b.out.1, b.out.0) {
+            cr.dst[0] = cpu_dst(b.out, aug.px);
         }
         let t0 = std::time::Instant::now();
         let _item = forebay_core::trace::span(c"image.item").arg("step", b.step);
@@ -2496,6 +2783,9 @@ fn decode_worker(
         }
         if aug.cpu_resize {
             let ok = decoded(&job, |j| {
+                if shared {
+                    return decode_shared_cpu(&mut dec, &mut native, &mut cr, &job, j, &augs);
+                }
                 if aug.px != Pixels::RGB8 && !grey_jpeg(j, aug.px) {
                     let (n, cr) = (&mut native, &mut cr);
                     return decode_px_cpu(n, cr, b, job.slot, j, job.draw, job.crop, aug);
@@ -2506,12 +2796,32 @@ fn decode_worker(
                 record_undecodable(&job, aug);
                 b.failed.lock().unwrap()[job.slot] = true;
                 b.fails.fetch_add(1, Relaxed);
-                let n = aug.px.bytes() * (aug.out.0 * aug.out.1) as usize;
-                // SAFETY: as in decode_one_cpu: this slot's planes belong to this item alone.
-                unsafe {
-                    std::ptr::write_bytes(b.staging.as_ptr().add(CPU_OUT + job.slot * n), 0, n)
-                };
+                for a in std::iter::once(&aug).chain(&augs[1..]) {
+                    let n = a.slot_bytes();
+                    // SAFETY: as in resize_cpu: this slot's planes belong to this item alone.
+                    unsafe {
+                        std::ptr::write_bytes(
+                            b.staging.as_ptr().add(a.cpu_out + job.slot * n),
+                            0,
+                            n,
+                        )
+                    };
+                }
             }
+        } else if shared {
+            let at = decoded(&job, |j| {
+                let _s =
+                    forebay_core::trace::span(c"image.decode.shared").arg("bytes", j.len() as u64);
+                decode_shared(&mut dec, &mut native, &mut cr.lossless, &job, j, &augs)
+            });
+            if let Some(at) = &at {
+                let k = b.rows.len();
+                let mut descs = b.descs.lock().unwrap();
+                for (o, a) in augs.iter().enumerate().skip(1) {
+                    descs[o * k + job.slot] = at.desc(a, job.draw);
+                }
+            }
+            record_desc(&job, at.map(|at| at.desc(&aug, job.draw)), aug);
         } else if aug.px != Pixels::RGB8 {
             let d = decoded(&job, |j| {
                 if let Some(d) = gj
@@ -3037,6 +3347,8 @@ pub struct ImageLane {
     cfg: ImageConfig,
     /// The items' crop / flip draws (item_crops replays them).
     aug: Aug,
+    /// The outputs: `aug`, then the further ones.
+    augs: Arc<[Aug]>,
     /// Image slots per batch (batch, or batch x frames for clips).
     slots: usize,
     /// The lane's CUDA state (None on Device::Cpu: no context is ever created).
@@ -3092,6 +3404,8 @@ struct LaneCuda {
     ctx: Arc<CudaContext>,
     kernel: forebay_gpu::triton::Kernel,
     pool: BufferPool,
+    /// Each further output's.
+    more_pools: Vec<BufferPool>,
     dstage: CudaSlice<u8>,
     /// GPU decoded pool (cfg.gpu_pool_bytes): whole decoded images, cut by the kernel.
     dpool: Option<CudaSlice<u8>>,
@@ -3133,6 +3447,8 @@ struct Sizes {
     clip_window_arena: Option<usize>,
     /// One batch's output bytes (every slot at the largest output size).
     out_bytes: usize,
+    /// Each further output's bytes per batch.
+    more_bytes: Vec<usize>,
     /// Clip extras' output bytes per batch (0: none).
     extra_bytes: usize,
     /// Staging regions and their starting size.
@@ -3192,6 +3508,13 @@ impl Sizes {
             .unwrap_or(0)
             .max((cfg.size.0 * cfg.size.1) as usize);
         let out_bytes = slots * cfg.pixels.bytes() * max_px;
+        let more_bytes: Vec<usize> = cfg
+            .more
+            .iter()
+            .map(|o| slots * cfg.pixels.bytes() * (o.size.0 * o.size.1) as usize)
+            .collect();
+        // Resize::Cpu: the outputs' planar batches, one after another.
+        let all_bytes = Self::cpu_outs(out_bytes, &more_bytes).1 - CPU_OUT;
         // Resize::Cpu with clip extras: the clips' decoded extras follow the images ([B, bytes]).
         let extra_bytes = clips
             .and_then(|c| c.extra.as_ref())
@@ -3206,7 +3529,7 @@ impl Sizes {
             if cpu_extra > 0 {
                 cpu_extra + extra_bytes
             } else {
-                CPU_OUT + out_bytes
+                CPU_OUT + all_bytes
             }
         } else if cfg.staging_bytes > 0 {
             cfg.staging_bytes
@@ -3215,7 +3538,7 @@ impl Sizes {
             // and recycled regions grow to the high-water need (fit_staging). Sizing for the worst
             // case (twice the output side, per slot) held ~1 GB of pinned memory for detection
             // canvases where batches need tens of MB.
-            out_bytes.max(16 << 20)
+            all_bytes.max(16 << 20)
         };
         // On the CPU the consumer holds up to max_batches_out regions (its HostTensors) on top of
         // those being decoded.
@@ -3229,11 +3552,24 @@ impl Sizes {
             arena,
             clip_window_arena,
             out_bytes,
+            more_bytes,
             extra_bytes,
             n_staging,
             staging_bytes,
             cpu_extra,
         }
+    }
+
+    /// Resize::Cpu: where each output's planar batch starts in a staging region, and where the last one ends.
+    fn cpu_outs(first: usize, more: &[usize]) -> (Vec<usize>, usize) {
+        let mut starts = vec![CPU_OUT];
+        let mut end = CPU_OUT + first;
+        for n in more {
+            let at = end.next_multiple_of(CPU_OUT);
+            starts.push(at);
+            end = at + n;
+        }
+        (starts, end)
     }
 
     fn footprint(&self, cfg: &ImageConfig) -> Vec<forebay_runtime::footprint::Use> {
@@ -3278,7 +3614,7 @@ impl Sizes {
             v.push(Use::new(
                 "output batches",
                 Place::Gpu,
-                self.out_bytes as u64 * mbo,
+                (self.out_bytes + self.more_bytes.iter().sum::<usize>()) as u64 * mbo,
                 false,
                 "loader.max_batches_out",
             ));
@@ -4287,7 +4623,48 @@ where
             interp: cfg.interpolation,
             cpu_extra,
             px: cfg.pixels,
+            salt: cfg.draw_salt,
+            cpu_out: CPU_OUT,
         };
+        let outs = Sizes::cpu_outs(out_bytes, &sizes.more_bytes).0;
+        let augs: Arc<[Aug]> = std::iter::once(aug)
+            .chain(cfg.more.iter().zip(&outs[1..]).map(|(o, &at)| Aug {
+                out: o.size,
+                scale: o.scale,
+                ratio: o.ratio,
+                flip: o.flip,
+                dct: cfg.dct_scaling && o.interpolation != Interp::Nearest,
+                crop: o.crop,
+                interp: o.interpolation,
+                salt: o.draw_salt,
+                cpu_out: at,
+                ..aug
+            }))
+            .collect();
+        let n_outs = augs.len();
+        if n_outs > 1 {
+            let edge = |c: &CropMode| matches!(c, CropMode::ShortEdge(_));
+            let refused = [
+                (cfg.clips.is_some(), "image clips"),
+                (cfg.gpu_pool_bytes > 0, "the GPU decoded pool"),
+                (cfg.gpu_decompress, "GPU decompression"),
+                (
+                    cfg.jpeg != JpegDecode::Cpu
+                        || cfg.jpeg2000 != J2kDecode::Cpu
+                        || cfg.tiff != TiffDecode::Cpu,
+                    "the GPU image decoders",
+                ),
+                (
+                    !cfg.buckets.is_empty() || augs.iter().any(|a| edge(&a.crop)),
+                    "batches of varying sizes",
+                ),
+            ];
+            if let Some((_, what)) = refused.iter().find(|(on, _)| *on) {
+                return Err(Error::Other(format!(
+                    "several outputs of one image column: {what} cannot be used with them"
+                )));
+            }
+        }
         let zero = zero_px(cfg.pixels);
         let stats = Arc::new(ImageStats::default());
         stats.staging_bytes.store(stats_init, Relaxed);
@@ -4350,7 +4727,7 @@ where
             None
         };
         for _ in 0..cfg.threads.max(1) {
-            let (j, d) = (job_rx.clone(), done_tx.clone());
+            let (j, d, augs) = (job_rx.clone(), done_tx.clone(), augs.clone());
             let xc = cfg.clips.as_ref().and_then(|c| c.extra.clone());
             let st = stats.clone();
             let gj = ctx
@@ -4366,7 +4743,7 @@ where
             let chunk = cfg.tuning.decode_chunk.unwrap_or(1).max(1);
             std::thread::Builder::new()
                 .name("forebay-decode".into())
-                .spawn(move || decode_worker(j, d, aug, xc, st, gj, chunk))?;
+                .spawn(move || decode_worker(j, d, augs, xc, st, gj, chunk))?;
         }
         if let Some(hw_rx) = hw_rx {
             let hw_ctx = ctx
@@ -4561,7 +4938,7 @@ where
                             se.canvas(b.uses.iter().enumerate().map(|(i, x)| {
                                 let (w, h) = sz[x.unit as usize];
                                 se.item_size(
-                                    aug.seed,
+                                    aug.crop_seed(),
                                     forebay_plan::draw_key(
                                         draws_mode,
                                         aug.seed,
@@ -4642,7 +5019,7 @@ where
                                 .collect();
                             (roles, descs)
                         }
-                        None => (Vec::new(), vec![zero_desc(); k]),
+                        None => (Vec::new(), vec![zero_desc(); k * n_outs]),
                     };
                     let is_hit = |i: usize| matches!(roles.get(i), Some(Some(Role::Hit(..))));
                     let staging_len = staging.len();
@@ -4657,7 +5034,7 @@ where
                         step: s,
                         staging,
                         used: AtomicUsize::new(zero),
-                        tail: AtomicUsize::new(desc_tail(k)),
+                        tail: AtomicUsize::new(desc_tail(k * n_outs)),
                         full: AtomicUsize::new(0),
                         spill: Mutex::new(Vec::new()),
                         spill_used: AtomicUsize::new(0),
@@ -5167,13 +5544,13 @@ where
                         staging,
                         // [0, zero_px): the zero pixel for failed items
                         used: AtomicUsize::new(zero),
-                        tail: AtomicUsize::new(desc_tail(batch)),
+                        tail: AtomicUsize::new(desc_tail(batch * n_outs)),
                         full: AtomicUsize::new(0),
                         spill: Mutex::new(Vec::new()),
                         spill_used: AtomicUsize::new(0),
                         top: AtomicUsize::new(staging_len),
                         data_end: AtomicUsize::new(3),
-                        descs: Mutex::new(vec![zero_desc(); batch]),
+                        descs: Mutex::new(vec![zero_desc(); batch * n_outs]),
                         left: AtomicUsize::new(batch),
                         fails: AtomicUsize::new(0),
                         positions: items.iter().map(|it| it.position).collect(),
@@ -5233,6 +5610,11 @@ where
                     None
                 };
                 let pool = BufferPool::new(ctx.clone(), out_bytes, cfg.max_batches_out, &waiting);
+                let more_pools = sizes
+                    .more_bytes
+                    .iter()
+                    .map(|&n| BufferPool::new(ctx.clone(), n, cfg.max_batches_out, &waiting))
+                    .collect();
                 // SAFETY: written by H2D before every kernel read.
                 let dstage = unsafe { stream.alloc::<u8>(staging_bytes) }?;
                 Some(LaneCuda {
@@ -5240,6 +5622,7 @@ where
                     ctx,
                     kernel,
                     pool,
+                    more_pools,
                     dstage,
                     dpool,
                     extra_pool,
@@ -5257,7 +5640,11 @@ where
             let free = free.clone();
             let pools: Vec<BufferPool> = cuda
                 .iter()
-                .flat_map(|c| std::iter::once(c.pool.clone()).chain(c.extra_pool.clone()))
+                .flat_map(|c| {
+                    std::iter::once(c.pool.clone())
+                        .chain(c.more_pools.iter().cloned())
+                        .chain(c.extra_pool.clone())
+                })
                 .collect();
             let io = io.abort_handle();
             stop.on_stop(move || {
@@ -5277,6 +5664,7 @@ where
             finished: false,
             generation,
             aug,
+            augs,
             window_sched: cwin_sched,
             cuda,
             fatal,
@@ -5432,16 +5820,27 @@ impl ImageLane {
     /// the image. Not for clips (their batch reports crops).
     pub fn item_crops(
         &self,
+        output: usize,
         out: (u32, u32),
         sizes: &[(u32, u32)],
         draws: &[u64],
     ) -> Vec<([f32; 4], bool)> {
-        let aug = Aug { out, ..self.aug };
+        Self::crops_of(
+            Aug {
+                out,
+                ..self.augs[output]
+            },
+            sizes,
+            draws,
+        )
+    }
+
+    fn crops_of(aug: Aug, sizes: &[(u32, u32)], draws: &[u64]) -> Vec<([f32; 4], bool)> {
         sizes
             .iter()
             .zip(draws)
             .map(|(&(w, h), &p)| {
-                let mut rng = Rng::new(aug.seed, p);
+                let mut rng = aug.rng(p);
                 let (c, flags) = item_crop(&aug, w, h, &mut rng);
                 (
                     [c.x as f32, c.y as f32, c.w as f32, c.h as f32],
@@ -5540,6 +5939,14 @@ impl ImageLane {
         }
     }
 
+    /// Resize::Cpu: each output's start in a staging region and bytes per slot, for a batch whose first output is
+    /// `h` x `w`.
+    fn cpu_slots(&self, h: i32, w: i32) -> impl Iterator<Item = (usize, usize)> + '_ {
+        let first = self.cfg.pixels.bytes() * (h * w) as usize;
+        std::iter::once((CPU_OUT, first))
+            .chain(self.augs[1..].iter().map(|a| (a.cpu_out, a.slot_bytes())))
+    }
+
     /// Resize::Cpu batches: zeroed slots' pixels (a failed slot is zero already; a zeroed clip's other frames
     /// are not) and their clips' extras are zeros.
     fn zero_slots(&self, b: &Batch, h: i32, w: i32) {
@@ -5547,11 +5954,12 @@ impl ImageLane {
         if zeroed.is_empty() {
             return;
         }
-        let slot = self.cfg.pixels.bytes() * (h * w) as usize;
-        for &s in zeroed.iter() {
-            // SAFETY: slot s is a `slot`-byte range inside [CPU_OUT, CPU_OUT + k slot) of the region; the decode
-            // threads are done with this batch.
-            unsafe { std::ptr::write_bytes(b.staging.as_ptr().add(CPU_OUT + s * slot), 0, slot) };
+        for (at, slot) in self.cpu_slots(h, w) {
+            for &s in zeroed.iter() {
+                // SAFETY: slot s is a `slot`-byte range inside its output's [at, at + k slot) of the region; the
+                // decode threads are done with this batch.
+                unsafe { std::ptr::write_bytes(b.staging.as_ptr().add(at + s * slot), 0, slot) };
+            }
         }
         if let Some(x) = self.cfg.clips.as_ref().and_then(|c| c.extra.as_ref()) {
             let t = self.clip_frames(b);
@@ -5622,13 +6030,18 @@ impl ImageLane {
             }
         }
         if let Some(subs) = subs {
-            let slot = self.cfg.pixels.bytes() * (h * w) as usize;
-            for (s, &src) in subs.iter().enumerate().filter(|&(s, &j)| s != j) {
-                // SAFETY: slots are disjoint `slot`-byte ranges inside [CPU_OUT, CPU_OUT + k slot)
-                // of the region; the decode threads are done with this batch.
-                unsafe {
-                    let base = b.staging.as_ptr().add(CPU_OUT);
-                    std::ptr::copy_nonoverlapping(base.add(src * slot), base.add(s * slot), slot);
+            for (at, slot) in self.cpu_slots(h, w) {
+                for (s, &src) in subs.iter().enumerate().filter(|&(s, &j)| s != j) {
+                    // SAFETY: slots are disjoint `slot`-byte ranges inside their output's [at, at + k slot)
+                    // of the region; the decode threads are done with this batch.
+                    unsafe {
+                        let base = b.staging.as_ptr().add(at);
+                        std::ptr::copy_nonoverlapping(
+                            base.add(src * slot),
+                            base.add(s * slot),
+                            slot,
+                        );
+                    }
                 }
             }
         }
@@ -5685,8 +6098,16 @@ impl ImageLane {
             }
             None => None,
         };
+        let more = self.augs[1..]
+            .iter()
+            .map(|a| {
+                let shape = self.images_shape(a.out.0 as i32, a.out.1 as i32);
+                let t = images.view(a.cpu_out, shape, px_dtype(self.cfg.pixels))?;
+                Ok(BatchTensor::Host(t))
+            })
+            .collect::<Result<Vec<_>>>()?;
         self.next += 1;
-        let mut r = self.batch_of(&b, BatchTensor::Host(images), subs);
+        let mut r = self.batch_of(&b, BatchTensor::Host(images), more, subs);
         r.extra = extra;
         let rows = forebay_source::example::gather(&b.rows, subs);
         let shape = self.field_shape(rows.len());
@@ -5713,6 +6134,11 @@ impl ImageLane {
         subs: Option<Vec<usize>>,
     ) -> Result<ImageBatch> {
         let mut out = cu.pool.get(&cu.stream)?;
+        let mut more = cu
+            .more_pools
+            .iter()
+            .map(|p| p.get(&cu.stream))
+            .collect::<std::result::Result<Vec<_>, _>>()?;
         if self.cfg.resize == Resize::Cpu {
             // The decode threads wrote the finished batch: one H2D straight into the output.
             let n = self.slots * self.cfg.pixels.bytes() * (h * w) as usize;
@@ -5720,6 +6146,13 @@ impl ImageLane {
             // region stays alive (Arc in `inflight`) until the event below completes.
             let host = unsafe { std::slice::from_raw_parts(b.staging.as_ptr().add(CPU_OUT), n) };
             cu.stream.memcpy_htod(host, &mut out.slice_mut(0..n))?;
+            for (a, out) in self.augs[1..].iter().zip(&mut more) {
+                let n = self.slots * a.slot_bytes();
+                // SAFETY: as above, for this output's [cpu_out, cpu_out + n).
+                let host =
+                    unsafe { std::slice::from_raw_parts(b.staging.as_ptr().add(a.cpu_out), n) };
+                cu.stream.memcpy_htod(host, &mut out.slice_mut(0..n))?;
+            }
             // Clip extras: the [B, bytes] block after the images, one more H2D.
             let extra = match (
                 &cu.extra_pool,
@@ -5739,7 +6172,7 @@ impl ImageLane {
                 }
                 _ => None,
             };
-            let (mut r, ready) = self.seal(cu, b, out, h, w, subs.as_deref())?;
+            let (mut r, ready) = self.seal(cu, b, (out, more), h, w, subs.as_deref())?;
             if let Some((dst, pool, n, bytes)) = extra {
                 r.extra = Some(BatchTensor::Cuda(DeviceTensor::new(
                     dst,
@@ -5768,7 +6201,8 @@ impl ImageLane {
         let gpu_out = cu.plan_gpu(&b)?;
         let mut descs = b.descs.lock().unwrap().clone();
         // Failed items (read or decode): reuse another item's decoded crop (next good slot).
-        let mut failed: Vec<bool> = descs
+        let slots = b.rows.len();
+        let mut failed: Vec<bool> = descs[..slots]
             .iter()
             .map(|d| d.width == 1 && d.height == 1 && d.offset == 0)
             .collect();
@@ -5835,8 +6269,10 @@ impl ImageLane {
         b.failed.lock().unwrap().clone_from(&failed);
         let subs = self.substitutes(&b, &failed)?;
         if let Some(subs) = &subs {
-            for (s, &src) in subs.iter().enumerate() {
-                descs[s] = descs[src];
+            for output in descs.chunks_mut(slots) {
+                for (s, &src) in subs.iter().enumerate() {
+                    output[s] = output[src];
+                }
             }
         }
         {
@@ -5915,19 +6351,29 @@ impl ImageLane {
         }
         let descs_ptr = cu.dstage.device_ptr(&cu.stream).0 + descs_off as u64;
         let px = self.cfg.pixels;
-        let grid = (
-            self.slots as u32,
-            ((w * h) as u32).div_ceil(cu.kernel.meta.block.max(1)),
-            if px == Pixels::RGB8 { 1 } else { px.channels },
-        );
         // Frames decompressed on the GPU live in the device region, the rest in staging.
         let src_base: u64 = match (&gpu_out.frames, &cu.gpu) {
             _ if pooled || gpu_jpeg => 0,
             (true, Some(g)) => g.region.device_ptr(&cu.stream).0,
             _ => cu.dstage.device_ptr(&cu.stream).0,
         };
+        let first = Aug {
+            out: (h as u32, w as u32),
+            ..self.aug
+        };
+        let outputs = std::iter::once(first).chain(self.augs[1..].iter().copied());
+        for (k, (aug, out)) in outputs
+            .zip(std::iter::once(&mut out).chain(&mut more))
+            .enumerate()
         {
             use forebay_gpu::triton::Arg::{I32, Ptr};
+            let (h, w) = aug.out;
+            let grid = (
+                self.slots as u32,
+                (w * h).div_ceil(cu.kernel.meta.block.max(1)),
+                if px == Pixels::RGB8 { 1 } else { px.channels },
+            );
+            let descs_ptr = descs_ptr + (k * slots * std::mem::size_of::<CropDesc>()) as u64;
             let (op, _w) = out.device_ptr_mut(&cu.stream);
             // (The descriptors three times: the kernel reads them as int64 / int32 / float32.)
             let mut args = vec![
@@ -5936,9 +6382,9 @@ impl ImageLane {
                 Ptr(descs_ptr),
                 Ptr(descs_ptr),
                 Ptr(op),
-                I32(w),
-                I32(h),
-                I32(self.cfg.interpolation.mode()),
+                I32(w as i32),
+                I32(h as i32),
+                I32(aug.interp.mode()),
             ];
             if px != Pixels::RGB8 {
                 args.push(I32(px.channels as i32));
@@ -6071,7 +6517,7 @@ impl ImageLane {
             }
             _ => None,
         };
-        let (mut r, ready) = self.seal(cu, b, out, h, w, subs.as_deref())?;
+        let (mut r, ready) = self.seal(cu, b, (out, more), h, w, subs.as_deref())?;
         if let Some((dst, pool, n, bytes)) = extra {
             r.extra = Some(BatchTensor::Cuda(DeviceTensor::new(
                 dst,
@@ -6092,7 +6538,7 @@ impl ImageLane {
         &mut self,
         cu: &mut LaneCuda,
         b: Arc<Batch>,
-        out: CudaSlice<u8>,
+        (out, more): (CudaSlice<u8>, Vec<CudaSlice<u8>>),
         h: i32,
         w: i32,
         subs: Option<&[usize]>,
@@ -6123,7 +6569,23 @@ impl ImageLane {
             ready.clone(),
             cu.ctx.ordinal() as i32,
         );
-        let mut r = self.batch_of(&b, BatchTensor::Cuda(images), subs);
+        let more = more
+            .into_iter()
+            .zip(&cu.more_pools)
+            .zip(&self.augs[1..])
+            .map(|((out, pool), a)| {
+                BatchTensor::Cuda(DeviceTensor::new(
+                    out,
+                    pool.clone(),
+                    cu.stream.clone(),
+                    self.images_shape(a.out.0 as i32, a.out.1 as i32),
+                    px_dtype(self.cfg.pixels),
+                    ready.clone(),
+                    cu.ctx.ordinal() as i32,
+                ))
+            })
+            .collect();
+        let mut r = self.batch_of(&b, BatchTensor::Cuda(images), more, subs);
         r.fields.extend(forebay_runtime::device::field_batch(
             fields,
             Some((&cu.ctx, &cu.stream, &ready)),
@@ -6148,7 +6610,13 @@ impl ImageLane {
     }
 
     /// The batch's metadata around its images.
-    fn batch_of(&self, b: &Batch, images: BatchTensor, subs: Option<&[usize]>) -> ImageBatch {
+    fn batch_of(
+        &self,
+        b: &Batch,
+        images: BatchTensor,
+        more: Vec<BatchTensor>,
+        subs: Option<&[usize]>,
+    ) -> ImageBatch {
         // A failed example delivers its substitute's: row, position, epoch, label, draw and crop.
         let ex = subs;
         let rows = forebay_source::example::gather(&b.rows, ex);
@@ -6171,24 +6639,39 @@ impl ImageLane {
                 v => Some(((v >> 32) as u32, v as u32)),
             })
             .collect();
-        let (crops, flips) =
-            if b.units.is_empty() && shape.len() >= 2 && sizes.iter().any(Option::is_some) {
-                let out = (shape[shape.len() - 2] as u32, shape[shape.len() - 1] as u32);
-                let known: Vec<(u32, u32)> = sizes.iter().map(|s| s.unwrap_or((0, 0))).collect();
-                self.item_crops(out, &known, &draws)
-                    .into_iter()
-                    .zip(&sizes)
-                    .map(|(c, s)| {
-                        if s.is_some() {
-                            c
-                        } else {
-                            ([f32::NAN; 4], false)
-                        }
-                    })
-                    .unzip()
-            } else {
-                (forebay_source::example::gather(&b.crops, ex), Vec::new())
-            };
+        // (each output's crop and flip of every image: NaN and false for those of unknown size)
+        let drawn = |aug: Aug| -> (Vec<[f32; 4]>, Vec<bool>) {
+            let known: Vec<(u32, u32)> = sizes.iter().map(|s| s.unwrap_or((0, 0))).collect();
+            Self::crops_of(aug, &known, &draws)
+                .into_iter()
+                .zip(&sizes)
+                .map(|(c, s)| s.map_or(([f32::NAN; 4], false), |_| c))
+                .unzip()
+        };
+        let replayed = sizes.iter().any(Option::is_some);
+        let (crops, flips) = if b.units.is_empty() && shape.len() >= 2 && replayed {
+            let out = (shape[shape.len() - 2] as u32, shape[shape.len() - 1] as u32);
+            drawn(Aug { out, ..self.aug })
+        } else {
+            (forebay_source::example::gather(&b.crops, ex), Vec::new())
+        };
+        let more = more
+            .into_iter()
+            .zip(self.cfg.more.iter().zip(&self.augs[1..]))
+            .map(|(images, (o, &aug))| {
+                let (crops, flips) = if replayed {
+                    drawn(aug)
+                } else {
+                    (vec![[f32::NAN; 4]; rows.len()], Vec::new())
+                };
+                OutputBatch {
+                    name: o.name.clone(),
+                    images,
+                    crops,
+                    flips,
+                }
+            })
+            .collect();
         ImageBatch {
             step: b.step,
             images,
@@ -6199,7 +6682,7 @@ impl ImageLane {
                     .zip(&draws)
                     .map(|(&r, &d)| {
                         let (w, h) = sz.get(r as usize).copied().unwrap_or((0, 0));
-                        let (nw, nh) = se.item_size(self.aug.seed, d, w, h);
+                        let (nw, nh) = se.item_size(self.aug.crop_seed(), d, w, h);
                         [nh as i64, nw as i64]
                     })
                     .collect(),
@@ -6209,6 +6692,7 @@ impl ImageLane {
             positions,
             crops,
             flips,
+            more,
             valid,
             units: if b.units.is_empty() {
                 rows.clone()
@@ -6534,6 +7018,11 @@ impl JoinPart for ReportedImage {
                 for (_, t) in &mut b.fields {
                     t.copy_slots(&moves)?;
                 }
+                for o in &mut b.more {
+                    o.images.copy_slots(&moves)?;
+                    gather_slots(&mut o.crops, src);
+                    gather_slots(&mut o.flips, src);
+                }
                 gather_slots(&mut b.positions, src);
                 gather_slots(&mut b.rows, src);
                 gather_slots(&mut b.crops, src);
@@ -6545,6 +7034,9 @@ impl JoinPart for ReportedImage {
             }
             Decision::Zero(slots) => {
                 b.images.zero_slots(slots)?;
+                for o in &mut b.more {
+                    o.images.zero_slots(slots)?;
+                }
                 if let Some(t) = &mut b.extra {
                     t.zero_slots(slots)?;
                 }

@@ -211,6 +211,27 @@ def is_pad_of(key: str) -> str:
     return f"{key}_is_pad"
 
 
+def mask_of(column: str) -> str:
+    """The key of the masks of an image's patches: `<column>_mask`.
+
+    See [`Pipeline.block_masks`][forebay.Pipeline.block_masks]. Bool `[B, patches]`, True for a
+    masked patch.
+
+    Args:
+        column: The image's key."""
+    return f"{column}_mask"
+
+
+def count_of(mask: str) -> str:
+    """The key of how many values of a mask are True: `<mask>_count`.
+
+    Int64 `[B]`, in host memory on every device, so reading it does not wait for the GPU.
+
+    Args:
+        mask: The mask's key ([`mask_of`][forebay.keys.mask_of])."""
+    return f"{mask}_count"
+
+
 def is_null_of(column: str) -> str:
     """The key of a field's null mask: `<column>_is_null`.
 

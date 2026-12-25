@@ -39,6 +39,14 @@ A shared key reproduces the random parameters for one sample. Mixup, CutMix
 and Mosaic also depend on the other samples in the batch. Changing which
 samples share a GPU can change those results.
 
+### Independent draws within a sample
+
+The images of one sample share its key, so a photo and its mask get the same crop. When you want several
+different crops of one photo, give each [`forebay.Image`][forebay.Image] a `random_group`. Forebay
+combines the label with the sample's key, and every built-in transform of that image draws from the result.
+[Several crops of one image](../guides/images.md#several-crops-of-one-image) has an example.
+`batch["draw"]` stays the key of the sample.
+
 ## Your own random draws
 
 To reproduce a custom transform, create a [`Random`][forebay.random.Random]

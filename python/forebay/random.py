@@ -86,6 +86,12 @@ def batch_draws(batch: Batch) -> Any:
     return batch["draw"]
 
 
+def salted(draws: Any, salt: int) -> I64:
+    """The draw keys of the random group whose salt is `salt` (0: `draws`, the samples' own)."""
+    keys = np.asarray(draws, np.int64)
+    return keys if not salt else (keys.view(np.uint64) ^ np.uint64(salt)).view(np.int64)
+
+
 def draw_keys(
     seed: int, positions: Any, draws: Draws = Draws.PER_USE, units: Any = None, epochs: Any = None
 ) -> I64:

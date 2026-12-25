@@ -223,13 +223,15 @@ def _lane_planners(pipe: Pipeline) -> list[tuple[str, Any]]:
         out.append(("tokens", _forebay.TokenPlanner(*ka, **kkw, plan=pipe._shared_token_plan())))
     images = ([pipe._image] if pipe._image is not None else []) + list(pipe._more_images)
     # Each image column is its own lane, arena and staging.
-    for im in images:
-        sub = replace(pipe, _image=im, _more_images=())
+    columns = list(dict.fromkeys(im.column for im in images))
+    for column in columns:
+        im, *more = (m for m in images if m.column == column)
+        sub = replace(pipe, _image=im, _more_images=tuple(more))
         ia, ikw = sub._image_args(gpu=False)
         ikw.update(sub._image_pool_kw())
         out.append(
             (
-                "image" if len(images) == 1 else f"image {im.column}",
+                "image" if len(columns) == 1 else f"image {column}",
                 _forebay.ImagePlanner(*ia, **ikw),
             )
         )

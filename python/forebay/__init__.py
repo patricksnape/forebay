@@ -270,6 +270,7 @@ from forebay.augment import (
 )
 from forebay.randaugment import RandAugment
 from forebay.heatmap import Heatmaps
+from forebay.masks import BlockMasks
 
 if hasattr(_forebay, "quiesce"):
     import atexit as _atexit
@@ -280,7 +281,8 @@ from forebay.mixup import Mixup
 from forebay.mosaic import Mosaic
 
 #: Ops run in this order: geometric, RandAugment, ColorJitter, RandomGrayscale, RandomGamma,
-#: GaussianBlur / BoxBlur, RandomSolarize, RandomNoise, Grayscale, Normalize, RandomErasing, Occlude.
+#: GaussianBlur / BoxBlur, RandomSolarize, RandomNoise, Grayscale, Normalize, RandomErasing,
+#: Occlude.
 _GeometricOp: TypeAlias = RandomScaleCrop | HFlip | VFlip | RandomAffine
 _AugmentOp: TypeAlias = (
     RandomScaleCrop
@@ -451,6 +453,7 @@ __all__ = [
     "Role",
     "Reads",
     "Heatmaps",
+    "BlockMasks",
     "VideoDecoder",
     "Decoder",
 ]
@@ -575,6 +578,7 @@ def _built_in(stage: object) -> bool:
     from forebay.geometric import FollowCrops, Geometric
     from forebay.heatmap import HeatmapStage
     from forebay.kernel import KernelStage
+    from forebay.masks import BlockMaskStage
     from forebay.mixup import MixupStage
     from forebay.mosaic import MosaicStage
     from forebay.pixels import PixelNormalize
@@ -589,6 +593,7 @@ def _built_in(stage: object) -> bool:
             MosaicStage,
             KernelStage,
             HeatmapStage,
+            BlockMaskStage,
             MixupStage,
             PixelNormalize,
         ),
@@ -2073,6 +2078,21 @@ _NARROWABLE = tuple(
 )
 
 
+def _transformed(stage: object, otherwise: set[str]) -> set[str]:
+    """The batch keys a transform's stage reads and writes; `otherwise` for any other stage."""
+    from forebay.augment import Augment
+    from forebay.geometric import FollowCrops, Geometric
+    from forebay.pixels import PixelNormalize
+
+    if isinstance(stage, Augment):
+        return {*stage.columns, *(stage.targets or {})}
+    if isinstance(stage, Geometric):
+        return {*stage.images, *(stage.targets or {})}
+    if isinstance(stage, FollowCrops):
+        return {stage.image, *stage.targets, *stage.masks}
+    return set(stage.columns) if isinstance(stage, PixelNormalize) else otherwise
+
+
 def _renamed(pairs: Sequence[tuple[str, str]], key: str) -> str:
     """`key` after renaming each `(old, new)` of `pairs`.
 
@@ -2343,6 +2363,20 @@ class _Image:
     tiff: Tiff = Tiff.CPU
     #: Clips of one frame that are samples of `Rows(crop=)`: delivered as images `[B, 3, H, W]`.
     one_frame: bool = False
+    #: Its source's key, when several images read the column ("": the only one).
+    name: str = ""
+    #: Its random group's (`forebay.sources.draw_salt`).
+    salt: int = 0
+
+    @property
+    def key(self) -> str:
+        """The key the engine writes it under."""
+        return self.name or self.column
+
+    def crop_args(self) -> tuple[str, list[int] | None, bool]:
+        """The engine's crop settings: the mode, the resize before it, whether it letterboxes."""
+        resize = None if self.crop_resize is None else list(self.crop_resize)
+        return self.crop.value, resize, self.letterbox
 
 
 @dataclass(frozen=True)
@@ -2661,6 +2695,8 @@ class Pipeline:
         jpeg2000: Jpeg2000 = Jpeg2000.CPU,
         tiff: Tiff = Tiff.CPU,
         mask: bool = False,
+        name: str = "",
+        salt: int = 0,
     ) -> Pipeline:
         """Read a column of images (`forebay.Image`, bound by `forebay._bind`)."""
         resize_on = ResizeOn.of(resize_on, "Image(resize_on=)")
@@ -2727,12 +2763,15 @@ class Pipeline:
             mask=mask,
             jpeg2000=jpeg2000,
             tiff=tiff,
+            name=name,
+            salt=salt,
         )
         p = self._without_implicit_lane()
-        if p._image is not None and p._image.column != column:
-            if any(m.column == column for m in p._more_images):
+        if p._image is not None and p._image.key != spec.key:
+            if any(m.key == spec.key for m in p._more_images):
                 return replace(
-                    p, _more_images=tuple(spec if m.column == column else m for m in p._more_images)
+                    p,
+                    _more_images=tuple(spec if m.key == spec.key else m for m in p._more_images),
                 )
             return replace(p, _more_images=p._more_images + (spec,))
         return replace(p, _image=spec)
@@ -2742,7 +2781,7 @@ class Pipeline:
         what = ", ".join(type(o).__name__ for o in fused.ops)
         if im.sized:
             raise ValueError(
-                f"transform: {what}: column {im.column!r} is sized already; one chain sizes it"
+                f"transform: {what}: column {im.key!r} is sized already; one chain sizes it"
             )
         size = fused.size
         if im.buckets is not None:
@@ -2762,6 +2801,11 @@ class Pipeline:
                 f"forebay.Resize((height, width))"
             )
         crop = _Crop.RANDOM_RESIZED if im.clips is not None else fused.crop
+        if im.name and crop is _Crop.SHORT_EDGE:
+            raise ValueError(
+                f"transform: {what}: several images read column {im.column!r}, and each needs one "
+                "size: use forebay.Resize or a crop"
+            )
         return replace(
             im,
             size=size,
@@ -2855,11 +2899,11 @@ class Pipeline:
             self._refuse_left_behind(
                 what, left, "video clips are sized in the video decoder, which moves no targets"
             )
-        if any(m.clips is not None and m.column in cols for m in specs):
+        if any(m.clips is not None and m.key in cols for m in specs):
             self._refuse_left_behind(
                 what, left, "image clips are cropped to their units' boxes, which move no targets"
             )
-        by_col = {m.column: m for m in specs}
+        by_col = {m.key: m for m in specs}
         images = {c: r for c, r in left.items() if c in by_col}
         bad = {c: r for c, r in images.items() if r is not Role.MASK}
         if bad:
@@ -2890,12 +2934,16 @@ class Pipeline:
 
         specs = ([self._image] if self._image is not None else []) + list(self._more_images)
         sized = [m for m in specs if m.sized]
+        owner = self._owners()
+        cropped = {self._key_of(m.key) for m in sized}
         spatial = {
-            self._engine_key(c): r for c, r in targets.items() if r not in (Role.IMAGE, Role.NONE)
+            self._engine_key(c): r
+            for c, r in targets.items()
+            if r not in (Role.IMAGE, Role.NONE) and owner.get(c) in cropped
         }
         if not sized or not spatial:
             return self
-        by_col = {m.column: m for m in specs}
+        by_col = {m.key: m for m in specs}
         bad = {
             c: r
             for c, r in spatial.items()
@@ -2908,21 +2956,61 @@ class Pipeline:
             "the decoder sized them as photos; name them in the targets of the chain that sizes "
             "the images",
         )
-        follow = {self._key_of(c): r for c, r in spatial.items() if c not in by_col}
-        if not follow:
-            return self
         maps = list(self._maps)
-        at = next((i for i, f in enumerate(maps) if isinstance(f, FollowCrops)), None)
-        if at is None:
-            image = next(m.column for m in sized if m.interpolation is not Interpolation.NEAREST)
-            crop = (
-                ImageKey.CROP.value if specs[0].column == image else meta_of(image, ImageKey.CROP)
+        for m in sized:
+            image = self._key_of(m.key)
+            keys = {self._key_of(c): r for c, r in spatial.items() if c not in by_col}
+            follow = {k: r for k, r in keys.items() if owner.get(k) == image}
+            if not follow:
+                continue
+            found = (
+                i for i, f in enumerate(maps) if isinstance(f, FollowCrops) and f.image == image
             )
-            # (first: before any stage changes the batch)
-            maps.insert(0, FollowCrops(follow, self._key_of(image), self._key_of(crop)))
-        else:
-            maps[at] = cast("FollowCrops", maps[at]).with_targets(follow)
+            at = next(found, None)
+            if at is None:
+                crop = ImageKey.CROP.value if specs[0] is m else meta_of(m.key, ImageKey.CROP)
+                # (first: before any stage changes the batch)
+                maps.insert(0, FollowCrops(follow, image, self._key_of(crop)))
+            else:
+                maps[at] = cast("FollowCrops", maps[at]).with_targets(follow)
         return replace(self, _maps=tuple(maps))
+
+    def _owners(self) -> dict[str, str]:
+        """The image each spatial target belongs to, by batch key."""
+        from forebay import _declare
+
+        return {
+            s.column: s.belongs_to
+            for s in self._declarations()
+            if s.role in _declare.FOLLOWING and s.belongs_to is not None
+        }
+
+    def _alike(
+        self, cols: Sequence[str], targets: Mapping[str, Role] | None, moves: bool
+    ) -> list[tuple[int, tuple[str, ...], dict[str, Role] | None]]:
+        """A chain's columns split into those one stage transforms together.
+
+        Images of one random group share a stage and, when the chain moves targets, so do those of
+        one size. Each entry is the group's draw salt, its columns and the targets that belong to
+        them."""
+        images = ([self._image] if self._image is not None else []) + list(self._more_images)
+        specs = {self._key_of(m.key): m for m in images}
+        parts: dict[tuple[int, object], list[str]] = {}
+        for c in cols:
+            m = specs.get(c)
+            at = (0, None) if m is None else (m.salt, m.size if moves and m.sized else None)
+            parts.setdefault(at, []).append(c)
+        owner = self._owners()
+        return [
+            (
+                salt,
+                tuple(names),
+                None
+                if targets is None
+                else {c: r for c, r in targets.items() if owner.get(c) in names},
+            )
+            for (salt, _), names in parts.items()
+        ]
 
     def _check_built_targets(self) -> None:
         """Check, on the finished pipeline, that every spatial target follows decoder-side sizing.
@@ -2940,7 +3028,7 @@ class Pipeline:
             return
         # Later stages' targets count when the lanes read them; a key a .map makes after decoding is
         # already in the sized images' coordinates.
-        read = {t[0] for t in self._tensors} | set(self._fields) | {m.column for m in specs}
+        read = {t[0] for t in self._tensors} | set(self._fields) | {m.key for m in specs}
         stage_targets: dict[str, Role | str] = {}
         for m in self._maps:
             t = getattr(m, "targets", None)
@@ -2953,11 +3041,14 @@ class Pipeline:
         for f in self._maps:
             if isinstance(f, FollowCrops):
                 followed |= {self._engine_key(k) for k in (*f.targets, *f.masks)}
-        by_col = {m.column: m for m in specs}
+        by_col = {m.key: m for m in specs}
+        owner = self._owners()
+        cropped = {self._key_of(m.key) for m in sized}
         missed = {
             c: r
             for c, r in left.items()
             if c not in followed
+            and owner.get(self._key_of(c)) in cropped
             and not (
                 c in by_col and r is Role.MASK and by_col[c].interpolation is Interpolation.NEAREST
             )
@@ -3088,7 +3179,7 @@ class Pipeline:
         from forebay.augment import Normalize
         from forebay.pixels import PixelNormalize
 
-        what = f"columns {[m.column for m in specs]} read with {specs[0].pixels!r}"
+        what = f"columns {[m.key for m in specs]} read with {specs[0].pixels!r}"
         others = [type(o).__name__ for o in rest if not isinstance(o, Normalize)]
         if others or dtype is not None:
             raise ValueError(
@@ -3115,7 +3206,7 @@ class Pipeline:
             else _stored_pixels(self.plan.dataset, specs[0].column)[0]
         )
         stage = PixelNormalize(
-            cast("Normalize", rest[0]), tuple(m.column for m in specs), channels, px.dtype
+            cast("Normalize", rest[0]), tuple(m.key for m in specs), channels, px.dtype
         )
         return replace(self, _maps=self._maps + (stage,))
 
@@ -3220,7 +3311,7 @@ class Pipeline:
 
         out: list[tuple[str, str]] = []
         for im in ([self._image] if self._image is not None else []) + list(self._more_images):
-            out.append((im.column, "image column"))
+            out.append((im.key, "image" if im.name else "image column"))
             if im.clips is not None and im.clips.extra is not None:
                 out.append((im.clips.extra.blob, "clip tensor column"))
         for vd in ([self._video] if self._video is not None else []) + list(self._more_videos):
@@ -3630,7 +3721,7 @@ class Pipeline:
                 PatchKey.REPLACED.value: replaced,
                 "_valid": valid,
             }
-            batch.update({n: lib.wrap(t) for n, t in field_ts})
+            batch.update({n: lib.column(t) for n, t in field_ts})
             if zeroed:
                 batch[_ZEROED] = zeroed
             return step, batch
@@ -4419,11 +4510,18 @@ class Pipeline:
         from forebay._offsets import Offsets
         from forebay.text import Text as _TextStage
 
-        # (row gathers and texts: any order, they read no pixels)
-        if fused is not None and any(not isinstance(m, (Offsets, _TextStage)) for m in self._maps):
+        # (row gathers and texts: any order, they read no pixels; nor do the transforms of other
+        # images read these)
+        own = {*cols, *(c for c, image in self._owners().items() if image in cols)}
+        before = [
+            m
+            for m in self._maps
+            if not isinstance(m, (Offsets, _TextStage)) and not own.isdisjoint(_transformed(m, own))
+        ]
+        if fused is not None and before:
             raise ValueError(
                 f"transform: {', '.join(type(o).__name__ for o in fused.ops)} run in the decoder, "
-                f"before every stage, so they cannot follow the {type(self._maps[-1]).__name__} "
+                f"before every stage, so they cannot follow the {type(before[-1]).__name__} "
                 "stage added before them: put the transform chain that sizes the images before "
                 ".map() and the other stages"
             )
@@ -4446,7 +4544,7 @@ class Pipeline:
                 for m in videos
                 if (m.column if self._more_videos else VideoKey.VIDEO.value) in ecols
             ]
-            if not any(m.column in ecols for m in specs) and not vcols:
+            if not any(m.key in ecols for m in specs) and not vcols:
                 raise ValueError(
                     f"transform: {what} size image and video columns, and none of {list(cols)} is "
                     "one"
@@ -4454,13 +4552,18 @@ class Pipeline:
             etargets = (
                 None if targets is None else {self._engine_key(k): r for k, r in targets.items()}
             )
-            left = self._left_behind(etargets)
+            owner = self._owners()
+            left = {
+                c: r
+                for c, r in self._left_behind(etargets).items()
+                if owner.get(self._key_of(c)) in cols
+            }
             follow, masks = self._followers(what, specs, ecols, left, bool(vcols))
             if specs:
                 nearest = replace(fused, interpolation=Interpolation.NEAREST)
                 sized = [
-                    self._sized(m, nearest if m.column in masks else fused)
-                    if m.column in ecols or m.column in masks
+                    self._sized(m, nearest if m.key in masks else fused)
+                    if m.key in ecols or m.key in masks
                     else m
                     for m in specs
                 ]
@@ -4468,21 +4571,15 @@ class Pipeline:
             if videos:
                 vs = [self._sized_video(m, fused) if m in vcols else m for m in videos]
                 p = replace(p, _video=vs[0], _more_videos=tuple(vs[1:]))
-            if follow or masks:
-                image = next(m.column for m in specs if m.column in ecols and m.column not in masks)
-                crop = (
-                    ImageKey.CROP.value
-                    if specs[0].column == image
-                    else meta_of(image, ImageKey.CROP)
-                )
-                key_of = self._key_of
-                stage = FollowCrops(
-                    {key_of(c): r for c, r in follow.items()},
-                    key_of(image),
-                    key_of(crop),
-                    tuple(key_of(c) for c in masks),
-                )
-                p = replace(p, _maps=p._maps + (stage,))
+            key_of = self._key_of
+            for m in specs:
+                image = key_of(m.key)
+                moved = {key_of(c): r for c, r in follow.items() if owner[key_of(c)] == image}
+                drawn = tuple(k for c in masks if owner[k := key_of(c)] == image)
+                if moved or drawn:
+                    crop = ImageKey.CROP.value if m is specs[0] else meta_of(m.key, ImageKey.CROP)
+                    stage = FollowCrops(moved, image, key_of(crop), drawn)
+                    p = replace(p, _maps=p._maps + (stage,))
         elif targets is not None:
             from forebay.geometric import _targets_of
 
@@ -4492,7 +4589,7 @@ class Pipeline:
         native = [
             m
             for m in ([p._image] if p._image is not None else []) + list(p._more_images)
-            if m.column in ecols and not m.mask and m.pixels is not None and not m.pixels.rgb8
+            if m.key in ecols and not m.mask and m.pixels is not None and not m.pixels.rgb8
         ]
         if native:
             return p._pixel_stages(native, rest, dtype)
@@ -4505,12 +4602,20 @@ class Pipeline:
         ):
             # Geometric ops only: every target, columns included, keeps its dtype (uint8 stays).
             geo = cast("tuple[_GeometricOp, ...]", rest)
-            return replace(p, _maps=p._maps + (Geometric(geo, targets, cols),))
+            return replace(
+                p,
+                _maps=p._maps
+                + tuple(Geometric(geo, t, c, salt) for salt, c, t in p._alike(cols, targets, True)),
+            )
         # dtype alone: a conversion to float in [0, 1].
         if rest or dtype is not None:
             # fuse() leaves no sizing transform in the rest.
             aug = cast("tuple[_AugmentOp, ...]", rest)
-            p = replace(p, _maps=p._maps + (Augment(aug, cols, targets, dtype),))
+            moves = targets is not None and bool(Augment(aug, cols, targets)._geo)
+            stages = tuple(
+                Augment(aug, c, t, dtype, salt) for salt, c, t in p._alike(cols, targets, moves)
+            )
+            p = replace(p, _maps=p._maps + stages)
         return p
 
     def _default_columns(self) -> tuple[str, ...]:
@@ -4651,6 +4756,58 @@ class Pipeline:
             self,
             _maps=self._maps + (_declare.heatmaps(heatmaps, self._declarations()),),
             _written=(*self._written, _as_written("heatmaps", (heatmaps,))),
+        )
+
+    def block_masks(self, masks: BlockMasks) -> Pipeline:
+        """Mask blocks of each image's patches, for masked image modelling as in BEiT and DINOv2.
+
+        ```python
+        pipe = (
+            forebay.Pipeline(plan, forebay.Image())
+            .transform(forebay.RandomResizedCrop(224), forebay.HFlip(), forebay.Normalize())
+            .block_masks(forebay.BlockMasks((14, 14), ratio=(0.1, 0.5), p=0.5))
+        )
+        batch["image_mask"]  # bool (B, 196), True for a masked patch
+        ```
+
+        For each image it adds `batch[forebay.keys.mask_of(name)]`, bool `(B, rows * columns)` on
+        the output device, and `batch[forebay.keys.count_of(mask)]`, the number of masked patches
+        per sample, in host memory. The masks follow the image's random group, so images with
+        different [`random_group`][forebay.Image] labels get independent masks. See
+        [`BlockMasks`][forebay.BlockMasks] for the settings.
+
+        Args:
+            masks: The mask settings.
+
+        Returns:
+            A pipeline with the stage.
+
+        Raises:
+            ValueError: A column is not an image of the pipeline, or a key that it would write is
+                taken."""
+        from forebay.masks import BlockMaskStage
+        from forebay.sources import Image as _ImageSrc, draw_salt, random_groups
+
+        images = [s.key for s in self._sources if isinstance(s, _ImageSrc)]
+        groups = random_groups(self._sources)
+        cols = self._default_columns() if masks.columns is None else masks.columns
+        if other := [c for c in cols if c not in images]:
+            raise ValueError(
+                f"block_masks: {other[0]!r} is not an image of the pipeline (images: {images})"
+            )
+        stage = BlockMaskStage(masks, [(c, draw_salt(groups.get(c))) for c in cols])
+        taken = {s.key for s in self._sources if hasattr(s, "key")} | {
+            k for m in self._maps for k in getattr(m, "writes", tuple)()
+        }
+        if both := [k for k in stage.writes() if k in taken]:
+            raise ValueError(
+                f"block_masks: the batch has a key {both[0]!r} already: name that source or image "
+                "otherwise (name=)"
+            )
+        return replace(
+            self,
+            _maps=self._maps + (stage,),
+            _written=(*self._written, _as_written("block_masks", (masks,))),
         )
 
     def mixup(self, mixup: Mixup) -> Pipeline:
@@ -6199,7 +6356,7 @@ class Pipeline:
         return {offsets_of(n): n for n in [*lists, *self._ragged_decoded()]}
 
     def _log_as(self, column: str) -> _forebay.FailureLog:
-        """This run's failure log for the engine that reads `column`, under its batch key."""
+        """This run's failure log for the engine that writes `column`, under its batch key."""
         # (an engine opened outside a loop, to measure or describe it, has a log of its own)
         log = self._failure_log or self._state.get("_failures") or _forebay.FailureLog()
         return log.named(self._key_of(column))
@@ -6892,10 +7049,7 @@ class Pipeline:
             _window_plan=shared,
             _box_uses=self._patches.samples if self._patches is not None else 1,
         )
-        images = {
-            m.column: m
-            for m in ([self._image] if self._image is not None else []) + list(self._more_images)
-        }
+        images = ([self._image] if self._image is not None else []) + list(self._more_images)
         videos = {
             m.column: m
             for m in ([self._video] if self._video is not None else []) + list(self._more_videos)
@@ -6906,7 +7060,9 @@ class Pipeline:
             fields = own if i == 0 else ()
             src = b.sources[0]
             if b.engine is E.IMAGE:
-                sub = replace(bare, _image=images[src.columns[0]], _fields=fields)
+                # (every image of the column: one engine's outputs)
+                im, *more = (m for m in images if m.column == src.columns[0])
+                sub = replace(bare, _image=im, _more_images=tuple(more), _fields=fields)
             elif b.engine is E.VIDEO:
                 # A camera: the first reads the clip's audio and tensors too.
                 vd = videos[src.columns[0]]
@@ -7005,7 +7161,7 @@ class Pipeline:
             )
         E = _routing.Engine
         route = self._route()
-        th = self._lane_threads(len(self._more_images) + (self._image is not None))
+        th = self._lane_threads(sum(b.engine is E.IMAGE for b in route.branches))
         feed = _forebay.JoinFeed(len(route.branches))
         members: list[Any] = []
         batch_ofs: list[Callable[[Any], Batch]] = []
@@ -7141,7 +7297,7 @@ class Pipeline:
                 Meta.FAILURES.value: failures,
                 AudioKey.REPLACED.value: replaced,
                 "_valid": valid,
-                **{n: lib.wrap(t) for n, t in field_ts},
+                **{n: lib.column(t) for n, t in field_ts},
             }
             if zeroed:
                 batch[_ZEROED] = zeroed
@@ -7215,7 +7371,7 @@ class Pipeline:
                 }
             )
             if lane_fields:
-                batch.update({n: lib.wrap(t) for n, t in field_ts})
+                batch.update({n: lib.column(t) for n, t in field_ts})
             if draws is not None:
                 batch[Meta.DRAW.value] = np.frombuffer(draws, np.int64)
             for (name, _dt, _shape, ragged, _dec), len_b in zip(self._tensors, len_bs):
@@ -7603,7 +7759,7 @@ class Pipeline:
                 batch[name] = ft
                 batch[length_of(name)] = lib.host(np.frombuffer(n, np.int64))
             if lane_fields:
-                batch.update({n: lib.wrap(t) for n, t in field_ts})
+                batch.update({n: lib.column(t) for n, t in field_ts})
             if zeroed:
                 batch[_ZEROED] = zeroed
             return step, batch
@@ -7901,21 +8057,22 @@ class Pipeline:
         lib: Library,
         drawn: NDArray,
         flipped: bytes,
+        output: int = 0,
     ) -> tuple[Array, Array | None]:
         """The (crop, flip) of an image batch's items as their decodes drew them.
 
         crop [B, 4] source x, y, w, h; flip [B], for map stages moving annotations with the image
         (forebay.geometric.crop_points, Pipeline.transform's targets). The engine reports them,
-        replayed from each image's size as its decode read it (`drawn`, `flipped`); for images it
-        did not read, an annotation set that defines `width` and `height` replays the draws from
-        those; otherwise NaN crops and no flips."""
+        for the engine's output `output`, replayed from each image's size as its decode read it
+        (`drawn`, `flipped`); for images it did not read, an annotation set that defines `width`
+        and `height` replays the draws from those; otherwise NaN crops and no flips."""
         import numpy as np
 
         if flipped and not np.isnan(drawn).any():
             return lib.host(drawn.copy()), lib.host(np.frombuffer(flipped, np.uint8).astype(bool))
         wh = self._annotated_sizes()
         if wh is not None:
-            cb, fl = lane.item_crops(size, wh[0][rows], wh[1][rows], draws)
+            cb, fl = lane.item_crops(size, wh[0][rows], wh[1][rows], draws, output)
             return (
                 lib.host(np.frombuffer(cb, np.float32).reshape(-1, 4).copy()),
                 lib.host(np.frombuffer(fl, np.uint8).astype(bool)),
@@ -8027,7 +8184,21 @@ class Pipeline:
             else None,
             format=im.format.value,
             blob=im.column,
-            **(_decompress_args(im, self._device is not None) if gpu else {}),
+            draw_salt=im.salt,
+            more=[
+                (
+                    m.key,
+                    m.size,
+                    m.scale,
+                    m.ratio,
+                    m.flip,
+                    m.crop_args(),
+                    m.interpolation.value,
+                    m.salt,
+                )
+                for m in map(self._resolved, self._more_images)
+            ],
+            **(_decompress_args(im, self._device is not None and not im.name) if gpu else {}),
             pixels=self._pixels_wire(im),
             **(
                 {
@@ -9040,13 +9211,19 @@ class Pipeline:
         if not images and (route.joined or route.engine is not E.TENSOR):
             return None
 
-        def images_of(m: _Image, part: int) -> _Column:
+        def images_of(m: _Image, part: int, name: str | None) -> _Column:
             dtype = "uint8" if m.pixels is None or m.pixels.rgb8 else m.pixels.dtype.value
             # (a window plan sizes each batch of ResizeShortestEdge by its largest image)
             varies = m.crop is _Crop.SHORT_EDGE and self.plan.window is not None
-            return _Column((part, None), dtype, None if varies else m.size)
+            return _Column((part, name), dtype, None if varies else m.size, image=True)
 
-        by_column = {m.column: m for m in images}
+        def of_column(column: str, part: int) -> dict[str, _Column]:
+            first, *more = (m for m in images if m.column == column)
+            return {
+                self._key_of(first.key): images_of(first, part, None),
+                **{self._key_of(m.key): images_of(m, part, m.key) for m in more},
+            }
+
         if not images:
             if _list_fields(self) or any(ragged for *_, ragged, _ in self._tensors):
                 return None
@@ -9055,8 +9232,7 @@ class Pipeline:
                 for name, dtype, shape, _, _ in self._tensors
             }
         if not route.joined:
-            (m,) = images
-            return {self._key_of(m.column): images_of(m, 0)} if route.engine is E.IMAGE else None
+            return of_column(images[0].column, 0) if route.engine is E.IMAGE else None
         # (the join gathers list fields in Python, by the rows it delivered)
         if _list_fields(self):
             return None
@@ -9064,8 +9240,7 @@ class Pipeline:
         for i, b in enumerate(route.branches):
             columns = b.sources[0].columns
             if b.engine is E.IMAGE:
-                m = by_column[columns[0]]
-                out[self._key_of(m.column)] = images_of(m, i)
+                out.update(of_column(columns[0], i))
             elif b.engine is E.TENSOR:
                 for name, dtype, shape, ragged, _ in self._tensors:
                     if name in columns:
@@ -9102,6 +9277,7 @@ class Pipeline:
         from forebay.geometric import FollowCrops
         from forebay.heatmap import HeatmapStage
         from forebay.kernel import KernelStage
+        from forebay.masks import BlockMaskStage
         from forebay.mixup import MixupStage
         from forebay.mosaic import MosaicStage
         from forebay.pixels import PixelNormalize
@@ -9109,26 +9285,26 @@ class Pipeline:
         columns = self._native_columns()
         if columns is None:
             return 0
-        images = {k: c.dtype for k, c in columns.items() if c.at[1] is None}
-        tensors = {k: c.dtype for k, c in columns.items() if c.at[1] is not None}
+        images = {k: c.dtype for k, c in columns.items() if c.image}
+        tensors = {k: c.dtype for k, c in columns.items() if not c.image}
         padded = self._native_lists()
         ragged = {self._key_of(c) for c in _list_fields(self)} - padded.keys()
         # (points and boxes move as float32)
         lists = ragged | {c for c, v in padded.items() if v.dtype != "float32"}
         # The columns a stage can read there.
         known = {*columns, *padded, *(self._key_of(c) for c in self._fields)} - ragged
-        augmented = False
+        augmented: set[str] = set()
         # (annotated sizes replay an unread image's crop at the size of its batch, which Python then
         # needs as the decoder made it)
-        unsized = any(c.at[1] is None and c.shape is None for c in columns.values())
+        unsized = any(c.image and c.shape is None for c in columns.values())
         for n, f in enumerate(self._maps):
             if (
                 isinstance(f, Augment)
-                and not augmented
+                and augmented.isdisjoint(f.columns)
                 and f._runs_on(images, lists)
                 and not (f._geo and unsized and self._annotated_sizes() is not None)
             ):
-                augmented = True
+                augmented.update(f.columns)
                 images.update(dict.fromkeys(f.columns, dtype_name(f.dtype)))
             elif (
                 isinstance(f, FollowCrops)
@@ -9140,13 +9316,19 @@ class Pipeline:
                 pass
             elif (
                 isinstance(f, MosaicStage)
-                and not augmented
+                and f.image not in augmented
                 and not ragged
                 and self._mosaics(f, columns, padded)
             ):
                 pass
             elif isinstance(f, HeatmapStage) and self._heatmap_size(f, columns, known, n):
                 known.add(f.hm.key)
+            elif (
+                isinstance(f, BlockMaskStage)
+                and all(c in images for c, _ in f.columns)
+                and known.isdisjoint(f.writes())
+            ):
+                known.update(f.writes())
             elif isinstance(f, MixupStage) and self._mixes(f.mx, images, known):
                 known.add(f.mx.key)
             elif isinstance(f, PixelNormalize) and all(
@@ -9184,7 +9366,7 @@ class Pipeline:
             or len(points.shape) < 2
             or points.shape[-1] != 2
             or image is None
-            or image.at[1] is not None
+            or not image.image
             or image.shape is None
             or f.hm.key in known
             or _renamed(self._names, f.hm.key) != f.hm.key
@@ -9260,6 +9442,7 @@ class Pipeline:
         from forebay.geometric import FollowCrops
         from forebay.heatmap import HeatmapStage
         from forebay.kernel import KernelStage
+        from forebay.masks import BlockMaskStage
         from forebay.mixup import MixupStage
         from forebay.mosaic import MosaicStage
         from forebay.pixels import PixelNormalize
@@ -9282,6 +9465,9 @@ class Pipeline:
                 assert size is not None
                 out.append(f._native(dtypes, columns, size, self._device))
                 columns[f.hm.key] = (None, f.hm.key)
+            elif isinstance(f, BlockMaskStage):
+                out.append(f._native(columns))
+                columns.update({c: (None, c) for c in f.writes()})
             elif isinstance(f, FollowCrops):
                 after = self._maps[i + 1] if i + 1 < n else None
                 boxes = after.boxes if isinstance(after, MosaicStage) else None
@@ -9380,11 +9566,8 @@ class Pipeline:
                 item_sizes=[(int(x), int(y)) for x, y in zip(se_w, se_h)],
             )
         elif im.crop is not _Crop.RANDOM_RESIZED:
-            kw.update(
-                crop_mode=im.crop.value,
-                crop_resize=None if im.crop_resize is None else list(im.crop_resize),
-                letterbox=im.letterbox,
-            )
+            mode, resize, letterbox = im.crop_args()
+            kw.update(crop_mode=mode, crop_resize=resize, letterbox=letterbox)
         if im.interpolation is not Interpolation.BILINEAR:
             kw["interpolation"] = im.interpolation.value
         if im.buckets:
@@ -9395,7 +9578,7 @@ class Pipeline:
             **kw,
             fields=lane_fields,
             on_failure=self._engine_policy(),
-            failure_log=self._log_as(im.column),
+            failure_log=self._log_as(im.key),
             report_failures=feed is not None,
             feed=feed,
             media=media,
@@ -9423,6 +9606,7 @@ class Pipeline:
                 (_, zeroed),
                 draw_b,
                 kept,
+                outputs,
             ) = got
             img = lib.wrap(images)
             rows: NDArray = np.frombuffer(row_b, np.int64)
@@ -9467,7 +9651,7 @@ class Pipeline:
             batch: Batch = {
                 **({x.blob: xt} if x is not None and extra is not None else {}),
                 ImageKey.CROP.value: crops,
-                im.column: img,
+                im.key: img,
                 Meta.POSITION.value: positions,
                 Meta.ROW.value: rows,
                 **({ImageKey.UNIT.value: units} if im.clips else {}),
@@ -9478,9 +9662,18 @@ class Pipeline:
                 Meta.DRAW.value: draws,
                 "_valid": valid,
             }
+            for i, (m, (made, crop_m, flip_m)) in enumerate(zip(self._more_images, outputs)):
+                out = lib.wrap(made)
+                hw = (int(out.shape[-2]), int(out.shape[-1]))
+                box = np.frombuffer(crop_m, np.float32).reshape(-1, 4)
+                where, flip = self._item_crops(lane, hw, rows, draws, lib, box, flip_m, i + 1)
+                batch[m.key] = out
+                batch[meta_of(m.key, ImageKey.CROP)] = where
+                if flip is not None:
+                    batch[meta_of(m.key, ImageKey.FLIP)] = flip
             if field_ts:
                 # Clips: [B, T], one value per frame. The delivery thread's kernels add theirs.
-                batch.update({n: lib.wrap(t) for n, t in field_ts})
+                batch.update({n: lib.column(t) for n, t in field_ts})
             if im.buckets and media is None:
                 batch[ImageKey.BUCKET.value] = int(self._image_buckets()[int(rows[0])])
             # The lane's draws: each item's resized (h, w).
@@ -9522,6 +9715,8 @@ class _Column(NamedTuple):
     dtype: str
     #: One sample's shape; an image's height and width. None when it is not known up front.
     shape: tuple[int, ...] | None
+    #: Whether an image engine decodes it.
+    image: bool = False
 
 
 class _Ahead(NamedTuple):

@@ -110,7 +110,10 @@ RNG. The parameters are in the [API reference](https://forebay.readthedocs.io/en
 | `RandomErasing` | `forebay.RandomErasing` | same (timm's `const` / `rand` / `pixel` modes) |
 | `ToTensor`, `ConvertImageDtype` | `.transform(..., dtype=torch.float32)` writes `[0, 1]`. Colour transforms and `Normalize` write `float32` without it; a chain that only resizes, crops and flips keeps `uint8` | |
 | v2 `MixUp`, `CutMix` | `.mixup(forebay.Mixup(...))` | timm's `Mixup` semantics (Beta draws, soft `batch["target"]`), not v2's `MixUp` / `CutMix` classes; the local batch must be even |
-| `RandomAdjustSharpness`, `RandomPosterize`, `RandomSolarize`, `RandomEqualize`, `RandomAutocontrast` | only inside `forebay.RandAugment`'s timm op set | not standalone |
+| `RandomSolarize` | `forebay.RandomSolarize` | same; the values before it are not rounded to `uint8` |
+| several transforms of one image, as DINO's multi-crop | one `forebay.Image(name=, random_group=)` of the same column per crop, each with its own `.transform(..., columns=[name])` | the image is read and decoded once |
+| BEiT, iBOT and DINOv2 block masks | `.block_masks(forebay.BlockMasks(...))` | same rule; the ratio and whether to mask are drawn per image |
+| `RandomAdjustSharpness`, `RandomPosterize`, `RandomEqualize`, `RandomAutocontrast` | only inside `forebay.RandAugment`'s timm op set | not standalone |
 | `RandAugment` (torchvision) | `forebay.RandAugment` | timm's `rand-m9-mstd0.5-inc1`, not torchvision's op set |
 | `AutoAugment`, `TrivialAugmentWide`, `AugMix` | none | `.map`, a kernel, or a `forebay.Python` source with the torchvision transform on CPU |
 | `RandomCrop`, `Pad`, `RandomPerspective`, `ElasticTransform`, `RandomIoUCrop`, `SanitizeBoundingBoxes` | none | `RandomScaleCrop` is scale-then-crop (RAFT's), not `RandomCrop`; boxes and points follow the geometry but are not clipped or dropped |

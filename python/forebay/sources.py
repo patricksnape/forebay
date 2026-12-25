@@ -31,6 +31,7 @@ it can read the plan's unit, and every source reads at the same address.
 
 from __future__ import annotations
 
+import hashlib
 import os
 from collections.abc import Callable, Sequence
 from dataclasses import KW_ONLY, dataclass, fields
@@ -130,7 +131,8 @@ class Image:
     The column's format (JPEG, PNG, WebP, AVIF, TIFF, JPEG 2000, FBZC) is detected per image. Images
     keep their stored size unless a [`transform`][forebay.Pipeline.transform] chain starts with a
     sizing transform such as `forebay.Resize` or `forebay.RandomResizedCrop`, which runs inside the
-    decoder. Read a second image column, such as a mask, with another `Image`. Under
+    decoder. Read a second image column, such as a mask, with another `Image`. Several `Image`s may
+    read one column, each with a `name` of its own: the image is read and decoded once. Under
     `Plan(units=forebay.Clips(...))` the rows are frames, and each sample is a clip
     `(B, T, 3, H, W)`. The [Images guide](../guides/images.md) covers decoders, buckets, pairs and
     16-bit images.
@@ -158,10 +160,16 @@ class Image:
         tiff: The TIFF decoder. `Tiff.GPU` uses nvTIFF and needs a CUDA output.
         select: Cut each row's images into tiles ([`Tiles`][forebay.Tiles]): a vision-language
             model's images, delivered ragged over tiles.
+        random_group: A label for the random choices of this image's transforms. Images with the
+            same label get the same choices, and images with different labels get independent ones.
+            `None`: the choices every unlabelled image of the sample shares. A mask uses the label
+            of its image. See
+            [Several crops of one image](../guides/images.md#several-crops-of-one-image).
 
     Raises:
         TypeError: An option has the wrong type.
-        ValueError: `jpeg_share` is outside `[0, 1]`, or the role and `belongs_to` disagree."""
+        ValueError: `jpeg_share` is outside `[0, 1]`, `random_group` is empty, or the role and
+            `belongs_to` disagree."""
 
     column: str = "image"
     _: KW_ONLY
@@ -178,6 +186,7 @@ class Image:
     jpeg2000: Jpeg2000 = Jpeg2000.CPU
     tiff: Tiff = Tiff.CPU
     select: Tiles | None = None
+    random_group: str | None = None
 
     def __post_init__(self) -> None:
         s = object.__setattr__
@@ -208,6 +217,15 @@ class Image:
                 "an image column is an image or a mask"
             )
         check_option(self.select, (Tiles, type(None)), "Image(select=)")
+        if self.random_group is not None and not isinstance(self.random_group, str):
+            raise TypeError(
+                "forebay.Image(random_group=): a string, the group's label (got "
+                f"{type(self.random_group).__name__})"
+            )
+        if self.random_group == "":
+            raise ValueError("forebay.Image(random_group=''): a label is not empty")
+        if self.random_group is not None and self.select is not None:
+            raise ValueError("forebay.Image(random_group=): tiles (select=) make no random choices")
 
     @property
     def key(self) -> str:
@@ -800,6 +818,7 @@ def declared(sources: Sequence[Any], by_key: bool = False) -> list[Any]:
     from forebay import _declare
 
     column = {s.key: s.column for s in sources if isinstance(s, (Image, Tensor, Video))}
+    seen: set[Any] = set()
 
     def at(key: str | None) -> str | None:
         return key if by_key or key is None else column.get(key, key)
@@ -807,10 +826,36 @@ def declared(sources: Sequence[Any], by_key: bool = False) -> list[Any]:
     out = []
     for s in sources:
         if isinstance(s, (Image, Tensor)) and (s.role is not Role.NONE or s.belongs_to is not None):
-            out.append(_declare.Source(s.key if by_key else s.column, s.role, at(s.belongs_to)))
+            made = _declare.Source(s.key if by_key else s.column, s.role, at(s.belongs_to))
+            # (several images may read one column)
+            if made not in seen:
+                out.append(made)
+            seen.add(made)
         elif isinstance(s, Video):
             out.append(_declare.Source(s.key if by_key else s.column, Role.IMAGE))
     return out
+
+
+def random_groups(sources: Sequence[Any]) -> dict[str, str]:
+    """The random group of each image that has one, and of what follows it, by batch key."""
+    own = {
+        s.key: s.random_group
+        for s in sources
+        if isinstance(s, Image) and s.random_group is not None
+    }
+    follow = {
+        s.key: own[s.belongs_to]
+        for s in sources
+        if isinstance(s, (Image, Tensor)) and s.belongs_to in own
+    }
+    return {**own, **follow}
+
+
+def draw_salt(group: str | None) -> int:
+    """The 64-bit number that sets random group `group`'s draws apart (0: no group)."""
+    if group is None:
+        return 0
+    return int.from_bytes(hashlib.blake2b(group.encode(), digest_size=8).digest(), "little")
 
 
 __all__ = [

@@ -297,7 +297,8 @@ same crop box: True ; same pixels: True
 
 Each image has its own format and its own sizing chain (`.transform(..., columns=["other"])`). Random draws
 are keyed by seed and stream position, so two images make the *same* draws for an item, and images of the
-same size get the same crop and flip. Some pairs must be transformed jointly; in optical flow, for example,
+same size get the same crop and flip. Give an image a `random_group` to
+[draw apart from the others](#several-crops-of-one-image). Some pairs must be transformed jointly; in optical flow, for example,
 a flip negates the flow's x component. Size both images with a plain `Resize((h, w))`, and declare each follower on its source, as
 `forebay.Tensor("flow", role=forebay.Role.VECTOR_FIELD, belongs_to="img1")`, and a geometric transform in the
 chain ([Transforms](augment.md)) moves all of them together by [`Role`][forebay.Role]. `flow_raft` does this with
@@ -306,6 +307,37 @@ image and an average texture.
 
 Sources run concurrently, each with its own decode threads, so a pipeline with many image columns costs the sum
 of its columns.
+
+## Several crops of one image
+
+Self-supervised methods such as DINO, iBOT and DINOv2 compare several random crops of the same photo. Give one
+[`forebay.Image`][forebay.Image] source per crop, all of the same column and each with a `name`. Forebay reads and
+decodes the photo once, and cuts every crop from that decode.
+
+```python
+--8<-- "snippets/images_multicrop.py"
+```
+
+```text
+large (8, 3, 224, 224)
+small (24, 3, 96, 96)
+mask  (8, 196) torch.bool
+boxes differ: True
+```
+
+Images of one sample share their random choices unless you say otherwise. `random_group` is a label of your
+choice that sets them apart: images with the same label crop, flip and change colour alike, and images with
+different labels do so independently. Two images can share a label on purpose. For instance, a teacher's
+crop without colour changes and a student's crop with them show the same region when both have the same label and the
+same crop settings.
+
+A mask, boxes or points follow the image that their `belongs_to` names, and take its random group. To deliver a mask for
+each of two crops, read the mask column twice as well, as `forebay.Image("mask", name="a_mask", role=forebay.Role.MASK, belongs_to="a")` and
+the same for `b`.
+
+The images of one column are decoded once, so their decoding options (`format`, `jpeg`, `pixels` and the others)
+must be equal, and the JPEG, JPEG 2000 and TIFF decoders on the GPU cannot be used with them. Neither can aspect buckets,
+`forebay.ResizeShortestEdge` and clips. A JPEG is decoded at the resolution that the most detailed crop needs.
 
 ## Limits
 

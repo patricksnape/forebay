@@ -9,13 +9,13 @@ use forebay_image::image::{ImageBatch, ImageLane};
 use forebay_pipeline::delivery::{Delivery, Stage, StageTime};
 use forebay_pipeline::join::Joined;
 use forebay_plan::augment::{
-    GeoParams, MixupSpec, MosaicSpec, Role, crop_params, mixup_params, mosaic_hsv_tables,
-    mosaic_tables,
+    BlockMaskSpec, GeoParams, MixupSpec, MosaicSpec, Role, block_masks, crop_params, mixup_params,
+    mosaic_hsv_tables, mosaic_tables,
 };
 use forebay_plan::kernel::KernelSpec;
 use forebay_plan::{Draws, draw_key};
 use forebay_runtime::decode::ValuePool;
-use forebay_runtime::device::{BatchTensor, DType, Imported};
+use forebay_runtime::device::{BatchTensor, DType, HostTensor, Imported};
 use forebay_source::{Engine, Stop};
 use forebay_tensor::tensor::{TensorBatch, TensorLane};
 use pyo3::exceptions::PyValueError;
@@ -136,7 +136,8 @@ pub(crate) struct Kept {
     pub counts: Vec<usize>,
 }
 
-/// Where a column of a batch is: (its engine's part, None: added by a stage; its name there, None: the images).
+/// Where a column of a batch is: (its engine's part, None: added by a stage; its name there, None: the images, or an
+/// image engine's first output).
 #[derive(Clone, PartialEq, FromPyObject)]
 pub(crate) struct At(Option<usize>, Option<String>);
 
@@ -152,7 +153,12 @@ impl Batch {
             (None, Some(name)) => named(&mut self.made, name),
             (Some(i), name) => match (self.parts.get_mut(i), name) {
                 (Some(Part::Image(b)), None) => Some(&mut b.images),
-                (Some(Part::Image(b)), Some(name)) => named(&mut b.fields, name),
+                (Some(Part::Image(b)), Some(name)) => {
+                    match b.more.iter_mut().find(|o| o.name == *name) {
+                        Some(o) => Some(&mut o.images),
+                        None => named(&mut b.fields, name),
+                    }
+                }
                 (Some(Part::Tensor(b)), Some(name)) => {
                     named(b.tensors.iter_mut().chain(&mut b.fields), name)
                 }
@@ -215,6 +221,11 @@ fn trim_images(b: &mut ImageBatch) -> Result<(), Error> {
     b.epochs.truncate(n);
     b.crops.truncate(n);
     b.flips.truncate(n);
+    for o in &mut b.more {
+        o.images.narrow(n as i64)?;
+        o.crops.truncate(n);
+        o.flips.truncate(n);
+    }
     b.image_sizes.truncate(n);
     b.zeroed.retain(|&s| s < n);
     b.replaced.retain(|&(s, _)| s < n);
@@ -249,6 +260,8 @@ struct Augment {
     /// Each image column, and whether the stage's `Occlude` covers it.
     images: Vec<(At, bool)>,
     followers: Option<Moved>,
+    /// Mixed into the draw keys: the images' random group's (0: the samples' own draws).
+    salt: u64,
 }
 
 impl Stage<Batch, Error> for Augment {
@@ -261,11 +274,12 @@ impl Stage<Batch, Error> for Augment {
             return Err(Error::Stage("augment: no image column".into()));
         };
         let size = b.size(first)?;
+        let draws: Vec<u64> = b.draws.iter().map(|d| d ^ self.salt).collect();
         {
             let mut exec = self.exec.lock().unwrap();
             for (k, (at, occlude)) in self.images.iter().enumerate() {
                 let x = b.on_gpu(at, exec.stream())?;
-                let out = exec.run(x, 1, &b.draws, k as u32, *occlude)?;
+                let out = exec.run(x, 1, &draws, k as u32, *occlude)?;
                 // (the engine's tensor goes back to its pool once the kernels read it)
                 *b.column(at)? = BatchTensor::Cuda(out);
             }
@@ -274,7 +288,7 @@ impl Stage<Batch, Error> for Augment {
             return Ok(());
         };
         let mut exec = exec.lock().unwrap();
-        move_columns(b, &mut exec, targets, Some(size), None)
+        move_columns(b, &mut exec, targets, &draws, Some(size), None)
     }
 }
 
@@ -300,13 +314,23 @@ impl FollowCrops {
         let Some(Part::Image(p)) = at.0.and_then(|i| b.parts.get(i)) else {
             return Err(Error::Stage("transform: an image column expected".into()));
         };
-        let mut crops = p.crops.clone();
+        let (crops, flips) = match &at.1 {
+            None => (&p.crops, &p.flips),
+            Some(name) => {
+                let found = p.more.iter().find(|o| o.name == *name);
+                let o = found.ok_or_else(|| {
+                    Error::Stage(format!("transform: {name:?} is not an image column"))
+                })?;
+                (&o.crops, &o.flips)
+            }
+        };
+        let mut crops = crops.clone();
         for &s in &p.zeroed {
             if let Some(c) = crops.get_mut(s).filter(|c| c.iter().any(|v| v.is_nan())) {
                 *c = [0.0, 0.0, w as f32, h as f32];
             }
         }
-        Ok((crops, &p.flips, &p.zeroed))
+        Ok((crops, flips, &p.zeroed))
     }
 }
 
@@ -374,7 +398,9 @@ impl Stage<Batch, Error> for FollowCrops {
             return Ok(());
         }
         let mut exec = self.exec.lock().unwrap();
-        move_columns(b, &mut exec, &self.targets, None, Some(params))
+        // (the decoder's crops, not draws, move them)
+        let draws = b.draws.clone();
+        move_columns(b, &mut exec, &self.targets, &draws, None, Some(params))
     }
 }
 
@@ -383,6 +409,7 @@ fn move_columns(
     b: &mut Batch,
     exec: &mut GeometricExec,
     targets: &[(Role, At)],
+    draws: &[u64],
     size: Option<(u32, u32)>,
     params: Option<GeoParams>,
 ) -> Result<(), Error> {
@@ -391,7 +418,7 @@ fn move_columns(
         .iter()
         .map(|(role, at)| Ok((*role, b.on_gpu(at, &stream)?)))
         .collect::<Result<_, Error>>()?;
-    let moved = exec.run(xs, &b.draws, size, params)?;
+    let moved = exec.run(xs, draws, size, params)?;
     for ((_, at), t) in targets.iter().zip(moved) {
         *b.column(at)? = BatchTensor::Cuda(t);
     }
@@ -448,6 +475,43 @@ impl Stage<Batch, Error> for Kernels {
                 At(None, Some(name)) => b.made.push((name.clone(), t)),
                 at => *b.column(at)? = t,
             }
+        }
+        Ok(())
+    }
+}
+
+/// `forebay.masks.BlockMaskStage`: the masks of each image column's patches, on the images' GPU, and in host memory
+/// how many patches each masks.
+#[derive(Clone)]
+struct BlockMasks {
+    spec: BlockMaskSpec,
+    images: Vec<MaskedImages>,
+}
+
+/// An image column, its random group's salt, and the keys of its masks and of their counts.
+type MaskedImages = (At, u64, String, String);
+
+impl Stage<Batch, Error> for BlockMasks {
+    fn name(&self) -> &str {
+        "BlockMaskStage"
+    }
+
+    fn run(&mut self, b: &mut Batch) -> Result<(), Error> {
+        let n = b.draws.len() as i64;
+        let patches = (self.spec.grid.0 * self.spec.grid.1) as i64;
+        for (at, salt, key, count) in &self.images {
+            let draws: Vec<u64> = b.draws.iter().map(|d| d ^ salt).collect();
+            let (masks, counts) = block_masks(&self.spec, &draws);
+            let BatchTensor::Cuda(images) = b.column(at)? else {
+                return Err(Error::Stage("a batch on the GPU expected".into()));
+            };
+            let made = images.sibling(&masks, DType::Bool, vec![n, patches])?;
+            let held = HostTensor::zeros(vec![n], DType::I64)?;
+            let bytes = le_bytes(&counts, i64::to_le_bytes);
+            // SAFETY: `held` is new, n int64s of host memory that nothing else refers to.
+            unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), held.ptr(), bytes.len()) };
+            b.made.push((key.clone(), BatchTensor::Cuda(made)));
+            b.made.push((count.clone(), BatchTensor::Host(held)));
         }
         Ok(())
     }
@@ -739,6 +803,7 @@ pub struct DeliveryStage(Made);
 #[derive(Clone)]
 enum Made {
     Augment(Augment),
+    BlockMasks(BlockMasks),
     FollowCrops(FollowCrops),
     Kernels(Kernels),
     Mixup(Mixup),
@@ -749,6 +814,7 @@ impl DeliveryStage {
     fn boxed(&self) -> BoxedStage {
         match self.0.clone() {
             Made::Augment(s) => Box::new(s),
+            Made::BlockMasks(s) => Box::new(s),
             Made::FollowCrops(s) => Box::new(s),
             Made::Kernels(s) => Box::new(s),
             Made::Mixup(s) => Box::new(s),
@@ -771,16 +837,18 @@ type Followers<'py> = (PyRef<'py, crate::engine::GeometricExec>, Vec<(Role, At)>
 impl DeliveryStage {
     /// `Augment` on `images`, each with whether its `Occlude` covers the column, and on its `followers`.
     #[staticmethod]
-    #[pyo3(signature = (exec, images, followers=None))]
+    #[pyo3(signature = (exec, images, followers=None, salt=0))]
     fn augment(
         exec: &crate::engine::AugmentExec,
         images: Vec<(At, bool)>,
         followers: Option<Followers<'_>>,
+        salt: u64,
     ) -> Self {
         DeliveryStage(Made::Augment(Augment {
             exec: exec.inner.clone(),
             images,
             followers: followers.map(|(e, t)| (e.inner.clone(), t)),
+            salt,
         }))
     }
 
@@ -800,6 +868,13 @@ impl DeliveryStage {
             targets,
             host,
         }))
+    }
+
+    /// The block masks of each of `images`: where it is, its random group's salt, and the keys of its masks and of how
+    /// many patches each masks.
+    #[staticmethod]
+    fn block_masks(spec: BlockMaskSpec, images: Vec<MaskedImages>) -> Self {
+        DeliveryStage(Made::BlockMasks(BlockMasks { spec, images }))
     }
 
     /// Mixup of `images` and `label`, with `exec` on `forebay.mixup.kernels`; `target`: the soft labels' key.

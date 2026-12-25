@@ -197,6 +197,7 @@ comparable op in that library that was not compared parameter by parameter.
 | [`forebay.Mixup`][forebay.Mixup] | mixes each image with its partner and writes soft targets (below) | timm `Mixup` (Mixup and CutMix) |
 | [`forebay.Mosaic`][forebay.Mosaic] | places four images on a canvas, warps the perspective, applies HSV gains and a flip; boxes follow (below) | ultralytics `Mosaic` + `RandomPerspective` + `RandomHSV` + `RandomFlip` |
 | [`forebay.Heatmaps`][forebay.Heatmaps] | renders Gaussian landmark heatmaps, optionally stretched along contours (below) | HRNet / STAR / RwSa heatmap encoder |
+| [`forebay.BlockMasks`][forebay.BlockMasks] | masks blocks of each image's patches (below) | BEiT / iBOT / DINOv2 block masking |
 
 Some ops are not provided: torchvision's `AutoAugment`, `TrivialAugment` and `AugMix`, ultralytics' `MixUp`
 and `CopyPaste`, elastic and optical distortions, and any 3D op. Write a transform that is not here as a
@@ -359,6 +360,25 @@ The `landmarks_rwsa` zoo entry runs the whole STAR / RwSa recipe on WFLW: a flip
 normal `RandomAffine`, grayscale, gamma, blur, noise, occlusion and 98 heatmaps. On the same benchmark box,
 with batch 32 at 256x256, it runs at 10,362 samples/s, against 309/s for the reference loader.
 
+## Block masks
+
+Masked image modelling hides part of an image and trains the model to predict it.
+[`Pipeline.block_masks`][forebay.Pipeline.block_masks] draws the masks as BEiT, iBOT and DINOv2 do: it adds
+rectangles of patches at random until they cover a share of the image, which is itself drawn per image.
+
+```python
+pipe = pipe.block_masks(forebay.BlockMasks((14, 14), ratio=(0.1, 0.5), p=0.5))
+```
+
+The grid is the image's size over the model's patch size, 224 / 16 here. `batch["image_mask"]` is a bool array
+`(B, 196)`, True for a masked patch, on the output device. `batch["image_mask_count"]` holds the number of masked patches per
+sample in host memory, so you can size a buffer for them without waiting for the GPU. About half of the images are masked with
+`p=0.5`. Name the images with `columns=` when the pipeline reads
+[several](images.md#several-crops-of-one-image); those with different random groups get independent masks.
+
+DINOv2's own loader spreads the masking ratios evenly over each batch and masks an exact number of its crops. Forebay draws
+both per image, so that a sample's mask does not depend on the rest of its batch.
+
 ## Ordering and fusion
 
 The transforms run in **one fixed order**. Listing them out of order is an error (the message above), and each
@@ -385,10 +405,10 @@ Two details of the pass:
   passes follow, and a last pass normalises and erases.
 
 `RandAugment` is a stage of its own, with PIL arithmetic op by op and `uint8` between ops. `Mixup`,
-`Mosaic` and `Heatmaps` are separate stages that run in the order you call them, as in
+`Mosaic`, `Heatmaps` and `BlockMasks` are separate stages that run in the order you call them, as in
 `.transform(...).mixup(...)` or `.transform(...).heatmaps(...)`.
 
-Every one of these stages (`.transform`, `.mixup`, `.mosaic`, `.heatmaps`, `.kernel` and
+Every one of these stages (`.transform`, `.mixup`, `.mosaic`, `.heatmaps`, `.block_masks`, `.kernel` and
 `.map`) is a map stage. The batch's kernels are launched on a side CUDA stream while the previous batch is
 still in your training step, and your stream waits for them before the batch is handed over. The draws of
 `.transform` are made in Rust with the GIL released, with one upload and the kernel launches per batch.
@@ -427,7 +447,7 @@ them to log or test what a sample received. Custom kernels draw from the same ge
 ## On the CPU
 
 A pipeline that delivers to the CPU, through `to_numpy()`, `to_torch("cpu")` or no `to_*()` call, runs
-`.transform` (RandAugment included), `.mixup`, `.mosaic` and `.heatmaps` in Rust on the CPU.
+`.transform` (RandAugment included), `.mixup`, `.mosaic`, `.heatmaps` and `.block_masks` in Rust on the CPU.
 Each stage is one call per batch, with the images spread over the pipeline's stage threads. Each pixel goes
 through vectorised loops, using AVX2 and FMA where the CPU has them. No Python runs per image, and PyTorch
 is not needed. The functions behave the same on host arrays: `forebay.augment.fused(x)` with a NumPy array
@@ -452,7 +472,7 @@ add. Against the GPU stage on the same batch, the results are:
 | geometric ops: uint8 images (bilinear), masks (nearest), points, boxes, intrinsics | identical |
 | geometric ops: float targets (depth, float images; flow under `RandomAffine`) | identical; flow within float rounding (1e-7 relative) |
 | RandAugment | identical, except pixels whose affine source point sits exactly on a rounding tie (a few in 10,000 at the largest shear) |
-| `.mixup` (images and soft targets), `.mosaic` (images and boxes) | identical |
+| `.mixup` (images and soft targets), `.mosaic` (images and boxes), `.block_masks` | identical |
 | `.transform`'s float ops, `.heatmaps` | within float rounding, because the GPU's division, exp, log and cos are not exactly rounded; the CPU is as close to the torchvision reference as the GPU is, or closer |
 
 User kernels (`.kernel`) are Triton code and need a GPU. The throughputs below are for a batch of 64 on a

@@ -298,6 +298,18 @@ pub struct CropPlan {
     whole: bool,
 }
 
+/// One output of a decode shared by several ([`CropPlan::for_outputs`]).
+#[derive(Debug, Clone, Copy)]
+pub struct Cut {
+    /// Its box in image pixels.
+    pub crop: Rect,
+    /// Its size (width, height).
+    pub out: (u32, u32),
+    /// Whether it may be cut from a decode below full resolution.
+    pub scale: bool,
+    pub filter: Filter,
+}
+
 impl CropPlan {
     /// The whole image at full resolution.
     fn full(hd: Header) -> Self {
@@ -331,20 +343,61 @@ impl CropPlan {
         scale: bool,
         filter: Filter,
     ) -> Self {
-        let mut eighths = 8;
-        if scale {
-            // libjpeg-turbo's fast scaled IDCTs are the power-of-two ones.
-            while eighths > 1
-                && crop.w * (eighths / 2) as f64 / 8.0 >= min_w as f64
-                && crop.h * (eighths / 2) as f64 / 8.0 >= min_h as f64
-            {
-                eighths /= 2;
+        let eighths = if scale {
+            Self::covering(crop, (min_w, min_h))
+        } else {
+            8
+        };
+        let margin = Self::margin(size, (min_w, min_h), eighths, filter);
+        Self::new(hd, crop, eighths, Some(margin))
+    }
+
+    /// One decode that every one of `cuts` is resized from: the region that holds them all, at the smallest scale at
+    /// which each still covers its output.
+    pub fn for_outputs(hd: Header, cuts: &[Cut]) -> Self {
+        let scale = |c: &Cut| {
+            if c.scale {
+                Self::covering(c.crop, c.out)
+            } else {
+                8
             }
+        };
+        let eighths = cuts.iter().map(scale).max().unwrap_or(8);
+        let (mut x0, mut y0, mut x1, mut y1) = (f64::MAX, f64::MAX, 0.0f64, 0.0f64);
+        let mut margin = (0.0f64, 0.0f64);
+        for c in cuts {
+            (x0, y0) = (x0.min(c.crop.x), y0.min(c.crop.y));
+            (x1, y1) = (x1.max(c.crop.x + c.crop.w), y1.max(c.crop.y + c.crop.h));
+            let m = Self::margin((c.crop.w, c.crop.h), c.out, eighths, c.filter);
+            margin = (margin.0.max(m.0), margin.1.max(m.1));
         }
+        let all = Rect {
+            x: x0,
+            y: y0,
+            w: x1 - x0,
+            h: y1 - y0,
+        };
+        Self::new(hd, all, eighths, Some(margin))
+    }
+
+    /// The smallest power-of-two scale, in eighths, at which `crop` still covers `min` (w, h).
+    fn covering(crop: Rect, (min_w, min_h): (u32, u32)) -> u32 {
+        // libjpeg-turbo's fast scaled IDCTs are the power-of-two ones.
+        let mut eighths = 8;
+        while eighths > 1
+            && crop.w * (eighths / 2) as f64 / 8.0 >= min_w as f64
+            && crop.h * (eighths / 2) as f64 / 8.0 >= min_h as f64
+        {
+            eighths /= 2;
+        }
+        eighths
+    }
+
+    /// The decoded pixels that `filter` weighs past the edges of a box of `size` resized to `out`.
+    fn margin(size: (f64, f64), out: (u32, u32), eighths: u32, filter: Filter) -> (f64, f64) {
         let reach =
             |size: f64, out: u32| filter.reach(size * eighths as f64 / 8.0 / out.max(1) as f64);
-        let margin = (reach(size.0, min_w), reach(size.1, min_h));
-        Self::new(hd, crop, eighths, Some(margin))
+        (reach(size.0, out.0), reach(size.1, out.1))
     }
 
     /// `margin`: decode only `crop` and this many decoded pixels (x, y) around it.

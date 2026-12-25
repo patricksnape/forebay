@@ -165,6 +165,22 @@ class Library:
         """
         raise NotImplementedError
 
+    def column(self, t: DLPack) -> Array:
+        """A column the delivery thread made, as this library's array, without a copy.
+
+        A host column of a GPU pipeline becomes what [`host`][forebay._arrays.Library.host] makes.
+
+        Args:
+            t: The forebay tensor, consumed.
+        """
+        from forebay import _forebay
+
+        if self.index is not None and isinstance(t, _forebay.HostTensor):
+            import numpy as np
+
+            return self.host(np.asarray(t))
+        return self.wrap(t)
+
     def host(self, a: npt.ArrayLike, dtype: str | None = None) -> Array:
         """A small host array (per-sample metadata).
 

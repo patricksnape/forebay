@@ -17,7 +17,18 @@ from typing import TYPE_CHECKING, Any
 import numpy as np
 
 from forebay._paths import path_str
-from forebay.options import Align, Codec, DType, Last, Role, VideoCrop
+from forebay.options import (
+    Align,
+    Codec,
+    Decompress,
+    DType,
+    Jpeg,
+    Jpeg2000,
+    Last,
+    Role,
+    Tiff,
+    VideoCrop,
+)
 from forebay.sources import (
     SOURCES,
     Audio,
@@ -29,7 +40,9 @@ from forebay.sources import (
     Text,
     Tokens,
     Video,
+    draw_salt,
     keys,
+    random_groups,
 )
 from forebay.units import (
     Anywhere,
@@ -104,6 +117,7 @@ def check(plan: Plan, sources: Sequence[Any]) -> None:
     seen: dict[str, str] = {}
     named: dict[str, str] = {}
     by_decoders: set[str] = set()
+    images_of: dict[str, Image] = {}
     for s in sources:
         if not isinstance(s, SOURCES):
             raise TypeError(
@@ -166,6 +180,11 @@ def check(plan: Plan, sources: Sequence[Any]) -> None:
                 "in seconds"
             )
         for c in cols:
+            if isinstance(s, Image) and c in images_of:
+                _check_shared(plan, images_of[c], s)
+                continue
+            if isinstance(s, Image):
+                images_of[c] = s
             if c in seen and not (decoded and c in by_decoders):
                 raise ValueError(f"Pipeline: {seen[c]} and {_name(s)} both read column {c!r}")
             seen[c] = _name(s)
@@ -190,12 +209,78 @@ def check(plan: Plan, sources: Sequence[Any]) -> None:
                     f"Pipeline: {_name(s)} belongs_to={s.belongs_to!r}, which is not {what} of "
                     f"this pipeline (its {what.split()[1]}s: {sorted(ok) or 'none'})"
                 )
+            group = s.random_group if isinstance(s, Image) else None
+            image = next((i for i in sources if i.key == s.belongs_to), None) if group else None
+            if isinstance(image, Image) and image.random_group != group:
+                raise ValueError(
+                    f"Pipeline: {_name(s)} random_group={group!r}: a mask uses its image's random "
+                    f"group (that of {s.belongs_to!r} is {image.random_group!r}): leave it out"
+                )
+    shared = {
+        s.key: s.column
+        for s in sources
+        if isinstance(s, Image)
+        and sum(isinstance(o, Image) and o.column == s.column for o in sources) > 1
+    }
+    for s in sources:
+        read: tuple[str, ...] = s.names if isinstance(s, Fields) else ()
+        if isinstance(s, (Image, Video, Tensor)):
+            read = (s.column,)
+        for c in read:
+            if c in shared and not (isinstance(s, Image) and s.column == shared[c]):
+                raise ValueError(
+                    f"Pipeline: an image of column {shared[c]!r} is named {c!r}, which is also the "
+                    f"column {_name(s)} reads: give the image another name="
+                )
     if isinstance(plan.batching, Budget) and plan._last is Last.DROP:
         raise ValueError(
             "Plan(batching=forebay.Budget(...), last=forebay.Last.DROP): a budget's epoch ends "
             "carry into the next epoch (Last.WRAP) or are delivered as smaller batches "
             "(Last.PARTIAL)"
         )
+
+
+#: The options of `Image` that decode a column, which the images of one column share.
+_DECODING = (
+    "format",
+    "decompress",
+    "jpeg",
+    "jpeg_share",
+    "resize_on",
+    "dct_scaling",
+    "pixels",
+    "jpeg2000",
+    "tiff",
+    "select",
+)
+
+
+def _check_shared(plan: Plan, first: Image, s: Image) -> None:
+    """Raise unless images `first` and `s`, which read one column, can share one decode of it.
+
+    Raises:
+        ValueError: They decode it differently, or in a way that makes one image."""
+    who = f"Pipeline: several images read column {s.column!r}"
+    for o in _DECODING:
+        a, b = getattr(first, o), getattr(s, o)
+        if a != b:
+            raise ValueError(
+                f"{who}, which is decoded once: {o}= differs ({a!r} for {first.key!r}, {b!r} for "
+                f"{s.key!r})"
+            )
+    if first.role is not s.role:
+        raise ValueError(f"{who}, as an image and as a mask: read the mask from its own column")
+    for on, what in (
+        (s.jpeg is not Jpeg.CPU, f"jpeg={s.jpeg!r}"),
+        (s.jpeg2000 is Jpeg2000.GPU, "jpeg2000=forebay.Jpeg2000.GPU"),
+        (s.tiff is Tiff.GPU, "tiff=forebay.Tiff.GPU"),
+        (s.decompress is Decompress.GPU, "decompress=forebay.Decompress.GPU"),
+        (s.select is not None, "select=forebay.Tiles(...)"),
+        (plan.units != Rows(), f"Plan(units={_unit_repr(plan.units)})"),
+        (isinstance(plan.batching, Buckets), "Plan(batching=forebay.Buckets(...))"),
+    ):
+        if on:
+            raise ValueError(f"{who}: {what} makes one image of each, so read it with one Image")
 
 
 def _columns(plan: Plan) -> tuple[str, ...] | None:
@@ -459,6 +544,7 @@ def _image(p: Pipeline, plan: Plan, src: Image, first: bool, sources: Sequence[A
         buckets = b.sizes
         bucket_of = _bucket_of(p, b, b.column or src.column)
     clips = _image_clips(p, plan, src, sources)
+    shared = sum(isinstance(s, Image) and s.column == src.column for s in sources) > 1
     p = p._add_image(
         column=src.column,
         format=src.format,
@@ -474,6 +560,8 @@ def _image(p: Pipeline, plan: Plan, src: Image, first: bool, sources: Sequence[A
         mask=src.role is Role.MASK,
         jpeg2000=src.jpeg2000,
         tiff=src.tiff,
+        name=src.key if shared else "",
+        salt=draw_salt(random_groups(sources).get(src.key)),
     )
     if isinstance(plan.units, Rows) and clips is not None:
         im = p._image if p._image is not None and p._image.column == src.column else None
@@ -931,11 +1019,14 @@ def derived_keys(p: Pipeline) -> dict[str, str]:
         ImageKey,
         VideoKey,
         camera_key,
+        count_of,
         is_null_of,
         length_of,
+        mask_of,
         meta_of,
         offsets_of,
     )
+    from forebay.masks import BlockMaskStage
     from forebay.mosaic import MosaicStage
     from forebay.text import Text as TextStage
 
@@ -972,6 +1063,12 @@ def derived_keys(p: Pipeline) -> dict[str, str]:
     for m in p._maps:
         if isinstance(m, TextStage) and m.tokenizer is not None:
             out.setdefault(m.out, f"the tokens of text {m.key!r}")
+        if isinstance(m, BlockMaskStage):
+            for c, _ in m.columns:
+                out.setdefault(mask_of(c), f"the block masks of image {c!r}")
+                out.setdefault(
+                    count_of(mask_of(c)), f"the masked patches of image {c!r} (count_of)"
+                )
         if isinstance(m, MosaicStage) and m.kept is not None:
             out.setdefault(
                 m.kept, f"the sources of the kept boxes of {m.boxes!r} (forebay.keys.kept_of)"
@@ -985,6 +1082,9 @@ def derived_keys(p: Pipeline) -> dict[str, str]:
             elif b.engine is Engine.IMAGE:
                 for ik in (ImageKey.CROP, ImageKey.FLIP):
                     add(meta_of(b.name, ik), f"image {b.name!r}'s {ik.value}")
+    for im in p._more_images:
+        for ik in (ImageKey.CROP, ImageKey.FLIP):
+            add(meta_of(im.key, ik), f"image {im.key!r}'s {ik.value}")
     return out
 
 
@@ -1023,7 +1123,12 @@ def engine_keys(p: Pipeline, s: Any) -> tuple[str, ...]:
     from forebay.keys import VideoKey
 
     if isinstance(s, Image):
-        return (VideoKey.VIDEO.value,) if p._media is not None else (s.column,)
+        if p._media is not None:
+            return (VideoKey.VIDEO.value,)
+        # (the images of one column: each one's own key)
+        named = any(m.key == s.key for m in p._more_images if m.name)
+        named = named or (p._image is not None and p._image.name == s.key)
+        return (s.key,) if named else (s.column,)
     if isinstance(s, Video):
         return (s.column,) if p._more_videos else (VideoKey.VIDEO.value,)
     if isinstance(s, Audio):

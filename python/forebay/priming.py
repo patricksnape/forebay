@@ -1434,10 +1434,23 @@ def plan_prime(
     notes: list[str] = []
     lossy = _lossy_columns(pipe)
     built = pipe._finalized()
-    for im in [x for x in (built._image, *built._more_images) if x is not None]:
+    images = [x for x in (built._image, *built._more_images) if x is not None]
+    for column in dict.fromkeys(x.column for x in images):
+        im, *more = (x for x in images if x.column == column)
         assert im.size is not None
         oh, ow = im.size
         g = _lane_geometry(im)
+        if more:
+            if store is PrimeStore.OUTPUT:
+                raise ValueError(
+                    f"store=forebay.options.PrimeStore.OUTPUT: several images read {column}, and "
+                    "the stored tensors would be one image's; use "
+                    "store=forebay.options.PrimeStore.COMPACT"
+                )
+            # (what every image of the column can be cut from)
+            g = g if all(_lane_geometry(m) == g for m in more) else None
+            sizes = [m.size for m in (im, *more) if m.size is not None]
+            oh, ow = max(sizes, key=min)
         # Keep lossless sources lossless (FBZC with nvCOMP, else PNG); JPEG only if lossy or asked.
         col_codec = codec or (
             Codec.FBZC if nvcomp else Codec.JPEG if im.column in lossy else Codec.PNG
@@ -2087,7 +2100,7 @@ def _check_loader(
             it.close()
         return out
 
-    keys = [im.column for im in lanes]
+    keys = [im.key for im in lanes]
     a = collect(strip(pipe, want_rows), len(pick), keys, np.arange(len(forebay.source_rows(pipe))))
     b = collect(strip(primed, pick), len(pick), keys, src_of)
     failed: list[str] = []

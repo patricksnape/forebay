@@ -102,7 +102,8 @@ These also move masks, boxes, points and flow with the image.
 ## Stages over whole batches
 
 These are not part of a `transform` chain. Each has its own method: [`mixup`][forebay.Pipeline.mixup],
-[`mosaic`][forebay.Pipeline.mosaic] and [`heatmaps`][forebay.Pipeline.heatmaps].
+[`mosaic`][forebay.Pipeline.mosaic], [`heatmaps`][forebay.Pipeline.heatmaps] and
+[`block_masks`][forebay.Pipeline.block_masks].
 
 ::: forebay.Mixup
     options:
@@ -113,6 +114,10 @@ These are not part of a `transform` chain. Each has its own method: [`mixup`][fo
       heading_level: 3
 
 ::: forebay.Heatmaps
+    options:
+      heading_level: 3
+
+::: forebay.BlockMasks
     options:
       heading_level: 3
 
