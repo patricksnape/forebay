@@ -22,6 +22,7 @@ from forebay.units import (
     Clips,
     Grid,
     Patches,
+    Point,
     RowAt,
     RowOffsets,
     Rows,
@@ -245,10 +246,10 @@ def image_patches(p: Pipeline, u: Patches, column: str) -> int | NDArray:
             patch."""
     from forebay import _forebay
 
-    if not isinstance(u.at, (Anywhere, Grid)):
+    if not isinstance(u.at, (Anywhere, Point, Grid)):
         raise ValueError(
             f"Pipeline: Patches(at=forebay.{type(u.at).__name__}(...)) centres patches of volumes; "
-            "patches of images take forebay.Anywhere() or forebay.Grid()"
+            "patches of images take forebay.Anywhere(), forebay.Point(...) or forebay.Grid()"
         )
     h, w = u.image()
     uneven = [
@@ -280,7 +281,7 @@ def image_patches(p: Pipeline, u: Patches, column: str) -> int | NDArray:
             f"{w}), such as row {i} (height {high[i]}, width {wide[i]}): leave them out with "
             f"Plan(where='{names[0]} >= {w} and {names[1]} >= {h}')"
         )
-    if isinstance(u.at, Anywhere):
+    if not isinstance(u.at, Grid):
         return u.per_row
     dy, dx = grid_steps(u)
     counts: NDArray = (np.maximum(high - h, 0) // dy + 1) * (np.maximum(wide - w, 0) // dx + 1)

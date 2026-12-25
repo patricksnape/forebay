@@ -51,7 +51,8 @@ impl AugmentSpec {
 
     /// Augment `x` (uint8, or float32 in [0, 1], [draws x `frames`, 3, H, W]; a clip's frames share its sample's
     /// draws) for column `column` into `out` (contiguous [images, 3, ch, cw] of `O`, one channel with Grayscale); with
-    /// `occlude`, Occlude's boxes are filled last. Runs on the calling thread's rayon pool.
+    /// `occlude`, Occlude's boxes are filled last. Every `rows` draws in turn are one sample's. Runs on the calling thread's rayon pool.
+    #[allow(clippy::too_many_arguments)]
     pub fn run<I: Pixel, O: FloatElem>(
         &self,
         x: Planes<'_, I>,
@@ -59,6 +60,7 @@ impl AugmentSpec {
         draws: &[u64],
         column: u32,
         occlude: bool,
+        rows: usize,
         out: &mut [O],
     ) -> Result<()> {
         let [n_img, c, _, _] = x.dims;
@@ -73,7 +75,15 @@ impl AugmentSpec {
         if self.ra.is_some() && !I::BYTES {
             return Err("augment: RandAugment works on uint8 images, got float32".into());
         }
-        let b = Batch::new(self, (x.dims[2], x.dims[3]), t, draws, column, occlude)?;
+        let b = Batch::new(
+            self,
+            (x.dims[2], x.dims[3]),
+            t,
+            draws,
+            column,
+            occlude,
+            rows,
+        )?;
         let plane = b.ch * b.cw;
         let channels = self.aug.channels();
         if out.len() != n_img * channels * plane {
@@ -205,6 +215,7 @@ impl Batch {
         draws: &[u64],
         column: u32,
         occlude: bool,
+        rows: usize,
     ) -> Result<Self> {
         let g = if sp.geo.is_empty() {
             None
@@ -212,7 +223,7 @@ impl Batch {
             Some(geometric_params(&sp.geo, draws, h as u32, w as u32)?)
         };
         let (ch, cw) = g.as_ref().map_or((h as u32, w as u32), |g| (g.ch, g.cw));
-        let a = augment_params(&sp.aug, draws, ch, cw, column);
+        let a = augment_params(&sp.aug, draws, ch, cw, column, rows);
         let geo = g.as_ref().map_or_else(Vec::new, |g| {
             (0..draws.len())
                 .map(|i| {
@@ -917,6 +928,7 @@ mod tests {
                 &[0, 1, 2],
                 0,
                 true,
+                1,
                 &mut out,
             )
             .unwrap();
@@ -933,7 +945,7 @@ mod tests {
         let mut got = vec![0f32; x.len()];
         let planes = Planes::contiguous(&x, [n, 3, h, w]).unwrap();
         spec(norm)
-            .run(planes, 1, &[0, 1, 2], 0, true, &mut got)
+            .run(planes, 1, &[0, 1, 2], 0, true, 1, &mut got)
             .unwrap();
         let (mean, std) = ([0.485f32, 0.456, 0.406], [0.229f32, 0.224, 0.225]);
         for (i, &g) in got.iter().enumerate() {
@@ -954,7 +966,7 @@ mod tests {
         let v = Planes::new(&nhwc, [n, 3, h, w], [3 * h * w, 1, 3 * w, 3]).unwrap();
         let mut o2 = vec![0f32; x.len()];
         spec(AugSpec::default())
-            .run(v, 1, &[0, 1, 2], 0, true, &mut o2)
+            .run(v, 1, &[0, 1, 2], 0, true, 1, &mut o2)
             .unwrap();
         assert_eq!(out, o2);
     }
@@ -988,6 +1000,7 @@ mod tests {
                     &[4],
                     0,
                     true,
+                    1,
                     &mut out,
                 )
                 .unwrap();
@@ -1002,7 +1015,7 @@ mod tests {
         let p = Planes::contiguous(&x, [2, 3, 4, 4]).unwrap();
         assert!(
             spec(AugSpec::default())
-                .run(p, 1, &[0], 0, true, &mut out)
+                .run(p, 1, &[0], 0, true, 1, &mut out)
                 .is_err()
         );
         assert!(Planes::new(&x, [2, 3, 4, 5], [48, 16, 4, 1]).is_err());

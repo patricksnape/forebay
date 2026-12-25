@@ -18,6 +18,7 @@ mod logging;
 mod media;
 mod offsets;
 mod prime;
+mod sets;
 mod sql;
 mod table;
 mod telemetry;
@@ -46,6 +47,7 @@ fn _forebay(m: &Bound<'_, PyModule>) -> PyResult<()> {
     failures::register(m)?;
     join::register(m)?;
     media::register(m)?;
+    sets::register(m)?;
     decode::register(m)?;
     boxes::register(m)?;
     tokens::register(m)?;

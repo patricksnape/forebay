@@ -53,6 +53,7 @@ from forebay.options import (
     VideoDecode,
     check_option,
     dtype_of,
+    VALUES,
 )
 from forebay.units import Patches, RowAt, RowOffsets
 
@@ -118,10 +119,11 @@ class Image:
     Args:
         column: The image column.
         name: Its key in the batch. `None`: the column's name.
-        role: `Role.IMAGE`, or `Role.MASK` for a mask of classes that follows another image. A mask
-            is resized by nearest neighbour and delivered as `(B, 1, H, W)` in the type its files
-            store: a palette PNG gives its indices, and a 16-bit PNG its 16-bit values.
-        belongs_to: With `Role.MASK`: the image it follows, by its name.
+        role: `Role.IMAGE`, or `Role.MASK` or `DEPTH` for a mask of classes or a depth map that
+            follows another image. Both are resized by nearest neighbour and delivered as
+            `(B, 1, H, W)` in the type their files store: a palette PNG gives its indices, and a
+            16-bit PNG its 16-bit values.
+        belongs_to: With `Role.MASK` or `DEPTH`: the image it follows, by its name.
         format: `ImageFormat.AUTO` detects each image's format; `FBZC` reads images forebay stored
             losslessly.
         decompress: Where FBZC images are decompressed. `AUTO` uses the GPU when nvCOMP is
@@ -191,10 +193,10 @@ class Image:
             raise ValueError(f"forebay.Image({gpu[0]}) needs resize_on=forebay.ResizeOn.GPU")
         _name(self.name, "Image")
         _role(self.role, self.belongs_to, "Image", self.key)
-        if self.role not in (Role.IMAGE, Role.MASK):
+        if self.role not in (Role.IMAGE, *VALUES):
             raise ValueError(
                 f"forebay.Image({self.column!r}, role={self.role}): "
-                "an image column is an image or a mask"
+                "an image column is an image, a mask or a depth map"
             )
         check_option(self.select, (Patches, type(None)), "Image(select=)")
         if self.select is not None and self.select != Patches():

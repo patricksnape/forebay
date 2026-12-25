@@ -31,7 +31,8 @@ from numpy.typing import ArrayLike
 
 from forebay._checks import at_least, fields, positive_span
 from forebay._typing import I64
-from forebay.options import Crop, Fit, Interpolation
+from forebay.options import Crop, Fit, Interpolation, check_option
+from forebay.units import Anywhere, Point
 
 
 def _check_size(size: Any, where: str) -> None:
@@ -75,7 +76,7 @@ class Resize:
         size: One number resizes the short side to it and keeps the aspect ratio, as in torchvision.
             Follow it with `CenterCrop`, because the images still differ in shape. `(height, width)`
             gives exactly that size. `None` uses the shape of each batch's bucket, with
-            `Buckets(sizes=)` or `Buckets(sizes=)`.
+            `Buckets(sizes=)` or `RandomSize`.
         fit: How to fit an image to `(height, width)`. `Fit.SQUASH` stretches it, `CONTAIN` pads it,
             and `COVER` crops it.
         interpolation: The resampling filter.
@@ -135,27 +136,39 @@ class RandomResizedCrop:
 
     Args:
         size: The output size: an int for a square, or `(height, width)`. `None` with
-            `Buckets(sizes=)`: each batch's bucket shape.
-        scale: The range of the crop's area, as a fraction of the image's.
-        ratio: The range of the crop's aspect ratio (width / height).
+            `Buckets(sizes=)` or `RandomSize`: each batch's shape.
+        scale: The range of the crop's area, as a fraction of the image's. With `ratio=None`, a
+            fraction of the largest box of the output's shape that fits the image.
+        ratio: The range of the crop's aspect ratio (width / height). `None`: the output's, so that
+            nothing is stretched.
+        at: Where the crop is: [`Anywhere`][forebay.Anywhere] inside the image, or centred on a
+            [`Point`][forebay.Point].
         interpolation: The resampling filter.
 
     Raises:
         TypeError: `size` is not a whole number or a pair of them.
-        ValueError: `size` is below 1, or `scale` or `ratio` is not positive, or is reversed.
+        ValueError: `size` is below 1, `scale` or `ratio` is not positive, or is reversed, or
+            `scale` is above 1 with `ratio=None`.
     """
 
     size: int | tuple[int, int] | None
     _: KW_ONLY
     scale: tuple[float, float] = (0.08, 1.0)
-    ratio: tuple[float, float] = (3 / 4, 4 / 3)
+    ratio: tuple[float, float] | None = (3 / 4, 4 / 3)
+    at: Anywhere | Point = Anywhere()
     interpolation: Interpolation = Interpolation.BILINEAR
 
     def __post_init__(self) -> None:
         if self.size is not None:
             _check_size(self.size, "forebay.RandomResizedCrop(size=)")
         Interpolation.of(self.interpolation, "forebay.RandomResizedCrop(interpolation=)")
-        fields(positive_span, self, "scale ratio", "forebay.")
+        fields(positive_span, self, "scale" if self.ratio is None else "scale ratio", "forebay.")
+        check_option(self.at, (Anywhere, Point), "forebay.RandomResizedCrop(at=)")
+        if self.ratio is None and self.scale[1] > 1:
+            raise ValueError(
+                f"forebay.RandomResizedCrop(scale={self.scale}, ratio=None): at most 1, the "
+                "largest box of the output's shape that fits the image"
+            )
 
 
 @dataclass(frozen=True)
@@ -214,10 +227,12 @@ class Fused:
     stored_crop: bool = False
     #: Resize(fill=): the padding colour (video).
     fill: tuple[int, int, int] | None = None
+    #: The columns the crops are centred on.
+    at: Point | None = None
     ops: tuple[object, ...] = field(default=())
 
 
-_FLIPS_IN_DECODER = (Crop.RANDOM_RESIZED, Crop.SHORT_EDGE, Crop.COVER)
+_FLIPS_IN_DECODER = (Crop.RANDOM_RESIZED, Crop.RANDOM_SHAPED, Crop.SHORT_EDGE, Crop.COVER)
 
 
 def fuse(ops: Sequence[object]) -> tuple[Fused | None, tuple[object, ...]]:
@@ -264,11 +279,13 @@ def _decoder_run(head: tuple[object, ...]) -> Fused:
     if len(head) > 2:
         raise ValueError(f"transform: {names}: at most a resize and a centre crop open the chain")
     if isinstance(a, RandomResizedCrop) and b is None:
+        low, high = a.ratio or (1.0, 1.0)
         return Fused(
-            Crop.RANDOM_RESIZED,
+            Crop.RANDOM_SHAPED if a.ratio is None else Crop.RANDOM_RESIZED,
             None if a.size is None else _hw(a.size, "RandomResizedCrop"),
             scale=(float(a.scale[0]), float(a.scale[1])),
-            ratio=(float(a.ratio[0]), float(a.ratio[1])),
+            ratio=(float(low), float(high)),
+            at=a.at if isinstance(a.at, Point) else None,
             interpolation=a.interpolation,
             ops=head,
         )

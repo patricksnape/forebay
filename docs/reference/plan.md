@@ -34,6 +34,10 @@ Pass one of these as `Plan(units=)` to say what one sample is.
     options:
       heading_level: 3
 
+::: forebay.RandomRows
+    options:
+      heading_level: 3
+
 ::: forebay.Clips
     options:
       heading_level: 3
@@ -59,6 +63,10 @@ Pass one of these as `Plan(units=)` to say what one sample is.
       heading_level: 3
 
 ::: forebay.Anywhere
+    options:
+      heading_level: 3
+
+::: forebay.Point
     options:
       heading_level: 3
 
@@ -100,6 +108,10 @@ batches.
       heading_level: 3
 
 ::: forebay.Budget
+    options:
+      heading_level: 3
+
+::: forebay.RandomSize
     options:
       heading_level: 3
 

@@ -122,7 +122,7 @@ impl AugmentExec {
 
     /// Augment `x` (uint8, or float32 in [0, 1], [draws x `frames`, 3, h, w] or clips [draws, T, 3, h, w], any
     /// strides, on this executor's GPU), column `column`; with `occlude`, Occlude's boxes are filled
-    /// last (a clip's frames share its boxes). Returns the output [images, 3, ch, cw] (clips: [B, T,
+    /// last (a clip's frames share its boxes). Every `rows` draws in turn are one sample's. Returns the output [images, 3, ch, cw] (clips: [B, T,
     /// 3, ch, cw]; one channel with Grayscale) of the stage's dtype, ready on this executor's stream (consumers wait at export);
     /// `x` is released once the work read it.
     pub fn run(
@@ -132,6 +132,7 @@ impl AugmentExec {
         draws: &[u64],
         column: u32,
         occlude: bool,
+        rows: usize,
     ) -> Result<DeviceTensor> {
         let _span = forebay_core::trace::span(c"augment.run");
         self.ctx.bind_to_thread()?;
@@ -176,7 +177,7 @@ impl AugmentExec {
             vec![n_img, channels, ch as i64, cw as i64]
         };
         let (spec, tables) =
-            self.batch_spec(frames, h, w, draws, column, occlude, &shape, float)?;
+            self.batch_spec(frames, h, w, draws, column, occlude, rows, &shape, float)?;
         let mut out = self.kx.run(&spec, vec![x], &tables.slices(), draws)?;
         Ok(out.remove(0))
     }
@@ -192,6 +193,7 @@ impl AugmentExec {
         draws: &[u64],
         column: u32,
         occlude: bool,
+        rows: usize,
         shape: &[i64],
         float: bool,
     ) -> Result<(KernelSpec, Tables)> {
@@ -204,7 +206,7 @@ impl AugmentExec {
             Some(geometric_params(&sp.geo, draws, h, w).map_err(Error::Other)?)
         };
         let (ch, cw) = g.as_ref().map_or((h, w), |g| (g.ch, g.cw));
-        let a = augment_params(&sp.aug, draws, ch, cw, column);
+        let a = augment_params(&sp.aug, draws, ch, cw, column, rows);
         // Flags (forebay.augment.fused's).
         let bit = |f: AugFlag| f as i32;
         let mut flags = 0i32;

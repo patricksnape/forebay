@@ -211,6 +211,56 @@ class Rows:
 
 
 @dataclass(frozen=True)
+class RandomRows:
+    """One sample per group of rows, such as a scene: random rows of the group, drawn each time.
+
+    ```python
+    # Each step draws a number of frames from 2 to 24, and reads the scenes that 48 frames allow.
+    plan = forebay.Plan(ds, global_batch_size=24,
+                        units=forebay.RandomRows("scene", count=(2, 24), max_rows=48))
+    ```
+
+    Every output gains an axis: an image batch is `[samples, rows, 3, height, width]`, a field
+    `[samples, rows]`. An epoch reads every group once. The rows of a sample are all different,
+    unless its group has fewer than the step takes or `replacement` is set. A row that cannot be
+    read is replaced by another of the same sample.
+
+    Transforms draw for each row. `.map` functions receive the batch with its samples' axis.
+
+    Args:
+        group: The column that names each row's group.
+        count: The rows per sample, or `(fewest, most)`: each step draws one number from that range,
+            the same on every rank.
+        max_rows: The most rows in one rank's batch. A step whose samples have many rows then has
+            fewer samples than `Plan.local_batch_size`. `None`: every step has as many samples.
+        replacement: Draw each row of a sample from the whole group, as NumPy's
+            `choice(replace=True)` does, so that a sample can hold a row more than once.
+
+    Raises:
+        ValueError: `count` is not a positive number or range, or `max_rows` is below it."""
+
+    group: str
+    _: KW_ONLY
+    count: int | tuple[int, int]
+    max_rows: int | None = None
+    replacement: bool = False
+
+    def __post_init__(self) -> None:
+        low, high = (self.count, self.count) if isinstance(self.count, int) else self.count
+        if not 1 <= low <= high:
+            raise ValueError(f"RandomRows(count={self.count}): a number, or (fewest, most), from 1")
+        if self.max_rows is not None and self.max_rows < high:
+            raise ValueError(
+                f"RandomRows(max_rows={self.max_rows}): a sample can have {high} rows (count=)"
+            )
+
+    @property
+    def _range(self) -> tuple[int, int]:
+        """`count` as `(fewest, most)`."""
+        return (self.count, self.count) if isinstance(self.count, int) else self.count
+
+
+@dataclass(frozen=True)
 class Clips:
     """Windows along a row's time axis: clips of video frames, or of frames stored as image rows.
 
@@ -436,6 +486,27 @@ class Anywhere:
 
 
 @dataclass(frozen=True)
+class Point:
+    """Centre each image's crop on a point the dataset records, such as a camera's principal point.
+
+    ```python
+    # Crops of the output's shape, centred on the columns cx and cy.
+    crop = forebay.RandomResizedCrop(224, ratio=None, at=forebay.Point("cx", "cy"))
+    ```
+
+    For `RandomResizedCrop(at=)` and `Patches(at=)`. A crop that would reach past the image shrinks
+    around the point, so a point at the image's edge gives a crop of a pixel or two; a patch, which
+    keeps its size, moves inside.
+
+    Args:
+        x: The numeric column of the point's distance from the image's left edge, in pixels.
+        y: The column of its distance from the top edge."""
+
+    x: str
+    y: str
+
+
+@dataclass(frozen=True)
 class Foreground:
     """Centre a share of the patches on the foreground of a label column, for `Patches(at=)`.
 
@@ -524,7 +595,7 @@ class Patches:
 
     `at` says where the patches are, and what it takes depends on the data:
 
-    - Images, read by [`Image`][forebay.Image]: `Anywhere` or `Grid`.
+    - Images, read by [`Image`][forebay.Image]: `Anywhere`, `Point` or `Grid`.
     - Volumes ([`forebay.ingest.volumes`][forebay.ingest.volumes]), read by
       [`Tensor`][forebay.Tensor]: `Anywhere`, `Foreground` or `ByClass`.
     - A Zarr array ([`forebay.index.zarr`][forebay.index.zarr]), read by `Tensor`: `Grid`.
@@ -543,8 +614,9 @@ class Patches:
             `Grid` over an array, `None` takes an axis whole. A plan's patches need a size;
             `forebay.Image(select=forebay.Patches())` takes the size the dataset records.
         per_row: Random patches per row in each epoch.
-        at: [`Anywhere`][forebay.Anywhere], [`Foreground`][forebay.Foreground],
-            [`ByClass`][forebay.ByClass] or [`Grid`][forebay.Grid].
+        at: [`Anywhere`][forebay.Anywhere], [`Point`][forebay.Point],
+            [`Foreground`][forebay.Foreground], [`ByClass`][forebay.ByClass] or
+            [`Grid`][forebay.Grid].
 
     Raises:
         ValueError: An entry of `size`, or `per_row`, is below 1, or `per_row` is given with a
@@ -553,10 +625,10 @@ class Patches:
     size: tuple[int | None, ...] | int | None = None
     _: KW_ONLY
     per_row: int = 1
-    at: Anywhere | Foreground | ByClass | Grid = field(default_factory=Anywhere)
+    at: Anywhere | Point | Foreground | ByClass | Grid = field(default_factory=Anywhere)
 
     def __post_init__(self) -> None:
-        check_option(self.at, (Anywhere, Foreground, ByClass, Grid), "Patches(at=)")
+        check_option(self.at, (Anywhere, Point, Foreground, ByClass, Grid), "Patches(at=)")
         if isinstance(self.size, Sequence):
             size = tuple(None if x is None else int(x) for x in self.size)
             object.__setattr__(self, "size", size)
@@ -567,6 +639,10 @@ class Patches:
             raise ValueError(f"Patches({self.size}): sizes of at least 1")
         if self.per_row < 1:
             raise ValueError(f"Patches(per_row={self.per_row}): at least 1")
+        if isinstance(self.at, Point) and self.per_row != 1:
+            raise ValueError(
+                f"Patches(per_row={self.per_row}): patches at one Point are all the same patch"
+            )
         if isinstance(self.at, Grid) and self.per_row != 1:
             raise ValueError(
                 f"Patches(per_row={self.per_row}): a Grid gives every patch once; per_row counts "
@@ -791,14 +867,44 @@ class Budget:
             raise ValueError(f"Budget(seconds={self.seconds}): a positive budget")
 
 
+@dataclass(frozen=True)
+class RandomSize:
+    """Give each step's images one size, drawn at random from a list.
+
+    ```python
+    sizes = [(224, 224), (168, 224), (112, 224)]
+    plan = forebay.Plan(ds, global_batch_size=64, batching=forebay.RandomSize(sizes))
+    pipe = forebay.Pipeline(plan, forebay.Image()).transform(forebay.RandomResizedCrop(None))
+    ```
+
+    Every rank draws the same size. [`Buckets`][forebay.Buckets] instead groups images by their own
+    shape. A transform takes the step's size when its own is `None`. `batch["bucket"]` is the
+    index of the size.
+
+    Args:
+        sizes: The `(height, width)` sizes. A size listed twice is drawn twice as often.
+
+    Raises:
+        ValueError: There is no size, or one is not a positive `(height, width)`."""
+
+    sizes: tuple[tuple[int, int], ...]
+
+    def __post_init__(self) -> None:
+        sizes = tuple(tuple(int(x) for x in s) for s in self.sizes)
+        if not sizes or any(len(s) != 2 or min(s) < 1 for s in sizes):
+            raise ValueError(f"RandomSize({self.sizes}): (height, width) sizes")
+        object.__setattr__(self, "sizes", sizes)
+
+
 #: What `Plan(batching=)` takes.
-Batching: TypeAlias = "Buckets | Budget"
+Batching: TypeAlias = "Buckets | Budget | RandomSize"
 
 #: Every unit type, for checks.
-UNITS = (Rows, Clips, Spans, Patches, TokenWindows)
+UNITS = (Rows, RandomRows, Clips, Spans, Patches, TokenWindows)
 
 __all__ = [
     "Rows",
+    "RandomRows",
     "Clips",
     "Spans",
     "Patches",
@@ -810,10 +916,12 @@ __all__ = [
     "RowOffsets",
     "RowAt",
     "Anywhere",
+    "Point",
     "Foreground",
     "ByClass",
     "Buckets",
     "BucketMetric",
     "Budget",
+    "RandomSize",
     "box_columns",
 ]

@@ -119,6 +119,39 @@ pub fn resolve(failed: &[bool], valid: usize) -> Resolution {
     Resolution::Substituted(src)
 }
 
+/// [`resolve`] for a group of sets of `set` consecutive slots (the frames of one scene): a failed slot takes the next
+/// successful slot of its own set, and a set without one takes a whole set, slot by slot, as [`resolve`] would choose
+/// it. With `set` 1 it is [`resolve`].
+pub fn resolve_sets(failed: &[bool], valid: usize, set: usize) -> Resolution {
+    if set <= 1 || !failed.len().is_multiple_of(set) {
+        return resolve(failed, valid);
+    }
+    if !failed.iter().any(|&f| f) {
+        return Resolution::Intact;
+    }
+    let mut src: Vec<usize> = (0..failed.len()).collect();
+    let mut gone = Vec::with_capacity(failed.len() / set);
+    for (k, own) in failed.chunks(set).enumerate() {
+        gone.push(own.iter().all(|&f| f));
+        for i in (0..set).filter(|&i| own[i]) {
+            if let Some(j) = (1..set).map(|d| (i + d) % set).find(|&j| !own[j]) {
+                src[k * set + i] = k * set + j;
+            }
+        }
+    }
+    match resolve(&gone, valid.div_ceil(set)) {
+        Resolution::Substituted(of) => {
+            let own = src.clone();
+            for (k, &j) in of.iter().enumerate().filter(|&(k, &j)| k != j) {
+                src[k * set..(k + 1) * set].copy_from_slice(&own[j * set..(j + 1) * set]);
+            }
+            Resolution::Substituted(src)
+        }
+        Resolution::Intact => Resolution::Substituted(src),
+        r => r,
+    }
+}
+
 /// Resolve `failed` under `policy`: [`resolve`], then a lost group fails (`OnFailure::Replace`, the error of
 /// [`lost`] for lane `what`) or is zeroed (`OnFailure::ReplaceOrZero`); `OnFailure::Zero` and [`Policy::Report`]
 /// zero any failure.
@@ -130,7 +163,19 @@ pub fn settle(
     what: &'static str,
     step: u64,
 ) -> Result<Resolution, Error> {
-    match (policy, resolve(failed, valid)) {
+    settle_sets(failed, valid, 1, policy, what, step)
+}
+
+/// [`settle`] for a group of sets of `set` slots ([`resolve_sets`]).
+pub fn settle_sets(
+    failed: &[bool],
+    valid: usize,
+    set: usize,
+    policy: Policy,
+    what: &'static str,
+    step: u64,
+) -> Result<Resolution, Error> {
+    match (policy, resolve_sets(failed, valid, set)) {
         (_, Resolution::Intact) => Ok(Resolution::Intact),
         (Policy::Report | Policy::Settle(OnFailure::Zero), _) => Ok(Resolution::Zeroed),
         (Policy::Settle(OnFailure::Replace), Resolution::Lost) => Err(lost(what, step)),
@@ -188,6 +233,32 @@ mod tests {
         assert_eq!(resolve(&[true, true], 2), Resolution::Lost);
         // Only padding failed and nothing real to copy: nothing to do.
         assert_eq!(resolve(&[true, true], 0), Resolution::Intact);
+    }
+
+    #[test]
+    fn a_failed_row_of_a_set_takes_another_of_its_set() {
+        let f = |bad: &[usize]| (0..9).map(|i| bad.contains(&i)).collect::<Vec<_>>();
+        let sub = |v: [usize; 9]| Resolution::Substituted(v.to_vec());
+        assert_eq!(resolve_sets(&f(&[]), 9, 3), Resolution::Intact);
+        assert_eq!(
+            resolve_sets(&f(&[2, 4]), 9, 3),
+            sub([0, 1, 0, 3, 5, 5, 6, 7, 8])
+        );
+        // (a set without a row left takes the next whole set, that set's own substitutes included)
+        assert_eq!(
+            resolve_sets(&f(&[3, 4, 5, 7]), 9, 3),
+            sub([0, 1, 2, 6, 8, 8, 6, 8, 8])
+        );
+        // (never a padding set: the last here)
+        assert_eq!(
+            resolve_sets(&f(&[3, 4, 5]), 6, 3),
+            sub([0, 1, 2, 0, 1, 2, 6, 7, 8])
+        );
+        assert_eq!(resolve_sets(&[true; 6], 6, 3), Resolution::Lost);
+        assert_eq!(
+            resolve_sets(&[true, false], 2, 1),
+            resolve(&[true, false], 2)
+        );
     }
 
     #[test]

@@ -27,6 +27,7 @@ from forebay.options import (
     Jpeg,
     Jpeg2000,
     Last,
+    VALUES,
     Role,
     Tiff,
     VideoCrop,
@@ -56,6 +57,9 @@ from forebay.units import (
     Foreground,
     Grid,
     Patches,
+    Point,
+    RandomRows,
+    RandomSize,
     Rows,
     Spans,
     TokenWindows,
@@ -67,13 +71,13 @@ if TYPE_CHECKING:
 
 #: The units each source reads, for the bind check's message.
 READS: dict[type, tuple[type, ...]] = {
-    Image: (Rows, Clips, Patches),
+    Image: (Rows, RandomRows, Clips, Patches),
     Video: (Clips,),
     Audio: (Rows, Spans),
     Tokens: (TokenWindows,),
     Text: (Rows, Clips, Spans, Patches),
-    Tensor: (Rows, Clips, Spans, Patches),
-    Fields: (Rows, Clips, Spans, Patches, TokenWindows),
+    Tensor: (Rows, RandomRows, Clips, Spans, Patches),
+    Fields: (Rows, RandomRows, Clips, Spans, Patches, TokenWindows),
     Bytes: (Rows, Spans, Patches),
     Python: (Rows,),
 }
@@ -93,6 +97,8 @@ def _unit_repr(u: Any) -> str:
         return f"TokenWindows({u.n})"
     if isinstance(u, Patches):
         return f"Patches({u.size})"
+    if isinstance(u, RandomRows):
+        return f"RandomRows({u.group!r})"
     return f"{type(u).__name__}()" if u == type(u)() else repr(u)
 
 
@@ -506,6 +512,8 @@ def _image_clips(p: Pipeline, plan: Plan, src: Image, sources: Sequence[Any]) ->
     from forebay._clips import ClipExtra, FrameClips
 
     u = plan.units
+    if isinstance(u, RandomRows):
+        return None
     if isinstance(u, Rows):
         if u.crop is None:
             return None
@@ -583,6 +591,7 @@ def _patched(p: Pipeline, u: Patches, sources: Sequence[Any]) -> Pipeline:
         "size": u.image(),
         "crop": Crop.GRID if grid else Crop.PATCH,
         "crop_resize": _units.grid_steps(u) if grid else None,
+        "at": u.at if isinstance(u.at, Point) else None,
         "sized": True,
         "sized_by": "Patches",
     }
@@ -628,6 +637,8 @@ def _image(p: Pipeline, plan: Plan, src: Image, first: bool, sources: Sequence[A
             )
         buckets = b.sizes
         bucket_of = _bucket_of(p, b, b.column or src.column)
+    if isinstance(b, RandomSize):
+        buckets = b.sizes
     clips = _image_clips(p, plan, src, sources)
     shared = sum(isinstance(s, Image) and s.column == src.column for s in sources) > 1
     p = p._add_image(
@@ -642,7 +653,7 @@ def _image(p: Pipeline, plan: Plan, src: Image, first: bool, sources: Sequence[A
         buckets=buckets,
         bucket_of=bucket_of,
         pixels=src.pixels,
-        mask=src.role is Role.MASK,
+        mask=src.role in VALUES,
         jpeg2000=src.jpeg2000,
         tiff=src.tiff,
         name=src.key if shared else "",
@@ -1003,7 +1014,7 @@ def bind(pipe: Pipeline, sources: Sequence[Any]) -> Pipeline:
     Raises:
         TypeError: A source is not a forebay source.
         ValueError: A source cannot read the plan's unit, or the sources cannot be combined."""
-    from forebay import _units, _windows
+    from forebay import _sets, _units, _windows
 
     plan = pipe.plan
     check(plan, sources)
@@ -1098,6 +1109,7 @@ def bind(pipe: Pipeline, sources: Sequence[Any]) -> Pipeline:
     p = replace(p, _names=names(p, sources))
     if isinstance(u, Patches) and images:
         p = _patched(p, u, sources)
+    _sets.check_pipeline(p)
     p._check_lanes()
     check_derived(p)
     return p

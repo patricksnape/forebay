@@ -524,8 +524,13 @@ pub struct Join {
 #[pymethods]
 impl Join {
     #[new]
-    #[pyo3(signature = (lanes, names, on_failure="replace"))]
-    fn new(lanes: Vec<Bound<'_, PyAny>>, names: Vec<String>, on_failure: &str) -> PyResult<Self> {
+    #[pyo3(signature = (lanes, names, on_failure="replace", sets=None))]
+    fn new(
+        lanes: Vec<Bound<'_, PyAny>>,
+        names: Vec<String>,
+        on_failure: &str,
+        sets: Option<PyRef<'_, crate::sets::SetPlanner>>,
+    ) -> PyResult<Self> {
         if lanes.len() < 2 || lanes.len() != names.len() {
             return Err(PyValueError::new_err(
                 "Join: two or more engines, each with a name",
@@ -558,6 +563,10 @@ impl Join {
             })
             .collect::<PyResult<Vec<_>>>()?;
         let fs = forebay_source::example::OnFailure::parse(on_failure).map_err(err)?;
+        let set = sets.map(|p| {
+            let plan = p.plan.clone();
+            Box::new(move |s| plan.step(s).count as usize) as forebay_pipeline::join::SetRows
+        });
         Ok(Join {
             delivery: Unattached::new(Delivering {
                 thread: Thread::default(),
@@ -565,7 +574,9 @@ impl Join {
             }),
             engines: Unattached::new(Arc::new(Engines {
                 members,
-                join: Mutex::new(Coordinator::new(names, fs, Recovery::new(RECOVERY_BYTES))),
+                join: Mutex::new(
+                    Coordinator::new(names, fs, Recovery::new(RECOVERY_BYTES)).with_sets(set),
+                ),
             })),
             decoders,
         })
@@ -626,7 +637,7 @@ impl Join {
 
     /// Finish the steps on a thread of the join's own, as `ImageLane.deliver` does an engine's. Image and tensor
     /// engines only.
-    #[pyo3(signature = (stages, *, draws, seed, trim, depth))]
+    #[pyo3(signature = (stages, *, draws, seed, trim, depth, most=1))]
     fn deliver(
         &self,
         stages: Vec<PyRef<'_, DeliveryStage>>,
@@ -634,6 +645,7 @@ impl Join {
         seed: u64,
         trim: bool,
         depth: usize,
+        most: u64,
     ) -> PyResult<()> {
         let known = |m: &Member| matches!(m, Member::Image(_) | Member::Tensor(_));
         if !self.engines.members.iter().all(known) {
@@ -645,6 +657,7 @@ impl Join {
             keys: Keys {
                 draws: parse_draws(draws)?,
                 seed,
+                most,
             },
             cut: trim,
             stages: &stages,

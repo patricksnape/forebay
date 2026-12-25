@@ -107,6 +107,7 @@ from forebay.options import (
     Reads,
     Spread,
     ResizeOn,
+    VALUES,
     Role,
     RulePolicy,
     Runs,
@@ -130,6 +131,9 @@ from forebay.units import (
     BucketMetric,
     Budget,
     Buckets,
+    RandomRows,
+    RandomSize,
+    Point,
     ByClass,
     CenterView,
     Clips,
@@ -206,6 +210,7 @@ _Planner: TypeAlias = (
     | _forebay.AudioPlanner
     | _forebay.ImagePlanner
     | _forebay.TokenPlanner
+    | _forebay.SetPlanner
 )
 #: (step, batch): a Batch, a Batch per device, or what `.python(collate=)` returns.
 _Step: TypeAlias = tuple[int, Any]
@@ -401,6 +406,9 @@ __all__ = [
     "Foreground",
     "ByClass",
     "Buckets",
+    "RandomRows",
+    "RandomSize",
+    "Point",
     "BucketMetric",
     "Image",
     "Video",
@@ -1775,7 +1783,7 @@ class Plan:
     world_size: int = _ONE_RANK
     rank: int = 0
     units: "Rows | Clips | Spans | Patches | TokenWindows" = field(default_factory=lambda: Rows())
-    batching: "Buckets | Budget | None" = None
+    batching: "Buckets | Budget | RandomSize | None" = None
     weights: "Sequence[float] | Term | None" = None
     window: "StorageWindow | None" = None
     rule: "Rule | None" = None
@@ -1794,7 +1802,7 @@ class Plan:
         check_option(self.last, (Last, type(None)), "Plan(last=)")
         check_option(self.draws, (Draws,), "Plan(draws=)")
         check_option(self.units, _units_mod.UNITS, "Plan(units=)")
-        check_option(self.batching, (Buckets, Budget, type(None)), "Plan(batching=)")
+        check_option(self.batching, (Buckets, Budget, RandomSize, type(None)), "Plan(batching=)")
         check_option(self.window, (StorageWindow, type(None)), "Plan(window=)")
         for name in ("global_batch_size", "seed", "world_size", "rank"):
             whole(getattr(self, name), f"Plan({name}=)")
@@ -1851,8 +1859,10 @@ class Plan:
                 )
             if self.order.keys and not isinstance(self.units, Rows):
                 raise ValueError("Order.from_keys names rows; a plan with units= takes unit ids")
+        from forebay import _sets
         from forebay.spec import mixture_parts
 
+        _sets.check_plan(self)
         parts = mixture_parts(self.weights) if isinstance(self.weights, Term) else None
         if parts is not None and len(parts.phases) > 1:
             way = [
@@ -2354,7 +2364,7 @@ class _Image:
     stored_crop: bool = False
     #: None: a mask's one channel, in the type its images store.
     pixels: Pixels | None = Pixels()
-    #: Samples are values (`Role.MASK`): never scaled, and a palette image gives its indices.
+    #: Samples are values (`Role.MASK`, `DEPTH`): never scaled; a palette image gives its indices.
     mask: bool = False
     jpeg2000: Jpeg2000 = Jpeg2000.CPU
     tiff: Tiff = Tiff.CPU
@@ -2364,6 +2374,8 @@ class _Image:
     name: str = ""
     #: Its random group's (`forebay.sources.draw_salt`).
     salt: int = 0
+    #: The columns of the point its crops are centred on.
+    at: Point | None = None
 
     @property
     def key(self) -> str:
@@ -2724,7 +2736,11 @@ class Pipeline:
                 f"Image(pixels=): expected forebay.Pixels (got {type(pixels).__name__})"
             )
         if pixels is None or not pixels.rgb8:
-            read = "role=forebay.Role.MASK" if pixels is None else f"pixels={pixels!r}"
+            read = (
+                "a role of values, such as forebay.Role.MASK,"
+                if pixels is None
+                else f"pixels={pixels!r}"
+            )
             for bad, why in (
                 (jpeg is not Jpeg.CPU, f"jpeg={jpeg!r}"),
                 (format is not ImageFormat.AUTO, "FBZC"),
@@ -2785,12 +2801,12 @@ class Pipeline:
         if im.buckets is not None:
             if size is not None:
                 raise ValueError(
-                    f"transform: {what}: with Buckets(sizes=) each batch's shape is its "
-                    f"bucket's: give the sizing transform no size, as in forebay.Resize(None)"
+                    f"transform: {what}: with Buckets(sizes=) or RandomSize each batch's shape is "
+                    f"its bucket's: give the sizing transform no size, as in forebay.Resize(None)"
                 )
             size = im.size
         elif size is None:
-            raise ValueError(f"transform: {what}: a size, or Buckets(sizes=)")
+            raise ValueError(f"transform: {what}: a size, or Buckets(sizes=) or RandomSize")
         if fused.fill is not None:
             raise ValueError(f"transform: {what}: images letterbox in black; fill= is for video")
         if im.clips is not None and (fused.crop is not _Crop.NONE or fused.letterbox):
@@ -2799,6 +2815,10 @@ class Pipeline:
                 f"forebay.Resize((height, width))"
             )
         crop = _Crop.RANDOM_RESIZED if im.clips is not None else fused.crop
+        if im.name and fused.at is not None:
+            raise ValueError(
+                f"transform: {what}: at=forebay.Point(...) applies to a column that one image reads"
+            )
         if im.name and crop is _Crop.SHORT_EDGE:
             raise ValueError(
                 f"transform: {what}: several images read column {im.column!r}, and each needs one "
@@ -2815,6 +2835,7 @@ class Pipeline:
             flip=fused.flip,
             interpolation=fused.interpolation,
             stored_crop=fused.stored_crop,
+            at=fused.at,
             sized=True,
             sized_by=", ".join(type(o).__name__ for o in fused.ops),
         )
@@ -2838,12 +2859,12 @@ class Pipeline:
         if vd.buckets is not None:
             if size is not None:
                 raise ValueError(
-                    f"transform: {what}: with Buckets(sizes=) each batch's shape is its "
-                    f"bucket's: forebay.Resize(None)"
+                    f"transform: {what}: with Buckets(sizes=) or RandomSize each batch's shape is "
+                    f"its bucket's: forebay.Resize(None)"
                 )
             size = vd.size
         elif size is None:
-            raise ValueError(f"transform: {what}: a size, or Buckets(sizes=)")
+            raise ValueError(f"transform: {what}: a size, or Buckets(sizes=) or RandomSize")
         pad = fused.fill if fused.fill is not None else ((0, 0, 0) if fused.letterbox else None)
         return replace(
             vd, size=size, fit=Fit.CONTAIN if fused.letterbox else Fit.SQUASH, pad=pad, sized=True
@@ -2903,13 +2924,12 @@ class Pipeline:
             )
         by_col = {m.key: m for m in specs}
         images = {c: r for c, r in left.items() if c in by_col}
-        bad = {c: r for c, r in images.items() if r is not Role.MASK}
+        bad = {c: r for c, r in images.items() if r not in VALUES}
         if bad:
             self._refuse_left_behind(
                 what,
                 bad,
-                "the image decoder reads 8-bit RGB, so only masks follow as image "
-                "columns; read the others with Tensor",
+                "only masks and depth follow as image columns; read the others with Tensor",
             )
         masks = [c for c in images if by_col[c].sized]
         if masks:
@@ -2946,7 +2966,7 @@ class Pipeline:
             c: r
             for c, r in spatial.items()
             if c in by_col
-            and (r is not Role.MASK or by_col[c].interpolation is not Interpolation.NEAREST)
+            and (r not in VALUES or by_col[c].interpolation is not Interpolation.NEAREST)
         }
         self._refuse_left_behind(
             sized[0].sized_by or "the sizing transforms",
@@ -3048,7 +3068,7 @@ class Pipeline:
             if c not in followed
             and owner.get(self._key_of(c)) in cropped
             and not (
-                c in by_col and r is Role.MASK and by_col[c].interpolation is Interpolation.NEAREST
+                c in by_col and r in VALUES and by_col[c].interpolation is Interpolation.NEAREST
             )
         }
         self._refuse_left_behind(
@@ -3220,9 +3240,9 @@ class Pipeline:
                 channels, alpha, stored = _stored_pixels(self.plan.dataset, im.column, True)
                 if channels - alpha != 1:
                     raise ValueError(
-                        f"Image({im.column!r}, role=forebay.Role.MASK): the first image stores "
-                        f"{channels - alpha} colour channels, and a mask holds one value per "
-                        "pixel; read colours with pixels=forebay.Pixels() and map them to classes "
+                        f"Image({im.column!r}): the first image stores {channels - alpha} colour "
+                        "channels, and a mask or depth map holds one value per pixel; "
+                        "read colours with pixels=forebay.Pixels() and map them to classes "
                         "in a .map"
                     )
                 self._state[k] = stored
@@ -3371,7 +3391,10 @@ class Pipeline:
         Raises:
             ValueError: The pipeline reads a source no engine reads on the plan's unit, or engines
                 that do not join (another unit, or an engine without a join adapter)."""
+        from forebay import _sets
+
         self._check_names()
+        _sets.check_stages(self)
         if not _routing.sources(self):
             # A pipeline that reads nothing yet raises when iterated.
             return
@@ -5331,16 +5354,26 @@ class Pipeline:
 
     def _mapped(self, gen: _Gen) -> _Gen:
         """Apply self._maps to the batches of gen (see .map)."""
-        if not self._maps:
+        from forebay import _sets
+
+        many = isinstance(self.plan.units, RandomRows)
+        if not self._maps and not many:
             yield from gen
             return
         lib = self._lib
         maps = self._maps_tuned()
+        from forebay.augment import Augment as _Augment
+
+        if many:
+            # (forebay's own stages run on rows, the user's functions on samples)
+            at = next((i for i, f in enumerate(maps) if not _forebay_stage(f)), len(maps))
+            maps = (*maps[:at], _sets.grouped, *maps[at:])
 
         def count(b: object) -> int:
             if not isinstance(b, dict):
                 return 0
-            return len(b["row"] if "row" in b else b.get("position", []))
+            rows = len(b["row"] if "row" in b else b.get("position", []))
+            return rows // int(b.get(_sets.COUNT, 1))
 
         import time as _time
 
@@ -5354,16 +5387,20 @@ class Pipeline:
             if _LOST in b:
                 return b
             t0 = _time.monotonic_ns()
-            # The lane's real items, for _epoch_post: no stage sees them.
-            valid = b.pop("_valid", None)
+            if f is _sets.grouped:
+                return _sets.grouped(b)
+            # The lane's real items and the rows per sample: not columns of the batch.
+            valid, rows = b.pop("_valid", None), b.pop(_sets.COUNT, None)
             before = {k: v for k, v in b.items() if k in owned} if id(f) in unchecked else None
             with _range(f"map.{type(f).__name__}"):
-                out = f(b)
+                out = f._run(b, rows or 1) if isinstance(f, _Augment) else f(b)
             if before is not None:
                 unchecked.discard(id(f))
                 _check_stage_keys(f, before, out, owned)
             if valid is not None and isinstance(out, dict):
                 out["_valid"] = valid
+            if rows is not None and isinstance(out, dict):
+                out[_sets.COUNT] = rows
             t1 = _time.monotonic_ns()
             st = self._state.get("stats")
             # The first batches compile kernels.
@@ -5685,16 +5722,20 @@ class Pipeline:
         schedule on another.
 
         Raises:
-            ValueError: The state was saved past step 0 of a budgeted audio plan under another world
-                size."""
-        au = self._audio
-        if (
-            au is None
-            or au.budget is None
-            or ranks is None
-            or ranks == self.plan.world_size
-            or step == 0
-        ):
+            ValueError: The state was saved past step 0 of a budgeted audio plan, or of one with
+                `RandomRows(max_rows=)`, under another world size."""
+        au, u = self._audio, self.plan.units
+        if ranks is None or ranks == self.plan.world_size or step == 0:
+            return
+        if isinstance(u, RandomRows) and u.max_rows is not None:
+            raise ValueError(
+                f"forebay: this state was saved at step {step} on {ranks} ranks, and this pipeline "
+                f"runs on {self.plan.world_size}; RandomRows(max_rows=) limits each rank's rows, "
+                "so the samples of every step depend on the world size, and no step of this layout "
+                f"continues the saved one. Resume on {ranks} ranks, or pass the state without its "
+                "'ranks' key to replay this layout's schedule to the saved step regardless"
+            )
+        if au is None or au.budget is None:
             return
         raise ValueError(
             f"forebay: this state was saved at step {step} on {ranks} ranks, and this pipeline "
@@ -5903,7 +5944,9 @@ class Pipeline:
                 "do not say what position each sample has: return a dict from the function that "
                 f"makes them, or index batch_at({step})"
             )
-        hit = np.flatnonzero(np.asarray(batch.get("position", [])) == position)
+        # (RandomRows: one position per row of each sample)
+        at = np.asarray(batch.get("position", []))
+        hit = np.flatnonzero((at == position).reshape(len(at), -1).any(1))
         if not len(hit):
             raise ValueError(
                 f"item_at({position}): step {step} delivers another sample in its place, since it "
@@ -6280,8 +6323,12 @@ class Pipeline:
         None for a pipeline of device sub-pipelines (theirs did it)."""
         if self._devices and len(self._devices) > 1:
             return None
+        from forebay import _sets
+
         partial = self.plan._last is Last.PARTIAL
         local = self.plan.local_batch_size
+        many = isinstance(self.plan.units, RandomRows)
+        sized = isinstance(self.plan.batching, RandomSize)
         planner: list[_Planner] = []
 
         def get() -> _Planner:
@@ -6299,6 +6346,7 @@ class Pipeline:
             and p.where is None
             and p.epoch_size is None
             and self._media is None
+            and not _sets.drawn(p)
         ):
             rows = int(get().len)
             if rows < p.global_batch_size:
@@ -6370,6 +6418,12 @@ class Pipeline:
                 n = get().valid(step)
                 if n < local:
                     b = _narrow(b, n, local, ragged)
+            if many or sized:
+                count, size, _, _ = cast(_forebay.SetPlanner, get()).step(step)
+                if many:
+                    b[_sets.COUNT] = count
+                if sized:
+                    b[ImageKey.BUCKET.value] = size
             return step, b
 
         return post
@@ -6924,7 +6978,7 @@ class Pipeline:
 
         def n_of(item: _Step) -> int:
             b = item[1]
-            if ran._maps:
+            if ran._maps or isinstance(self.plan.units, RandomRows):
                 return int(self._state.get("_mapped_n", 0))
             if isinstance(b, dict):
                 return len(b["row"] if "row" in b else b.get("position", []))
@@ -7203,7 +7257,7 @@ class Pipeline:
         as `<engine's name>_<key>`). `todo`: the stages the join's delivery thread runs."""
         from forebay._decode import decode_lane
 
-        if any(
+        if not isinstance(self.plan.batching, RandomSize) and any(
             m.buckets
             for m in ([self._image] if self._image is not None else []) + list(self._more_images)
         ):
@@ -7239,7 +7293,9 @@ class Pipeline:
             batch_ofs.append(functools.partial(_batch_part, of))
             members.append(lane)
             names.append(name)
-        join = _forebay.Join(members, names, on_failure=self._engine_policy())
+        join = _forebay.Join(
+            members, names, on_failure=self._engine_policy(), sets=self._drawn_sets()
+        )
         if todo is not None:
             self._state["stats"]["join"] = join
             self._deliver(join, todo)
@@ -7394,6 +7450,7 @@ class Pipeline:
             report_failures=feed is not None,
             feed=feed,
             media=media,
+            sets=self._drawn_sets(),
         )
         lanes.append(lane)
 
@@ -7856,7 +7913,7 @@ class Pipeline:
         )
         return (
             p.dataset._root,
-            p.local_batch_size,
+            self._slots(),
             [
                 (n, d.value, s, r, codecs[n].value, gpu.get(n, False))
                 for n, d, s, r, _ in self._tensors
@@ -8100,6 +8157,20 @@ class Pipeline:
                 kw["pool_sizes"] = self._state["_pool_sizes"]
         return kw
 
+    def _points(self, at: Point) -> NDArray:
+        """Each row's point, as x, y, x, y, ...
+
+        Raises:
+            ValueError: A column is not one number per row."""
+        attrs = self._attributes()
+        for c in (at.x, at.y):
+            if c not in attrs or attrs.kinds.get(c) is not _options.AttrKind.NUMERIC:
+                raise ValueError(f"forebay.{at}: {c!r} is not a numeric column of the dataset")
+        xy = np.stack([np.asarray(attrs[c], np.float32) for c in (at.x, at.y)], 1)
+        if not np.isfinite(xy).all():
+            raise ValueError(f"forebay.{at}: a row has no point (NaN)")
+        return np.ascontiguousarray(xy.reshape(-1))
+
     def _item_crops(
         self,
         lane: _forebay.ImageLane,
@@ -8122,7 +8193,8 @@ class Pipeline:
 
         if flipped and not np.isnan(drawn).any():
             return lib.host(drawn.copy()), lib.host(np.frombuffer(flipped, np.uint8).astype(bool))
-        wh = self._annotated_sizes()
+        im = self._image if output == 0 else None
+        wh = None if im is not None and im.at is not None else self._annotated_sizes()
         if wh is not None:
             cb, fl = lane.item_crops(size, wh[0][rows], wh[1][rows], draws, output)
             return (
@@ -8200,6 +8272,19 @@ class Pipeline:
 
         return max(2, min(self._worker_threads(), self._process_cores() // lanes))
 
+    def _slots(self) -> int:
+        """The most rows this rank reads for one step."""
+        from forebay import _sets
+
+        p = self.plan
+        return _sets.planner(self).most_rows if _sets.drawn(p) else p.local_batch_size
+
+    def _drawn_sets(self) -> _forebay.SetPlanner | None:
+        """The steps the plan's `RandomRows` or `RandomSize` draws, for the engines."""
+        from forebay import _sets
+
+        return _sets.planner(self) if _sets.drawn(self.plan) else None
+
     def _image_args(self, gpu: bool = True) -> tuple[tuple[str, int], _LaneKw]:
         """ImageLane / ImagePlanner arguments of this pipeline."""
         im, p = self._image, self.plan
@@ -8276,7 +8361,7 @@ class Pipeline:
         if spec.get("weights") is not None and im.clips:
             raise ValueError("where= / weights over rows do not apply to clip units yet")
         kw.update(spec)
-        return (p.dataset._root, p.local_batch_size), kw
+        return (p.dataset._root, self._slots()), kw
 
     def _resize(self, im: _Image) -> ResizeOn:
         """Where this pipeline's image engine resizes: `im.resize`, AUTO resolved for its device."""
@@ -8400,7 +8485,15 @@ class Pipeline:
 
     def _spec_kw(self) -> _LaneKw:
         """Engine arguments for the plan's sampling spec (weights, window plan, rule)."""
+        from forebay import _sets
+
         p = self.plan
+        if _sets.drawn(p):
+            # (the engines take their steps from the plan's `SetPlanner`)
+            return {
+                **({} if self._tuning is None else {"tuning": self._tuning.as_kw()}),
+                **({} if p.draws is Draws.PER_USE else {"draws": p.draws.value}),
+            }
         weights, rule, policy, groups = self._spec()
         uses = self._box_uses
         if not isinstance(uses, int) or uses > 1:
@@ -8598,6 +8691,10 @@ class Pipeline:
         A pipeline of several engines plans with its first engine's planner, as every engine plans
         the same rows. A window plan the planner builds becomes the one the pipeline shares
         (`_shared_window_plan`)."""
+        from forebay import _sets
+
+        if _sets.drawn(self.plan):
+            return _sets.planner(self)
         planner = (
             self._lane_subs()[0][1]._planner() if self._several_lanes() else self._one_planner()
         )
@@ -8880,8 +8977,15 @@ class Pipeline:
         """What this pipeline reads in `steps` steps from `start`, without reading (`Plan.view`)."""
         if self._media is not None:
             return self._media_view(steps, 0 if start is None else start, columns)
+        from forebay import _sets
+
         view = self._plan_view(steps, start, shuffle, resolve, media_sample)
-        if self.plan._last is Last.PARTIAL and "slot" in view.samples and len(view.samples["slot"]):
+        if _sets.drawn(self.plan):
+            # (already without an epoch end's padding)
+            pass
+        elif (
+            self.plan._last is Last.PARTIAL and "slot" in view.samples and len(view.samples["slot"])
+        ):
             # (a partial epoch end's padding slots are not delivered: drop them from the view)
             if "_planner" not in self._state:
                 self._state["_planner"] = self._planner()
@@ -9004,6 +9108,13 @@ class Pipeline:
             batch=self.plan.local_batch_size,
             ceiling=self._state.get("ceiling"),
         )
+        from forebay import _sets
+
+        if _sets.drawn(self.plan):
+            planned = (
+                self if shuffle is None else replace(self, plan=replace(self.plan, shuffle=shuf))
+            )
+            return _sets.view(planned, steps, start)
         E = _routing.Engine
         route = self._route()
         if route.joined:
@@ -9570,6 +9681,7 @@ class Pipeline:
             seed=int(self.plan.seed) & 0xFFFFFFFFFFFFFFFF,
             trim=2 * len(_list_fields(self)) == len(self._native_lists()),
             depth=todo.depth,
+            most=self.plan.units._range[1] if isinstance(self.plan.units, RandomRows) else 1,
         )
 
     def _iter_image(self, lanes: list[_Lane], todo: _Ahead | None = None) -> _Gen:
@@ -9620,10 +9732,14 @@ class Pipeline:
         elif im.crop is not _Crop.RANDOM_RESIZED:
             mode, resize, letterbox = im.crop_args()
             kw.update(crop_mode=mode, crop_resize=resize, letterbox=letterbox)
+        if im.at is not None:
+            kw["points"] = self._points(im.at)
         if im.interpolation is not Interpolation.BILINEAR:
             kw["interpolation"] = im.interpolation.value
         if im.buckets:
-            kw.update(buckets=list(im.buckets), sample_buckets=self._image_buckets().tolist())
+            kw["buckets"] = list(im.buckets)
+            if not isinstance(self.plan.batching, RandomSize):
+                kw["sample_buckets"] = self._image_buckets().tolist()
         lane_fields = _lane_fields(self)
         lane = _forebay.ImageLane(
             *args,
@@ -9634,6 +9750,7 @@ class Pipeline:
             report_failures=feed is not None,
             feed=feed,
             media=media,
+            sets=self._drawn_sets(),
         )
         lanes.append(lane)
         x = im.clips.extra if im.clips is not None else None
@@ -9726,7 +9843,7 @@ class Pipeline:
             if field_ts:
                 # Clips: [B, T], one value per frame. The delivery thread's kernels add theirs.
                 batch.update({n: lib.column(t) for n, t in field_ts})
-            if im.buckets and media is None:
+            if im.buckets and media is None and not isinstance(self.plan.batching, RandomSize):
                 batch[ImageKey.BUCKET.value] = int(self._image_buckets()[int(rows[0])])
             # The lane's draws: each item's resized (h, w).
             if im.crop is _Crop.SHORT_EDGE:

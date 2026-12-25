@@ -285,7 +285,7 @@ or an image and its mask. A second image's keys are its name, by default its col
 delivers `b` and `b_crop`. A mask is an image with a role: `forebay.Image("mask", role=forebay.Role.MASK, belongs_to="image")`
 follows the image's crops and flips, resized by nearest neighbour. It is delivered as `(B, 1, H, W)` with the values its
 files store: the indices of a palette PNG (the format of Pascal VOC's masks), or the 8- or 16-bit samples of a grey
-PNG or TIFF. Masks that store classes as colours need `pixels=forebay.Pixels()`, which delivers `(B, 3, H, W)`.
+PNG or TIFF. A depth map stored as an image is read the same way, with `role=forebay.Role.DEPTH`. Masks that store classes as colours need `pixels=forebay.Pixels()`, which delivers `(B, 3, H, W)`.
 
 ```python
 --8<-- "snippets/images_pairs.py"
@@ -340,6 +340,58 @@ The images of one column are decoded once, so their decoding options (`format`, 
 must be equal, and the JPEG, JPEG 2000 and TIFF decoders on the GPU cannot be used with them. Neither can aspect buckets,
 `forebay.ResizeShortestEdge` and clips. A JPEG is decoded at the resolution that the most detailed crop needs.
 
+## Several images per sample
+
+Multi-view 3D models such as VGGT train on scenes: a sample is a few random frames of one scene, and the number of frames
+changes from step to step. Plan it with [`forebay.RandomRows`][forebay.RandomRows], which names the column that says which
+scene a row belongs to.
+
+```python
+--8<-- "snippets/images_random_rows.py"
+```
+
+```text
+0 (6, 4, 3, 48, 96) labels [3, 1, 2, 0, 3, 1]
+1 (8, 2, 3, 64, 96) labels [0, 2, 3, 2, 0, 1, 1, 0]
+2 (8, 2, 3, 64, 96) labels [3, 2, 3, 1, 0, 2, 0, 2]
+3 (4, 6, 3, 48, 96) labels [3, 1, 2, 3]
+```
+
+`batch["image"]` is `[samples, rows, 3, height, width]`, and every other column has the same first two axes. An epoch reads
+each scene once. The rows of a sample are all different, unless its scene has fewer than the step takes.
+`replacement=True` draws each row from the whole scene instead, so that a sample can hold a row twice.
+
+`global_batch_size` counts samples, as everywhere. `max_rows` limits the images of one GPU's batch, so a step of many
+frames per scene has fewer scenes, and memory use stays level. Every GPU draws the same number of frames and the same size
+in a step. With `max_rows`, the steps depend on the number of GPUs, and a run resumes on the number it was saved with.
+
+[`forebay.RandomSize`][forebay.RandomSize] gives every step one of a list of output sizes, for the transforms whose own size is
+`None`. It works without `RandomRows` too. It differs from [aspect buckets](#aspect-buckets), which group images by the
+shape they have.
+
+Transforms draw for each image. `same_in_sample=` of `ColorJitter` and `RandomGrayscale` is the probability that a sample's
+images all get the same colours instead. A `.map` function receives the batch with both axes.
+
+`RandomRows` reads images, tensors of one shape and fields. Weights, orders, rules and storage windows do not apply to it.
+
+## Crops around a point
+
+`RandomResizedCrop` places its box anywhere in the image. `at=forebay.Point("cx", "cy")` centres it on a point that two
+columns of the dataset give, in pixels, such as a camera's principal point or the centre of an object. A box that would
+reach past the image shrinks around the point.
+
+`ratio=None` keeps the output's shape, so that nothing is stretched, and `scale` is then a fraction of the largest such
+box that fits the image. Together they make the crops of a pinhole camera whose principal point stays in the middle:
+
+```python
+forebay.RandomResizedCrop((224, 224), scale=(0.4, 1.0), ratio=None, at=forebay.Point("cx", "cy"))
+```
+
+A depth map stored as 16-bit PNG follows its image with
+`forebay.Image("depth", role=forebay.Role.DEPTH, belongs_to="image")`, resized by nearest neighbour with its values
+kept, and a camera matrix with
+`forebay.Tensor("K", dtype=forebay.DType.FLOAT32, shape=(3, 3), role=forebay.Role.INTRINSICS, belongs_to="image")`.
+
 ## Patches of an image
 
 Satellite scenes, microscope slides and image restoration need detail that resizing would remove. Make a patch the
@@ -356,6 +408,7 @@ patch of item 0: [14, 162, 64, 64]
 ```
 
 `per_row` random patches are cut from each image in every epoch, each at a uniformly random place inside it. With
+`at=forebay.Point("x", "y")` it is one patch per image, centred on a point that two columns give. With
 `at=forebay.Grid()` the samples are instead all the patches of a grid, side by side or `stride` pixels apart, which
 suits inference over whole images. A grid leaves out the strip at the right and bottom edges where no whole patch fits.
 

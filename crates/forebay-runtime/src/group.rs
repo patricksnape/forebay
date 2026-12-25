@@ -8,6 +8,7 @@
 
 use std::sync::Arc;
 
+use forebay_plan::sets::SetPlan;
 use forebay_plan::{PerSample, Plan, WindowBatch, WindowPlan};
 
 use crate::rows::RowUse;
@@ -61,6 +62,8 @@ impl<P: GroupPlan> ReadyFeed for PlanFeed<P> {}
 pub struct RowSelection {
     pub uses: Vec<RowUse>,
     pub window: Option<WindowBatch>,
+    /// Which of the plan's output sizes the step has, for a plan that draws one per step ([`SetPlan`]).
+    pub size: Option<u32>,
 }
 
 impl RowSelection {
@@ -82,6 +85,8 @@ impl RowSelection {
 pub struct RowGroups {
     plan: Arc<Plan<PerSample>>,
     window: Option<Arc<WindowPlan>>,
+    /// Steps of sets of rows, each step its own number of slots (then `plan` and `local` do not apply).
+    sets: Option<Arc<SetPlan>>,
     /// This rank's slots per step.
     local: u64,
     rank: Rank,
@@ -102,11 +107,23 @@ impl RowGroups {
         RowGroups {
             plan,
             window,
+            sets: None,
             local,
             rank,
             seed,
             draws,
         }
+    }
+
+    /// The groups of `sets` in place of the plan's; `None` leaves them.
+    pub fn with_sets(mut self, sets: Option<Arc<SetPlan>>) -> Self {
+        self.sets = sets;
+        self
+    }
+
+    /// The sets the groups are made of.
+    pub fn sets(&self) -> Option<&Arc<SetPlan>> {
+        self.sets.as_ref()
     }
 
     /// The rank's slots per step.
@@ -122,6 +139,31 @@ impl RowGroups {
     /// The group of step `s` (the cursor's group, without advancing a cursor).
     pub fn group(&self, s: u64) -> Group<RowSelection> {
         let (local, rank) = (self.local, self.rank);
+        if let Some(sets) = &self.sets {
+            let st = sets.step(s);
+            let uses: Vec<RowUse> = sets
+                .rows(&st, rank.rank)
+                .into_iter()
+                .map(|r| RowUse {
+                    row: r.row,
+                    position: r.position,
+                    epoch: r.epoch,
+                    copy: 0,
+                    draw: r.draw,
+                })
+                .collect();
+            return Group {
+                step: s,
+                rank: rank.rank,
+                slots: uses.len(),
+                valid_prefix: (st.valid(rank.rank) * st.count as u64) as usize,
+                selection: RowSelection {
+                    uses,
+                    window: None,
+                    size: Some(st.size),
+                },
+            };
+        }
         let (uses, window, valid) = match &self.window {
             Some(wp) => {
                 let bt = wp.rank_batch(s, rank.size, rank.rank);
@@ -169,7 +211,11 @@ impl RowGroups {
             rank: rank.rank,
             slots: local as usize,
             valid_prefix: valid as usize,
-            selection: RowSelection { uses, window },
+            selection: RowSelection {
+                uses,
+                window,
+                size: None,
+            },
         }
     }
 }

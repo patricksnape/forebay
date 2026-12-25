@@ -102,14 +102,16 @@ the samples without decoding them.
 | `Plan(units=)` | one sample is |
 |---|---|
 | [`forebay.Rows()`][forebay.Rows] (default) | a row, or a region of one (`Rows(within=, crop=)`) |
+| [`forebay.RandomRows(column)`][forebay.RandomRows] | several random rows of a group, such as frames of a scene |
 | [`forebay.Clips(...)`][forebay.Clips] | a window along a row's time axis: a clip of a video, or of frames stored as image rows |
 | [`forebay.Spans(...)`][forebay.Spans] | a window of a row's audio |
 | [`forebay.Patches(...)`][forebay.Patches] | a patch of a row's image, volume or array, at random or on a grid |
 | [`forebay.TokenWindows(n)`][forebay.TokenWindows] | a window of the token stream, or whole documents packed into one |
 
 The plan also decides how to group samples. Use [`Buckets`][forebay.Buckets]
-for similar shapes or durations, or a [`Budget`][forebay.Budget] to limit the
-seconds of audio in a batch. You can count the samples with `plan.samples(e)`
+for similar shapes or durations, a [`Budget`][forebay.Budget] to limit the
+seconds of audio in a batch, or [`RandomSize`][forebay.RandomSize] to give each
+step one of several image sizes. You can count the samples with `plan.samples(e)`
 and the steps with `plan.steps(e)` before building a pipeline.
 
 Each source must be able to read the units you chose. If it can’t, Forebay

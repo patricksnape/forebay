@@ -64,6 +64,7 @@ import numpy as np
 
 from forebay._typing import JSON, I64, NDArray
 from forebay.options import (
+    VALUES,
     PrimeStore,
     Codec,
     Crop,
@@ -419,13 +420,13 @@ def _follow_job(
 ) -> tuple[bytes, dict[str, int]]:
     """Resize one follower with its image: from the image's frame (width, height) to its size.
 
-    The size is also (width, height). A mask is resampled (nearest neighbour) to the image's size
-    and stored as PNG; points and boxes (float32 x, y pairs) are scaled, points of pixel indexes
-    about pixel centres."""
+    The size is also (width, height). A mask or depth map is resampled (nearest neighbour) to the
+    image's size and stored as PNG; points and boxes (float32 x, y pairs) are scaled, points of
+    pixel indexes about pixel centres."""
     from forebay import _forebay
 
     fw, fh, sw, sh = follow
-    if role is Role.MASK:
+    if role in VALUES:
         out, tw, th = _forebay.transcode_image(data, True, (sw, sh), "png")
         return out, {"width": tw, "height": th}
     a = np.frombuffer(data, "<f4").astype(np.float64).reshape(-1, 2)
@@ -511,10 +512,10 @@ def _follow_plan(
                     f"prime: {c!r} ({d.role}) is resized as float32 RAW arrays of "
                     f"{_COORDS[d.role]} values per item (forebay.kinds.set_kinds); its kind is {k}"
                 )
-        elif d.role is not Role.MASK:
+        elif d.role not in VALUES:
             raise ValueError(
-                f"prime: resizing a {d.role} follower ({c!r}) is not supported; masks, points and "
-                "boxes are"
+                f"prime: resizing a {d.role} follower ({c!r}) is not supported; masks, depth "
+                "maps, points and boxes are"
             )
         names = _forebay.size_columns(image, list(rows_tbl))
         if names is None:
@@ -552,7 +553,7 @@ def _image_job(data: bytes, spec: writer.Image, role: Role) -> tuple[bytes, dict
 
     if data.startswith(CHAT_MAGIC):
         return _forebay.prime_chat_images(data, spec.codec.value, spec.quality), {}
-    mask = role is Role.MASK
+    mask = role in VALUES
     w, h = _forebay.image_size(data)
     nh, nw = _target_size(h, w, spec)
     size = None if (nh, nw) == (h, w) else (nw, nh)
@@ -1187,7 +1188,7 @@ def _verify_image(
         if t.lossless:
             return not any(off), []
         return True, [float(10 * np.log10(255.0**2 / max(d, 1e-12))) for d in off]
-    mask = role is Role.MASK
+    mask = role in VALUES
     w, h = _forebay.image_size(src)
     nh, nw = _target_size(h, w, t)
     size = None if (nh, nw) == (h, w) else (nw, nh)
@@ -1454,12 +1455,22 @@ def plan_prime(
     notes: list[str] = []
     lossy = _lossy_columns(pipe)
     built = pipe._finalized()
-    images = [x for x in (built._image, *built._more_images) if x is not None]
+    # (masks and depth maps follow their image: copied, or resized with it)
+    images = _pictures(built)
     for column in dict.fromkeys(x.column for x in images):
         im, *more = (x for x in images if x.column == column)
         assert im.size is not None
         oh, ow = im.size
         g = _lane_geometry(im)
+        if store is PrimeStore.OUTPUT and any(
+            d.belongs_to == column for d in _declared_sources(pipe)
+        ):
+            raise ValueError(
+                f"store=forebay.options.PrimeStore.OUTPUT: other sources belong to {column}, and "
+                "stored tensors have no crop for them to follow; use "
+                "store=forebay.options.PrimeStore.COMPACT"
+            )
+        fixed = _unresizable(pipe, column)
         if more:
             if store is PrimeStore.OUTPUT:
                 raise ValueError(
@@ -1502,7 +1513,9 @@ def plan_prime(
             )
             continue
         spec: writer.Image
-        if short_edge is not None:
+        if fixed is not None:
+            spec, why = writer.Image(col_codec, quality=95), f" (the images' own size: {fixed})"
+        elif short_edge is not None:
             spec = writer.Image(
                 col_codec, short_side=short_edge[0], max_side=short_edge[1], quality=95
             )
@@ -1515,8 +1528,10 @@ def plan_prime(
                     f"{im.interpolation.value}; "
                     "interpolation=forebay.Interpolation.AREA matches)"
                 )
-        elif im.crop in (Crop.PATCH, Crop.GRID):
-            spec, why = writer.Image(col_codec, quality=95), " (patches: the images' own size)"
+        elif im.crop in (Crop.PATCH, Crop.GRID) or im.at is not None:
+            # (a point's columns are in the pixels of the stored image)
+            what = "patches" if im.at is None else "crops at a point"
+            spec, why = writer.Image(col_codec, quality=95), f" ({what}: the images' own size)"
         else:
             spec = writer.Image(col_codec, short_side=side, quality=95)
             why = f" (random crops: short side {side})"
@@ -1558,13 +1573,61 @@ def plan_prime(
     return specs, lane, notes
 
 
+def _pictures(pipe: "Pipeline") -> "list[_Image]":
+    """`pipe`'s images, without its masks and depth maps (which have no `pixels`)."""
+    images = (pipe._image, *pipe._more_images)
+    return [x for x in images if x is not None and x.pixels is not None]
+
+
+def _declared_sources(pipe: "Pipeline") -> "list[_declare.Source]":
+    """`pipe`'s images and followers, by dataset column."""
+    from forebay import sources
+
+    return sources.declared(pipe._sources)
+
+
+def _unresizable(pipe: "Pipeline", image: str) -> str | None:
+    """Why priming cannot resize the followers of `image` with it, or None if it can."""
+    from forebay import _forebay
+    from forebay._manifest import read_manifest
+    from forebay.kinds import _kinds_of
+
+    following = [
+        d for d in _declared_sources(pipe) if d.belongs_to == image and d.role is not Role.NONE
+    ]
+    if not following:
+        return None
+    ds = pipe.plan.dataset
+    rows, _, meta = read_manifest(ds._root, getattr(ds, "endpoint", None))
+    if _forebay.size_columns(image, list(rows)) is None:
+        return "the dataset does not record the images' sizes"
+    ks = _kinds_of(ds)
+    for d in following:
+        k = ks.get(d.column)
+        if d.column not in meta["blob_columns"]:
+            return f"{d.column} is a column of the table"
+        if d.role in _COORDS:
+            sound = (
+                k is not None
+                and k.codec is Codec.RAW
+                and k.dtype is DType.FLOAT32
+                and (k.shape is None or k.shape[-1] == _COORDS[d.role])
+            )
+        else:
+            arrays = (Codec.RAW, Codec.NPY, Codec.FBZC)
+            sound = d.role in VALUES and (k is None or k.codec not in arrays)
+        if not sound:
+            return f"{d.column} ({d.role}) cannot be resized"
+    return None
+
+
 def _lossy_columns(pipe: "Pipeline") -> set[str]:
     """The image engines' columns whose source codec is lossy (JPEG, AVIF, WebP).
 
     Priming those as JPEG makes no lossless source lossy."""
     from forebay.kinds import _kinds_of
 
-    cols = [x.column for x in (pipe._image, *pipe._more_images) if x is not None]
+    cols = [x.column for x in _pictures(pipe)]
     if not cols:
         return set()
     ks = _kinds_of(pipe.plan.dataset)
@@ -1804,7 +1867,15 @@ def choose_frames(
                 )
                 for c, sp in specs.items()
             }
-            r = prime(pipe.plan.dataset, out, rows=rows, transcode=tr, temp_dir=temp_dir)
+            r = prime(
+                pipe.plan.dataset,
+                out,
+                rows=rows,
+                columns=_read_columns(pipe),
+                transcode=tr,
+                temp_dir=temp_dir,
+                sources=pipe._sources,
+            )
             p = _for_measuring(primed_pipeline(pipe, out, codec=Codec.FBZC))
             steps = max(4, len(rows) // pipe.plan.local_batch_size)
             rate = max(
@@ -1892,8 +1963,10 @@ def choose_codec(
                 pipe.plan.dataset,
                 dest,
                 rows=rows,
+                columns=_read_columns(pipe),
                 transcode=specs,
                 temp_dir=temp_dir,
+                sources=pipe._sources,
                 endpoint=endpoint if remote else None,
             )
             p = primed_pipeline(pipe, dest, codec=codec, endpoint=endpoint if remote else None)
@@ -1977,12 +2050,10 @@ def prime_for(
         kw["temp_dir"] = os.path.join(os.path.dirname(os.path.abspath(dataset_dir)), ".forebay-tmp")
         os.makedirs(kw["temp_dir"], exist_ok=True)
     pre: list[str] = []
-    has_images = any(x is not None for x in (pipe._image, *pipe._more_images))
+    has_images = bool(_pictures(pipe))
     # JPEG only when every image column is already lossy; lossless sources stay exact (FBZC).
     lossy = _lossy_columns(pipe)
-    lossy_ok = has_images and all(
-        x.column in lossy for x in (pipe._image, *pipe._more_images) if x is not None
-    )
+    lossy_ok = has_images and all(x.column in lossy for x in _pictures(pipe))
     if (
         codec is None
         and store is PrimeStore.COMPACT
@@ -2041,6 +2112,7 @@ def prime_for(
         dataset_dir,
         order=pipe,
         transcode=specs,
+        sources=pipe._sources,
         verify=verify,
         _shard_only=_shard_only,
         **kw,
@@ -2093,8 +2165,7 @@ def _check_loader(
 
     primed = rep.pipeline
     assert primed is not None
-    lanes = [x for x in (pipe._image, *pipe._more_images) if x is not None]
-    lanes = [im for im in lanes if _lane_geometry(im) is not None]
+    lanes = [im for im in _pictures(pipe) if _lane_geometry(im) is not None]
     if not lanes:
         return []
     src_of = forebay.source_rows(primed)
@@ -2489,13 +2560,15 @@ def block_plan(
 
     Returns:
         `(window, row)`: the window and its row of the `Tradeoffs` comparison. `None` when the
-        pipeline already has a window plan or a rule, reads video, patches, audio, decoded columns
-        or Python samples, or no block plan qualifies.
+        pipeline already has a window plan or a rule, draws its steps' rows (`RandomRows`) or
+        sizes (`RandomSize`), reads video, patches, audio, decoded columns or Python samples, or no
+        block plan qualifies.
     """
     import forebay
+    from forebay._sets import drawn
     from forebay.tradeoffs import tradeoffs
 
-    if pipe.plan.window is not None or pipe.plan.rule is not None:
+    if pipe.plan.window is not None or pipe.plan.rule is not None or drawn(pipe.plan):
         return None
     if (
         any(getattr(pipe, a, None) is not None for a in ("_video", "_patches", "_audio", "_python"))
@@ -2609,7 +2682,7 @@ def primed_pipeline(
     ks = _kinds_at(dataset_dir, endpoint)
     # Images primed to the image engine's output are stored RAW.
     if store is None:
-        images = [x.column for x in (pipe._image, *pipe._more_images) if x is not None]
+        images = [x.column for x in _pictures(pipe)]
         store = (
             PrimeStore.OUTPUT
             if any(c in ks and ks[c].codec is Codec.RAW for c in images)
@@ -2617,7 +2690,7 @@ def primed_pipeline(
         )
     if codec is None:
         # The primed dataset's own codec: plan_prime's default could differ and fail every item.
-        cols = [x.column for x in (pipe._image, *pipe._more_images) if x is not None]
+        cols = [x.column for x in _pictures(pipe)]
         got = {
             ks[c].codec
             for c in cols

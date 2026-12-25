@@ -141,8 +141,9 @@ impl Layout {
 /// width)). A step's layout is its rows' (every row of a step has the step's key).
 #[derive(Debug, Clone)]
 pub struct Keyed {
-    /// Each row's layout: an index into `layouts`.
-    pub of_row: Arc<Vec<u32>>,
+    /// Each row's layout: an index into `layouts`. `None`: a step has the layout of its number of slots (steps of
+    /// sets of rows).
+    pub of_row: Option<Arc<Vec<u32>>>,
     /// Per layout: its slots and each tensor's item shape.
     pub layouts: Vec<(usize, Vec<Vec<i64>>)>,
 }
@@ -163,9 +164,20 @@ fn layouts(cfg: &TensorConfig) -> Vec<Layout> {
     }
 }
 
-/// Row `row`'s layout (0 without [`TensorConfig::keyed`]).
-fn layout_of(keyed: Option<&Keyed>, row: u64) -> u32 {
-    keyed.map_or(0, |k| k.of_row[row as usize])
+/// The layout of a step of `rows` (0 without [`TensorConfig::keyed`]).
+fn layout_of(keyed: Option<&Keyed>, rows: &[u64]) -> u32 {
+    let (Some(k), Some(&first)) = (keyed, rows.first()) else {
+        return 0;
+    };
+    match &k.of_row {
+        Some(of) => of[first as usize],
+        // (a step of another size than every layout's is refused when it begins)
+        None => k
+            .layouts
+            .iter()
+            .position(|(n, _)| *n == rows.len())
+            .unwrap_or(0) as u32,
+    }
 }
 
 /// Check the keyed layouts against the specs and the dataset's `rows`.
@@ -177,11 +189,13 @@ fn check_keyed(cfg: &TensorConfig, rows: u64) -> Result<()> {
     if cfg.plan_window.is_some() {
         return bad("a window plan makes its own batches".into());
     }
-    if k.of_row.len() as u64 != rows {
-        return bad(format!("{} rows' layouts for {rows} rows", k.of_row.len()));
-    }
-    if let Some(&x) = k.of_row.iter().find(|&&x| x as usize >= k.layouts.len()) {
-        return bad(format!("layout {x} of {}", k.layouts.len()));
+    if let Some(of) = &k.of_row {
+        if of.len() as u64 != rows {
+            return bad(format!("{} rows' layouts for {rows} rows", of.len()));
+        }
+        if let Some(&x) = of.iter().find(|&&x| x as usize >= k.layouts.len()) {
+            return bad(format!("layout {x} of {}", k.layouts.len()));
+        }
     }
     for (n, shapes) in &k.layouts {
         if *n == 0 || *n > cfg.batch || shapes.len() != cfg.tensors.len() {
@@ -254,6 +268,8 @@ pub struct TensorConfig {
     /// Steps of several layouts (a media plan's keys), each step's from its rows; None: every step is `batch`
     /// items of the specs' shapes.
     pub keyed: Option<Keyed>,
+    /// Steps of sets of rows, in place of the plan's (`batch` is then their most rows, and `keyed` their layouts).
+    pub sets: Option<Arc<forebay_plan::sets::SetPlan>>,
 }
 
 impl TensorConfig {
@@ -289,6 +305,7 @@ impl TensorConfig {
             threads: 0,
             nvcomp_lib: None,
             keyed: None,
+            sets: None,
         }
     }
 }
@@ -472,6 +489,7 @@ fn row_groups(
         cfg.seed,
         cfg.draws,
     )
+    .with_sets(cfg.sets.clone())
 }
 
 /// Per planned item, in step order.
@@ -682,7 +700,7 @@ impl TensorPlanner {
 
     /// Whether every tensor of row `r` (its locations `row`) can be read into its slot of the row's layout.
     fn stored_ok(&self, r: u64, row: &[(u32, u64, u32)]) -> bool {
-        let lay = &self.layouts[layout_of(self.cfg.keyed.as_ref(), r) as usize];
+        let lay = &self.layouts[layout_of(self.cfg.keyed.as_ref(), &[r]) as usize];
         lay.specs
             .iter()
             .zip(row)
@@ -883,12 +901,16 @@ impl Delivered {
         let positions = g.selection.positions();
         Delivered {
             rows: g.selection.rows(),
-            epochs: forebay_runtime::epochs_of(
-                window,
-                |p| plan.epoch_of(p),
-                global_batch,
-                &positions,
-            ),
+            // (a set's rows have positions of their own, not the plan's)
+            epochs: match g.selection.size {
+                Some(_) => g.selection.epochs(),
+                None => forebay_runtime::epochs_of(
+                    window,
+                    |p| plan.epoch_of(p),
+                    global_batch,
+                    &positions,
+                ),
+            },
             positions,
             valid: g.valid_prefix as u64,
         }
@@ -1159,6 +1181,7 @@ pub(crate) struct Copier {
     /// The steps' layouts (see [`Keyed`]), and each row's.
     layouts: Arc<Vec<Layout>>,
     keyed: Option<Keyed>,
+    sets: Option<Arc<forebay_plan::sets::SetPlan>>,
     /// What a failed example becomes.
     policy: forebay_source::example::Policy,
     log: forebay_runtime::failures::FailureLog,
@@ -1587,10 +1610,7 @@ impl Copier {
         delivered: Delivered,
     ) -> Result<Vec<u64>> {
         // (every row of a step has the step's layout)
-        let layout = delivered
-            .rows
-            .first()
-            .map_or(0, |&r| layout_of(self.keyed.as_ref(), r));
+        let layout = layout_of(self.keyed.as_ref(), &delivered.rows);
         let ptrs: Vec<u64> = outs
             .iter()
             .map(|o| match (o, self.cuda.as_deref()) {
@@ -1908,7 +1928,7 @@ impl Copier {
     /// run on the lane stream after the substitute's own writes (or on this thread for host batches); a failed example
     /// counts once.
     fn settle(&mut self, step: u64, p: &mut Pending) -> Result<()> {
-        use forebay_source::example::{Resolution, failed_examples, gather, settle};
+        use forebay_source::example::{Resolution, failed_examples, gather, settle_sets};
         if p.fails == 0 {
             return Ok(());
         }
@@ -1919,7 +1939,16 @@ impl Copier {
         let valid = p.delivered.valid as usize;
         p.fails = failed_examples(&failed, valid);
         let cuda = self.cuda.clone();
-        let settled = match settle(&failed, valid, self.policy, "tensor engine", step) {
+        let settled = match settle_sets(
+            &failed,
+            valid,
+            self.sets
+                .as_ref()
+                .map_or(1, |s| s.step(step).count as usize),
+            self.policy,
+            "tensor engine",
+            step,
+        ) {
             Ok(r) => r,
             Err(e) => {
                 // (raised at the consumer's step: earlier steps still in flight are delivered first)
@@ -2270,6 +2299,7 @@ where
             specs: cfg.tensors.clone(),
             layouts: lays.clone(),
             keyed: cfg.keyed.clone(),
+            sets: cfg.sets.clone(),
             policy: cfg.failures,
             log: cfg.failure_log.clone(),
             inflight: VecDeque::new(),
@@ -2353,11 +2383,7 @@ where
                         return;
                     };
                     let delivered = Delivered::of(g, Some(&wp), &plan3, global_batch);
-                    let layout = g
-                        .selection
-                        .uses
-                        .first()
-                        .map_or(0, |u| layout_of(keyed3.as_ref(), u.row));
+                    let layout = layout_of(keyed3.as_ref(), &g.selection.rows());
                     let step_specs = lays3[layout as usize].specs.clone();
                     let o = outs3.clone();
                     let outs = tokio::task::spawn_blocking(move || o.get()).await;
@@ -2568,11 +2594,7 @@ where
                                 g.step, step,
                                 "the feed's groups are the engine's steps"
                             );
-                            let layout = g
-                                .selection
-                                .uses
-                                .first()
-                                .map_or(0, |u| layout_of(keyed.as_ref(), u.row));
+                            let layout = layout_of(keyed.as_ref(), &g.selection.rows());
                             let lay = &lays[layout as usize];
                             // Host batches: this step's slots, before any item is read.
                             if let Some(slots) = host_slots(&outs, lay) {
@@ -2612,11 +2634,7 @@ where
                         // (each slot's row, read from the group the handle keeps, with its step's specs)
                         let (step, n, specs) = {
                             let g: &Group<RowSelection> = h.borrow();
-                            let layout = g
-                                .selection
-                                .uses
-                                .first()
-                                .map_or(0, |u| layout_of(keyed4.as_ref(), u.row));
+                            let layout = layout_of(keyed4.as_ref(), &g.selection.rows());
                             (
                                 g.step,
                                 g.selection.uses.len(),

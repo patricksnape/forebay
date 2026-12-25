@@ -22,7 +22,7 @@
 //! `join.resolve` (resolving and exporting one branch's part, argument `branch`).
 
 use forebay_core::trace;
-use forebay_source::example::{OnFailure, Resolution, lost, resolve};
+use forebay_source::example::{OnFailure, Resolution, lost, resolve_sets};
 use forebay_source::{Branch, Decision, GroupKey, Recovery, Staged};
 
 /// The recovery allowance of a join: what a step's replacements may allocate beside the engines' own buffers.
@@ -247,8 +247,13 @@ pub struct Join {
     src: Vec<usize>,
     /// This step's slots delivered zeroed.
     zero: Vec<usize>,
+    /// A step's rows per set, for a plan of sets of rows (None: every slot is an example of its own).
+    set: Option<SetRows>,
     broken: bool,
 }
+
+/// The rows per set of a step.
+pub type SetRows = Box<dyn Fn(u64) -> usize + Send>;
 
 impl Join {
     /// A join of the branches `names` (for errors), in their order.
@@ -262,8 +267,15 @@ impl Join {
             failed: Vec::new(),
             src: Vec::new(),
             zero: Vec::new(),
+            set: None,
             broken: false,
         }
+    }
+
+    /// Replace failed examples within their set ([`forebay_source::example::resolve_sets`]).
+    pub fn with_sets(mut self, set: Option<SetRows>) -> Self {
+        self.set = set;
+        self
     }
 
     /// The recovery allowance and the most a step drew from it.
@@ -443,7 +455,8 @@ impl Join {
         if self.on_failure == OnFailure::Zero {
             return Ok(Kind::Zero);
         }
-        match resolve(&self.failed, valid) {
+        let set = self.set.as_ref().map_or(1, |f| f(step));
+        match resolve_sets(&self.failed, valid, set) {
             Resolution::Intact => Ok(Kind::Keep),
             Resolution::Substituted(src) => {
                 self.src = src;

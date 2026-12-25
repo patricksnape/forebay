@@ -90,9 +90,23 @@ impl From<forebay_augment::Error> for Error {
 pub(crate) struct Keys {
     pub draws: Draws,
     pub seed: u64,
+    /// The most rows of a sample: a row's position is its sample's times this, plus its place there.
+    pub most: u64,
 }
 
 impl Keys {
+    /// How many rows each sample of `part` has.
+    fn rows(&self, part: &Part) -> usize {
+        let positions = match part {
+            Part::Image(b) => &b.positions,
+            Part::Tensor(b) => &b.positions,
+            _ => return 1,
+        };
+        let first = positions.first().map(|p| p / self.most.max(1));
+        let same = |p: &&u64| Some(**p / self.most.max(1)) == first;
+        positions.iter().take_while(same).count().max(1)
+    }
+
     fn of(&self, part: &Part) -> Result<Vec<u64>, Error> {
         let (positions, units, epochs) = match part {
             Part::Image(b) => (&b.positions, &b.units, &b.epochs),
@@ -119,6 +133,8 @@ pub(crate) struct Batch {
     /// The join's decisions, and each decode member's buffers.
     pub joined: Option<(Joined, Vec<Arc<ValuePool>>)>,
     pub draws: Vec<u64>,
+    /// Every `rows` draws in turn are one sample's.
+    pub rows: usize,
     /// The columns the stages have added.
     pub made: Vec<(String, BatchTensor)>,
     /// Columns moved in host memory: their tensors are out of date until the next stage, which reads these values
@@ -279,7 +295,7 @@ impl Stage<Batch, Error> for Augment {
             let mut exec = self.exec.lock().unwrap();
             for (k, (at, occlude)) in self.images.iter().enumerate() {
                 let x = b.on_gpu(at, exec.stream())?;
-                let out = exec.run(x, 1, &draws, k as u32, *occlude)?;
+                let out = exec.run(x, 1, &draws, k as u32, *occlude, b.rows)?;
                 // (the engine's tensor goes back to its pool once the kernels read it)
                 *b.column(at)? = BatchTensor::Cuda(out);
             }
@@ -1054,14 +1070,15 @@ impl Thread {
             if cut {
                 parts.iter_mut().try_for_each(trim)?;
             }
-            let draws = match parts.first() {
-                Some(p) => keys.of(p)?,
-                None => Vec::new(),
+            let (draws, rows) = match parts.first() {
+                Some(p) => (keys.of(p)?, keys.rows(p)),
+                None => (Vec::new(), 1),
             };
             Ok(Some(Batch {
                 parts,
                 joined,
                 draws,
+                rows,
                 made: Vec::new(),
                 host: Vec::new(),
                 kept: Vec::new(),

@@ -436,7 +436,11 @@ impl Feed for MediaRowGroups {
             rank: self.rank,
             slots: uses.len(),
             valid_prefix: uses.len(),
-            selection: RowSelection { uses, window: None },
+            selection: RowSelection {
+                uses,
+                window: None,
+                size: None,
+            },
         })
     }
 }

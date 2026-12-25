@@ -193,14 +193,65 @@ pub enum CropMode {
     /// The patches of a grid with steps of (down, across) pixels, each the output's size at the image's own
     /// resolution: use `k` of an image in an epoch is its patch `k`, row by row; no flip.
     Grid(u32, u32),
+    /// [`CropMode::RandomResized`] with a box of the output's shape (`shaped`: `scale` is then of the largest such
+    /// box in the image), or centred on the row's point (`at_point`: [`ImageConfig::points`]), where the box shrinks
+    /// to stay inside the image.
+    Area { shaped: bool, at_point: bool },
+    /// [`CropMode::Patch`] centred on the row's point, moved inside the image.
+    PatchAt,
 }
 
+/// A point's coordinate in a key: 22 bits, of 1/64 pixel.
+const POINT_BITS: u32 = 22;
+const POINT_STEP: f64 = 64.0;
+
 impl CropMode {
+    fn at_point(self) -> bool {
+        matches!(
+            self,
+            CropMode::PatchAt | CropMode::Area { at_point: true, .. }
+        )
+    }
+
+    /// The same crop, centred on the rows' points.
+    pub fn at_points(self) -> Option<CropMode> {
+        Some(match self {
+            CropMode::RandomResized => CropMode::Area {
+                shaped: false,
+                at_point: true,
+            },
+            CropMode::Area { shaped, .. } => CropMode::Area {
+                shaped,
+                at_point: true,
+            },
+            CropMode::Patch => CropMode::PatchAt,
+            _ => return None,
+        })
+    }
+
+    /// The point a key holds, in pixels.
+    fn point(key: u64) -> (f64, f64) {
+        let mask = (1u64 << POINT_BITS) - 1;
+        let of = |k: u64| (k & mask) as f64 / POINT_STEP;
+        (of(key >> POINT_BITS), of(key))
+    }
+
     /// What an item's crop is drawn from: its draw key, or for a grid the use's number among its row's uses
-    /// (the low 24 bits, as `forebay_plan::MAX_COPY`; the row above them keeps the keys apart).
-    fn key(self, draw: u64, row: u64, copy: u32) -> u64 {
+    /// (the low 24 bits, as `forebay_plan::MAX_COPY`; the row above them keeps the keys apart). A crop centred on a
+    /// point has the row's point in the low bits, under the draw key's highest.
+    fn key(self, draw: u64, row: u64, copy: u32, points: Option<&[[f32; 2]]>) -> u64 {
         match self {
             CropMode::Grid(..) => row << 24 | copy as u64,
+            _ if self.at_point() => {
+                let [x, y] = points
+                    .and_then(|p| p.get(row as usize))
+                    .copied()
+                    .unwrap_or_default();
+                let most = ((1u64 << POINT_BITS) - 1) as f64;
+                let of = |v: f32| (v as f64 * POINT_STEP).round().clamp(0.0, most) as u64;
+                let bits = 2 * POINT_BITS;
+                draw >> bits << bits | of(x) << POINT_BITS | of(y)
+            }
             _ => draw,
         }
     }
@@ -209,7 +260,11 @@ impl CropMode {
     fn inside(self) -> bool {
         matches!(
             self,
-            CropMode::RandomResized | CropMode::Patch | CropMode::Grid(..)
+            CropMode::RandomResized
+                | CropMode::Area { .. }
+                | CropMode::Patch
+                | CropMode::PatchAt
+                | CropMode::Grid(..)
         )
     }
 }
@@ -303,9 +358,10 @@ pub enum CenterResize {
 }
 
 /// The source rectangle and descriptor flags of an item's output: the crop mode's box, or the
-/// item's random resized crop and flip draws (in this order, from `rng`) for training. Flags: bit 0
-/// flip, bit 1 black outside the image (letterbox boxes reach past it).
-fn item_crop(aug: &Aug, w: u32, h: u32, rng: &mut Rng) -> (forebay_codec::image::Rect, i32) {
+/// item's random resized crop and flip draws (in this order, from its `key`: [`CropMode::key`]) for training. Flags:
+/// bit 0 flip, bit 1 black outside the image (letterbox boxes reach past it).
+fn item_crop(aug: &Aug, w: u32, h: u32, key: u64) -> (forebay_codec::image::Rect, i32) {
+    let rng = &mut aug.rng(key);
     let (oh, ow) = (aug.out.0 as f64, aug.out.1 as f64);
     let (wf, hf) = (w as f64, h as f64);
     // The centred (bw, bh) box; past the image, when the crop is larger than the resized image, is
@@ -344,6 +400,45 @@ fn item_crop(aug: &Aug, w: u32, h: u32, rng: &mut Rng) -> (forebay_codec::image:
         CropMode::RandomResized => {
             let c = random_resized_crop(w, h, aug.scale, aug.ratio, || rng.f());
             (c, (aug.flip && rng.f() < 0.5) as i32)
+        }
+        CropMode::Area { shaped, at_point } => {
+            let (mut bw, mut bh) = if shaped {
+                let area = aug.scale.0 + (aug.scale.1 - aug.scale.0) * rng.f();
+                let k = (wf / ow).min(hf / oh) * area.sqrt();
+                (ow * k, oh * k)
+            } else {
+                let c = random_resized_crop(w, h, aug.scale, aug.ratio, || rng.f());
+                (c.w, c.h)
+            };
+            let (x, y) = if at_point {
+                let (cx, cy) = CropMode::point(key);
+                let (cx, cy) = (cx.clamp(0.5, wf - 0.5), cy.clamp(0.5, hf - 0.5));
+                let room = (cx.min(wf - cx) / bw).min(cy.min(hf - cy) / bh);
+                let k = (2.0 * room).min(1.0);
+                (bw, bh) = (bw * k, bh * k);
+                (cx - bw / 2.0, cy - bh / 2.0)
+            } else {
+                (rng.f() * (wf - bw), rng.f() * (hf - bh))
+            };
+            let c = forebay_codec::image::Rect {
+                x: x.max(0.0),
+                y: y.max(0.0),
+                w: bw,
+                h: bh,
+            };
+            (c, (aug.flip && rng.f() < 0.5) as i32)
+        }
+        CropMode::PatchAt => {
+            let (cx, cy) = CropMode::point(key);
+            let at =
+                |c: f64, side: f64, n: f64| (c - n / 2.0).round().clamp(0.0, (side - n).max(0.0));
+            let r = forebay_codec::image::Rect {
+                x: at(cx, wf, ow),
+                y: at(cy, hf, oh),
+                w: ow,
+                h: oh,
+            };
+            (r, 0)
         }
         CropMode::Patch => {
             let mut at = |side: f64, n: f64| (rng.f() * ((side - n).max(0.0) + 1.0)).floor();
@@ -591,6 +686,12 @@ pub struct ImageConfig {
     /// Per bucket: its batch size per rank, for a lane fed by a media plan (its groups are its image steps, each
     /// one bucket of that many images, every slot planned; `batch` is the largest). Empty: not fed by one.
     pub bucket_batch: Vec<usize>,
+    /// Steps of sets of rows, in place of the plan's: `batch` is then their most rows, and `buckets` the sizes they
+    /// draw from (empty: every step `size`).
+    pub sets: Option<Arc<forebay_plan::sets::SetPlan>>,
+    /// The point (x, y) of each row's image, in its pixels, that [`CropMode::Area`] and [`CropMode::PatchAt`] centre
+    /// their crops on.
+    pub points: Option<Arc<Vec<[f32; 2]>>>,
     /// Runtime IO knobs (machine-dependent; see forebay_runtime::tuning).
     pub tuning: forebay_runtime::Tuning,
     /// Dataset columns delivered with every batch (`Pipeline.fields`), gathered by the batch's rows.
@@ -653,6 +754,8 @@ impl ImageConfig {
             buckets: Vec::new(),
             sample_buckets: None,
             bucket_batch: Vec::new(),
+            sets: None,
+            points: None,
             blob: "image".into(),
             tuning: Default::default(),
         }
@@ -1561,7 +1664,6 @@ fn decode_one(
     fixed: Option<[f32; 4]>,
     aug: Aug,
 ) -> Option<CropDesc> {
-    let mut rng = aug.rng(position);
     if forebay_codec::image::is_lossless(jpeg, aug.format) {
         return decode_png(b, jpeg, position, fixed, aug);
     }
@@ -1611,7 +1713,7 @@ fn decode_one(
             (c, Some(r))
         }
         None => {
-            let (c, flip) = item_crop(&aug, hd.width, hd.height, &mut rng);
+            let (c, flip) = item_crop(&aug, hd.width, hd.height, position);
             pending_flip = flip;
             (c, None)
         }
@@ -2199,8 +2301,7 @@ fn crop_box_region(
     if fixed.is_some() || !aug.crop.inside() {
         return None;
     }
-    let mut rng = aug.rng(position);
-    let (c, flip) = item_crop(&aug, w, h, &mut rng);
+    let (c, flip) = item_crop(&aug, w, h, position);
     let reach = |box_: f64, out: u32| (2.0 * (box_ / out.max(1) as f64).max(1.0)).ceil() + 1.0;
     let (rx, ry) = (reach(c.w, aug.out.1), reach(c.h, aug.out.0));
     let x0 = ((c.x - rx).floor().max(0.0) as u32).min(w - 1);
@@ -2231,8 +2332,7 @@ fn crop_region(
         return None;
     }
     // (The same draws as lossless_desc makes for the whole image.)
-    let mut rng = aug.rng(position);
-    let (c, flip) = item_crop(&aug, p.w, p.h, &mut rng);
+    let (c, flip) = item_crop(&aug, p.w, p.h, position);
     // The crop kernel's taps reach past the box (antialiased bicubic: 2 x the downscale), so the region covers
     // them too and the output is the whole image's.
     let reach = |box_: f64, out: u32| (2.0 * (box_ / out.max(1) as f64).max(1.0)).ceil() + 1.0;
@@ -2299,11 +2399,10 @@ fn lossless_desc(
     fixed: Option<[f32; 4]>,
     aug: Aug,
 ) -> CropDesc {
-    let mut rng = aug.rng(position);
     let (r, flags) = match fixed {
         Some(r) => (r, 0),
         None => {
-            let (c, flags) = item_crop(&aug, w, h, &mut rng);
+            let (c, flags) = item_crop(&aug, w, h, position);
             ([c.x as f32, c.y as f32, c.w as f32, c.h as f32], flags)
         }
     };
@@ -2385,7 +2484,6 @@ fn decode_one_cpu(
     fixed: Option<[f32; 4]>,
     aug: Aug,
 ) -> Option<()> {
-    let mut rng = aug.rng(position);
     let rect = |r: [f32; 4]| forebay_codec::image::Rect {
         x: r[0] as f64,
         y: r[1] as f64,
@@ -2399,7 +2497,7 @@ fn decode_one_cpu(
         let (w, h) = forebay_codec::image::lossless_size(jpeg, aug.format).ok()?;
         let (crop, flags) = match fixed {
             Some(r) => (rect(r), 0),
-            None => item_crop(&aug, w, h, &mut rng),
+            None => item_crop(&aug, w, h, position),
         };
         let n = (w * h * 3) as usize;
         grow(&mut cr.scratch, n); // (grown, never shrunk: zeroed once, not per item)
@@ -2421,7 +2519,7 @@ fn decode_one_cpu(
         let hd = dec.header(jpeg).ok()?;
         let (crop, flags) = match fixed {
             Some(r) => (rect(r), 0),
-            None => item_crop(&aug, hd.width, hd.height, &mut rng),
+            None => item_crop(&aug, hd.width, hd.height, position),
         };
         // A clip's box: its part inside the image is decoded (as decode_one does); a crop draw
         // (letterbox, canvas boxes past the image) plans its DCT scale for the whole box, as
@@ -2575,7 +2673,7 @@ impl Placed {
 
     /// `aug`'s crop of the image in decoded pixels, and its flags ([`item_crop`]).
     fn crop(&self, aug: &Aug, draw: u64) -> (forebay_codec::image::Rect, i32) {
-        let (c, flags) = item_crop(aug, self.image.0, self.image.1, &mut aug.rng(draw));
+        let (c, flags) = item_crop(aug, self.image.0, self.image.1, draw);
         let r = forebay_codec::image::Rect {
             x: c.x * self.s + self.ox,
             y: c.y * self.s + self.oy,
@@ -2626,7 +2724,7 @@ fn shared_plan(
     let cuts: Vec<_> = augs
         .iter()
         .map(|a| forebay_codec::image::Cut {
-            crop: item_crop(a, hd.width, hd.height, &mut a.rng(draw)).0,
+            crop: item_crop(a, hd.width, hd.height, draw).0,
             out: (a.out.1, a.out.0),
             scale: a.dct,
             filter: a.interp,
@@ -3401,8 +3499,6 @@ pub struct ImageLane {
     aug: Aug,
     /// The outputs: `aug`, then the further ones.
     augs: Arc<[Aug]>,
-    /// Image slots per batch (batch, or batch x frames for clips).
-    slots: usize,
     /// The lane's CUDA state (None on Device::Cpu: no context is ever created).
     cuda: Option<LaneCuda>,
     stats: Arc<ImageStats>,
@@ -4184,6 +4280,9 @@ impl ImagePlanner {
 
     /// The epoch of each stream position (see forebay_runtime::epochs_of).
     pub fn epochs_of(&self, positions: &[u64]) -> Vec<u32> {
+        if let Some(sets) = &self.cfg.sets {
+            return positions.iter().map(|&p| sets.epoch_of(p)).collect();
+        }
         let plan = self.plan();
         forebay_runtime::epochs_of(
             self.model.window.as_deref(),
@@ -4561,7 +4660,8 @@ impl PreparedImage {
             self.cfg.rank,
             self.cfg.seed,
             self.cfg.draws,
-        );
+        )
+        .with_sets(self.cfg.sets.clone());
         PlanFeed::new(groups, self.cfg.start_step)
     }
 }
@@ -4828,8 +4928,10 @@ where
         let (batch, lookahead, start) = (cfg.batch, cfg.lookahead.max(1), cfg.start_step);
         let draws_mode = cfg.draws;
         let out_size = cfg.size;
-        let bucket_batch_io = cfg.bucket_batch.clone();
+        // (steps of their own sizes: a media plan's, or sets of rows)
+        let varied = !cfg.bucket_batch.is_empty() || cfg.sets.is_some();
         let (sample_buckets_io2, buckets_io2) = (cfg.sample_buckets.clone(), cfg.buckets.clone());
+        let points_io2 = cfg.points.clone();
         let rank = cfg.rank;
         let failure_log = cfg.failure_log.clone();
         let (sched2, idx2, objects2) = (sched.clone(), idx.clone(), objects.clone());
@@ -4837,7 +4939,12 @@ where
         let (dispatched_io, dispatched_io2) = (dispatched.clone(), dispatched.clone());
         let group = planner.model.group;
         // Clip mode on a window plan: a range cache under the clip reads.
-        if !cfg.buckets.is_empty() {
+        if cfg.sets.is_some() && (planner.model.window.is_some() || clips.is_some()) {
+            return Err(Error::Other(
+                "sets of rows make their own steps: without a window plan or clips".into(),
+            ));
+        }
+        if !cfg.buckets.is_empty() && cfg.sets.is_none() {
             let ok_len = cfg.sample_buckets.as_ref().is_some_and(|b| {
                 b.len() as u64 == n && b.iter().all(|&x| (x as usize) < cfg.buckets.len())
             });
@@ -4920,6 +5027,7 @@ where
             });
             let (stats_io, done_io, ctx_io) = (stats.clone(), done_io.clone(), ctx.clone());
             let (sample_buckets_io, buckets_io) = (cfg.sample_buckets.clone(), cfg.buckets.clone());
+            let points_io = cfg.points.clone();
             let item_sizes_io = cfg.item_sizes.clone();
             let size = cfg.size;
             let disk = dataset.as_ref().and_then(|ds| {
@@ -5025,7 +5133,10 @@ where
                         .uses
                         .iter()
                         .zip(&draws)
-                        .map(|(x, &d)| aug.crop.key(d, x.unit, x.copy))
+                        .map(|(x, &d)| {
+                            aug.crop
+                                .key(d, x.unit, x.copy, points_io.as_deref().map(|p| &p[..]))
+                        })
                         .collect();
                     let (roles, descs0): (Vec<Option<Role>>, Vec<CropDesc>) = match &mut placement {
                         Some(pl) => {
@@ -5447,8 +5558,7 @@ where
                 // each, so runs of adjacent items coalesce, across batches too: a block shuffle
                 // spreads each window's blocks over the batches that consume it); unreadable items
                 // keep their slots and fail there, as items that do not decode.
-                // Fed by a media plan: each group is one step of its own size and bucket, every slot kept.
-                let media = !bucket_batch_io.is_empty();
+                // Steps of their own sizes (`varied`): each group is one step, every slot kept.
                 let span = (group * batch) as u64;
                 // Stage 1 (sequential): plan each group and reserve its read bytes in order, one
                 // permit per item (returned when that item's batch has decoded). Concurrent
@@ -5464,7 +5574,7 @@ where
                     async move {
                         // `group` successive groups from the feed, each use with its index in this rank's stream.
                         let mut items: Vec<(u64, RowUse)> = Vec::with_capacity(span as usize);
-                        let mut sizes: Vec<usize> = Vec::with_capacity(group);
+                        let mut sizes: Vec<(usize, Option<u32>)> = Vec::with_capacity(group);
                         for _ in 0..group {
                             let h = match feed.take_group() {
                                 Ok(h) => h,
@@ -5474,7 +5584,7 @@ where
                                 }
                             };
                             let g: &Group<RowSelection> = h.borrow();
-                            sizes.push(g.slots);
+                            sizes.push((g.slots, g.selection.size));
                             let q0 = g.step * batch as u64;
                             items.extend(
                                 g.selection
@@ -5529,10 +5639,10 @@ where
                 let mut s = start;
                 // Consecutive failed reads: a run this long with no success means reading cannot succeed.
                 let (mut run, give_up) = (0usize, (64 * batch).max(1024));
-                // (fed by a media plan: the sizes of the steps read, in order)
-                let mut step_sizes: std::collections::VecDeque<usize> = Default::default();
+                // (the slots of the steps read, in order, and which output size each has)
+                let mut step_sizes: std::collections::VecDeque<(usize, Option<u32>)> = Default::default();
                 while let Some((items, bufs, permits, sizes)) = reads.next().await {
-                    if media {
+                    if varied {
                         step_sizes.extend(sizes);
                     }
                     for (((_, it), buf), permit) in items.into_iter().zip(bufs).zip(permits) {
@@ -5551,14 +5661,14 @@ where
                         good.push_back((it, usable(buf, it.row), permit));
                     }
                     loop {
-                    // (this step's images: a media plan's step is its own size)
-                    let batch = if media {
+                    // (this step's images)
+                    let (batch, size) = if varied {
                         match step_sizes.front() {
                             Some(&n) => n,
                             None => break,
                         }
                     } else {
-                        batch
+                        (batch, None)
                     };
                     if good.len() < batch {
                         break;
@@ -5599,7 +5709,7 @@ where
                         fails: AtomicUsize::new(0),
                         positions: items.iter().map(|it| it.position).collect(),
                         draws: items.iter().map(|it| it.draw).collect(),
-                        keys: items.iter().map(|it| aug.crop.key(it.draw, it.row, it.copy)).collect(),
+                        keys: items.iter().map(|it| aug.crop.key(it.draw, it.row, it.copy, points_io2.as_deref().map(|p| &p[..]))).collect(),
                         rows: items.iter().map(|it| it.row).collect(),
                         failed: Mutex::new(vec![false; batch]),
                         zeroed: Mutex::default(),
@@ -5610,9 +5720,12 @@ where
                         jpeg_slots: Mutex::new(Vec::new()),
                         jpeg_blocks: Mutex::new(Vec::new()),
                         jpeg_events: Mutex::new(Vec::new()),
-                        // (a media plan's step: its bucket's size, the bucket of its first row)
-                        out: match (&sample_buckets_io2, items.first()) {
-                            (Some(sb), Some(it)) if media => buckets_io2[sb[it.row as usize] as usize],
+                        // (the size the step drew; a media plan's: its first row's bucket)
+                        out: match (size, &sample_buckets_io2, items.first()) {
+                            (Some(k), _, _) => buckets_io2.get(k as usize).copied().unwrap_or(out_size),
+                            (None, Some(sb), Some(it)) if varied => {
+                                buckets_io2[sb[it.row as usize] as usize]
+                            }
                             _ => out_size,
                         },
                     });
@@ -5715,7 +5828,6 @@ where
             fatal,
             dispatched,
             stats,
-            slots,
             next: cfg.start_step,
             cfg,
             rt,
@@ -5885,8 +5997,7 @@ impl ImageLane {
             .iter()
             .zip(draws)
             .map(|(&(w, h), &p)| {
-                let mut rng = aug.rng(p);
-                let (c, flags) = item_crop(&aug, w, h, &mut rng);
+                let (c, flags) = item_crop(&aug, w, h, p);
                 (
                     [c.x as f32, c.y as f32, c.w as f32, c.h as f32],
                     flags & 1 != 0,
@@ -5961,13 +6072,19 @@ impl ImageLane {
     /// frame (and its extra), so `src[c * frames + f] = src_clip[c] * frames + f`. Zeroed examples are recorded
     /// in `b.zeroed` instead (every frame of a zeroed clip).
     fn substitutes(&self, b: &Batch, failed: &[bool]) -> Result<Option<Vec<usize>>> {
-        use forebay_source::example::{Resolution, settle};
+        use forebay_source::example::{Resolution, settle_sets};
         let valid = self.valid(b) as usize;
         let t = self.clip_frames(b);
         let per_example: Vec<bool> = failed.chunks(t).map(|f| f.iter().any(|&x| x)).collect();
-        match settle(
+        let set = self
+            .cfg
+            .sets
+            .as_ref()
+            .map_or(1, |s| s.step(b.step).count as usize);
+        match settle_sets(
             &per_example,
             valid,
+            set,
             self.cfg.failures,
             "image engine",
             b.step,
@@ -6033,7 +6150,10 @@ impl ImageLane {
     /// The batch's real examples: every slot of a media plan's step (its fillers are the plan's), else the
     /// plan's count for its step.
     fn valid(&self, b: &Batch) -> u64 {
-        if self.cfg.bucket_batch.is_empty() {
+        if let Some(sets) = &self.cfg.sets {
+            let st = sets.step(b.step);
+            st.valid(self.cfg.rank.rank) * st.count as u64
+        } else if self.cfg.bucket_batch.is_empty() {
             self.planner.valid(b.step)
         } else {
             b.rows.len() as u64
@@ -6115,10 +6235,10 @@ impl ImageLane {
 
     /// A CPU lane's batch: its staging region as a host tensor (and the clip extras after the
     /// images, a view of the same region), back to the IO stage once the consumer drops them.
-    /// The images tensor's shape: [B, C, h, w].
-    fn images_shape(&self, h: i32, w: i32) -> Vec<i64> {
+    /// The images tensor's shape: [B, C, h, w], B the batch's own slots (steps can differ).
+    fn images_shape(&self, b: &Batch, h: i32, w: i32) -> Vec<i64> {
         let c = self.cfg.pixels.channels as i64;
-        vec![self.slots as i64, c, h as i64, w as i64]
+        vec![b.rows.len() as i64, c, h as i64, w as i64]
     }
 
     fn finish_host(
@@ -6132,7 +6252,7 @@ impl ImageLane {
             b.staging.clone(),
             CPU_OUT,
             &self.free,
-            self.images_shape(h, w),
+            self.images_shape(&b, h, w),
             px_dtype(self.cfg.pixels),
         )?;
         let extra = match self.cfg.clips.as_ref().and_then(|c| c.extra.as_ref()) {
@@ -6146,7 +6266,7 @@ impl ImageLane {
         let more = self.augs[1..]
             .iter()
             .map(|a| {
-                let shape = self.images_shape(a.out.0 as i32, a.out.1 as i32);
+                let shape = self.images_shape(&b, a.out.0 as i32, a.out.1 as i32);
                 let t = images.view(a.cpu_out, shape, px_dtype(self.cfg.pixels))?;
                 Ok(BatchTensor::Host(t))
             })
@@ -6186,13 +6306,13 @@ impl ImageLane {
             .collect::<std::result::Result<Vec<_>, _>>()?;
         if self.cfg.resize == Resize::Cpu {
             // The decode threads wrote the finished batch: one H2D straight into the output.
-            let n = self.slots * self.cfg.pixels.bytes() * (h * w) as usize;
+            let n = b.rows.len() * self.cfg.pixels.bytes() * (h * w) as usize;
             // SAFETY: [CPU_OUT, CPU_OUT + n) holds the batch (every slot written or zeroed); the
             // region stays alive (Arc in `inflight`) until the event below completes.
             let host = unsafe { std::slice::from_raw_parts(b.staging.as_ptr().add(CPU_OUT), n) };
             cu.stream.memcpy_htod(host, &mut out.slice_mut(0..n))?;
             for (a, out) in self.augs[1..].iter().zip(&mut more) {
-                let n = self.slots * a.slot_bytes();
+                let n = b.rows.len() * a.slot_bytes();
                 // SAFETY: as above, for this output's [cpu_out, cpu_out + n).
                 let host =
                     unsafe { std::slice::from_raw_parts(b.staging.as_ptr().add(a.cpu_out), n) };
@@ -6414,7 +6534,7 @@ impl ImageLane {
             use forebay_gpu::triton::Arg::{I32, Ptr};
             let (h, w) = aug.out;
             let grid = (
-                self.slots as u32,
+                slots as u32,
                 (w * h).div_ceil(cu.kernel.meta.block.max(1)),
                 if px == Pixels::RGB8 { 1 } else { px.channels },
             );
@@ -6609,7 +6729,7 @@ impl ImageLane {
             out,
             cu.pool.clone(),
             cu.stream.clone(),
-            self.images_shape(h, w),
+            self.images_shape(&b, h, w),
             px_dtype(self.cfg.pixels),
             ready.clone(),
             cu.ctx.ordinal() as i32,
@@ -6623,7 +6743,7 @@ impl ImageLane {
                     out,
                     pool.clone(),
                     cu.stream.clone(),
-                    self.images_shape(a.out.0 as i32, a.out.1 as i32),
+                    self.images_shape(&b, a.out.0 as i32, a.out.1 as i32),
                     px_dtype(self.cfg.pixels),
                     ready.clone(),
                     cu.ctx.ordinal() as i32,

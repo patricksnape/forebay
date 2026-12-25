@@ -1528,7 +1528,7 @@ impl ImageLane {
         kind="manifest", resize="gpu", clip_frames=0, clip_units=None,
         clip_jitter=(0.0, 0.0), clip_extra=None, staging_mb=0, clip_extra_rows=None, format="auto", gpu_decompress=false, nvcomp_lib=None, merge_batches=0, window_reuse=0,
         window_pool_mb=256, window_block_mb=16, rule="none", rule_policy="carry", weights=None, mixture=None, last="wrap", draws="per-use", order=None,
-        groups=None, gpu_pool_mb=0, crop_mode="random_resized", crop_resize=None, letterbox=false, buckets=None, sample_buckets=None, blob="image", tuning=None, window_columns=None, window_plan=None, jpeg_decode="cpu", jpeg_share=0.25, nvjpeg_lib=None, short_edge=None, item_sizes=None, interpolation="bilinear", fields=None, pixels=None, jpeg2000="cpu", nvjpeg2k_lib=None, tiff="cpu", nvtiff_lib=None, pool_sizes=None, on_failure="replace", report_failures=false, failure_log=None, feed=None, media=None, draw_salt=0, more=Vec::new()))]
+        groups=None, gpu_pool_mb=0, crop_mode="random_resized", crop_resize=None, letterbox=false, buckets=None, sample_buckets=None, blob="image", tuning=None, window_columns=None, window_plan=None, jpeg_decode="cpu", jpeg_share=0.25, nvjpeg_lib=None, short_edge=None, item_sizes=None, interpolation="bilinear", fields=None, pixels=None, jpeg2000="cpu", nvjpeg2k_lib=None, tiff="cpu", nvtiff_lib=None, pool_sizes=None, on_failure="replace", report_failures=false, failure_log=None, feed=None, media=None, draw_salt=0, more=Vec::new(), sets=None, points=None))]
     #[allow(clippy::too_many_arguments)]
     fn new(
         py: Python<'_>,
@@ -1604,13 +1604,18 @@ impl ImageLane {
         media: Option<PyRef<'_, crate::media::MediaFeed>>,
         draw_salt: u64,
         more: Vec<OutputArg>,
+        sets: Option<PyRef<'_, crate::sets::SetPlanner>>,
+        points: Option<Values<f32>>,
     ) -> PyResult<Self> {
         let weights = weights.map(|v| v.0); // (read through the buffer protocol)
         let groups = groups.map(|v| v.0); // (read through the buffer protocol)
         // (fed by a media plan: its image steps, each one bucket of its own batch size)
         let (batch, start_step) = match &media {
             Some(m) => (m.largest_batch() as usize, m.first_step()),
-            None => (batch, start_step),
+            None => (
+                sets.as_ref().map_or(batch, |p| p.plan.most_rows() as usize),
+                start_step,
+            ),
         };
         if device.is_some() {
             crate::cuda::require_driver()?;
@@ -1727,6 +1732,14 @@ impl ImageLane {
         cfg.blob = blob.into();
         cfg.buckets = buckets.unwrap_or_default();
         cfg.sample_buckets = sample_buckets.map(std::sync::Arc::new);
+        cfg.sets = sets.as_ref().map(|p| p.plan.clone());
+        if let Some(p) = points {
+            let points: Vec<[f32; 2]> = p.0.as_chunks::<2>().0.to_vec();
+            cfg.crop = cfg.crop.at_points().ok_or_else(|| {
+                PyValueError::new_err("image engine: this crop is not centred on a point")
+            })?;
+            cfg.points = Some(std::sync::Arc::new(points));
+        }
         if let Some(m) = &media {
             if feed.is_some() {
                 return Err(PyValueError::new_err(
@@ -1900,7 +1913,7 @@ impl ImageLane {
     /// Finish the batches on a thread of the lane's own: `next` then returns them after `stages`, run with the plan's
     /// draw keys (`draws`, `seed`), up to `depth` made ahead. `trim`: cut each batch to its real items first. Call it
     /// once, before the first `next`.
-    #[pyo3(signature = (stages, *, draws, seed, trim, depth))]
+    #[pyo3(signature = (stages, *, draws, seed, trim, depth, most=1))]
     fn deliver(
         &self,
         stages: Vec<PyRef<'_, crate::delivery::DeliveryStage>>,
@@ -1908,10 +1921,12 @@ impl ImageLane {
         seed: u64,
         trim: bool,
         depth: usize,
+        most: u64,
     ) -> PyResult<()> {
         let keys = crate::delivery::Keys {
             draws: parse_draws(draws)?,
             seed,
+            most,
         };
         let (lane, stop) = (Arc::clone(&self.lane), self.stop.clone());
         let finish = crate::delivery::Finish {
@@ -1939,6 +1954,10 @@ fn parse_crop(
     use forebay_image::image::{CenterResize as CR, CropMode as CM};
     Ok(match (mode, resize) {
         ("random_resized", _) => CM::RandomResized,
+        ("random_shaped", _) => CM::Area {
+            shaped: true,
+            at_point: false,
+        },
         ("none", _) if letterbox => CM::Letterbox,
         ("none", _) => CM::Whole,
         ("center", Some([h, w])) if letterbox => CM::Center(CR::Letterbox(*h, *w)),
@@ -1950,7 +1969,7 @@ fn parse_crop(
         ("grid", Some([dy, dx])) => CM::Grid(*dy, *dx),
         _ => {
             return Err(PyValueError::new_err(
-                "crop: 'random_resized', 'center' (crop_resize = short side or (h, w)), 'cover', 'patch', 'grid' (crop_resize = the steps) or 'none'",
+                "crop: 'random_resized', 'random_shaped', 'center' (crop_resize = short side or (h, w)), 'cover', 'patch', 'grid' (crop_resize = the steps) or 'none'",
             ));
         }
     })
@@ -3894,7 +3913,7 @@ impl TensorLane {
         chunk_mb=1, window=0, arena_mb=256, device=Some(0), max_batches_out=3, io_limit=32, endpoint=None,
         region="us-east-1", manifest=None, window_reuse=0, window_pool_mb=256, window_block_mb=16, rule="none",
         rule_policy="carry", weights=None, mixture=None, last="wrap", draws="per-use", order=None, groups=None, tuning=None, window_columns=None, window_plan=None, fields=None,
-        threads=0, nvcomp_lib=None, on_failure="replace", report_failures=false, failure_log=None, feed=None, media=None, shapes=None))]
+        threads=0, nvcomp_lib=None, on_failure="replace", report_failures=false, failure_log=None, feed=None, media=None, shapes=None, sets=None))]
     #[allow(clippy::too_many_arguments)]
     fn new(
         py: Python<'_>,
@@ -3939,13 +3958,17 @@ impl TensorLane {
         feed: Option<Bound<'_, crate::join::JoinFeed>>,
         media: Option<PyRef<'_, crate::media::MediaFeed>>,
         shapes: Option<Vec<Vec<Vec<i64>>>>,
+        sets: Option<PyRef<'_, crate::sets::SetPlanner>>,
     ) -> PyResult<Self> {
         let weights = weights.map(|v| v.0); // (read through the buffer protocol)
         let groups = groups.map(|v| v.0); // (read through the buffer protocol)
         // (fed by a media plan: every step, each one key of its own batch size and, per tensor, item shape)
         let (batch, start_step) = match &media {
             Some(m) => (m.largest_batch() as usize, m.first_step()),
-            None => (batch, start_step),
+            None => (
+                sets.as_ref().map_or(batch, |p| p.plan.most_rows() as usize),
+                start_step,
+            ),
         };
         if device.is_some() {
             crate::cuda::require_driver()?;
@@ -4006,8 +4029,19 @@ impl TensorLane {
                 None => vec![cfg.tensors.iter().map(|t| t.shape.clone()).collect(); keys.len()],
             };
             cfg.keyed = Some(forebay_tensor::tensor::Keyed {
-                of_row: std::sync::Arc::new(m.row_buckets()),
+                of_row: Some(std::sync::Arc::new(m.row_buckets())),
                 layouts: keys.iter().map(|(_, n)| *n).zip(shapes).collect(),
+            });
+        } else if let Some(p) = &sets {
+            cfg.sets = Some(p.plan.clone());
+            let shapes: Vec<_> = cfg.tensors.iter().map(|t| t.shape.clone()).collect();
+            cfg.keyed = Some(forebay_tensor::tensor::Keyed {
+                of_row: None,
+                layouts: p
+                    .slot_counts()
+                    .into_iter()
+                    .map(|n| (n, shapes.clone()))
+                    .collect(),
             });
         } else if shapes.is_some() {
             return Err(PyValueError::new_err(
@@ -4109,7 +4143,7 @@ impl TensorLane {
     }
 
     /// Finish the batches on a thread of the lane's own (see `ImageLane.deliver`).
-    #[pyo3(signature = (stages, *, draws, seed, trim, depth))]
+    #[pyo3(signature = (stages, *, draws, seed, trim, depth, most=1))]
     fn deliver(
         &self,
         stages: Vec<PyRef<'_, crate::delivery::DeliveryStage>>,
@@ -4117,11 +4151,13 @@ impl TensorLane {
         seed: u64,
         trim: bool,
         depth: usize,
+        most: u64,
     ) -> PyResult<()> {
         let finish = crate::delivery::Finish {
             keys: crate::delivery::Keys {
                 draws: parse_draws(draws)?,
                 seed,
+                most,
             },
             cut: trim,
             stages: &stages,
@@ -5044,7 +5080,10 @@ impl AugmentExec {
     /// Augment `x` (any DLPack array: uint8 [draws x frames, 3, H, W], contiguous, on this
     /// executor's GPU) for column `column`; `occlude`: fill Occlude's boxes (when the stage has
     /// one) last. Returns the output (a forebay tensor: wrap it with the array library's
-    /// from_dlpack, zero-copy; it waits for the work on the consumer's stream).
+    /// from_dlpack, zero-copy; it waits for the work on the consumer's stream). Every `rows` draws in turn are one
+    /// sample's.
+    #[pyo3(signature = (x, frames, draws, column, occlude, rows=1))]
+    #[allow(clippy::too_many_arguments)]
     fn run(
         &self,
         py: Python<'_>,
@@ -5053,12 +5092,13 @@ impl AugmentExec {
         draws: Values<i64>,
         column: u32,
         occlude: bool,
+        rows: usize,
     ) -> PyResult<GpuTensor> {
         let Values(draws) = draws;
         let x = import_array(x, Some(&locked(py, &self.inner, |e| e.stream().clone())))?;
         let keys: Vec<u64> = draws.iter().map(|&d| d as u64).collect();
         let t = locked(py, &self.inner, |e| {
-            e.run(x, frames, &keys, column, occlude)
+            e.run(x, frames, &keys, column, occlude, rows)
         })
         .map_err(err)?;
         Ok(t.into())

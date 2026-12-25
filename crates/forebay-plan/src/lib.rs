@@ -20,6 +20,7 @@ pub mod plan;
 pub mod prime;
 mod recent;
 pub mod sampler;
+pub mod sets;
 pub mod shuffle;
 pub mod text;
 pub mod tokens;

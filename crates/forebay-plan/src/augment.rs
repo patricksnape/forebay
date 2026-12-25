@@ -39,6 +39,8 @@ pub enum DrawOp {
     BoxBlur = 22,
     Noise = 23,
     Solarize = 24,
+    /// Whether a sample's rows share their colour draws.
+    Shared = 25,
     RandAugment = 32,
     /// Block masks of an image's patches ([`block_masks`]).
     BlockMask = 40,
@@ -736,6 +738,17 @@ spec! {
         random_order: bool,
         /// Stereo pairs: the probability that column > 0 draws its own jitter.
         asymmetric: f64,
+        /// Samples of several rows: the probability that a sample's rows share one jitter.
+        same_in_sample: f64,
+    }
+}
+
+spec! {
+    /// RandomGrayscale: grey with probability p.
+    Gray {
+        p: f64,
+        /// As [`Jitter::same_in_sample`]; the two ops share the decision's draw.
+        same_in_sample: f64,
     }
 }
 
@@ -854,7 +867,7 @@ impl Normalize {
 pub struct AugSpec {
     pub jitter: Option<Jitter>,
     /// RandomGrayscale's probability.
-    pub gray_p: Option<f64>,
+    pub gray: Option<Gray>,
     pub gamma: Option<Gamma>,
     pub blur: Option<Blur>,
     pub box_blur: Option<BoxBlur>,
@@ -885,11 +898,11 @@ impl AugSpec {
 #[pyo3::pymethods]
 impl AugSpec {
     #[new]
-    #[pyo3(signature = (*, jitter=None, gray_p=None, gamma=None, blur=None, box_blur=None, solarize=None, noise=None, erase=None, occlude=None, normalize=None, mono=false))]
+    #[pyo3(signature = (*, jitter=None, gray=None, gamma=None, blur=None, box_blur=None, solarize=None, noise=None, erase=None, occlude=None, normalize=None, mono=false))]
     #[allow(clippy::too_many_arguments)]
     fn py_new(
         jitter: Option<Jitter>,
-        gray_p: Option<f64>,
+        gray: Option<Gray>,
         gamma: Option<Gamma>,
         blur: Option<Blur>,
         box_blur: Option<BoxBlur>,
@@ -902,7 +915,7 @@ impl AugSpec {
     ) -> Self {
         AugSpec {
             jitter,
-            gray_p,
+            gray,
             gamma,
             blur,
             box_blur,
@@ -953,10 +966,27 @@ pub struct AugParams {
     pub occlude: Vec<Vec<[i64; 4]>>,
 }
 
-/// The photometric draws of `spec` for column `column` of samples with draw keys `draws`, output (ch, cw).
-pub fn augment_params(spec: &AugSpec, draws: &[u64], ch: u32, cw: u32, column: u32) -> AugParams {
+/// The photometric draws of `spec` for column `column` of rows with draw keys `draws`, output (ch, cw). Every `rows`
+/// rows in turn are one sample's.
+pub fn augment_params(
+    spec: &AugSpec,
+    draws: &[u64],
+    ch: u32,
+    cw: u32,
+    column: u32,
+    rows: usize,
+) -> AugParams {
     let n = draws.len();
     let u = |i: usize, op: u32, k: u32| uniform(draws[i], op, k);
+    // (a sample's rows that share an op's draws take its first row's)
+    let shared = |i: usize, same: f64| {
+        let first = i - i % rows.max(1);
+        if first != i && same > 0.0 && u(first, DrawOp::Shared as u32, 0) < same {
+            first
+        } else {
+            i
+        }
+    };
     let mut a = AugParams {
         cj_factors: vec![[1.0; 4]; n],
         cj_order: vec![[CJ_NONE; 4]; n],
@@ -970,15 +1000,17 @@ pub fn augment_params(spec: &AugSpec, draws: &[u64], ch: u32, cw: u32, column: u
         p,
         random_order,
         asymmetric: asym,
+        same_in_sample,
     }) = spec.jitter
     {
         for i in 0..n {
-            let own = column > 0 && asym > 0.0 && u(i, OP_CJ, 15) < asym;
+            let from = shared(i, same_in_sample);
+            let own = column > 0 && asym > 0.0 && u(from, OP_CJ, 15) < asym;
             let ucj = |k: u32| {
                 if own {
-                    uniform(draws[i], OP_CJ + COLUMN_SALT * column, k)
+                    uniform(draws[from], OP_CJ + COLUMN_SALT * column, k)
                 } else {
-                    u(i, OP_CJ, k)
+                    u(from, OP_CJ, k)
                 }
             };
             let on = ucj(0) < p;
@@ -1000,7 +1032,11 @@ pub fn augment_params(spec: &AugSpec, draws: &[u64], ch: u32, cw: u32, column: u
         }
     }
     a.gray = (0..n)
-        .map(|i| spec.gray_p.is_some_and(|p| u(i, OP_GRAY, 0) < p))
+        .map(|i| {
+            spec.gray
+                .as_ref()
+                .is_some_and(|g| u(shared(i, g.same_in_sample), OP_GRAY, 0) < g.p)
+        })
         .collect();
     a.gamma = (0..n)
         .map(|i| match &spec.gamma {

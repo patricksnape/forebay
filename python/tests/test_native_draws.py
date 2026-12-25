@@ -92,3 +92,20 @@ def test_native_equals_python(case):
                 assert want[k] == got[k]
             else:
                 _close(want[k], got[k], k)
+
+
+@pytest.mark.parametrize("rows", [1, 2, 5])
+def test_native_equals_python_for_samples_of_several_rows(rows):
+    ops = (
+        A.ColorJitter(0.5, 0.5, 0.5, 0.1, p=0.9, same_in_sample=0.7),
+        A.RandomGrayscale(0.3, same_in_sample=0.7),
+    )
+    keys = np.random.default_rng(rows).integers(0, 2**63, 200 * rows)
+    want = A.params_reference(ops, keys, 64, 64, rows=rows)
+    got = A.params(ops, keys, 64, 64, rows=rows)
+    assert want.keys() == got.keys()
+    for k in want:
+        if k in ("ch", "cw", "geometric"):
+            assert want[k] == got[k]
+        else:
+            _close(want[k], got[k], k)

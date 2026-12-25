@@ -90,6 +90,7 @@ __all__ = [
     "GeoOp",
     "WarpFlag",
     "Role",
+    "Gray",
     "Jitter",
     "Gamma",
     "Blur",
@@ -226,6 +227,7 @@ __all__ = [
     "TokenPlan",
     "MediaPlanner",
     "MediaFeed",
+    "SetPlanner",
     "build_pack",
     "decoders",
     "decoder_outputs",
@@ -349,6 +351,7 @@ class DrawOp:
     BoxBlur: ClassVar[DrawOp]
     Noise: ClassVar[DrawOp]
     Solarize: ClassVar[DrawOp]
+    Shared: ClassVar[DrawOp]
     BlockMask: ClassVar[DrawOp]
     RandAugment: ClassVar[DrawOp]
     Mixup: ClassVar[DrawOp]
@@ -625,6 +628,7 @@ class Jitter:
         p: float,
         random_order: bool,
         asymmetric: float,
+        same_in_sample: float,
     ) -> Self: ...
     @property
     def brightness(self) -> float: ...
@@ -640,6 +644,16 @@ class Jitter:
     def random_order(self) -> bool: ...
     @property
     def asymmetric(self) -> float: ...
+    @property
+    def same_in_sample(self) -> float: ...
+
+@final
+class Gray:
+    def __new__(cls, *, p: float, same_in_sample: float) -> Self: ...
+    @property
+    def p(self) -> float: ...
+    @property
+    def same_in_sample(self) -> float: ...
 
 @final
 class Gamma:
@@ -751,7 +765,7 @@ class AugSpec:
         cls,
         *,
         jitter: Jitter | None = ...,
-        gray_p: float | None = ...,
+        gray: Gray | None = ...,
         gamma: Gamma | None = ...,
         blur: Blur | None = ...,
         box_blur: BoxBlur | None = ...,
@@ -765,7 +779,7 @@ class AugSpec:
     @property
     def jitter(self) -> Jitter | None: ...
     @property
-    def gray_p(self) -> float | None: ...
+    def gray(self) -> Gray | None: ...
     @property
     def gamma(self) -> Gamma | None: ...
     @property
@@ -980,7 +994,13 @@ class KernelSpec:
 # Augmentation draws (augment.rs): one call per batch, arrays as _Arr.
 
 def augment_draws(
-    geo: Sequence[GeoOp], aug: AugSpec | None, draws: _Ints, h: int, w: int, column: int = ...
+    geo: Sequence[GeoOp],
+    aug: AugSpec | None,
+    draws: _Ints,
+    h: int,
+    w: int,
+    column: int = ...,
+    rows: int = ...,
 ) -> dict[str, _DrawValue]: ...
 def randaugment_draws(spec: RaSpec, draws: _Ints) -> tuple[_Arr, _Arr]: ...
 def mixup_draws(spec: MixupSpec, draws: _Ints, h: int, w: int) -> dict[str, _Arr]: ...
@@ -1684,6 +1704,8 @@ class ImageLane:
         media: MediaFeed | None = ...,
         draw_salt: int = ...,
         more: Sequence[_ImageOutput] = ...,
+        sets: SetPlanner | None = ...,
+        points: Any = ...,
     ) -> Self: ...
     @property
     def len(self) -> int: ...
@@ -1699,7 +1721,14 @@ class ImageLane:
         self, out: tuple[int, int], widths: _Ints, heights: _Ints, draws: _Ints, output: int
     ) -> tuple[bytes, bytes]: ...
     def deliver(
-        self, stages: list[DeliveryStage], *, draws: str, seed: int, trim: bool, depth: int
+        self,
+        stages: list[DeliveryStage],
+        *,
+        draws: str,
+        seed: int,
+        trim: bool,
+        depth: int,
+        most: int = ...,
     ) -> None: ...
     #: Each delivery stage's (name, host time in ns, batches).
     def stage_times(self) -> list[tuple[str, int, int]]: ...
@@ -2256,6 +2285,42 @@ class MediaPlanner:
     def tables(self, steps: int, start: int = ...) -> dict[str, list[Any]]: ...
 
 @final
+class SetPlanner:
+    """The steps of random rows of groups (`RandomRows`), or of random output sizes (`RandomSize`).
+
+    Used by `forebay._sets`."""
+
+    def __new__(
+        cls,
+        rows: _Ints,
+        starts: _Ints,
+        count: tuple[int, int],
+        local: int,
+        max_rows: int | None = ...,
+        sizes: int = ...,
+        weights: Any = ...,
+        seed: int = ...,
+        dp_size: int = ...,
+        dp_rank: int = ...,
+        shuffle: str = ...,
+        draws: str = ...,
+        last: str = ...,
+        replacement: bool = ...,
+    ) -> Self: ...
+    @property
+    def len(self) -> int: ...
+    @property
+    def most_rows(self) -> int: ...
+    def epoch_first_step(self, e: int) -> int: ...
+    def epoch_samples(self, e: int) -> int: ...
+    #: (rows per sample, the output size's index, this rank's samples, its real samples).
+    def step(self, step: int) -> tuple[int, int, int, int]: ...
+    def valid(self, step: int) -> int: ...
+    def epochs_of(self, positions: Sequence[int]) -> list[int]: ...
+    def row_positions(self, row: int, epochs: Sequence[int]) -> list[tuple[int, int]] | None: ...
+    def tables(self, steps: int, start: int = ...) -> dict[str, list[int]]: ...
+
+@final
 class MediaFeed:
     """One rank's steps of one medium of a media plan (or of both), from a global step.
 
@@ -2275,6 +2340,7 @@ class Join:
         lanes: Sequence[ImageLane | TensorLane | DecodeLane | BoxLane | VideoLane | AudioLane],
         names: Sequence[str],
         on_failure: str = ...,
+        sets: SetPlanner | None = ...,
     ) -> Self: ...
     #: (step, each member's part, failures, real examples, slots delivered zeroed, the columns
     #: stages added, draw keys as an int64 buffer from a delivery thread).
@@ -2290,7 +2356,14 @@ class Join:
         bytearray | None,
     ]: ...
     def deliver(
-        self, stages: list[DeliveryStage], *, draws: str, seed: int, trim: bool, depth: int
+        self,
+        stages: list[DeliveryStage],
+        *,
+        draws: str,
+        seed: int,
+        trim: bool,
+        depth: int,
+        most: int = ...,
     ) -> None: ...
     def stage_times(self) -> list[tuple[str, int, int]]: ...
     def close(self) -> None: ...
@@ -2340,6 +2413,7 @@ class TensorLane:
         feed: JoinFeed | None = ...,
         media: MediaFeed | None = ...,
         shapes: Sequence[Sequence[Sequence[int]]] | None = ...,
+        sets: SetPlanner | None = ...,
     ) -> Self: ...
     @property
     def len(self) -> int: ...
@@ -2347,7 +2421,14 @@ class TensorLane:
     def step(self) -> int: ...
     #: Finish batches on a thread of the lane's own, after `stages` (see `ImageLane.deliver`).
     def deliver(
-        self, stages: list[DeliveryStage], *, draws: str, seed: int, trim: bool, depth: int
+        self,
+        stages: list[DeliveryStage],
+        *,
+        draws: str,
+        seed: int,
+        trim: bool,
+        depth: int,
+        most: int = ...,
     ) -> None: ...
     def stage_times(self) -> list[tuple[str, int, int]]: ...
     def next(self) -> _NextTensors: ...
@@ -2772,7 +2853,7 @@ class AugmentExec:
     ) -> Self: ...
     def out_size(self, h: int, w: int) -> tuple[int, int]: ...
     def run(
-        self, x: DLPack, frames: int, draws: _Ints, column: int, occlude: bool
+        self, x: DLPack, frames: int, draws: _Ints, column: int, occlude: bool, rows: int = ...
     ) -> GpuTensor: ...
 
 @final
@@ -2823,7 +2904,15 @@ class CpuAugmentExec:
     ) -> Self: ...
     def out_size(self, h: int, w: int) -> tuple[int, int]: ...
     def run(
-        self, x: DLPack, frames: int, draws: _Ints, column: int, occlude: bool, *, pool: CpuPool
+        self,
+        x: DLPack,
+        frames: int,
+        draws: _Ints,
+        column: int,
+        occlude: bool,
+        rows: int = ...,
+        *,
+        pool: CpuPool,
     ) -> HostTensor: ...
 
 @final

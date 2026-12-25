@@ -107,10 +107,12 @@ class ColorJitter:
         asymmetric: The probability that a sample's columns get independent draws. Otherwise every
             column of a sample gets the same jitter. RAFT's "asymmetric colour augmentation" uses
             0.2.
+        same_in_sample: Under `Plan(units=forebay.RandomRows(...))`, the probability that all the
+            images of a sample get the same jitter. Otherwise each image gets its own.
 
     Raises:
-        ValueError: A jitter is negative, `hue` is not from 0 to 0.5, or `p` or `asymmetric` not
-            from 0 to 1.
+        ValueError: A jitter is negative, `hue` is not from 0 to 0.5, or `p`, `asymmetric` or
+            `same_in_sample` not from 0 to 1.
     """
 
     brightness: float = 0.0
@@ -121,9 +123,10 @@ class ColorJitter:
     p: float = 1.0
     random_order: bool = True
     asymmetric: float = 0.0
+    same_in_sample: float = 0.0
 
     def __post_init__(self) -> None:
-        fields(fraction, self, "p asymmetric")
+        fields(fraction, self, "p asymmetric same_in_sample")
         fields(not_negative, self, "brightness contrast saturation")
         if not 0 <= self.hue <= 0.5:
             raise ValueError(f"ColorJitter(hue=): from 0 to 0.5, not {self.hue}")
@@ -135,15 +138,21 @@ class RandomGrayscale:
 
     Args:
         p: The probability of converting a sample.
+        same_in_sample: Under `Plan(units=forebay.RandomRows(...))`, the probability that all the
+            images of a sample get the same choice. Otherwise each image gets its own. `ColorJitter`
+            and this op decide it together: with equal probabilities, a sample shares both or
+            neither.
 
     Raises:
-        ValueError: `p` is not from 0 to 1.
+        ValueError: `p` or `same_in_sample` is not from 0 to 1.
     """
 
     p: float = 0.1
+    _: KW_ONLY
+    same_in_sample: float = 0.0
 
     def __post_init__(self) -> None:
-        fields(fraction, self, "p")
+        fields(fraction, self, "p same_in_sample")
 
 
 @dataclass(frozen=True)
@@ -514,6 +523,7 @@ _OP_CJ, _OP_GRAY, _OP_GAMMA, _OP_BLUR, _OP_ERASE, _OP_OCCLUDE = (
     int(_D.Occlude),
 )
 _OP_BOX, _OP_NOISE, _OP_SOLARIZE = int(_D.BoxBlur), int(_D.Noise), int(_D.Solarize)
+_OP_SHARED = int(_D.Shared)
 #: Draw-op offset of column k's own ColorJitter draws (asymmetric).
 _COLUMN_SALT = 1000
 #: ColorJitter op codes in the order table (4: not applied).
@@ -619,8 +629,9 @@ def _native_aug(ops: Sequence[AugOp]) -> _forebay.AugSpec:
             p=float(cj.p),
             random_order=bool(cj.random_order),
             asymmetric=float(cj.asymmetric),
+            same_in_sample=float(cj.same_in_sample),
         ),
-        gray_p=None if gr is None else float(gr.p),
+        gray=None if gr is None else F.Gray(p=float(gr.p), same_in_sample=float(gr.same_in_sample)),
         gamma=None if gm is None else F.Gamma(gamma=gm.ranges, p=float(gm.p)),
         blur=None
         if bl is None
@@ -660,7 +671,12 @@ def _native_aug(ops: Sequence[AugOp]) -> _forebay.AugSpec:
 
 
 def params(
-    ops: Sequence[AugOp], draw_keys: Sequence[int] | NDArray, H: int, W: int, column: int = 0
+    ops: Sequence[AugOp],
+    draw_keys: Sequence[int] | NDArray,
+    H: int,
+    W: int,
+    column: int = 0,
+    rows: int = 1,
 ) -> Params:
     """Make every draw, per sample, in Rust (`forebay_plan::augment`).
 
@@ -673,6 +689,7 @@ def params(
         W: Input width in pixels.
         column: Which augmented column (`ColorJitter(asymmetric=)` gives columns > 0 their own
             jitter draws).
+        rows: Every `rows` keys in turn are one sample's (`same_in_sample=`).
 
     Returns:
         The draws by name, as `params_reference` (`geometric`: the geometric params or `None`).
@@ -689,7 +706,13 @@ def params(
     gops = [o for o in ops if isinstance(o, _GEOMETRIC)]
     d = _from_native(
         _forebay.augment_draws(
-            _native_geo(gops) if gops else [], _native_aug(ops), pos, int(H), int(W), int(column)
+            _native_geo(gops) if gops else [],
+            _native_aug(ops),
+            pos,
+            int(H),
+            int(W),
+            int(column),
+            int(rows),
         )
     )
     keys = (
@@ -722,7 +745,12 @@ def params(
 
 
 def params_reference(
-    ops: Sequence[AugOp], draw_keys: Sequence[int] | NDArray, H: int, W: int, column: int = 0
+    ops: Sequence[AugOp],
+    draw_keys: Sequence[int] | NDArray,
+    H: int,
+    W: int,
+    column: int = 0,
+    rows: int = 1,
 ) -> Params:
     """Make `params` in Python (numpy).
 
@@ -738,6 +766,7 @@ def params_reference(
         W: Input width in pixels.
         column: Which augmented column (`ColorJitter(asymmetric=)` gives columns > 0 their own
             jitter draws).
+        rows: Every `rows` keys in turn are one sample's (`same_in_sample=`).
 
     Returns:
         The draws by name.
@@ -750,6 +779,12 @@ def params_reference(
     pos = np.asarray(draw_keys, np.int64)
     n = len(pos)
     u: Callable[[int, int], F64] = lambda op, k: uniform(pos, op, k)  # noqa: E731
+    first = pos[np.arange(n) - np.arange(n) % rows]
+
+    def shared(op: ColorJitter | RandomGrayscale) -> NDArray:
+        # The keys of the op's draws: a sample's rows that share them take its first row's.
+        return np.where(uniform(first, _OP_SHARED, 0) < op.same_in_sample, first, pos)
+
     geo = [o for o in ops if isinstance(o, _GEOMETRIC)]
     g = _geometric_params_reference(geo, pos, H, W) if geo else None
     ch, cw = (g["ch"], g["cw"]) if g is not None else (H, W)
@@ -759,14 +794,17 @@ def params_reference(
     order = np.full((n, 4), _NONE, np.int32)
     if cj is not None:
         # Asymmetric samples: column k draws from its own op ids (the decision is shared).
+        cpos = shared(cj)
         own = (
-            (u(_OP_CJ, 15) < cj.asymmetric)
+            (uniform(cpos, _OP_CJ, 15) < cj.asymmetric)
             if column > 0 and cj.asymmetric > 0
             else np.zeros(n, bool)
         )
 
         def ucj(k: int) -> F64:
-            return np.where(own, uniform(pos, _OP_CJ + _COLUMN_SALT * column, k), u(_OP_CJ, k))
+            return np.where(
+                own, uniform(cpos, _OP_CJ + _COLUMN_SALT * column, k), uniform(cpos, _OP_CJ, k)
+            )
 
         on = ucj(0) < cj.p
         for k, x in enumerate((cj.brightness, cj.contrast, cj.saturation)):
@@ -781,7 +819,7 @@ def params_reference(
         order = np.where(active[perm] & on[:, None], perm, _NONE).astype(np.int32)
     out.update(cj_factors=fac, cj_order=order)
     gr = _one(ops, RandomGrayscale)
-    out["gray"] = (u(_OP_GRAY, 0) < gr.p) if gr is not None else np.zeros(n, bool)
+    out["gray"] = (uniform(shared(gr), _OP_GRAY, 0) < gr.p) if gr is not None else np.zeros(n, bool)
     gm = _one(ops, RandomGamma)
     if gm is not None:
         rs = np.asarray(gm.ranges)
@@ -1000,6 +1038,7 @@ def reference(
     frames: int = 1,
     column: int = 0,
     occlude: bool = True,
+    rows: int = 1,
 ) -> torch.Tensor:
     """Augment a batch with `torchvision.transforms.v2.functional`, per sample, with the same draws.
 
@@ -1012,6 +1051,7 @@ def reference(
         frames: Frames per sample (a clip's frames share its draws).
         column: As in [`params`][forebay.augment.params].
         occlude: Apply `Occlude`, if any.
+        rows: As in [`params`][forebay.augment.params].
 
     Returns:
         The augmented float32 batch `[N, 3, ch, cw]`, or `[N, 1, ch, cw]` with `Grayscale`.
@@ -1026,7 +1066,7 @@ def reference(
         from forebay.randaugment import apply_reference as ra_apply
 
         x = ra_apply(x, ra, draw_keys, frames)
-    pr = params(ops, draw_keys, H, W, column)
+    pr = params(ops, draw_keys, H, W, column, rows)
     y = _resample_float(x, pr["geometric"], frames, x.device)
     nm, er, bl = _one(ops, Normalize), _one(ops, RandomErasing), _one(ops, GaussianBlur)
     bb, nz = _one(ops, BoxBlur), _one(ops, RandomNoise)
@@ -1186,6 +1226,7 @@ def fused(
     dtype: DTypeArg | None = None,
     column: int = 0,
     occlude: bool = True,
+    rows: int = 1,
 ) -> Array:
     """Augment a batch in one fused pass: the geometric resample, then the photometric ops.
 
@@ -1205,6 +1246,7 @@ def fused(
         dtype: The output dtype, `bfloat16` or `float16`. `None` means float32.
         column: As in [`params`][forebay.augment.params].
         occlude: Apply `Occlude`, if it is among the ops.
+        rows: As in [`params`][forebay.augment.params].
 
     Returns:
         The augmented batch, `[N, 3, ch, cw]` or `[B, T, 3, ch, cw]` (one channel with `Grayscale`),
@@ -1221,7 +1263,13 @@ def fused(
         if cx is not None:
             return wrap_like(
                 cx.run(
-                    host_input(x), int(frames), pos, int(column), bool(occlude), pool=stage_pool()
+                    host_input(x),
+                    int(frames),
+                    pos,
+                    int(column),
+                    bool(occlude),
+                    int(rows),
+                    pool=stage_pool(),
                 ),
                 x,
             )
@@ -1229,12 +1277,12 @@ def fused(
         # Clips: one draw per clip.
         if x.ndim == 5:
             B, T = x.shape[:2]
-            y = reference(x.reshape(B * T, *x.shape[2:]), ops, draw_keys, T, column, occlude)
+            y = reference(x.reshape(B * T, *x.shape[2:]), ops, draw_keys, T, column, occlude, rows)
             out = y.reshape(B, T, *y.shape[1:])
         else:
-            out = reference(x, ops, draw_keys, frames, column, occlude)
+            out = reference(x, ops, draw_keys, frames, column, occlude, rows)
         return out if dtype is None else out.to(dtype)
-    return wrap_like(ex.run(x, int(frames), pos, int(column), bool(occlude)), x)
+    return wrap_like(ex.run(x, int(frames), pos, int(column), bool(occlude), int(rows)), x)
 
 
 class Augment:
@@ -1336,6 +1384,10 @@ class Augment:
         Returns:
             A new batch with the augmented columns replaced.
         """
+        return self._run(batch, 1)
+
+    def _run(self, batch: Batch, rows: int) -> Batch:
+        """The stage on a batch of which every `rows` rows in turn are one sample's."""
         out = dict(batch)
         cols = [c for c in self.columns if c in batch]
         pos = salted(batch_draws(batch), self.salt)
@@ -1359,6 +1411,7 @@ class Augment:
                 self.dtype,
                 column=k,
                 occlude=oc is not None and (oc.columns is None or c in oc.columns),
+                rows=rows,
             )
         others = self._others(batch) if self._geo else {}
         if others:

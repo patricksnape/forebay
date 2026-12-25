@@ -15,6 +15,15 @@ All notable changes to forebay are recorded here. The format follows
   processor's.
 - `forebay.priming.prime_for` stores the images of conversations at the size their processor gives them, as JPEG (quality
   95, full colour) or, for lossless sources, PNG.
+- `Plan(units=forebay.RandomRows(group, count=, max_rows=))` makes a sample of several random rows of a group, such as
+  the frames of a scene, and delivers `[samples, rows, ...]`. Each step draws the number of rows, and `max_rows` limits
+  the rows of one GPU's batch. The rows of a sample are all different, or drawn with `replacement=True`.
+- `Plan(batching=forebay.RandomSize(sizes))` gives every step one image size, drawn from a list.
+- `forebay.RandomResizedCrop(at=forebay.Point(x, y))` centres the crop on a point that two columns of the dataset give, and
+  `ratio=None` keeps the output's shape. `forebay.Patches(at=)` takes a `Point` too.
+- `forebay.ColorJitter` and `forebay.RandomGrayscale` take `same_in_sample=`, the probability that all images of a sample
+  of `RandomRows` get the same colours.
+- `forebay.Image(role=forebay.Role.DEPTH)` reads depth maps stored as images, with their values kept.
 - `forebay.Interpolation.LANCZOS` resizes images with PIL's antialiased Lanczos filter, on the CPU and the GPU.
 - `Plan(units=forebay.Patches((height, width)))` cuts patches of 2D images at their own resolution, at random
   (`per_row=` of each image) or on a grid (`at=forebay.Grid(stride=)`). Masks, one-channel images,
@@ -378,6 +387,10 @@ All notable changes to forebay are recorded here. The format follows
 
 ### Fixed
 
+- `forebay.priming.prime_for` resized a pipeline's images and left the points and boxes that belong to them
+  (`belongs_to=`) at the old size, in silence: **a primed pipeline with such targets trained on wrong ones, so prime it
+  again**. They now move with their image, and an image with followers that priming cannot resize keeps its own size. Masks
+  stored as images were re-encoded in colour, so the primed pipeline failed.
 - Decoding JPEGs on the GPU (`Jpeg.GPU`) no longer keeps the decode threads busy while they wait for a GPU that also trains
   a model: 11 CPU cores became 2.6 for a ResNet-18 on a desktop, at the same speed. JPEG 2000 and both video decoders wait
   the same way.

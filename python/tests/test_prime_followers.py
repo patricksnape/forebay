@@ -195,3 +195,75 @@ def test_a_plain_repack_keeps_the_frames_of_the_first_source(source: str, tmp_pa
         sources=(),
     )
     _check_round_trip(again, source)
+
+
+@pytest.mark.parametrize("op", [forebay.Resize((48, 48)), forebay.RandomResizedCrop((48, 48))])
+@pytest.mark.parametrize("points", ["float32", "unknown", "none"])
+def test_prime_for_moves_followers_with_their_image(tmp_path: Path, op: Any, points: str) -> None:
+    """A pixel's colour is its place in the source, so points and masks show where they landed."""
+    w, h, at = 800, 600, [(400.0, 300.0), (240.0, 200.0), (560.0, 380.0)]
+    y, x = np.mgrid[:h, :w]
+    table: dict[str, list[Any]] = {c: [] for c in ("image", "mask", "points")}
+    for i in range(12):
+        name = str(tmp_path / str(i))
+        Image.fromarray(np.stack([x / 4, y / 4, 0 * x], -1).astype(np.uint8)).save(f"{name}.png")
+        Image.fromarray((x // 100 + 8 * (y // 100)).astype(np.uint8)).save(f"{name}-m.png")
+        np.array(at, np.float32).tofile(f"{name}.bin")
+        for c, end in zip(table, (".png", "-m.png", ".bin")):
+            table[c].append(name + end)
+    file = forebay.index.File()
+    forebay.index.table(str(tmp_path / "ds"), table, file_columns={c: file for c in table})
+    ds = forebay.Dataset(str(tmp_path / "ds"))
+    if points == "float32":
+        set_kinds(ds, {"points": Kind(forebay.Codec.RAW, forebay.DType.FLOAT32, (None, 2))})
+    sources: list[Any] = [
+        forebay.Image(),
+        forebay.Image("mask", role=forebay.Role.MASK, belongs_to="image"),
+    ]
+    if points != "none":
+        sources.append(
+            forebay.Tensor(
+                "points",
+                dtype=forebay.DType.FLOAT32,
+                shape=(3, 2),
+                role=forebay.Role.POINTS,
+                belongs_to="image",
+            )
+        )
+    p = forebay.Pipeline(forebay.Plan(ds, global_batch_size=12), *sources).transform(op)
+    rep = forebay.priming.prime_for(p, str(tmp_path / "primed"), codec=forebay.Codec.PNG)
+    assert rep.pipeline is not None
+    # The images are stored smaller, unless a follower cannot be resized with them.
+    stored = forebay.attributes(rep.pipeline.plan.dataset)["width"]
+    assert (np.asarray(stored) < w).all() == (points != "unknown")
+    b = next(iter(rep.pipeline.to_numpy(max_failures=0).epoch(0)))[1]
+    image, mask = b["image"].astype(float) * 4, np.asarray(b["mask"]).reshape(12, 48, 48)
+    # (away from the edges of the mask's squares, where the image's resize blends)
+    sx, sy = image[:, 0], image[:, 1]
+    inner = (np.abs(sx % 100 - 50) < 25) & (np.abs(sy % 100 - 50) < 25)
+    assert inner.sum() > 1000
+    assert np.array_equal(mask[inner], (sx // 100 + 8 * (sy // 100))[inner])
+    if points == "none":
+        return
+    seen = 0
+    for i, pts in enumerate(np.asarray(b["points"])):
+        for (px, py), (ax, ay) in zip(pts, at):
+            u, v = int(px), int(py)
+            if 1 <= px < 47 and 1 <= py < 47:
+                seen += 1
+                assert abs(image[i, 0, v, u] - ax) < 20 and abs(image[i, 1, v, u] - ay) < 20
+    assert seen > 12
+
+
+def test_prime_for_refuses_stored_tensors_with_followers(tmp_path: Path) -> None:
+    table = {"image": [str(tmp_path / "a.png")], "mask": [str(tmp_path / "a.png")]}
+    Image.fromarray(np.zeros((8, 8), np.uint8)).save(tmp_path / "a.png")
+    file = forebay.index.File()
+    forebay.index.table(str(tmp_path / "ds"), table, file_columns={c: file for c in table})
+    p = forebay.Pipeline(
+        forebay.Plan(forebay.Dataset(str(tmp_path / "ds")), global_batch_size=1),
+        forebay.Image(),
+        forebay.Image("mask", role=forebay.Role.MASK, belongs_to="image"),
+    ).transform(forebay.Resize((4, 4), interpolation=forebay.Interpolation.AREA))
+    with pytest.raises(ValueError, match="belong to image"):
+        forebay.priming.plan_prime(p, store=forebay.options.PrimeStore.OUTPUT)

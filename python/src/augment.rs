@@ -1,8 +1,8 @@
 //! forebay_plan::augment for Python: the augment stages' per-sample draws in one call per batch
 //! (GIL released), arrays returned as (bytes, dtype, shape) for numpy.frombuffer.
 use forebay_plan::augment::{
-    self as plan, AugFlag, AugSpec, Blur, Erase, EraseMode, Gamma, GeoOp, Jitter, LutOp, Normalize,
-    Occlude, RaKind, RaOp, RaSpec, augment_params, geometric_params,
+    self as plan, AugFlag, AugSpec, Blur, Erase, EraseMode, Gamma, GeoOp, Gray, Jitter, LutOp,
+    Normalize, Occlude, RaKind, RaOp, RaSpec, augment_params, geometric_params,
 };
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
@@ -35,7 +35,7 @@ fn bools<'py>(py: Python<'py>, v: &[bool]) -> Arr<'py> {
 /// The geometric draws of `geo` and, with `aug`, the photometric draws of column `column`:
 /// {name: (bytes, dtype, shape)} plus ch, cw, fill, affine.
 #[pyfunction]
-#[pyo3(signature = (geo, aug, draws, h, w, column=0))]
+#[pyo3(signature = (geo, aug, draws, h, w, column=0, rows=1))]
 #[allow(clippy::too_many_arguments)]
 fn augment_draws<'py>(
     py: Python<'py>,
@@ -45,6 +45,7 @@ fn augment_draws<'py>(
     h: u32,
     w: u32,
     column: u32,
+    rows: usize,
 ) -> PyResult<Bound<'py, PyDict>> {
     let Values(draws) = draws;
     let (ops, spec) = (geo, aug);
@@ -59,7 +60,7 @@ fn augment_draws<'py>(
             let (ch, cw) = g.as_ref().map_or((h, w), |g| (g.ch, g.cw));
             let a = spec
                 .as_ref()
-                .map(|s| augment_params(s, &keys, ch, cw, column));
+                .map(|s| augment_params(s, &keys, ch, cw, column, rows));
             Ok::<_, String>((g, a))
         })
         .map_err(PyValueError::new_err)?;
@@ -333,6 +334,7 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<GeoOp>()?;
     m.add_class::<plan::WarpFlag>()?;
     m.add_class::<plan::Role>()?;
+    m.add_class::<Gray>()?;
     m.add_class::<Jitter>()?;
     m.add_class::<Gamma>()?;
     m.add_class::<Blur>()?;

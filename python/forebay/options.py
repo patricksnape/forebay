@@ -488,6 +488,8 @@ class Crop(Option):
 
     RANDOM_RESIZED = "random_resized"
     """`RandomResizedCrop`: a random area and aspect ratio."""
+    RANDOM_SHAPED = "random_shaped"
+    """`RandomResizedCrop(ratio=None)`: a random area, of the output's shape."""
     CENTER = "center"
     """`Resize` then `CenterCrop`, or `CenterCrop` alone."""
     COVER = "cover"
@@ -917,6 +919,10 @@ class Role(Option):
     """Camera matrices `[B, 3, 3]` (OpenCV convention), updated to follow the image."""
     NONE = "none"
     """Untouched (labels, embeddings, text)."""
+
+
+#: The roles of images that hold values, not colours: never blended, scaled or stored lossily.
+VALUES = (Role.MASK, Role.DEPTH)
 
 
 # --- primes

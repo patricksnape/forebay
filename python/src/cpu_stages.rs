@@ -306,7 +306,7 @@ impl CpuAugmentExec {
     /// H, W], any non-negative strides) for column `column`; `occlude`: fill Occlude's boxes (when
     /// the stage has one) last. Returns the output HostTensor ([images, 3, ch, cw], clips [B, T,
     /// 3, ch, cw]; one channel with Grayscale) of the executor's dtype. The work runs on `pool`.
-    #[pyo3(signature = (x, frames, draws, column, occlude, *, pool))]
+    #[pyo3(signature = (x, frames, draws, column, occlude, rows=1, *, pool))]
     #[allow(clippy::too_many_arguments)]
     fn run(
         &self,
@@ -316,6 +316,7 @@ impl CpuAugmentExec {
         draws: Values<i64>,
         column: u32,
         occlude: bool,
+        rows: usize,
         pool: &Bound<'_, CpuPool>,
     ) -> PyResult<HostTensor> {
         let Values(draws) = draws;
@@ -345,7 +346,7 @@ impl CpuAugmentExec {
                 let out = ob.elems::<$t>();
                 py.detach(|| {
                     pool.0
-                        .install(|| self.spec.run(x, frames, &keys, column, occlude, out))
+                        .install(|| self.spec.run(x, frames, &keys, column, occlude, rows, out))
                 })
                 .map_err(value_err)?;
                 Ok(tensor)

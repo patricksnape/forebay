@@ -113,7 +113,8 @@ tuned-only rows), or where the pipeline needs source-resolution pixels.
 - **Row order changes.** Rows follow the pipeline's epoch-0 read order. Use `forebay.source_rows` for
   tables keyed by the original row.
 - **Not for every column.** Columns that are not transcoded are copied as they are. A pipeline that reads
-  source-resolution pixels, such as landmark boxes given in source pixels, is better left in place.
+  source-resolution pixels in a `.map` function, such as landmark boxes given in source pixels, is better left
+  in place. Sources that belong to an image (`belongs_to=`) move with it.
 
 ## What prime_for chooses
 
@@ -126,6 +127,10 @@ transcode for each column, the source settings that change when reading the prim
 | Deterministic resize (`Resize`, then `CenterCrop` or not) | the image at exactly the size the decoder would resize it to, resized by area averaging, so the primed pipeline copies pixels 1:1 (a geometry, below) |
 | Short-edge resizes (`ResizeShortestEdge`, for detection) | the largest short side the decoder can ask for, with the long side capped |
 | The images of conversations | each image at the size its processor resizes it to, so that it is only decoded and cut into patches |
+| Masks and depth maps | copied, or resized with their image to the nearest stored value, as PNG |
+| Points and boxes of an image (`belongs_to=`) | moved with the image's resize, if they are stored as float32 arrays |
+| An image with other followers, such as camera matrices or boxes in a column of the table | the image at its own size, so that they stay right |
+| Crops at a [`Point`][forebay.Point] | the image at its own size |
 | Video | H.264 with the short side each video's region needs at its output size (its crop box, else the whole frame; x1.43 with crop jitter or unit boxes), never above the source, and a keyframe interval measured for the clips |
 
 The codec never makes a lossless source lossy unless you ask:
