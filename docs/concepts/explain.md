@@ -155,7 +155,8 @@ The spec asks for 64 distinct labels per batch from a dataset that has 4, which 
 plan check finds this by planning 300 steps (`steps=`), without IO. `check(plan=False)` runs only the
 instant spec checks. The checks cover:
 
-- fields and texts that the dataset does not have, and labels outside `Mixup(num_classes=)`;
+- fields and texts that cannot be delivered, and labels outside `Mixup(num_classes=)` (a column that the dataset
+  does not have raises when the pipeline is built);
 - buffers that do not fit in the memory that is free: an error when the pipeline could not start, a warning
   when it could run short later;
 - rules the data cannot meet: `Distinct` with more uses than steps, `Homogeneous` groups smaller than a

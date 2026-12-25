@@ -140,9 +140,59 @@ def test_boxes_still_beside_a_crop_warn(ds: forebay.Dataset) -> None:
             .to_numpy()
             .steps()
         )
+    with pytest.warns(UserWarning, match=r"Tensor\('boxes'\) without a role=.*Role.BOXES"):
+        next(
+            forebay.Pipeline(plan, forebay.Image(), forebay.Tensor("boxes", pad=4))
+            .transform(forebay.RandomResizedCrop(32))
+            .to_numpy()
+            .steps()
+        )
     with warnings.catch_warnings():
         warnings.simplefilter("error")
         next(forebay.Pipeline(plan, forebay.Image(), forebay.Fields("boxes")).to_numpy().steps())
+        next(
+            forebay.Pipeline(plan, forebay.Image(), BOXES)
+            .transform(forebay.RandomResizedCrop(32))
+            .to_numpy()
+            .steps()
+        )
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        forebay.Fields("boxs"),
+        forebay.Tensor("boxs"),
+        forebay.Image("imge"),
+        forebay.Text("captoin", tokenizer=None),
+        forebay.Python(lambda s: s, columns=["imge"]),
+    ],
+    ids=lambda s: type(s).__name__,
+)
+def test_a_misspelt_column_raises_when_the_pipeline_is_built(
+    ds: forebay.Dataset, source: Any
+) -> None:
+    plan = forebay.Plan(ds, global_batch_size=4)
+    with pytest.raises(ValueError, match=r"the dataset has no column '(boxs|imge|captoin)'"):
+        forebay.Pipeline(plan, source)
+    with pytest.raises(ValueError, match="did you mean 'boxes'"):
+        forebay.Pipeline(plan, forebay.Fields("boxs"))
+
+
+def test_a_function_or_size_of_the_wrong_type_raises_at_once(ds: forebay.Dataset) -> None:
+    pipe = forebay.Pipeline(forebay.Plan(ds, global_batch_size=4), forebay.Image())
+    with pytest.raises(TypeError, match=r"map\(3\): takes a function"):
+        pipe.map(3)  # type: ignore[arg-type]
+    with pytest.raises(TypeError, match="takes a function of the sample"):
+        forebay.Python(3)  # type: ignore[arg-type]
+    bad: Any
+    for sizing in (forebay.Resize, forebay.CenterCrop, forebay.RandomResizedCrop):
+        for bad in ("224", 2.5, (64, "64")):
+            with pytest.raises(TypeError, match="a whole number"):
+                sizing(bad)
+        for bad in (0, (64, 0), (1, 2, 3)):
+            with pytest.raises(ValueError, match="size"):
+                sizing(bad)
 
 
 def test_lists_that_do_not_fit_raise(ds: forebay.Dataset, tmp_path: Path) -> None:

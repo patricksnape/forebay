@@ -9,6 +9,7 @@ image and video rows. Nothing here reads data beyond the manifest.
 
 from __future__ import annotations
 
+import difflib
 from collections.abc import Sequence
 from dataclasses import replace
 from typing import TYPE_CHECKING, Any
@@ -195,6 +196,56 @@ def check(plan: Plan, sources: Sequence[Any]) -> None:
             "carry into the next epoch (Last.WRAP) or are delivered as smaller batches "
             "(Last.PARTIAL)"
         )
+
+
+def _columns(plan: Plan) -> tuple[str, ...] | None:
+    """The columns of the plan's dataset, from its manifest's header (`None`: no manifest)."""
+    from forebay import Dataset, SourceKind
+    from forebay import _manifest as M
+
+    ds = plan.dataset
+    if not isinstance(ds, Dataset) or ds.kind is not SourceKind.MANIFEST:
+        return None
+    try:
+        meta = M.read_meta(ds._root.rstrip("/") + "/_forebay", ds.endpoint)
+    except Exception:  # noqa: BLE001
+        # A manifest that cannot be read is reported by the engine that opens it.
+        return None
+    # (an array that a grid cuts into windows is in the recorded kinds alone)
+    return (*meta["blob_columns"], *meta["scalar_columns"], *_kinds(plan))
+
+
+def check_columns(pipe: Pipeline, plan: Plan, sources: Sequence[Any]) -> None:
+    """Raise when a source names a column that the dataset does not have.
+
+    Raises:
+        ValueError: The dataset has no such column or annotation."""
+    have = _columns(plan)
+    if have is None:
+        return
+    for s in sources:
+        if isinstance(s, Fields):
+            cols = s.names
+        elif isinstance(s, (Bytes, Python)):
+            cols = tuple(s.columns or ())
+        elif isinstance(s, Tokens):
+            continue
+        else:
+            cols = (s.column,)
+        for c in cols:
+            if c in have:
+                continue
+            # (annotations and units add names; reading them is left to a name the header lacks)
+            more = tuple((pipe._unit_attributes() or pipe._attributes()).keys())
+            if c in more:
+                continue
+            names = sorted({*have, *more})
+            close = difflib.get_close_matches(c, names, 1)
+            raise ValueError(
+                f"Pipeline: {_name(s)}: the dataset has no column {c!r}"
+                + (f"; did you mean {close[0]!r}?" if close else "")
+                + f" (it has {', '.join(names)})"
+            )
 
 
 def _has_durations(plan: Plan) -> bool:
@@ -799,6 +850,7 @@ def bind(pipe: Pipeline, sources: Sequence[Any]) -> Pipeline:
             "Pipeline: Plan(units=forebay.Clips(...)) reads clips with forebay.Video (or "
             "forebay.Image for frames stored as rows)"
         )
+    check_columns(p, plan, sources)
     for i, v in enumerate(videos):
         p = _video(p, plan, v, i == 0, sources)
     images = [s for s in sources if isinstance(s, Image)]

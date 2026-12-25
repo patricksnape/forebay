@@ -25,12 +25,29 @@ from __future__ import annotations
 
 from collections.abc import Iterable, Sequence
 from dataclasses import KW_ONLY, dataclass, field, replace
+from typing import Any
 
 from numpy.typing import ArrayLike
 
-from forebay._checks import fields, positive_span
+from forebay._checks import at_least, fields, positive_span
 from forebay._typing import I64
 from forebay.options import Crop, Fit, Interpolation
+
+
+def _check_size(size: Any, where: str) -> None:
+    """Check an output size: a whole number, or `(height, width)`.
+
+    Raises:
+        TypeError: `size` is neither.
+        ValueError: A side is below 1."""
+    if isinstance(size, (tuple, list)):
+        if len(size) != 2:
+            raise ValueError(f"{where}: a size is one number or (height, width), not {size!r}")
+        for v in size:
+            at_least(v, 1, where)
+    else:
+        at_least(size, 1, where)
+
 
 __all__ = ["CenterCrop", "RandomResizedCrop", "Resize", "ResizeShortestEdge", "short_edge_sizes"]
 
@@ -64,7 +81,11 @@ class Resize:
         interpolation: The resampling filter.
         fill: The padding colour for video, as a grey level or `(r, g, b)` from 0 to 255. It also
             fills the parts of a crop box that lie outside the frame. By default, padding is black,
-            and crop boxes repeat the frame's edge. Images are always padded with black."""
+            and crop boxes repeat the frame's edge. Images are always padded with black.
+
+    Raises:
+        TypeError: `size` is not a whole number or a pair of them.
+        ValueError: `size` is below 1, or `fill` is not a colour."""
 
     size: int | tuple[int, int] | None
     _: KW_ONLY
@@ -73,6 +94,8 @@ class Resize:
     fill: int | tuple[int, int, int] | None = None
 
     def __post_init__(self) -> None:
+        if self.size is not None:
+            _check_size(self.size, "forebay.Resize(size=)")
         Fit.of(self.fit, "forebay.Resize(fit=)")
         Interpolation.of(self.interpolation, "forebay.Resize(interpolation=)")
         if self.fill is not None:
@@ -92,9 +115,16 @@ class CenterCrop:
 
     Args:
         size: The crop's size: an int for a square, or `(height, width)`.
+
+    Raises:
+        TypeError: `size` is not a whole number or a pair of them.
+        ValueError: `size` is below 1.
     """
 
     size: int | tuple[int, int]
+
+    def __post_init__(self) -> None:
+        _check_size(self.size, "forebay.CenterCrop(size=)")
 
 
 @dataclass(frozen=True)
@@ -111,7 +141,8 @@ class RandomResizedCrop:
         interpolation: The resampling filter.
 
     Raises:
-        ValueError: `scale` or `ratio` is not positive, or is reversed.
+        TypeError: `size` is not a whole number or a pair of them.
+        ValueError: `size` is below 1, or `scale` or `ratio` is not positive, or is reversed.
     """
 
     size: int | tuple[int, int] | None
@@ -121,6 +152,8 @@ class RandomResizedCrop:
     interpolation: Interpolation = Interpolation.BILINEAR
 
     def __post_init__(self) -> None:
+        if self.size is not None:
+            _check_size(self.size, "forebay.RandomResizedCrop(size=)")
         Interpolation.of(self.interpolation, "forebay.RandomResizedCrop(interpolation=)")
         fields(positive_span, self, "scale ratio", "forebay.")
 
@@ -142,6 +175,10 @@ class ResizeShortestEdge:
         max_size: The longest the long side may be, in pixels.
         divisibility: The canvas's sides are rounded up to multiples of this.
         interpolation: The resampling filter.
+
+    Raises:
+        TypeError: A length is not a whole number.
+        ValueError: A length is below 1.
     """
 
     sizes: int | tuple[int, ...]
@@ -151,6 +188,8 @@ class ResizeShortestEdge:
     interpolation: Interpolation = Interpolation.BILINEAR
 
     def __post_init__(self) -> None:
+        for v in self.sizes if isinstance(self.sizes, (tuple, list)) else (self.sizes,):
+            at_least(v, 1, "forebay.ResizeShortestEdge(sizes=)")
         Interpolation.of(self.interpolation, "forebay.ResizeShortestEdge(interpolation=)")
 
 

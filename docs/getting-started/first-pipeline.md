@@ -53,6 +53,22 @@ can find them later.
     Anyone opening `data/ds` will see only the new rows. Use separate directories
     for training and validation, such as `data/train` and `data/val`.
 
+!!! warning "Give a validation set the training classes"
+    Labels are numbered from the folders that are there. If the validation folder
+    has no `cat`, `dog` becomes 0 there but stays 1 in training. To keep the
+    numbers the same, give the validation index the training classes:
+
+    ```python
+    folders = forebay.index.Template(
+        "{class}/**",
+        label="class",
+        classes=forebay.Dataset("data/train").classes,
+    )
+    forebay.index.files(
+        "data/val", "data/val_images/**/*.jpg", fields_from_path=folders
+    )
+    ```
+
 ## Choose the samples for each step { #how-the-batch-is-made }
 
 The [plan][forebay.Plan] chooses 64 rows for each step.

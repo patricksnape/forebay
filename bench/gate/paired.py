@@ -515,7 +515,7 @@ def _lost_steps(forebay: Any) -> dict[str, Any]:
     if hasattr(forebay, "OnFailure"):
         return {"on_failure": forebay.OnFailure.REPLACE_OR_ZERO}
     # (a baseline of 0.1.0rc4 or earlier)
-    return {"failed_step": forebay.FailedStep.DELIVER}
+    return {"failed_step": forebay.errors.FailedStep.DELIVER}
 
 
 @_workload("audio-budget", "audio-replace")

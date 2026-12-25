@@ -69,6 +69,16 @@ def test_a_file_that_is_no_image_leaves_the_others_their_sizes(tmp_path):
     assert b["image"].shape == (1, 3, 10, 20)
 
 
+def test_images_of_formats_not_read_warn_when_there_are_no_others(tmp_path):
+    for f in ("BMP", "GIF"):
+        _write(str(tmp_path / f"0.{f.lower()}"), 20, 10, f)
+    rows = {"image": [str(tmp_path / "0.bmp"), str(tmp_path / "0.gif")]}
+    with pytest.warns(UserWarning, match=r"2 of 2 files.*does not read: 1 BMP, 1 GIF"):
+        forebay.index.table(
+            str(tmp_path / "ds"), rows, file_columns={"image": forebay.index.File()}
+        )
+
+
 def test_files_that_are_not_images_are_indexed_without_a_warning(tmp_path):
     for i in range(2):
         (tmp_path / f"{i}.bin").write_bytes(bytes(9))

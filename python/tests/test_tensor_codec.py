@@ -356,6 +356,6 @@ def test_a_compressed_tensor_after_video_is_refused(tmp_path: Path) -> None:
     plan = forebay.Plan(
         forebay.Dataset(uri), global_batch_size=2, seed=0, units=forebay.Clips(frames=2)
     )
-    pipe = forebay.Pipeline(plan, forebay.Video(), forebay.Tensor("fixed"))
+    pipe = forebay.Pipeline(plan, forebay.Video("bytes"), forebay.Tensor("fixed"))
     with pytest.raises(ValueError, match="stored compressed"):
         pipe._feats_arg(pipe._video)

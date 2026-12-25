@@ -26,7 +26,7 @@ def _vectors(tmp_path: Path, columns: tuple[str, ...]) -> forebay.Plan:
 
 
 def test_a_column_named_like_a_key_forebay_writes_is_refused(tmp_path: Path) -> None:
-    plan = _vectors(tmp_path, ("position", "x"))
+    plan = _vectors(tmp_path, ("position", "x", "x_len"))
     with pytest.raises(
         ValueError, match=r"'position' is a key forebay writes.*forebay\.keys\.Meta\.POSITION"
     ):

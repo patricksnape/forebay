@@ -19,6 +19,9 @@ OURS = (os.path.dirname(os.path.abspath(__file__)),)
 
 IMAGE_EXT = (".jpg", ".jpeg", ".png", ".avif", ".webp", ".tif", ".tiff", ".jp2", ".j2k", ".j2c")
 
+#: Extensions of image formats that forebay does not read.
+OTHER_IMAGE_EXT = (*(".bmp", ".gif", ".heic", ".heif", ".ico", ".jxl", ".pgm", ".ppm", ".psd"),)
+
 #: What Python's and the engine's readers raise for a file that is not of their kind.
 _UNREADABLE = (
     ValueError,

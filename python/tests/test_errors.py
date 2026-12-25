@@ -132,9 +132,9 @@ def test_a_table_read_of_some_columns_equals_the_whole_read(tmp_path: Path) -> N
 
 def test_a_column_that_is_not_stored_is_named(ds: str) -> None:
     plan = forebay.Plan(forebay.Dataset(ds), global_batch_size=4)
-    sized = forebay.Pipeline(plan, forebay.Image("img")).transform(forebay.Resize((8, 8)))
-    for pipe in (forebay.Pipeline(plan, forebay.Image("img")), sized):
-        with pytest.raises((ValueError, RuntimeError), match=r"'img' .*that do: 'image'"):
+    sized = forebay.Pipeline(plan, forebay.Image("label")).transform(forebay.Resize((8, 8)))
+    for pipe in (forebay.Pipeline(plan, forebay.Image("label")), sized):
+        with pytest.raises((ValueError, RuntimeError), match=r"'label' .*that do: 'image'"):
             next(iter(pipe.to_numpy().steps()))
 
 

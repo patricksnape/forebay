@@ -297,7 +297,8 @@ class Audio:
     """Read a column of audio: `batch["audio"]`, float32.
 
     The audio is `(B, samples)`, or `(B, 2, samples)` in stereo; `batch["length"]` holds each
-    sample's length in samples, and `batch["start"]` where it starts in its row, in samples.
+    sample's length in samples. `batch["start"]` is where it starts in its row in seconds, as for
+    video, and `batch["start_sample"]` the same position in samples.
 
     ```python
     plan = forebay.Plan(ds, global_batch_size=32, seed=0, units=forebay.Spans(seconds=4.0))
@@ -717,6 +718,11 @@ class Python:
     worker_init: Callable[[Worker], Any] | None = None
 
     def __post_init__(self) -> None:
+        if not callable(self.fn):
+            raise TypeError(
+                f"forebay.Python({self.fn!r}): takes a function of the sample, not "
+                f"{type(self.fn).__name__}"
+            )
         object.__setattr__(self, "on_error", OnError.of(self.on_error, "Python(on_error=)"))
         object.__setattr__(self, "blobs", Blobs.of(self.blobs, "Python(blobs=)"))
         if self.columns is not None:

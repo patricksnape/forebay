@@ -1,7 +1,7 @@
 # Create the example data and indexes under data/.
 # videos contains eight H.264 videos with audio, each 64 or 96 frames long.
 # episodes has two views of each scene. mixed has square and wide videos.
-# frames and flow contain JPEGs and optical flow. audio holds 24 FLAC clips.
+# frames and flow contain JPEGs and optical flow.
 
 import glob
 import os
@@ -96,17 +96,6 @@ for i in range(4):
             f"data/flow/ep{i}/{k + 1:03d}.bin"
         )
 
-# data/audio/<n>.flac: 24 sines of 1 to 6 seconds.
-os.makedirs("data/audio", exist_ok=True)
-for i in range(24):
-    ffmpeg(
-        "-f",
-        "lavfi",
-        "-i",
-        f"sine=frequency={100 * (i + 1)}:duration={1 + i % 6}:sample_rate=16000",
-        f"data/audio/{i:02d}.flac",
-    )
-
 # Use absolute paths for the files in each index.
 A = os.path.abspath
 forebay.index.files(
@@ -146,19 +135,8 @@ forebay.index.table(
     },
     file_columns={"image": forebay.index.File(), "flow": forebay.index.File()},
 )
-clips = sorted(glob.glob("data/audio/*.flac"))
-forebay.index.table(
-    "data/ads",
-    {
-        "audio": [A(p) for p in clips],
-        "duration": [1 + i % 6 for i in range(len(clips))],
-    },
-    file_columns={"audio": forebay.index.File()},
-)
 
 print(
     len(os.listdir("data/videos/a")) + len(os.listdir("data/videos/b")),
-    "videos,",
-    len(os.listdir("data/audio")),
-    "audio files",
+    "videos",
 )

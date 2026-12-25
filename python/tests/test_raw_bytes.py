@@ -15,13 +15,13 @@ def _note(r: int) -> bytes:
     return f"row {r};".encode() * (r + 1)
 
 
-def _plan(tmp_path: Path, seed: int = 0) -> forebay.Plan:
+def _plan(tmp_path: Path, seed: int = 0, column: str = "note") -> forebay.Plan:
     with writer.Writer(
-        str(tmp_path / "ds"), {"note": writer.Blob(), "x": writer.Tensor(np.float32, (2,))}
+        str(tmp_path / "ds"), {column: writer.Blob(), "x": writer.Tensor(np.float32, (2,))}
     ) as w:
         w.write(
             {
-                "note": [_note(i) for i in range(12)],
+                column: [_note(i) for i in range(12)],
                 "x": [np.full(2, i, np.float32) for i in range(12)],
             }
         )
@@ -63,7 +63,7 @@ def test_raw_bytes_come_with_the_tensor_lanes_samples(tmp_path: Path) -> None:
 
 
 def test_raw_bytes_names_are_checked(tmp_path: Path) -> None:
-    plan = _plan(tmp_path)
+    plan = _plan(tmp_path, column="row")
     with pytest.raises(ValueError, match="at least one"):
         forebay.Pipeline(plan, forebay.Bytes())
     with pytest.raises(ValueError, match="'row' is a key forebay writes"):

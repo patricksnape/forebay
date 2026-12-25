@@ -45,7 +45,16 @@ from forebay import _manifest as M
 from forebay.index import _npy
 from forebay._indexed import Indexed, no_match, resolver, written_to
 from forebay.index._template import IMAGE_FOLDER, PARENT, Template, canonical, common_dir, glob_root
-from forebay._inputs import IMAGE_EXT, OURS, check_names, is_image, json_rows, not_images, reading
+from forebay._inputs import (
+    IMAGE_EXT,
+    OTHER_IMAGE_EXT,
+    OURS,
+    check_names,
+    is_image,
+    json_rows,
+    not_images,
+    reading,
+)
 from forebay._output import Reindex, swapped
 from forebay._paths import location, path_str
 
@@ -318,7 +327,7 @@ def _index_table(
             if (
                 vals
                 and all(isinstance(v, str) for v in vals)
-                and any(v.lower().endswith(IMAGE_EXT) for v in vals)
+                and any(v.lower().endswith(IMAGE_EXT + OTHER_IMAGE_EXT) for v in vals)
                 and files[c].offset == 0
                 and files[c].length is None
             ):

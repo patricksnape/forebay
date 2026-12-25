@@ -5,9 +5,18 @@ When recordings differ in length, a batch contains both audio and padding.
 samples to use from each row. For audio that accompanies a video, see
 [With video](#with-video).
 
-The examples use PyTorch on the CPU. Run the [video setup](video.md#the-smallest-pipeline)
-once in an empty directory. It creates 24 FLAC files, each one to six seconds
-long, and indexes them in `data/ads`. It also creates the videos used below.
+The examples use PyTorch on the CPU. Run this setup once in an empty directory.
+It needs FFmpeg on your path. It creates 24 FLAC files, each one to six seconds
+long, and indexes them in `data/ads`.
+
+<details markdown="1">
+<summary>Generate the example recordings</summary>
+
+```python
+--8<-- "snippets/make_toy_ads.py"
+```
+
+</details>
 
 ## An audio dataset
 
@@ -62,9 +71,11 @@ capped  (3, 32000) length [32000, 32000, 32000]
 
 ### Where a span starts
 
-To align a transcript with a clip, divide `batch["start"]` and
-`batch["length"]` by the output sample rate. This gives the start time and
-duration in seconds. Whole recordings start at zero.
+`batch["start"]` is the time in seconds at which each clip starts in its
+recording, as it is for video. `batch["start_sample"]` is the same position in
+samples at the output rate. To align a transcript with a clip, use `start` and
+divide `batch["length"]` by the rate to get the duration. Whole recordings
+start at zero.
 
 For `Spans(seconds=...)` the plan uses the row's `duration` and the sample's
 [draw key](../concepts/randomness.md) to choose a start. Other sources can
@@ -126,7 +137,8 @@ with Lhotse's `DynamicBucketingSampler`.
 To get the sound that accompanies a clip, pass [`ClipAudio`][forebay.ClipAudio]
 to `forebay.Video`. The audio starts at the presentation time of the first
 selected frame. This example reads the sound for one second of video, first
-in mono at 16 kHz and then in stereo at 8 kHz.
+in mono at 16 kHz and then in stereo at 8 kHz. It uses the videos that the
+[video setup](video.md#the-smallest-pipeline) creates.
 
 ```python
 --8<-- "snippets/audio_video.py"

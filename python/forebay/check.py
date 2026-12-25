@@ -6,7 +6,7 @@ Three levels:
   with more uses than there are steps), weights that need more reuse than the window allows,
   `where` keeping almost nothing, window settings that defeat themselves. These also run (as
   Python warnings, errors included) when iteration starts, and do not stop it.
-- column and memory checks (`check()` only): fields and texts the dataset does not have, labels
+- column and memory checks (`check()` only): fields and texts that cannot be delivered, labels
   outside `Mixup(num_classes=)`, and buffers larger than the memory that is free.
 - plan checks (`plan=True`; plan_view over `steps`, no IO): the share of batches that meet the rule
   as planned (an error below the rule's `min_share`), GETs per sample on remote sources, over-reads,
@@ -167,7 +167,7 @@ def _rank_issues(plan: Plan) -> list[Issue]:
 
 
 def _column_issues(pipe: Pipeline) -> list[Issue]:
-    """Fields and texts whose column the dataset does not have, and labels a Mixup cannot take."""
+    """Fields and texts that cannot be delivered, and labels a Mixup cannot take."""
     from forebay import _resolve_fields
     from forebay.text import Text, column_array
 

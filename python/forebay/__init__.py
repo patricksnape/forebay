@@ -2964,20 +2964,34 @@ class Pipeline:
         )
 
     def _warn_still_coordinates(self, sized: bool) -> None:
-        """Warn about list fields named as boxes or points beside transforms that move the image."""
+        """Warn about columns named as boxes or points that do not move with the image.
+
+        They are list fields, and tensors without a role, beside transforms that move the image."""
+        from forebay import sources as _sources
         from forebay.geometric import Geometric
 
         moved = sized or any(isinstance(m, Geometric) for m in self._maps)
         if not moved or "_still_warned" in self._state:
             return
         read = {s.column for s in self._lists}
-        still = [n for n in _list_fields(self) if n not in read and _COORDINATES.search(n)]
+        placed = {d.column for d in self._declarations()}
+        still = [
+            (n, f"forebay.Fields({n!r})")
+            for n in _list_fields(self)
+            if n not in read and _COORDINATES.search(n)
+        ] + [
+            (s.column, f"forebay.Tensor({s.column!r}) without a role=")
+            for s in self._sources
+            if isinstance(s, _sources.Tensor)
+            and s.key not in placed
+            and _COORDINATES.search(s.column)
+        ]
         if still:
             self._state["_still_warned"] = True
-            n = still[0]
+            n, given = still[0]
             role = "BOXES" if "box" in n.lower() else "POINTS"
             warnings.warn(
-                f"forebay.Fields({n!r}) is delivered as stored, and the image it goes with is "
+                f"{given} is delivered as stored, and the image it goes with is "
                 "resized, cropped or flipped. To move it with the image, read it as "
                 f"forebay.Tensor({n!r}, role=forebay.Role.{role}, belongs_to=<the image>, pad=n)",
                 stacklevel=2,
@@ -4795,11 +4809,13 @@ class Pipeline:
             A pipeline with the stage.
 
         Raises:
-            TypeError: A target is not a `forebay.Target`.
+            TypeError: `fn` is not callable, or a target is not a `forebay.Target`.
             ValueError: A target belongs to a key that is not declared an image (or, for a
                 companion, a follower), or a key is declared twice."""
         from forebay import _declare
 
+        if not callable(fn):
+            raise TypeError(f"map({fn!r}): takes a function of the batch, not {type(fn).__name__}")
         declared = list(self._declared)
         for k, t in (targets or {}).items():
             check_option(t, (Target,), f"map(targets={{{k!r}: ...}})")
@@ -7095,6 +7111,7 @@ class Pipeline:
                 (replaced, zeroed),
             ) = got
             a = lib.wrap(audio)
+            starts = np.frombuffer(start_b, np.int64)
             if au.channels == 1:
                 # [B, 1, S] -> [B, S]; forebay's tensors (to_dlpack / to_numpy) reshape, not index.
                 own = isinstance(a, (_forebay.GpuTensor, _forebay.HostTensor))
@@ -7102,7 +7119,8 @@ class Pipeline:
             batch = {
                 AudioKey.AUDIO.value: a,
                 AudioKey.LENGTH.value: lib.host(np.frombuffer(len_b, np.int64)),
-                AudioKey.START.value: lib.host(np.frombuffer(start_b, np.int64)),
+                AudioKey.START.value: lib.host(starts / au.rate),
+                AudioKey.START_SAMPLE.value: lib.host(starts),
                 Meta.ROW.value: np.frombuffer(row_b, np.int64),
                 Meta.POSITION.value: np.frombuffer(pos_b, np.int64),
                 Meta.EPOCH.value: np.frombuffer(epoch_b, np.int64),

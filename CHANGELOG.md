@@ -9,6 +9,11 @@ All notable changes to forebay are recorded here. The format follows
 
 ### Added
 
+- A pipeline whose source names a column that the dataset does not have raises when it is built, and suggests the
+  nearest name. The error came with the first batch.
+- `forebay.Tensor("boxes")` without `role=` beside transforms that move the image warns, as `Fields("boxes")` does.
+- `forebay.index.table` and `index.files` warn about image files when all of them are of formats that forebay does not
+  read, such as BMP and GIF.
 - `batch["flip"]` of a video pipeline with `HFlip` says which clips were mirrored.
 - `classes=` of `forebay.ingest.images` and `forebay.ingest.video`, and `--classes` of the commands, give the class names in
   label order: pass a validation split `train.dataset.classes`. A class folder that is not in the list raises an error.
@@ -77,6 +82,10 @@ All notable changes to forebay are recorded here. The format follows
 
 ### Changed
 
+- `batch["start"]` of `forebay.Audio` is in seconds, as it is for video. `batch["start_sample"]` is the same position in
+  samples, which `start` was.
+- `Resize`, `CenterCrop`, `RandomResizedCrop` and `ResizeShortestEdge` check their sizes, and `.map` and
+  `forebay.Python` that they were given a function, when they are made.
 - Masks, depth, flow and images that only geometric transforms move are sampled at float32 coordinates, as the images of
   the other transforms were: 3 to 17 times faster on a consumer GPU. A mask pixel whose sample point falls on the edge
   between two pixels may take the other one. `ColorJitter` after a crop or an affine samples the images once, not twice,

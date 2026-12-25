@@ -171,11 +171,11 @@ def test_a_plan_checks_its_batch_and_filter_as_it_is_made(ds: forebay.Dataset) -
 # check()
 
 
-def test_check_names_a_missing_field_and_text(ds: forebay.Dataset) -> None:
-    pipe = forebay.Pipeline(_plan(ds), forebay.Fields("lable"), forebay.Text("captoin"))
-    with pytest.raises(CheckFailed) as e:
-        pipe.check()
-    assert "unknown attribute 'lable'" in str(e.value) and "no column 'captoin'" in str(e.value)
+def test_a_missing_field_or_text_is_named_when_the_pipeline_is_built(ds: forebay.Dataset) -> None:
+    with pytest.raises(ValueError, match="no column 'lable'; did you mean 'label'"):
+        forebay.Pipeline(_plan(ds), forebay.Fields("lable"))
+    with pytest.raises(ValueError, match="no column 'captoin'; did you mean 'caption'"):
+        forebay.Pipeline(_plan(ds), forebay.Text("captoin"))
     forebay.Pipeline(_plan(ds), forebay.Fields("label"), forebay.Text("caption")).check()
 
 
