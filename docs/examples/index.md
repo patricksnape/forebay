@@ -50,7 +50,7 @@ with 16 CPU cores. See [Performance](../performance/index.md) for the benchmark 
 | [lm_nanogpt](lm_nanogpt.md) | nanoGPT `get_batch` | [`TokenWindows`][forebay.TokenWindows] and [`Tokens`][forebay.Tokens] on nanoGPT's `train.bin` in place | x2.6 (Ryzen 5 3600) | |
 | [lm_megatron](lm_megatron.md) | Megatron-Core `GPTDataset` | a Megatron shard in place, [`Documents`][forebay.Documents] position ids, the end-of-document loss mask | x3.4 (Ryzen 5 3600) | |
 | [sft_trl](sft_trl.md) | TRL `SFTTrainer` packing | [`forebay.ingest.tokenize`][forebay.ingest.tokenize] with completion masks, [`DocumentPacking`][forebay.DocumentPacking] | x3.9 (Ryzen 5 3600) | |
-| [vlm_llamafactory](vlm_llamafactory.md) | LlamaFactory fine-tuning data for Qwen2.5-VL | [`forebay.ingest.Chat`][forebay.ingest.Chat] conversations with images, their uint8 patches ([`Patches`][forebay.Patches]) | x9.2 (Ryzen 5 3600) | x11.7 (tuned; Ryzen 5 3600) |
+| [vlm_llamafactory](vlm_llamafactory.md) | LlamaFactory fine-tuning data for Qwen2.5-VL | [`forebay.ingest.Chat`][forebay.ingest.Chat] conversations with images, their uint8 patches ([`Patches`][forebay.Patches]) | x8.7 (Ryzen 5 3600) | x14.6 (primed, tuned; Ryzen 5 3600) |
 
 In [video_multiview](video_multiview.md), Forebay initially runs more slowly than
 the original loader because it decodes the clip separately for each view. Reusing

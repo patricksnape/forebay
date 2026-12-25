@@ -44,7 +44,7 @@ The entry needs an environment of its own, with `zoo/requirements-llamafactory.t
 
 ## Throughput
 
-`python zoo/vlm_llamafactory/bench.py DATA MODEL_DIR LLAMAFACTORY_DIR` compares the loaders; the
+`python zoo/vlm_llamafactory/bench.py DATA PRIMED_DIR MODEL_DIR LLAMAFACTORY_DIR` compares the loaders; the
 [example page](../../docs/examples/vlm_llamafactory.md) has the results.
 
 ## Differences

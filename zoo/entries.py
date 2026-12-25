@@ -54,11 +54,13 @@ ENTRIES: dict[str, list[str]] = {
     "lm_megatron": ["{root}/datasets/zoo/tinystories-gpt2"],
     "sft_trl": ["{root}/datasets/zoo/tldr/tldr", "{root}/datasets/zoo/tldr/gpt2", "{root}/datasets/zoo/tldr-gpt2"],
     # (its own environment: zoo/requirements-llamafactory.txt)
-    "vlm_llamafactory": ["{root}/datasets/zoo/coco-chat", "{root}/qwen2.5-vl-3b", "{root}/llamafactory-upstream"],
+    "vlm_llamafactory": ["{root}/datasets/zoo/coco-chat", "{root}/datasets/zoo/coco-chat-primed", "{root}/qwen2.5-vl-3b",
+                         "{root}/llamafactory-upstream"],
 }
 
 PRIMED: dict[str, int] = {"image_cls_timm": 2, "clip_wds": 1, "metric_learning": 2, "ssl_dinov2": 2, "cinic10_lance": 1,
-                          "flickr8k_clip": 1, "flow_raft": 2, "s2v_talkverse": 2, "ava256": 2}
+                          "flickr8k_clip": 1, "flow_raft": 2, "s2v_talkverse": 2, "ava256": 2,
+                          "vlm_llamafactory": 1}
 
 
 def args(name: str, root: str = DEFAULT_ROOT) -> list[str]:

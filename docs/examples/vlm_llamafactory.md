@@ -58,14 +58,19 @@ To reproduce, run `python zoo/vlm_llamafactory/bench.py DATA PRIMED_DIR MODEL_DI
 
 | loader | rate | vs original | RAM added | first batch |
 |---|---|---|---|---|
-| LlamaFactory (12 workers) | 118/s | | 3.6 GB | 2.16 s |
-| PyTorch, optimised (12 workers) | 937/s | x7.9 | 1.1 GB | 0.68 s |
-| Forebay as-is (JPEG files) | 1,087/s | x9.2 | 0.7 GB | 0.66 s |
-| Forebay tuned | 1,387/s | x11.7 | 0.7 GB | 0.71 s |
+| LlamaFactory (8 workers) | 123/s | | 3.6 GB | 1.23 s |
+| PyTorch, optimised (12 workers) | 920/s | x7.5 | 1.4 GB | 0.78 s |
+| Forebay as-is (JPEG files) | 1,079/s | x8.7 | 0.6 GB | 0.64 s |
+| Forebay tuned | 1,364/s | x11.0 | 0.7 GB | 0.63 s |
+| Forebay primed + tuned | 1,805/s | x14.6 | 0.7 GB | 0.66 s |
 
 The optimised PyTorch loader is `reference_optimized.py`. It starts from conversations that are already tokenized, with their
 image sizes and positions. Its workers decode and resize with torchvision and send uint8 patches, and the GPU does the rest.
 Forebay decodes these photos on the CPU, so both are limited by its cores.
+
+The primed copy holds each photo at the size the model takes, as JPEG at quality 95, so its pixels are close to
+LlamaFactory's and not equal to them. COCO's photos are small, 0.27 megapixels on average. Larger photos gain more:
+[Priming the images](../guides/language-models.md#priming-the-images) says why.
 
 ## Caveats
 
