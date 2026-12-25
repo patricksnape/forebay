@@ -131,7 +131,6 @@ SOURCES = (
     "Fields",
     "Bytes",
     "Python",
-    "Tiles",
 )
 UNITS = (
     "Rows",

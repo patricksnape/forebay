@@ -181,9 +181,14 @@ def check(plan: Plan, sources: Sequence[Any]) -> None:
                 "in seconds"
             )
         for c in cols:
-            if isinstance(s, Image) and c in images_of:
-                _check_shared(plan, images_of[c], s)
-                continue
+            if isinstance(s, Image):
+                several = _several_images(plan, s)
+                if several:
+                    _check_several(plan, s)
+                if c in images_of:
+                    if not several:
+                        _check_shared(plan, images_of[c], s)
+                    continue
             if isinstance(s, Image):
                 images_of[c] = s
             if c in seen and not (decoded and c in by_decoders):
@@ -252,8 +257,35 @@ _DECODING = (
     "pixels",
     "jpeg2000",
     "tiff",
-    "select",
 )
+
+
+def _several_images(plan: Plan, s: Image) -> bool:
+    """Whether each row of the column `s` reads holds a conversation's images (`Codec.IMAGES`)."""
+    k = _kinds(plan).get(s.column)
+    if k is not None and k.codec is Codec.IMAGES:
+        return True
+    if s.select is not None:
+        raise ValueError(
+            f"Pipeline: {_name(s)} with select=forebay.Patches() reads the images of conversations "
+            "(forebay.ingest.tokenize(column=forebay.ingest.Chat(images=...))), and the column "
+            "holds others: cut patches of one image per row with Plan(units=forebay.Patches(...))"
+        )
+    return False
+
+
+def _check_several(plan: Plan, s: Image) -> None:
+    """Raise unless image `s`, which reads the images of conversations, is read as they can be.
+
+    Raises:
+        ValueError: The plan's units are not whole rows, or an option of `s` does not apply."""
+    who = f"Pipeline: {_name(s)} reads the images of conversations"
+    if plan.units != Rows() or isinstance(plan.batching, Buckets):
+        raise ValueError(f"{who}, whole rows at a time: Plan(units=forebay.Rows()), no Buckets")
+    plain = Image(s.column)
+    for o in (*_DECODING, "role", "random_group"):
+        if getattr(s, o) != getattr(plain, o):
+            raise ValueError(f"{who}: {o}={getattr(s, o)!r} does not apply to them")
 
 
 def _check_shared(plan: Plan, first: Image, s: Image) -> None:
@@ -276,7 +308,6 @@ def _check_shared(plan: Plan, first: Image, s: Image) -> None:
         (s.jpeg2000 is Jpeg2000.GPU, "jpeg2000=forebay.Jpeg2000.GPU"),
         (s.tiff is Tiff.GPU, "tiff=forebay.Tiff.GPU"),
         (s.decompress is Decompress.GPU, "decompress=forebay.Decompress.GPU"),
-        (s.select is not None, "select=forebay.Tiles(...)"),
         (plan.units != Rows(), f"Plan(units={_unit_repr(plan.units)})"),
         (isinstance(plan.batching, Buckets), "Plan(batching=forebay.Buckets(...))"),
     ):
@@ -571,17 +602,23 @@ def _patched(p: Pipeline, u: Patches, sources: Sequence[Any]) -> Pipeline:
 
 
 def _image(p: Pipeline, plan: Plan, src: Image, first: bool, sources: Sequence[Any]) -> Pipeline:
+    from forebay import _decode
     from forebay._decode import Decoder
 
-    if src.select is not None:
-        if not isinstance(plan.units, Rows) or plan.units != Rows():
-            raise ValueError(
-                f"Pipeline: {_name(src)} with select=forebay.Tiles(...) reads whole rows: "
-                "Plan(units=forebay.Rows())"
-            )
-        return p._add_lane(
-            Decoder("image_tiles", column=src.column, options={"tile": int(src.select.side)})
-        )
+    if _several_images(plan, src):
+        # (one decode of the column makes every output its images ask for)
+        lane = next((d for d in p._decoders if d.name == src.column), None)
+        options = {} if lane is None else dict(lane.decoder.options)
+        if src.select is not None:
+            if "patches" in options:
+                raise ValueError(
+                    f"Pipeline: {_name(src)}: two images with select=forebay.Patches() deliver the "
+                    "same patches"
+                )
+            options["patches"] = src.key
+        else:
+            options[_decode.whole_option(src.key)] = _decode.UNSIZED
+        return p._add_lane(Decoder(_decode.CHAT_IMAGES, options, column=src.column))
     b = plan.batching
     buckets = bucket_of = None
     if first and isinstance(b, Buckets):
@@ -1074,6 +1111,7 @@ def derived_keys(p: Pipeline) -> dict[str, str]:
     a mosaic's kept-box sources."""
     from forebay import _list_fields
     from forebay import _routing
+    from forebay._decode import CHAT_IMAGES
     from forebay._routing import Engine
     from forebay.keys import (
         ImageKey,
@@ -1109,11 +1147,12 @@ def derived_keys(p: Pipeline) -> dict[str, str]:
     for vd in ([p._video] if p._video is not None else []) + list(p._more_videos):
         for feat in vd.feats:
             add(length_of(feat[0]), f"the lengths of tensor {feat[0]!r}")
-    # A decoder's first output is its source's key; the rest derive from it.
+    # A decoder's first output is its source's key; the rest derive from it. (Each output of a
+    # conversation's images is a source's.)
     for eng in p._decoders:
         outs = eng.outputs()
         for i, o in enumerate(outs):
-            if i:
+            if i and eng.decoder.name != CHAT_IMAGES:
                 add(o.name, f"the decoder output {o.name!r}")
             if o.ragged:
                 add(offsets_of(o.name), f"the offsets of decoder output {o.name!r}")
@@ -1180,11 +1219,14 @@ def engine_keys(p: Pipeline, s: Any) -> tuple[str, ...]:
     (`"video"` for the one camera, `"audio"`, `"tokens"`); several cameras write each camera's
     column, and a decoder its first output. `Text` and the neighbour rows of `Fields(rows=)` are
     stages that write the source's own keys."""
+    from forebay._decode import CHAT_IMAGES
     from forebay.keys import VideoKey
 
     if isinstance(s, Image):
         if p._media is not None:
             return (VideoKey.VIDEO.value,)
+        if any(d.decoder.name == CHAT_IMAGES and d.name == s.column for d in p._decoders):
+            return (s.key,)
         # (the images of one column: each one's own key)
         named = any(m.key == s.key for m in p._more_images if m.name)
         named = named or (p._image is not None and p._image.name == s.key)

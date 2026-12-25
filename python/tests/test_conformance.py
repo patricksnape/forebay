@@ -366,17 +366,18 @@ def _arrays(b: dict[str, Any]) -> None:
         np.testing.assert_array_equal(np.asarray(b["emb"])[off[i] : off[i + 1]], _array_of(r))
 
 
-def _tiles(b: dict[str, Any]) -> None:
-    """Row r's slot: r % 3 images, its frames (each image's tiles) all of the solid 10 * r."""
-    frames = np.asarray(b[forebay.keys.offsets_of("images")])
-    tiles = np.asarray(b[forebay.keys.offsets_of("image_tiles")])
+def _patches_of(b: dict[str, Any]) -> None:
+    """Row r's slot: r % 3 images, their patches and overviews all of the solid 10 * r."""
+    patches = np.asarray(b[forebay.keys.offsets_of("patches")])
+    images = np.asarray(b[forebay.keys.offsets_of("overview")])
+    counts = np.asarray(b["image_patches"])
+    assert np.asarray(b["overview"]).shape[1:] == (3, 32, 48)
     for i, r in enumerate(np.asarray(b["row"]).tolist()):
-        assert tiles[i + 1] - tiles[i] == r % 3, (i, r)
-        assert (
-            int(np.asarray(b["image_tiles"])[tiles[i] : tiles[i + 1]].sum())
-            == frames[i + 1] - frames[i]
-        ), (i, r)
-        assert (np.asarray(b["images"])[frames[i] : frames[i + 1]] == 10 * r).all(), (i, r)
+        own = slice(images[i], images[i + 1])
+        assert images[i + 1] - images[i] == r % 3, (i, r)
+        assert counts[own].sum() == patches[i + 1] - patches[i], (i, r)
+        assert (np.asarray(b["patches"])[patches[i] : patches[i + 1]] == 10 * r).all(), (i, r)
+        assert (np.asarray(b["overview"])[own] == 10 * r).all(), (i, r)
 
 
 def _at(t: Any, la: Any, lo: Any) -> Any:
@@ -451,12 +452,15 @@ EXECUTORS: dict[str, tuple[str, Make, list[Callable[[dict[str, Any]], None]], in
         [_arrays, _uid],
         4,
     ),
-    "image_tiles": (
+    "chat_images": (
         "chats",
         lambda p: forebay.Pipeline(
-            p, forebay.Image(CHAT.IMAGES, select=forebay.Tiles()), forebay.Fields(*CHAT.COLUMNS)
-        ),
-        [_tiles],
+            p,
+            forebay.Image(CHAT.IMAGES, name="patches", select=forebay.Patches()),
+            forebay.Image(CHAT.IMAGES, name="overview"),
+            forebay.Fields(*CHAT.COLUMNS),
+        ).transform(forebay.Resize((32, 48)), columns=["overview"]),
+        [_patches_of],
         4,
     ),
     "zarr": (

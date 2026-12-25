@@ -574,10 +574,14 @@ def _zarr(name: str, data: Path, tokens: Path, tokens_small: Path) -> Any:
 def _vlm(name: str, data: Path, tokens: Path, tokens_small: Path) -> Any:
     import forebay
 
-    # (conversations with images: the image_tiles decoder beside the list fields, on the GPU)
+    # (conversations with images: the images' patches and overviews beside the list fields, on the GPU)
     plan = forebay.Plan(forebay.Dataset(str(data / "vlm" / "ds")), global_batch_size=8, seed=0)
-    return forebay.Pipeline(plan, forebay.Image(forebay.ingest.Chat.IMAGES, select=forebay.Tiles()),
-                            forebay.Fields(*forebay.ingest.Chat.COLUMNS)).to_torch("cuda:0")
+    images = forebay.ingest.Chat.IMAGES
+    return forebay.Pipeline(
+        plan, forebay.Image(images, name="patches", select=forebay.Patches()), forebay.Image(images, name="overview"),
+        forebay.Fields(*forebay.ingest.Chat.COLUMNS),
+    ).transform(forebay.Resize((512, 512), interpolation=forebay.Interpolation.LANCZOS),
+                columns=["overview"]).to_torch("cuda:0")
 
 
 @_workload("npy")

@@ -209,7 +209,7 @@ def _textured(rng, h, w):
     return np.clip(im, 0, 255).astype(np.uint8)
 
 
-@pytest.mark.parametrize("filt", ["BILINEAR", "BICUBIC"])
+@pytest.mark.parametrize("filt", ["BILINEAR", "BICUBIC", "LANCZOS"])
 @pytest.mark.parametrize("size", [224, 40, 600], ids=["mild", "strong", "upscale"])
 @pytest.mark.parametrize("op", ["resize", "crop"])
 def test_resizes_are_pils(tmp_path, op, size, filt):

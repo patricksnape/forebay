@@ -1,5 +1,6 @@
 //! forebay's image formats: the image lane ([`image`]: encoded images decoded, cropped and resized into device or
-//! host batches) and the `image_tiles` decoder ([`decode`]: an image as tiles, on the CPU decoder extension point).
+//! host batches) and the `chat_images` decoder ([`decode`]: a conversation's images as patches and resized whole, on the CPU
+//! decoder extension point).
 #[doc(hidden)]
 pub mod decode;
 pub mod image;

@@ -583,6 +583,8 @@ class Interpolation(Option):
     """Antialiased bilinear, as in PIL and torchvision."""
     BICUBIC = "bicubic"
     """Antialiased bicubic, as in PIL and torchvision. OpenCLIP uses it."""
+    LANCZOS = "lanczos"
+    """Antialiased Lanczos with three lobes, as in PIL. SmolVLM and Idefics3 use it."""
     AREA = "area"
     """Area averaging, as OpenCV's `INTER_AREA`. `forebay.prime` resizes with it."""
     NEAREST = "nearest"
@@ -881,6 +883,9 @@ class Codec(Option):
     VOLUME = "volume"
     """One array of a volume dataset (`forebay.ingest.volumes`): 3-D chunks compressed one by
     one, located by the row's chunk index. It is read patch by patch (`Patches`), never whole."""
+    IMAGES = "images"
+    """The images of one conversation, with the sizes a vision-language model's processor resizes
+    each to (`forebay.ingest.tokenize`). `Image` reads them, as patches (`select=`) or whole."""
     ZARR = "zarr"
     """A Zarr v3 array indexed in place (`forebay.index.zarr`): read window by window
     (`forebay.Tensor(<array>)`), never whole."""

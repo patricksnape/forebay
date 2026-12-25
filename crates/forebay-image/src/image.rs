@@ -2502,6 +2502,7 @@ fn resize_cpu(
     let fir = match aug.interp {
         Interp::Bilinear => Some((FilterType::Bilinear, 1.0)),
         Interp::Bicubic => Some((FilterType::CatmullRom, 2.0)), // (Keys a = -0.5: PIL's bicubic)
+        Interp::Lanczos => Some((FilterType::Lanczos3, 3.0)),
         Interp::Area | Interp::Nearest => None,
     };
     if let (Some((filter, support)), true) = (fir, inside) {

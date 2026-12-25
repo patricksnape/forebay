@@ -9,7 +9,7 @@ pads, a pixel on the edge weighted by the share of its footprint inside. MODE 2:
 footprint's area (past the image: black where the crop pads, the edge pixel where it clamps). MODE
 3: nearest, the source pixel under the output pixel's centre, floor(c0 + (u + 1/2) s) in float32
 with one fused multiply-add (the CPU path computes the same), so values such as mask labels never
-blend.
+blend. MODE 4: PIL's antialiased Lanczos (3 lobes, support 3 x the downscale), with MODE 1's edges.
 
 descs: the CropDesc array (40 bytes each: u64 offset; i32 width, height; f32 x, y, w, h; i32 flip),
 passed three times as int64 / int32 / float32 views."""
@@ -30,12 +30,25 @@ def _cubic(x):
 
 
 @triton.jit
+def _lanczos(x):
+    """Lanczos with 3 lobes: sinc(x) sinc(x / 3)."""
+    t = tl.abs(x)
+    near = t < 1e-4
+    d = tl.where(near, 1.0, t)
+    # (3 / pi^2)
+    v = 0.3039635509270133 * libdevice.sinpi(d) * libdevice.sinpi(d / 3.0) / (d * d)
+    return tl.where(near, 1.0, tl.where(t < 3.0, v, 0.0))
+
+
+@triton.jit
 def _weight(x, MODE):
-    """The filter at x, a distance in downscaled source pixels: a triangle, or Keys' cubic."""
+    """The filter at x, in downscaled source pixels: a triangle, Keys' cubic or Lanczos."""
     if MODE == 0:
         w = tl.maximum(1.0 - tl.abs(x), 0.0)
-    else:
+    elif MODE == 1:
         w = _cubic(x)
+    else:
+        w = _lanczos(x)
     return w
 
 
@@ -125,10 +138,10 @@ def _crop_resize(
     c2 = tl.zeros([BLOCK], tl.float32)
     wf = w.to(tl.float32)
     hf = h.to(tl.float32)
-    if MODE <= 1:
+    if (MODE <= 1) | (MODE == 4):
         # The taps within support x the downscale of the output pixel's centre, their weights
         # normalised over the image (per item: the tap counts are this program's scalars).
-        support = tl.where(MODE == 0, 1.0, 2.0)
+        support = tl.where(MODE == 0, 1.0, tl.where(MODE == 1, 2.0, 3.0))
         fsx = tl.maximum(sx, 1.0)
         fsy = tl.maximum(sy, 1.0)
         ifx = 1.0 / fsx

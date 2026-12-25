@@ -1,5 +1,5 @@
 """Conversations with images: forebay.ingest.tokenize(column=forebay.ingest.Chat(images=...)) and
-the image_tiles decoder against SmolVLM's processor, TRL's collator and the model's loss. Skipped
+its images against SmolVLM's processor, TRL's collator and the model's loss. Skipped
 without transformers, trl, torch and the processor (from the Hugging Face hub or its cache)."""
 
 from __future__ import annotations
@@ -15,6 +15,7 @@ import pytest
 import forebay
 
 MODEL = "HuggingFaceTB/SmolVLM-256M-Instruct"
+OVERVIEW = forebay.Resize((512, 512), interpolation=forebay.Interpolation.LANCZOS)
 SIZES = {"cat.jpg": (640, 480), "dog.jpg": (300, 500), "sign.jpg": (512, 512)}
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "docs" / "snippets"))
 
@@ -74,10 +75,11 @@ def _batch(ds: str, n: int) -> Any:
     plan = forebay.Plan(forebay.Dataset(ds), global_batch_size=n, seed=0)
     pipe = forebay.Pipeline(
         plan,
-        forebay.Image(forebay.ingest.Chat.IMAGES, select=forebay.Tiles()),
+        forebay.Image(forebay.ingest.Chat.IMAGES, name="patches", select=forebay.Patches()),
+        forebay.Image(forebay.ingest.Chat.IMAGES, name="overview"),
         forebay.Fields(*forebay.ingest.Chat.COLUMNS),
-    ).to_torch("cpu")
-    return next(iter(pipe.epoch(0)))[1]
+    ).transform(OVERVIEW, columns=["overview"])
+    return next(iter(pipe.to_torch("cpu").epoch(0)))[1]
 
 
 def _reference(
@@ -144,10 +146,10 @@ def test_ids_labels_and_pixels_match_the_processor(
         assert int(got["attention_mask"].sum(1).max()) == max_length
     for key in ("input_ids", "attention_mask", "labels", "pixel_attention_mask"):
         assert torch.equal(got[key], ref[key]), key
-    # In 8-bit levels.
+    # The same 8-bit pixels.
     d = (got["pixel_values"] - ref["pixel_values"]).abs() * 127.5
-    assert float(d.mean()) < 0.5 and float(d.max()) <= 16, (float(d.mean()), float(d.max()))
-    # Each image's first id is the processor's first token around it, and its frames add up.
+    assert float(d.max()) < 0.01, (float(d.mean()), float(d.max()))
+    # Each image's first id is the processor's first token around it, and its patches add up.
     ids, starts = batch["input_ids"], batch["image_starts"]
     offs, img_offs = (
         batch[forebay.keys.offsets_of("input_ids")],
@@ -157,11 +159,84 @@ def test_ids_labels_and_pixels_match_the_processor(
     for i in range(len(rows)):
         for s in starts[img_offs[i] : img_offs[i + 1]].tolist():
             assert int(ids[offs[i] + s]) == fake
-    tiles = batch["image_tiles"]
-    frame_offs = batch[forebay.keys.offsets_of("images")]
-    t_offs = batch[forebay.keys.offsets_of("image_tiles")]
+    counts, p_offs = batch["image_patches"], batch[forebay.keys.offsets_of("patches")]
     for i in range(len(rows)):
-        assert int(tiles[t_offs[i] : t_offs[i + 1]].sum()) == int(frame_offs[i + 1] - frame_offs[i])
+        assert int(counts[img_offs[i] : img_offs[i + 1]].sum()) == int(p_offs[i + 1] - p_offs[i])
+    assert torch.equal(batch[forebay.keys.offsets_of("overview")], img_offs)
+
+
+def _conversations(tmp_path: Path, processor: Any) -> forebay.Plan:
+    src = _data(tmp_path, RECORDS[:3])
+    column = forebay.ingest.Chat(images="images")
+    forebay.ingest.tokenize(str(tmp_path / "ds"), src, processor, column=column)
+    ds = forebay.Dataset(str(tmp_path / "ds"))
+    return forebay.Plan(ds, global_batch_size=3, shuffle=forebay.Shuffle.NONE)
+
+
+def _first(pipe: forebay.Pipeline) -> Any:
+    return next(iter(pipe.to_torch("cpu").epoch(0)))[1]
+
+
+def test_whole_images_of_several_sizes_and_filters_come_beside_the_patches(
+    tmp_path: Path, processor: Any
+) -> None:
+    """Each source delivers what it delivers alone, and each filter resizes as PIL's does."""
+    import torch
+    from PIL import Image
+
+    plan = _conversations(tmp_path, processor)
+    images = forebay.ingest.Chat.IMAGES
+    small = {
+        "a": forebay.Resize((96, 128), interpolation=forebay.Interpolation.BICUBIC),
+        "b": forebay.Resize((64, 64)),
+    }
+    pipe = forebay.Pipeline(
+        plan,
+        forebay.Image(images, name="a"),
+        forebay.Image(images, name="p", select=forebay.Patches()),
+        forebay.Image(images, name="b"),
+    )
+    for name, resize in small.items():
+        pipe = pipe.transform(resize, columns=[name])
+    together = _first(pipe)
+    alone = _first(forebay.Pipeline(plan, forebay.Image(images, select=forebay.Patches())))
+    assert torch.equal(together["p"], alone[images]) and len(alone[images])
+    for name, resize in small.items():
+        one = _first(forebay.Pipeline(plan, forebay.Image(images)).transform(resize))
+        assert torch.equal(together[name], one[images])
+        assert together[forebay.keys.offsets_of(name)].tolist() == [0, 0, 1, 3]
+    # The last image, 512 x 512, is resized from the processor's size of it, 2048 x 2048.
+    im = Image.open(tmp_path / "sign.jpg").convert("RGB")
+    im = im.resize((2048, 2048), Image.Resampling.LANCZOS)
+    for name, filt in (("a", Image.Resampling.BICUBIC), ("b", Image.Resampling.BILINEAR)):
+        got = together[name][-1].permute(1, 2, 0).numpy().astype(int)
+        want = np.asarray(im.resize((got.shape[1], got.shape[0]), filt)).astype(int)
+        assert np.abs(got - want).max() <= 1, (name, np.abs(got - want).max())
+
+
+def test_options_that_do_not_apply_to_conversations_images_are_refused(
+    tmp_path: Path, processor: Any
+) -> None:
+    plan = _conversations(tmp_path, processor)
+    images = forebay.ingest.Chat.IMAGES
+    whole = forebay.Pipeline(plan, forebay.Image(images))
+    patches = forebay.Image(images, name="p", select=forebay.Patches())
+    with pytest.raises(ValueError, match="have sizes of their own"):
+        next(iter(whole.to_torch("cpu").epoch(0)))
+    with pytest.raises(ValueError, match="one forebay.Resize"):
+        whole.transform(forebay.RandomResizedCrop(64))
+    with pytest.raises(ValueError, match="one forebay.Resize"):
+        forebay.Pipeline(plan, patches).transform(forebay.Resize((64, 64)))
+    with pytest.raises(ValueError, match="sized twice"):
+        whole.transform(forebay.Resize((64, 64))).transform(forebay.Resize((32, 32)))
+    with pytest.raises(ValueError, match="same patches"):
+        forebay.Pipeline(plan, patches, forebay.Image(images, name="q", select=forebay.Patches()))
+    with pytest.raises(ValueError, match="does not apply"):
+        forebay.Pipeline(plan, forebay.Image(images, jpeg=forebay.Jpeg.GPU))
+    with pytest.raises(ValueError, match="alone"):
+        forebay.Image(images, select=forebay.Patches((14, 14)))
+    with pytest.raises(ValueError, match="give the patches' size"):
+        forebay.Patches(per_row=2)
 
 
 def test_loss_mask_counts_the_assistant_turn_only(tmp_path: Path, processor: Any) -> None:
@@ -215,10 +290,10 @@ def test_a_cut_through_an_image_drops_the_image(tmp_path: Path, processor: Any) 
     batch = _batch(str(tmp_path / "ds"), 1)
     assert batch["input_ids"].tolist() == ids[:second]
     assert batch["image_index"].tolist() == [0]
-    frames = int(batch["image_tiles"][0])
-    ref = np.asarray(full["pixel_values"][0][:frames])
-    got = (batch["images"].numpy().astype(np.float32) / 255 - 0.5) / 0.5
-    assert got.shape == ref.shape and float(np.abs(got - ref).mean()) * 127.5 < 0.5
+    ref = np.asarray(full["pixel_values"][0][: int(batch["image_patches"][0]) + 1])
+    frames = np.concatenate([batch["patches"].numpy(), batch["overview"].numpy()])
+    got = (frames.astype(np.float32) / 255 - 0.5) / 0.5
+    assert got.shape == ref.shape and float(np.abs(got - ref).max()) * 127.5 < 0.01
 
 
 @pytest.mark.filterwarnings("ignore:forebay. 1 sample")
@@ -241,7 +316,7 @@ def test_a_corrupt_image_replaces_the_whole_conversation(tmp_path: Path, process
     rows = batch["row"].tolist()
     assert len(set(rows)) == 2
     by_row = {int(r): i for i, r in enumerate(clean["row"].tolist())}
-    for key in ("input_ids", "images"):
+    for key in ("input_ids", "patches", "overview"):
         o, co = batch[forebay.keys.offsets_of(key)], clean[forebay.keys.offsets_of(key)]
         for i, r in enumerate(rows):
             j = by_row[r]

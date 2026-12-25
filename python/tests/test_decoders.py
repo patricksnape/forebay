@@ -116,7 +116,7 @@ def test_the_registry_lists_its_decoders_and_refuses_unknown_names_and_options()
     assert {"npy", "pointcloud"} <= set(names)
     with pytest.raises(
         ValueError,
-        match=r'no decoder named "nope" in this build \(decoders: npy, image_tiles, pointcloud',
+        match=r'no decoder named "nope" in this build \(decoders: npy, chat_images, pointcloud',
     ):
         forebay.Decoder("nope").outputs()
     with pytest.raises(ValueError, match='unknown option "colour"'):

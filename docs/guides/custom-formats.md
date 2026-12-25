@@ -73,10 +73,10 @@ in `forebay.Decoder("pointcloud", {"intensity": True})`.
 |---|---|---|---|
 | `pointcloud` | Binary little-endian PLY files | `points`, delivered under the source's name: ragged `float32`, `(N, 3)` per sample | `intensity`: if `True`, adds `<name>_intensity`, `float32` `(N,)` |
 | `npy` | Raw little-endian rows, as the column's kind `Kind(forebay.Codec.RAW, dtype, (None, *row))` describes them. These are `.npy` files indexed by `forebay.index.files` or `forebay.index.table`, or a `forebay.writer.Tensor(dtype, (None, ...))` column. | The column's name: the rows, ragged. Null where a row has no bytes. | None. The kind gives the dtype and row shape. |
-| `image_tiles` | The images that `forebay.ingest.tokenize(column=forebay.ingest.Chat(images=...))` writes ([Conversations with images](language-models.md#conversations-with-images)) | The column's name: ragged `uint8`, `(frames, 3, tile, tile)` per sample | `tile`: the size of a tile, 512 by default |
 
-You rarely need to name the last two. `forebay.Tensor` uses `npy` when it reads a column
-of `.npy` rows, and `forebay.Image(select=forebay.Tiles())` uses `image_tiles`.
+You rarely need to name `npy`: `forebay.Tensor` uses it when it reads a column of `.npy` rows.
+`forebay.Decoder.available()` also lists `chat_images`, which `forebay.Image` uses to read the
+images of [conversations](language-models.md#conversations-with-images).
 
 A misspelt name or option raises an error when you build the pipeline. The error lists the
 ones that exist.

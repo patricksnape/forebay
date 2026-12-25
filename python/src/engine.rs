@@ -1963,9 +1963,10 @@ fn parse_interpolation(name: &str) -> PyResult<forebay_image::image::Interp> {
         "bicubic" => Interp::Bicubic,
         "area" => Interp::Area,
         "nearest" => Interp::Nearest,
+        "lanczos" => Interp::Lanczos,
         _ => {
             return Err(PyValueError::new_err(
-                "interpolation: 'bilinear', 'bicubic', 'area' or 'nearest'",
+                "interpolation: 'bilinear', 'bicubic', 'lanczos', 'area' or 'nearest'",
             ));
         }
     })

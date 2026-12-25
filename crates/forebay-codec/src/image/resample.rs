@@ -19,6 +19,8 @@ pub enum Filter {
     Area,
     /// The source pixel under the output pixel's centre: values never blend.
     Nearest,
+    /// PIL's antialiased Lanczos (3 lobes), normalised over the image.
+    Lanczos,
 }
 
 impl Filter {
@@ -34,6 +36,7 @@ impl Filter {
         match self {
             Filter::Bilinear => s.max(1.0) - s / 2.0 + 1.0,
             Filter::Bicubic => 2.0 * s.max(1.0) - s / 2.0 + 1.0,
+            Filter::Lanczos => 3.0 * s.max(1.0) - s / 2.0 + 1.0,
             Filter::Area | Filter::Nearest => 0.0,
         }
     }
@@ -47,6 +50,19 @@ fn cubic(x: f32) -> f32 {
         ((a + 2.0) * t - (a + 3.0)) * t * t + 1.0
     } else if t < 2.0 {
         ((a * t - 5.0 * a) * t + 8.0 * a) * t - 4.0 * a
+    } else {
+        0.0
+    }
+}
+
+/// Lanczos with 3 lobes: sinc(x) sinc(x / 3).
+fn lanczos(x: f32) -> f32 {
+    let t = x.abs();
+    if t < 1e-4 {
+        1.0
+    } else if t < 3.0 {
+        let p = std::f32::consts::PI * t;
+        3.0 * p.sin() * (p / 3.0).sin() / (p * p)
     } else {
         0.0
     }
@@ -149,8 +165,12 @@ impl Taps {
         }
         let f = s.max(1.0);
         let c = c0 + (u + 0.5) * s;
-        let bicubic = filter == Filter::Bicubic;
-        let reach = if bicubic { 2.0 * f } else { f };
+        let (support, kernel): (f32, fn(f32) -> f32) = match filter {
+            Filter::Bicubic => (2.0, cubic),
+            Filter::Lanczos => (3.0, lanczos),
+            _ => (1.0, |x| (1.0 - x.abs()).max(0.0)),
+        };
+        let reach = support * f;
         // The pixels there are: the image, extended to the box by its edge pixels where it clamps.
         let (lo, hi) = match pad {
             true => (0.0, nf),
@@ -160,7 +180,7 @@ impl Taps {
         let inside = |x: &f32| (0.0..=nf).contains(x);
         let cover = if !pad {
             1.0
-        } else if bicubic {
+        } else if filter != Filter::Bilinear {
             inside(&c) as u32 as f32
         } else {
             let k = (s.ceil() as usize).clamp(1, 4);
@@ -170,14 +190,7 @@ impl Taps {
         let from = (c - reach + 0.5).floor().max(lo);
         let to = (c + reach + 0.5).floor().min(hi);
         let per = 1.0 / f;
-        let weight = |x: f32| {
-            let x = (x - c + 0.5) * per;
-            if bicubic {
-                cubic(x)
-            } else {
-                (1.0 - x.abs()).max(0.0)
-            }
-        };
+        let weight = |x: f32| kernel((x - c + 0.5) * per);
         let xs = || {
             (0..(2.0 * reach).ceil() as usize)
                 .map(|i| from + i as f32)
@@ -490,9 +503,10 @@ mod tests {
         }
     }
 
-    const FILTERS: [Filter; 4] = [
+    const FILTERS: [Filter; 5] = [
         Filter::Bilinear,
         Filter::Bicubic,
+        Filter::Lanczos,
         Filter::Area,
         Filter::Nearest,
     ];
@@ -637,13 +651,11 @@ mod tests {
             let (u, mf) = (u as f64, m as f64);
             let clamp = |x: f64| x.clamp(0.0, mf - 1.0) as usize;
             match f {
-                Filter::Bilinear | Filter::Bicubic => {
-                    let bicubic = f == Filter::Bicubic;
+                Filter::Bilinear | Filter::Bicubic | Filter::Lanczos => {
                     let (g, x) = (s.max(1.0), c0 + (u + 0.5) * s);
-                    let k = if bicubic {
-                        1.0
-                    } else {
-                        s.ceil().clamp(1.0, 4.0)
+                    let k = match f {
+                        Filter::Bilinear => s.ceil().clamp(1.0, 4.0),
+                        _ => 1.0,
                     };
                     let at = |i: usize| c0 + (u + (i as f64 + 0.5) / k) * s;
                     let inside = |x: &f64| !pad || (0.0..=mf).contains(x);
@@ -659,10 +671,10 @@ mod tests {
                     let all: Vec<_> = (lo..hi)
                         .map(|i| {
                             let d = (i as f64 + 0.5 - x) / g;
-                            let t = if bicubic {
-                                cubic(d as f32) as f64
-                            } else {
-                                (1.0 - d.abs()).max(0.0)
+                            let t = match f {
+                                Filter::Bicubic => cubic(d as f32) as f64,
+                                Filter::Lanczos => lanczos(d as f32) as f64,
+                                _ => (1.0 - d.abs()).max(0.0),
                             };
                             (clamp(i as f64), t)
                         })

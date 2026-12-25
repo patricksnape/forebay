@@ -256,7 +256,7 @@ indexes a capture came from survive a new index of the data.
 | `patches-replace` | `patches` with every 8th volume failing (injected), replaced whole |
 | `patches-cpu` | `patches` on a CPU pipeline |
 | `zarr` | `forebay.Tensor` of a Zarr v3 array's windows, decoded pool at 256 MiB, host |
-| `vlm` | `forebay.Image(select=forebay.Tiles())` with the chat list fields, GPU |
+| `vlm` | `forebay.Image(select=forebay.Patches())` and the whole images with the chat list fields, GPU |
 | `npy` | `forebay.Tensor`: ragged float32 arrays stored as raw rows (the kind `(None, 16)`), with a scalar field, GPU |
 | `npy-replace` | `npy` with every 100th blob 4 bytes short of whole rows, replaced whole |
 | `pointcloud` | `forebay.Tensor(decoder=forebay.Decoder("pointcloud", options={"intensity": True}))`: binary PLY, GPU |

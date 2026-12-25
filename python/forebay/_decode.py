@@ -27,6 +27,19 @@ if TYPE_CHECKING:
 OptionValue: TypeAlias = bool | int | float | str | Sequence[int]
 
 
+#: The decoder of the images of conversations (`Codec.IMAGES`), which `forebay.Image` reads. Its
+#: options: "patches", the batch key of the patches, and `whole_option(key)`, `[height, width,
+#: filter]`, for each batch key of whole images.
+CHAT_IMAGES = "chat_images"
+#: The whole images no `transform` has sized.
+UNSIZED = [0, 0, 0]
+
+
+def whole_option(key: str) -> str:
+    """The `CHAT_IMAGES` option that delivers whole images as batch key `key`."""
+    return f"image.{key}"
+
+
 class DecoderOutput(NamedTuple):
     """One output a decoder declares.
 

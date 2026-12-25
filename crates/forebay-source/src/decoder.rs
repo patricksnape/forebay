@@ -100,11 +100,13 @@ pub enum Codec {
     ShuffleZstd,
     Volume,
     Zarr,
+    /// A row's images, each with the sizes a processor resizes it to (`forebay.ingest.tokenize`).
+    Images,
 }
 
 impl Codec {
     /// Every codec.
-    pub const ALL: [Codec; 20] = [
+    pub const ALL: [Codec; 21] = [
         Codec::Opaque,
         Codec::Auto,
         Codec::Jpeg,
@@ -125,6 +127,7 @@ impl Codec {
         Codec::ShuffleZstd,
         Codec::Volume,
         Codec::Zarr,
+        Codec::Images,
     ];
 
     /// The wire name, as a manifest records it (`"raw"`, `"npy"`, ...).
@@ -150,6 +153,7 @@ impl Codec {
             Codec::ShuffleZstd => "shuffle-zstd",
             Codec::Volume => "volume",
             Codec::Zarr => "zarr",
+            Codec::Images => "images",
         }
     }
 

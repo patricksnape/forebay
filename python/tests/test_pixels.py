@@ -183,12 +183,7 @@ def test_alpha_is_kept_or_dropped_and_grey_repeats(tmp_path, device):
 @pytest.mark.skipif(not GPU, reason="GPU test")
 @pytest.mark.parametrize(
     "interp",
-    [
-        forebay.Interpolation.BILINEAR,
-        forebay.Interpolation.BICUBIC,
-        forebay.Interpolation.AREA,
-        forebay.Interpolation.NEAREST,
-    ],
+    list(forebay.Interpolation),
 )
 def test_cpu_and_gpu_crops_agree(tmp_path, interp):
     images = [RNG.integers(0, 65536, (40, 50, 2), dtype=np.uint16) for _ in range(4)]
@@ -280,12 +275,7 @@ def test_a_jpeg_becomes_grey(tmp_path, device, mode):
 @pytest.mark.parametrize("dct", [True, False])
 @pytest.mark.parametrize(
     "interp",
-    [
-        forebay.Interpolation.BILINEAR,
-        forebay.Interpolation.BICUBIC,
-        forebay.Interpolation.AREA,
-        forebay.Interpolation.NEAREST,
-    ],
+    list(forebay.Interpolation),
 )
 def test_a_grey_jpeg_crops_as_its_rgb_batch(tmp_path, device, dct, interp):
     y, x = np.mgrid[:240, :320]

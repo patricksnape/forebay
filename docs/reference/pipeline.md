@@ -26,7 +26,6 @@ A pipeline turns a plan into batches. You build one in three steps.
     options:
       heading_level: 3
 
-::: forebay.Tiles
     options:
       heading_level: 3
 

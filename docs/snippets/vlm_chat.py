@@ -73,8 +73,15 @@ plan = forebay.Plan(
 )
 pipe = forebay.Pipeline(
     plan,
-    forebay.Image(forebay.ingest.Chat.IMAGES, select=forebay.Tiles()),
+    forebay.Image(
+        forebay.ingest.Chat.IMAGES, name="patches", select=forebay.Patches()
+    ),
+    forebay.Image(forebay.ingest.Chat.IMAGES, name="overview"),
     forebay.Fields(*forebay.ingest.Chat.COLUMNS),
+)
+pipe = pipe.transform(
+    forebay.Resize((512, 512), interpolation=forebay.Interpolation.LANCZOS),
+    columns=["overview"],
 ).to_torch("cpu")
 step, batch = next(iter(pipe.epoch(0)))
 inputs = vlm_inputs(batch, pad_id=processor.tokenizer.pad_token_id)
@@ -88,6 +95,7 @@ for row in batch["row"].tolist():
 reference = DataCollatorForVisionLanguageModeling(processor)(examples)
 for key in ("input_ids", "attention_mask", "labels", "pixel_attention_mask"):
     assert torch.equal(inputs[key], reference[key]), key
-difference = (inputs["pixel_values"] - reference["pixel_values"]).abs()
-assert float(difference.mean()) < 0.01, float(difference.mean())
+assert torch.allclose(
+    inputs["pixel_values"], reference["pixel_values"], atol=1e-6
+)
 print(tuple(inputs["input_ids"].shape), tuple(inputs["pixel_values"].shape))

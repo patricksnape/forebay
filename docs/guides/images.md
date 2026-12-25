@@ -106,6 +106,7 @@ small amount.
 | `dct_scaling=` | `True` (default) | the CPU decode uses 1/2 to 1/8 IDCT scaling when the crop is much larger than the output |
 | `interpolation=` of the sizing transform ([`forebay.Interpolation`][forebay.Interpolation]) | `BILINEAR` (default) | PIL and torchvision antialiased bilinear |
 | | `BICUBIC` | PIL and torchvision antialiased bicubic, the default of open_clip and torchvision |
+| | `LANCZOS` | PIL's antialiased Lanczos, as SmolVLM and Idefics3 resize |
 | | `AREA` | OpenCV's `INTER_AREA`: each output pixel averages the source pixels under it, weighted by overlap. It is how `forebay.prime` downscales, and the downscale of albumentations and many OpenCV pipelines |
 
 The `GPU` and `HARDWARE` JPEG decoders need `resize_on=forebay.ResizeOn.GPU` and libnvjpeg, which comes with

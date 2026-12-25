@@ -224,7 +224,8 @@ The map below pads a batch into the inputs of TRL's `DPOTrainer`: `input_ids`, `
 --8<-- "snippets/tokens_preference_map.py"
 ```
 
-The example checks the result against TRL's `DataCollatorForPreference` on the same pairs:
+The example checks the result against TRL's `DataCollatorForVisionLanguageModeling` on the same records: the ids,
+attention mask, labels, pixel mask and pixels are equal.
 
 ```python
 --8<-- "snippets/tokens_preference.py"
@@ -248,7 +249,7 @@ row of a table:
 | `input_ids` | the conversation's ids, the images' ids included, int64 |
 | `loss_mask` | uint8: 1 on the assistant turns' ids, 0 elsewhere (image ids never count) |
 | `image_starts` | per image, the position of its first id in `input_ids` |
-| `image_tiles` | per image, its frames among the decoded pixels |
+| `image_patches` | per image, its number of patches: 0 for an image that fits one |
 | `image_index` | per image, its place in the record's list of images |
 | `images` (`forebay.ingest.Chat.IMAGES`) | the images' bytes, with the sizes the processor resizes each to |
 
@@ -256,22 +257,33 @@ row of a table:
 conversation ends before that image, and the image is left out of the row with its pixels (`image_index` says which
 images a row kept).
 
-`forebay.Image(forebay.ingest.Chat.IMAGES, select=forebay.Tiles(512))` makes the processor's pixels on the engine's
-threads: it decodes each image, resizes it with a Lanczos filter as the processor does, and writes its tiles and the
-whole image resized to one tile, as uint8, channels first. The output is ragged over frames: `(frames, 3, 512, 512)`
-beside `forebay.keys.offsets_of("images")`, a sample's frames being its images' frames in order. The decoder handles
-processors that resize to a longest edge and split images into square tiles, as Idefics3's does (SmolVLM, Idefics3);
-`tokenize` refuses other processors.
+A processor of this family resizes an image, cuts it into 512 x 512 patches, and adds an overview: the whole image
+resized to one patch. The patches and the overview are two `forebay.Image` sources of the one column:
+
+| Source | Delivers |
+|---|---|
+| `forebay.Image(Chat.IMAGES, name="patches", select=forebay.Patches())` | `(patches, 3, 512, 512)`: each image's patches in row-major order |
+| `forebay.Image(Chat.IMAGES, name="overview")`, with `forebay.Resize((512, 512))` | `(images, 3, 512, 512)`: each image whole |
+
+Both are `uint8`, and ragged: a sample's patches, or images, are those between its two entries of
+`forebay.keys.offsets_of("patches")`, or `offsets_of("overview")`. Each image is read and decoded once, on the engine's
+threads. Its patches are cut from the size its processor resizes it to, and its overview is resized from that size as
+well, so the pixels are the processor's. `forebay.Interpolation.LANCZOS` is the filter SmolVLM resizes with. Leave out
+a source you do not need, and add one for each further size.
+
+Whole images of a conversation take one `forebay.Resize((height, width))` and no other transform. Normalise them in a
+`.map`, as below. `tokenize` accepts processors that resize to a longest edge and split images into square patches, as
+Idefics3's does (SmolVLM, Idefics3), and refuses others.
 
 A conversation is one row, so it is one example: its ids, masks and images are in the same slot of the same step, and
 an image that fails to decode replaces the whole conversation with another of its batch. `forebay.Fields(*forebay.ingest.Chat.COLUMNS)`
 delivers the list columns end to end beside their offsets, so `offsets_of("input_ids")` is the batch's
-`cu_seqlens`, `offsets_of("image_starts")` maps each image to its conversation, and `image_tiles` maps it to its
-frames.
+`cu_seqlens`, `offsets_of("image_starts")` maps each image to its conversation, and `image_patches` maps it to its
+patches.
 
 The map below pads a batch into the inputs of SmolVLM: `input_ids`, `attention_mask` and `labels` padded on the
-right, and `pixel_values` normalised to [-1, 1] with `pixel_attention_mask`, each sample's frames followed by zero
-frames.
+right, and `pixel_values` normalised to [-1, 1] with `pixel_attention_mask`. Each image's patches are followed by
+its overview, and each sample's frames by zero frames.
 
 ```python
 --8<-- "snippets/vlm_chat_map.py"

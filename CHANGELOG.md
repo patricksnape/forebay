@@ -9,6 +9,7 @@ All notable changes to forebay are recorded here. The format follows
 
 ### Added
 
+- `forebay.Interpolation.LANCZOS` resizes images with PIL's antialiased Lanczos filter, on the CPU and the GPU.
 - `Plan(units=forebay.Patches((height, width)))` cuts patches of 2D images at their own resolution, at random
   (`per_row=` of each image) or on a grid (`at=forebay.Grid(stride=)`). Masks, one-channel images,
   points and boxes follow the patch.
@@ -93,6 +94,11 @@ All notable changes to forebay are recorded here. The format follows
 
 ### Changed
 
+- `forebay.Image(select=forebay.Patches())` replaces `select=forebay.Tiles()` for conversations with images, and
+  delivers the patches alone. The overview, each whole image resized to one patch, is a second `forebay.Image` of the
+  column with a `forebay.Resize((512, 512), interpolation=forebay.Interpolation.LANCZOS)`; both come from one decode. The
+  column `image_tiles` is `image_patches`, which does not count the overview. Tokenize the conversations again.
+- The images of conversations equal the processor's pixels. They differed by up to 39 levels of 255 beside sharp edges.
 - `forebay.Patches(size, per_row=, at=)` replaces `forebay.Boxes(size=, per_row=, center=)` and
   `forebay.Grid(column, size=, stride=)`. `at=` takes `forebay.Anywhere()`, `Foreground`, `ByClass` or
   `forebay.Grid(stride=)`, which now describes only the spacing: `Grid("t2m", size=s, stride=t)` is

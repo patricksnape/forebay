@@ -18,14 +18,14 @@ it can read the plan's unit, and every source reads at the same address.
 
 | Source | Reads | Units |
 |---|---|---|
-| [`Image`][forebay.Image] | images | `Rows`, `Clips` (frames stored as rows) |
+| [`Image`][forebay.Image] | images | `Rows`, `Clips` (frames stored as rows), `Patches` |
 | [`Video`][forebay.Video] | clips of videos, with their audio | `Clips` |
 | [`Audio`][forebay.Audio] | audio | `Rows`, `Spans` |
 | [`Tokens`][forebay.Tokens] | a token stream | `TokenWindows` |
-| [`Text`][forebay.Text] | strings, tokens | `Rows`, video `Clips`, `Spans`, `Boxes`, `Grid` |
-| [`Tensor`][forebay.Tensor] | raw/FBZC/`.npy` arrays, volumes | `Rows`, `Clips`, `Spans`, `Boxes` |
+| [`Text`][forebay.Text] | strings, tokens | `Rows`, video `Clips`, `Spans`, `Patches` |
+| [`Tensor`][forebay.Tensor] | arrays, volumes | `Rows`, `Clips`, `Spans`, `Patches` |
 | [`Fields`][forebay.Fields] | the dataset's scalar and list columns | any |
-| [`Bytes`][forebay.Bytes] | a column's stored bytes | `Rows`, `Spans`, `Boxes` |
+| [`Bytes`][forebay.Bytes] | a column's stored bytes | `Rows`, `Spans`, `Patches` |
 | [`Python`][forebay.Python] | your own per-sample function | `Rows` |
 """
 
@@ -54,7 +54,7 @@ from forebay.options import (
     check_option,
     dtype_of,
 )
-from forebay.units import RowAt, RowOffsets
+from forebay.units import Patches, RowAt, RowOffsets
 
 if TYPE_CHECKING:
     from forebay import Pixels
@@ -97,28 +97,6 @@ def _name(name: str | None, what: str) -> None:
 
 
 @dataclass(frozen=True)
-class Tiles:
-    """Resize each of a row's images and split it into square tiles, for `Image(select=)`.
-
-    This is how vision-language processors (Idefics3, SmolVLM) cut images: the tiles in row-major
-    order, then the whole image resized to one tile. The column holds the containers
-    `forebay.ingest.tokenize(column=forebay.ingest.Chat(images=))` writes. Tiling does not change
-    the number of samples.
-
-    Args:
-        side: The tile's side, in pixels.
-
-    Raises:
-        ValueError: `side` is below 1."""
-
-    side: int = 512
-
-    def __post_init__(self) -> None:
-        if int(self.side) < 1:
-            raise ValueError(f"Tiles({self.side}): a positive side")
-
-
-@dataclass(frozen=True)
 class Image:
     """Read a column of images: `batch[column]`, uint8 RGB `(B, 3, H, W)`.
 
@@ -158,8 +136,10 @@ class Image:
             whose classes are stored as colours needs `pixels=forebay.Pixels()`.
         jpeg2000: The JPEG 2000 decoder. `Jpeg2000.GPU` uses nvJPEG2000 and needs a CUDA output.
         tiff: The TIFF decoder. `Tiff.GPU` uses nvTIFF and needs a CUDA output.
-        select: Cut each row's images into tiles ([`Tiles`][forebay.Tiles]): a vision-language
-            model's images, delivered ragged over tiles.
+        select: `forebay.Patches()` cuts each image of a conversation into the patches its
+            vision-language model reads, delivered ragged over patches. `None` reads the images
+            whole. See
+            [Conversations with images](../guides/language-models.md#conversations-with-images).
         random_group: A label for the random choices of this image's transforms. Images with the
             same label get the same choices, and images with different labels get independent ones.
             `None`: the choices every unlabelled image of the sample shares. A mask uses the label
@@ -185,7 +165,7 @@ class Image:
     pixels: Pixels | None = None
     jpeg2000: Jpeg2000 = Jpeg2000.CPU
     tiff: Tiff = Tiff.CPU
-    select: Tiles | None = None
+    select: Patches | None = None
     random_group: str | None = None
 
     def __post_init__(self) -> None:
@@ -216,7 +196,12 @@ class Image:
                 f"forebay.Image({self.column!r}, role={self.role}): "
                 "an image column is an image or a mask"
             )
-        check_option(self.select, (Tiles, type(None)), "Image(select=)")
+        check_option(self.select, (Patches, type(None)), "Image(select=)")
+        if self.select is not None and self.select != Patches():
+            raise ValueError(
+                f"forebay.Image(select={self.select}): forebay.Patches() alone: the dataset "
+                "records the patches its model reads"
+            )
         if self.random_group is not None and not isinstance(self.random_group, str):
             raise TypeError(
                 "forebay.Image(random_group=): a string, the group's label (got "
@@ -225,7 +210,9 @@ class Image:
         if self.random_group == "":
             raise ValueError("forebay.Image(random_group=''): a label is not empty")
         if self.random_group is not None and self.select is not None:
-            raise ValueError("forebay.Image(random_group=): tiles (select=) make no random choices")
+            raise ValueError(
+                "forebay.Image(random_group=): patches (select=) draw no random choices"
+            )
 
     @property
     def key(self) -> str:
@@ -869,6 +856,5 @@ __all__ = [
     "Fields",
     "Bytes",
     "Python",
-    "Tiles",
     "Target",
 ]

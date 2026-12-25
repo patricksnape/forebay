@@ -540,7 +540,8 @@ class Patches:
     Args:
         size: The patch, one entry per axis in the order of the data's shape: `(height, width)`,
             `(depth, height, width)`, or the array's axes. One number is a square or a cube. With
-            `Grid` over an array, `None` takes an axis whole.
+            `Grid` over an array, `None` takes an axis whole. A plan's patches need a size;
+            `forebay.Image(select=forebay.Patches())` takes the size the dataset records.
         per_row: Random patches per row in each epoch.
         at: [`Anywhere`][forebay.Anywhere], [`Foreground`][forebay.Foreground],
             [`ByClass`][forebay.ByClass] or [`Grid`][forebay.Grid].
@@ -549,7 +550,7 @@ class Patches:
         ValueError: An entry of `size`, or `per_row`, is below 1, or `per_row` is given with a
             `Grid`."""
 
-    size: tuple[int | None, ...] | int
+    size: tuple[int | None, ...] | int | None = None
     _: KW_ONLY
     per_row: int = 1
     at: Anywhere | Foreground | ByClass | Grid = field(default_factory=Anywhere)
@@ -559,6 +560,8 @@ class Patches:
         if isinstance(self.size, Sequence):
             size = tuple(None if x is None else int(x) for x in self.size)
             object.__setattr__(self, "size", size)
+        if self.size is None and (self.per_row != 1 or self.at != Anywhere()):
+            raise ValueError("Patches(per_row=, at=): give the patches' size")
         size = self.size if isinstance(self.size, tuple) else (self.size,)
         if not size or any(x is not None and x < 1 for x in size):
             raise ValueError(f"Patches({self.size}): sizes of at least 1")
@@ -569,7 +572,7 @@ class Patches:
                 f"Patches(per_row={self.per_row}): a Grid gives every patch once; per_row counts "
                 "random patches"
             )
-        if None in size and not isinstance(self.at, Grid):
+        if self.size is not None and None in size and not isinstance(self.at, Grid):
             raise ValueError(f"Patches({self.size}): None takes an axis whole, with at=Grid()")
 
     def _over(self, axes: int, what: str) -> tuple[int, ...]:

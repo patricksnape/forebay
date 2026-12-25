@@ -4,8 +4,8 @@ Each record is a conversation whose messages hold image placeholders, and a list
 conversation is rendered and masked as `forebay.ingest.Chat` renders text conversations; then each
 placeholder is expanded into the ids the vision-language model's processor gives an image of that
 size, and the images are written beside the ids with the sizes the processor's rule resizes them to.
-The `image_tiles` decoder (`forebay.Decoder("image_tiles", column="images")`) turns them into the
-processor's pixels on the engine's threads.
+`forebay.Image(forebay.ingest.Chat.IMAGES)` reads them as the processor's pixels: its patches
+(`select=forebay.Patches()`), and the whole images.
 """
 
 from __future__ import annotations
@@ -22,6 +22,8 @@ import numpy as np
 
 from forebay._indexed import Indexed
 from forebay._output import Output
+from forebay.kinds import Kind
+from forebay.options import Codec, DType
 from forebay.text import local_path
 
 if TYPE_CHECKING:
@@ -186,7 +188,7 @@ def _container(
         tuple[bytes, tuple[int, int], tuple[tuple[int, int], tuple[int, int], tuple[int, int]]]
     ],
 ) -> bytes:
-    """A row's images as the `image_tiles` decoder reads them."""
+    """A row's images as the `chat_images` decoder reads them."""
     head = [_MAGIC, struct.pack("<III", 1, tile, len(images))]
     for b, (w, h), ((w1, h1), (w2, h2), (r, c)) in images:
         head.append(struct.pack("<Q8I", len(b), w, h, w1, h1, w2, h2, r, c))
@@ -266,12 +268,13 @@ def tokenize_vision(
                 cols["input_ids"].append(np.asarray(full[:cut], np.int64))
                 cols["loss_mask"].append(np.asarray(full_mask[:cut], np.uint8))
                 cols["image_starts"].append(np.asarray([spans[i][0] for i in kept], np.int64))
-                cols["image_tiles"].append(
-                    np.asarray([r * c + 1 if r else 1 for r, c in grids], np.int64)
-                )
+                cols["image_patches"].append(np.asarray([r * c for r, c in grids], np.int64))
                 cols["image_index"].append(np.asarray(kept, np.int64))
     if not cols["input_ids"]:
         raise ValueError("forebay.ingest.tokenize: no conversations")
+    kind = Kind(Codec.IMAGES, DType.UINT8, (None, 3, rule.tile, rule.tile))
     return dest.publish(
-        lambda: index_table(dest.root, cols, file_columns={chat.IMAGES: File()}, overwrite=True)
+        lambda: index_table(
+            dest.root, cols, file_columns={chat.IMAGES: File(kind=kind)}, overwrite=True
+        )
     )

@@ -28,9 +28,18 @@ def vlm_inputs(
         "attention_mask": real.long(),
         "labels": torch.where(keep, input_ids, -100),
     }
-    # The decoder's frames: (frames, 3, T, T) uint8 over the batch, each
-    # sample's beside its offsets.
-    frames, f_off = batch["images"], batch[forebay.keys.offsets_of("images")]
+    # The processor's frames: each image's patches, then its overview.
+    patches, overview = batch["patches"], batch["overview"]
+    images = batch[forebay.keys.offsets_of("overview")]  # [B + 1]
+    ends = (batch["image_patches"] + 1).cumsum(0)  # one per image
+    frames = patches.new_empty(
+        (len(patches) + len(overview), *overview.shape[1:])
+    )
+    last = torch.zeros(len(frames), dtype=torch.bool, device=ends.device)
+    last[ends - 1] = True
+    frames[last], frames[~last] = overview, patches
+    # [B + 1]: where each sample's frames start
+    f_off = torch.cat([ends.new_zeros(1), ends])[images]
     counts = f_off[1:] - f_off[:-1]
     n = int(counts.max())
     if n == 0:

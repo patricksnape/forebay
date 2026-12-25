@@ -154,7 +154,6 @@ from forebay.sources import (
     Target,
     Tensor,
     Text,
-    Tiles,
     Tokens,
     Video,
 )
@@ -414,7 +413,6 @@ __all__ = [
     "Fields",
     "Bytes",
     "Python",
-    "Tiles",
     "data_parallel",
     "Shuffle",
     "Last",
@@ -3409,8 +3407,20 @@ class Pipeline:
         An image column that is not sized and not all one size fails here, when the pipeline is
         built, before anything is read, as does a combination of sources whose engines do not
         combine."""
+        from forebay._decode import CHAT_IMAGES, UNSIZED, whole_option
+
         self._check_lanes()
         self._check_built_targets()
+        for d in self._decoders:
+            for k, v in d.decoder.options.items():
+                if d.decoder.name == CHAT_IMAGES and v == UNSIZED:
+                    key = k.removeprefix(whole_option(""))
+                    raise ValueError(
+                        f"forebay.Image({d.name!r}): the images of a conversation have sizes of "
+                        f"their own: add .transform(forebay.Resize((height, width)), "
+                        f"columns=[{key!r}]), or cut them into patches with "
+                        "select=forebay.Patches()"
+                    )
         p = self
         if self._image is not None:
             p = replace(
@@ -4505,6 +4515,8 @@ class Pipeline:
         targets: Mapping[str, Role] | None = _declare.targets(self._declarations()) or None
         cols = tuple(columns) if columns is not None else self._default_columns()
         ecols = tuple(self._engine_key(c) for c in cols)
+        if (conversations := self._sized_conversations(cols, ops, dtype)) is not None:
+            return conversations
         fused, rest = fuse(ops)
         p = replace(self, _written=(*self._written, _as_written("transform", ops)))
         from forebay._offsets import Offsets
@@ -4617,6 +4629,47 @@ class Pipeline:
             )
             p = replace(p, _maps=p._maps + stages)
         return p
+
+    def _sized_conversations(
+        self, cols: Sequence[str], ops: tuple[object, ...], dtype: DTypeArg | None
+    ) -> Pipeline | None:
+        """This pipeline with the images of conversations sized, None when `cols` names none.
+
+        Raises:
+            ValueError: The chain is not one `Resize((height, width))` of whole images."""
+        from forebay import _decode
+
+        lanes = [d for d in self._decoders if d.decoder.name == _decode.CHAT_IMAGES]
+        read = {o.name for d in lanes for o in d.outputs()}
+        if read.isdisjoint(cols):
+            return None
+        whole = {_decode.whole_option(c) for c in cols}
+        found = whole & {k for d in lanes for k in d.decoder.options}
+        a = ops[0] if len(ops) == 1 else None
+        filters = {Interpolation.BILINEAR: 0, Interpolation.BICUBIC: 1, Interpolation.LANCZOS: 4}
+        if (
+            len(found) != len(whole)
+            or dtype is not None
+            or not isinstance(a, Resize)
+            or not isinstance(a.size, tuple)
+            or a.fit is not Fit.SQUASH
+            or a.interpolation not in filters
+        ):
+            raise ValueError(
+                f"transform: {list(cols)}: the whole images of conversations take one "
+                "forebay.Resize((height, width)), bilinear, bicubic or Lanczos, and their patches "
+                "(select=) none: transform the batch in a .map"
+            )
+        size = [int(a.size[0]), int(a.size[1]), filters[a.interpolation]]
+        done = []
+        for d in self._decoders:
+            mine = found & set(d.decoder.options)
+            if any(d.decoder.options[k] != _decode.UNSIZED for k in mine):
+                raise ValueError(f"transform: {list(cols)}: an image column is sized twice")
+            options = {**d.decoder.options, **dict.fromkeys(mine, size)}
+            done.append(replace(d, decoder=replace(d.decoder, options=options)) if mine else d)
+        written = (*self._written, _as_written("transform", ops))
+        return replace(self, _decoders=tuple(done), _written=written)
 
     def _default_columns(self) -> tuple[str, ...]:
         """The batch keys a transform chain takes by default: the only image, or the clips.

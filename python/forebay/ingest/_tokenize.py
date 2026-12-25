@@ -76,8 +76,8 @@ class Chat:
     id or directory). Each placeholder becomes the ids the processor gives an image of that size,
     never supervised. The dataset written holds one row per conversation, so a conversation and its
     images are one example: its list columns `COLUMNS` (read with `Fields`) and its images in the
-    blob column `IMAGES`, which `forebay.Decoder("image_tiles", column=forebay.ingest.Chat.IMAGES)`
-    turns into the processor's pixels, uint8, on the engine's threads. The processor must resize to
+    blob column `IMAGES`, which `forebay.Image(forebay.ingest.Chat.IMAGES)` reads as the
+    processor's pixels. The processor must resize to
     a longest edge and split into square tiles, as Idefics3's does (SmolVLM, Idefics3).
 
     Args:
@@ -98,16 +98,16 @@ class Chat:
     max_length: int | None = None
     #: With `images`: the list columns of the dataset written. `input_ids` (int64) and `loss_mask`
     #: (uint8, 1 on the assistant turns' ids); per kept image, `image_starts` (its first id's
-    #: position in `input_ids`), `image_tiles` (its frames among the decoder's pixels) and
+    #: position in `input_ids`), `image_patches` (its patches among the batch's) and
     #: `image_index` (its place in the record's images).
     COLUMNS: ClassVar[tuple[str, str, str, str, str]] = (
         "input_ids",
         "loss_mask",
         "image_starts",
-        "image_tiles",
+        "image_patches",
         "image_index",
     )
-    #: With `images`: the blob column of each conversation's images, for the `image_tiles` decoder.
+    #: With `images`: the blob column of each conversation's images, for `forebay.Image`.
     IMAGES: ClassVar[str] = "images"
 
 
