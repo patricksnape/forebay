@@ -180,17 +180,21 @@ pub enum Layout {
     Packed,
 }
 
+/// Source rows resized along x together: each tap is then one vector operation.
+const ROWS: usize = 8;
+
 /// Crops and resizes images, keeping its buffers from one to the next.
 #[derive(Default)]
 pub struct Resampler {
-    /// One channel of a source row.
-    line: Vec<f32>,
+    /// One channel of [`ROWS`] source rows, side by side.
+    lines: Vec<[f32; ROWS]>,
     /// One channel of the source rows used, resized along x.
     rows: Vec<f32>,
     /// An output row.
     acc: Vec<f32>,
-    /// Each source row's place in `rows` (`usize::MAX`: not used).
+    /// Each source row's place in `rows` (`usize::MAX`: not used), and the source row at each place.
     place: Vec<usize>,
+    used: Vec<usize>,
 }
 
 /// One image's resize.
@@ -342,44 +346,41 @@ fn blend_body<T: Sample<B>, const B: usize>(r: &mut Resampler, job: &Job<'_>, ou
     let ((oh, ow), c, w) = (job.out, job.px.channels as usize, job.width);
     r.place.clear();
     r.place.resize(job.height, usize::MAX);
-    let mut used = 0;
+    r.used.clear();
     for &i in &job.y.index {
         if r.place[i] == usize::MAX {
-            r.place[i] = used;
-            used += 1;
+            r.place[i] = r.used.len();
+            r.used.push(i);
         }
     }
     let first = job.x.index.iter().min().copied().unwrap_or(0);
-    let last = job.x.index.iter().max().map_or(0, |i| i + 1);
-    r.line.resize(w, 0.0);
+    let last = job.x.index.iter().max().map_or(first, |i| i + 1);
+    r.lines.resize(r.lines.len().max(last), [0.0; ROWS]);
     r.acc.resize(ow, 0.0);
-    r.rows.resize((used * ow).max(r.rows.len()), 0.0);
+    let room = r.used.len().next_multiple_of(ROWS) * ow;
+    r.rows.resize(room.max(r.rows.len()), 0.0);
     for k in 0..c {
-        for (i, &p) in r.place.iter().enumerate() {
-            if p == usize::MAX {
-                continue;
+        for (rows, out) in r.used.chunks(ROWS).zip(r.rows.chunks_exact_mut(ROWS * ow)) {
+            // (a short last group repeats its last row, into places nothing reads)
+            let src: [&[[u8; B]]; ROWS] = std::array::from_fn(|j| {
+                let i = rows[j.min(rows.len() - 1)];
+                &src[i * w * c..(i + 1) * w * c]
+            });
+            for (i, l) in r.lines[..last].iter_mut().enumerate().skip(first) {
+                // SAFETY: i < last <= w and k < c, and each row has w * c samples.
+                *l = std::array::from_fn(|j| T::load(unsafe { *src[j].get_unchecked(i * c + k) }));
             }
-            let row = &src[i * w * c..(i + 1) * w * c];
-            let line = &mut r.line[..w];
-            if c == 1 {
-                for (l, s) in line[first..last].iter_mut().zip(&row[first..last]) {
-                    *l = T::load(*s);
-                }
-            } else {
-                for (l, s) in line[first..last]
-                    .iter_mut()
-                    .zip(row[first * c..].chunks_exact(c))
-                {
-                    *l = T::load(s[k]);
-                }
-            }
-            for (x, o) in r.rows[p * ow..(p + 1) * ow].iter_mut().enumerate() {
+            for x in 0..ow {
                 let (index, weight) = job.x.of(x);
-                let mut v = 0.0;
+                let mut v = [0.0f32; ROWS];
                 for (&i, &t) in index.iter().zip(weight) {
-                    v += line[i] * t;
+                    for (v, l) in v.iter_mut().zip(&r.lines[i]) {
+                        *v += l * t;
+                    }
                 }
-                *o = v;
+                for (o, v) in out[x..].iter_mut().step_by(ow).zip(v) {
+                    *o = v;
+                }
             }
         }
         for y in 0..oh {
