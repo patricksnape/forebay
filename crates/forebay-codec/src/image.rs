@@ -167,6 +167,43 @@ impl Decoder {
         self.decode_into(jpeg, &p, out)
     }
 
+    /// Decodes the brightness of the whole image into `out` (resized: a byte per pixel), without its colours: the
+    /// stored luma, or the weighted sum of a JPEG stored as RGB. False, with nothing decoded, for CMYK and YCCK.
+    pub fn decode_grey(&mut self, jpeg: &[u8], out: &mut Vec<u8>) -> Result<bool> {
+        let hd = self.header(jpeg)?;
+        // SAFETY: a plain getter on a valid handle.
+        let space = unsafe { tj::tj3Get(self.h, tj::TJPARAM_TJPARAM_COLORSPACE as i32) };
+        if space == tj::TJCS_TJCS_CMYK as i32 || space == tj::TJCS_TJCS_YCCK as i32 {
+            return Ok(false);
+        }
+        // SAFETY: valid handle; the header of this jpeg was read on it above.
+        self.check(unsafe {
+            tj::tj3SetScalingFactor(self.h, tj::tjscalingfactor { num: 1, denom: 1 })
+        })?;
+        let whole = tj::tjregion {
+            x: 0,
+            y: 0,
+            w: 0,
+            h: 0,
+        };
+        // SAFETY: valid handle; an empty region is the whole image.
+        self.check(unsafe { tj::tj3SetCroppingRegion(self.h, whole) })?;
+        out.resize(hd.width as usize * hd.height as usize, 0);
+        // SAFETY: `out` holds width * height bytes = pitch * height at one byte per pixel.
+        let rc = unsafe {
+            tj::tj3Decompress8(
+                self.h,
+                jpeg.as_ptr(),
+                jpeg.len() as _,
+                out.as_mut_ptr(),
+                hd.width as i32,
+                tj::TJPF_TJPF_GRAY,
+            )
+        };
+        self.check(rc)?;
+        Ok(true)
+    }
+
     /// Decodes per `plan` ([`CropPlan::for_output`]). Resizes `out` to fit.
     pub fn decode_crop(
         &mut self,

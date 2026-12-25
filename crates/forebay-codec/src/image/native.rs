@@ -2,8 +2,9 @@
 //! path for every layout other than 8-bit RGB.
 //!
 //! [`info`] reads what an image stores from its header; [`decode`] decodes it whole and converts it. The
-//! conversions: grey (with or without alpha) is repeated into three colour channels; an alpha channel is added
-//! (opaque) or dropped to reach the requested count; any other change of channel count is an error. Depths: 8 to
+//! conversions: grey (with or without alpha) is repeated into three colour channels; three colour channels become
+//! one, their brightness, when one is requested; an alpha channel is added (opaque) or dropped to reach the
+//! requested count; any other change of channel count is an error. Depths: 8 to
 //! 16 bits scales by 257, 16 to 8 keeps the high byte, and float keeps the stored values (8- and 16-bit samples as
 //! their integers, floats as stored); floats convert to an integer depth by rounding and clamping.
 //!
@@ -138,7 +139,7 @@ fn png_values(b: &[u8], bits: u8) -> Result<Native> {
         }
         p = end;
     }
-    let mut grey = decode_native(&v, &mut None)?;
+    let mut grey = decode_native(&v, &mut None, false)?;
     let scale = match bits {
         1 => 255,
         2 => 85,
@@ -288,7 +289,7 @@ pub fn info(b: &[u8]) -> Result<Info> {
     })
 }
 
-fn decode_native(b: &[u8], jpeg: &mut Option<crate::image::Decoder>) -> Result<Native> {
+fn decode_native(b: &[u8], jpeg: &mut Option<crate::image::Decoder>, grey: bool) -> Result<Native> {
     if crate::image::is_png(b) {
         use zune_core::colorspace::ColorSpace as Cs;
         use zune_core::result::DecodingResult as R;
@@ -429,34 +430,64 @@ fn decode_native(b: &[u8], jpeg: &mut Option<crate::image::Decoder>) -> Result<N
         None => jpeg.insert(crate::image::Decoder::new()?),
     };
     let hd = dec.header(b)?;
-    let mut rgb = Vec::new();
-    let d = dec.decode_full(b, &mut rgb)?;
-    let (w, h) = (d.width, d.height);
-    rgb.truncate(w as usize * h as usize * 3);
     let info = Info {
-        width: w,
-        height: h,
+        width: hd.width,
+        height: hd.height,
         channels: 3,
         alpha: false,
         depth: Depth::U8,
     };
-    let mut n = Native {
-        info,
-        samples: Samples::U8(rgb),
-    };
-    if hd.is_gray() {
-        n = Native {
+    let mut v = Vec::new();
+    if (grey || hd.is_gray()) && dec.decode_grey(b, &mut v)? {
+        return Ok(Native {
             info: Info {
                 channels: 1,
                 ..info
             },
-            samples: Samples::U8(match n.samples {
-                Samples::U8(v) => v.iter().step_by(3).copied().collect(),
-                _ => unreachable!(),
-            }),
-        };
+            samples: Samples::U8(v),
+        });
     }
-    Ok(n)
+    dec.decode_full(b, &mut v)?;
+    v.truncate(hd.width as usize * hd.height as usize * 3);
+    Ok(Native {
+        info,
+        samples: Samples::U8(v),
+    })
+}
+
+/// The brightness of an image of three colour channels, at its stored depth: 0.299 R + 0.587 G + 0.114 B, the
+/// weights of JPEG's luma. Integers round to the nearest, 8-bit ones as Pillow's conversion to `L`.
+fn to_grey(n: Native) -> Native {
+    let c = n.info.channels as usize;
+    let sum = |r: f64, g: f64, b: f64| 0.299 * r + 0.587 * g + 0.114 * b;
+    let samples = match n.samples {
+        Samples::U8(v) => Samples::U8(
+            v.chunks_exact(c)
+                .map(|p| {
+                    let [r, g, b] = [p[0], p[1], p[2]].map(u32::from);
+                    ((r * 19595 + g * 38470 + b * 7471 + 0x8000) >> 16) as u8
+                })
+                .collect(),
+        ),
+        Samples::U16(v) => Samples::U16(
+            v.chunks_exact(c)
+                .map(|p| sum(p[0].into(), p[1].into(), p[2].into()).round() as u16)
+                .collect(),
+        ),
+        Samples::F32(v) => Samples::F32(
+            v.chunks_exact(c)
+                .map(|p| sum(p[0].into(), p[1].into(), p[2].into()) as f32)
+                .collect(),
+        ),
+    };
+    Native {
+        info: Info {
+            channels: 1,
+            alpha: false,
+            ..n.info
+        },
+        samples,
+    }
 }
 
 /// Map a stored channel index for each output channel (None: opaque alpha), or why the change is refused.
@@ -498,7 +529,7 @@ pub fn decode(
 ) -> Result<(u32, u32)> {
     let n = match png_small(b) {
         Some(bits) if px.values => png_values(b, bits)?,
-        _ => decode_native(b, jpeg)?,
+        _ => decode_native(b, jpeg, px.channels == 1 && !px.values)?,
     };
     convert(n, px, out)
 }
@@ -530,6 +561,11 @@ pub fn convert_rgb8(
 }
 
 fn convert(n: Native, px: Pixels, out: &mut [u8]) -> Result<(u32, u32)> {
+    let n = if px.channels == 1 && !px.values && n.info.channels - n.info.alpha as u32 == 3 {
+        to_grey(n)
+    } else {
+        n
+    };
     let Info {
         width: w,
         height: h,
@@ -781,7 +817,7 @@ mod tests {
     }
 
     #[test]
-    fn alpha_is_kept_dropped_or_added_and_colour_never_becomes_grey() {
+    fn alpha_is_kept_dropped_or_added() {
         let (w, h) = (3, 2);
         let rgba: Vec<u8> = (0..w * h * 4).map(|i| (i * 9) as u8).collect();
         let b = tiff::<colortype::RGBA8>(w, h, &rgba);
@@ -801,17 +837,31 @@ mod tests {
             .flat_map(|p| [p[0], p[1], p[2], 255])
             .collect();
         assert_eq!(run(&b3, four).unwrap(), added);
-        assert!(
-            run(
-                &b3,
-                Pixels {
-                    channels: 1,
-                    depth: Depth::U8,
-                    values: false,
-                }
-            )
-            .is_err()
+    }
+
+    #[test]
+    fn colour_becomes_one_channel_of_brightness_and_a_mask_refuses_it() {
+        let (w, h) = (5, 4);
+        let one = |depth, values| Pixels {
+            channels: 1,
+            depth,
+            values,
+        };
+        let rgba: Vec<u8> = (0..w * h * 4).map(|i| (i * 37) as u8).collect();
+        let grey = |p: &[u8]| {
+            (0.299 * p[0] as f64 + 0.587 * p[1] as f64 + 0.114 * p[2] as f64).round() as u8
+        };
+        let want: Vec<u8> = rgba.chunks(4).map(grey).collect();
+        let b4 = tiff::<colortype::RGBA8>(w, h, &rgba);
+        assert_eq!(run(&b4, one(Depth::U8, false)).unwrap(), want);
+        assert!(run(&b4, one(Depth::U8, true)).is_err());
+        // White and black stay white and black, at each depth.
+        let ends = tiff::<colortype::RGB16>(2, 1, &[65535, 65535, 65535, 0, 0, 0]);
+        assert_eq!(
+            u16s(&run(&ends, one(Depth::U16, false)).unwrap()),
+            [65535, 0]
         );
+        assert_eq!(run(&ends, one(Depth::U8, false)).unwrap(), [255, 0]);
     }
 
     #[test]

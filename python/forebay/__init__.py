@@ -259,6 +259,7 @@ from forebay.augment import (
     BoxBlur,
     ColorJitter,
     GaussianBlur,
+    Grayscale,
     Normalize,
     Occlude,
     RandomErasing,
@@ -278,7 +279,7 @@ from forebay.mixup import Mixup
 from forebay.mosaic import Mosaic
 
 #: Ops run in this order: geometric, RandAugment, ColorJitter, RandomGrayscale, RandomGamma,
-#: GaussianBlur / BoxBlur, RandomNoise, Normalize, RandomErasing, Occlude.
+#: GaussianBlur / BoxBlur, RandomNoise, Grayscale, Normalize, RandomErasing, Occlude.
 _GeometricOp: TypeAlias = RandomScaleCrop | HFlip | VFlip | RandomAffine
 _AugmentOp: TypeAlias = (
     RandomScaleCrop
@@ -292,6 +293,7 @@ _AugmentOp: TypeAlias = (
     | GaussianBlur
     | BoxBlur
     | RandomNoise
+    | Grayscale
     | Normalize
     | RandomErasing
     | Occlude
@@ -351,6 +353,7 @@ __all__ = [
     "GaussianBlur",
     "BoxBlur",
     "RandomNoise",
+    "Grayscale",
     "Normalize",
     "RandomErasing",
     "Occlude",
@@ -2273,8 +2276,8 @@ class Pixels:
     Args:
         channels: The number of channels. `None` uses the number stored in the first image, and an
             image with a different number then fails to decode. Grey images are repeated to fill
-            three channels, and an alpha channel is added or dropped as needed. An image is never
-            converted to grey, and extra bands are never dropped: such images fail to decode.
+            three channels, and `channels=1` converts colour images to grey. An alpha channel is
+            added or dropped as needed. Extra bands are never dropped: such images fail to decode.
         dtype: `forebay.DType.UINT8`, `UINT16` or `FLOAT32`.
 
     Raises:
@@ -3088,6 +3091,12 @@ class Pipeline:
             raise ValueError(
                 f"transform: {what} take the sizing transforms, HFlip and Normalize; "
                 f"{others or ['dtype=']} work on 8-bit RGB"
+                + (
+                    ". For one grey channel, read the images without pixels= and put "
+                    "forebay.Grayscale() after them"
+                    if specs[0].pixels is not None and specs[0].pixels.channels == 1
+                    else ""
+                )
             )
         if not rest:
             return self
@@ -4343,6 +4352,7 @@ class Pipeline:
         | geometric | `RandomScaleCrop`, `HFlip`, `VFlip`, `RandomAffine`; or `RandAugment` alone |
         | colour | `ColorJitter`, `RandomGrayscale`, `RandomGamma` |
         | blur and noise | `GaussianBlur` or `BoxBlur`, then `RandomNoise` |
+        | one grey channel | `Grayscale` |
         | normalisation | `Normalize` |
         | erasing | `RandomErasing`, `Occlude` |
 

@@ -305,7 +305,7 @@ impl CpuAugmentExec {
     /// Augment `x` (a host array: uint8 [draws x frames, 3, H, W] or clips [draws, T, 3,
     /// H, W], any non-negative strides) for column `column`; `occlude`: fill Occlude's boxes (when
     /// the stage has one) last. Returns the output HostTensor ([images, 3, ch, cw], clips [B, T,
-    /// 3, ch, cw]) of the executor's dtype. The work runs on `pool`.
+    /// 3, ch, cw]; one channel with Grayscale) of the executor's dtype. The work runs on `pool`.
     #[pyo3(signature = (x, frames, draws, column, occlude, *, pool))]
     #[allow(clippy::too_many_arguments)]
     fn run(
@@ -331,11 +331,12 @@ impl CpuAugmentExec {
         let frames = if video { t } else { frames.max(1) as usize };
         let keys: Vec<u64> = draws.iter().map(|&d| d as u64).collect();
         let (ch, cw) = self.spec.out_size(dims[2] as u32, dims[3] as u32);
+        let channels = self.spec.aug.channels() as i64;
         let sh = a.shape();
         let shape: Vec<i64> = if video {
-            vec![sh[0] as i64, sh[1] as i64, 3, ch as i64, cw as i64]
+            vec![sh[0] as i64, sh[1] as i64, channels, ch as i64, cw as i64]
         } else {
-            vec![dims[0] as i64, 3, ch as i64, cw as i64]
+            vec![dims[0] as i64, channels, ch as i64, cw as i64]
         };
         macro_rules! go {
             ($i:ty, $t:ty) => {{

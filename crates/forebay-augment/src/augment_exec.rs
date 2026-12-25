@@ -123,7 +123,7 @@ impl AugmentExec {
     /// Augment `x` (uint8, or float32 in [0, 1], [draws x `frames`, 3, h, w] or clips [draws, T, 3, h, w], any
     /// strides, on this executor's GPU), column `column`; with `occlude`, Occlude's boxes are filled
     /// last (a clip's frames share its boxes). Returns the output [images, 3, ch, cw] (clips: [B, T,
-    /// 3, ch, cw]) of the stage's dtype, ready on this executor's stream (consumers wait at export);
+    /// 3, ch, cw]; one channel with Grayscale) of the stage's dtype, ready on this executor's stream (consumers wait at export);
     /// `x` is released once the work read it.
     pub fn run(
         &mut self,
@@ -169,10 +169,11 @@ impl AugmentExec {
         let nd = xv.shape.len();
         let (h, w) = (xv.shape[nd - 2] as u32, xv.shape[nd - 1] as u32);
         let (ch, cw) = self.out_size(h, w);
+        let channels = self.spec.aug.channels() as i64;
         let shape = if video {
-            vec![xv.shape[0], xv.shape[1], 3, ch as i64, cw as i64]
+            vec![xv.shape[0], xv.shape[1], channels, ch as i64, cw as i64]
         } else {
-            vec![n_img, 3, ch as i64, cw as i64]
+            vec![n_img, channels, ch as i64, cw as i64]
         };
         let (spec, tables) =
             self.batch_spec(frames, h, w, draws, column, occlude, &shape, float)?;
@@ -230,6 +231,9 @@ impl AugmentExec {
         let mut late = 0i32;
         if noise {
             late |= bit(AugFlag::Noise);
+        }
+        if sp.aug.mono {
+            late |= bit(AugFlag::Mono);
         }
         if sp.aug.normalize.is_some() {
             late |= bit(AugFlag::Norm);
@@ -569,23 +573,24 @@ impl AugmentExec {
                 .flat_map(|i| a.occlude[i / t].iter().flatten().copied())
                 .collect();
             let plane = (ch * cw) as i64;
+            let channels = sp.aug.channels();
             let fill = match sp.aug.occlude_fill() {
                 Some(f) => tab(tb.put(
                     &(0..n_img)
-                        .flat_map(|_| f.map(|x| x as f32))
+                        .flat_map(|_| f.into_iter().take(channels).map(|x| x as f32))
                         .collect::<Vec<_>>(),
                 )),
                 None => {
                     let cm = ks.output(OutputSpec::new(
                         "float32",
-                        &[n_img as i64 * 3],
+                        &[n_img as i64 * channels as i64],
                         false,
                         false,
                     ));
                     ks.launches.push(Launch::new(
                         &format!("augment_channel_mean_{}", self.out),
                         vec![b_out(out), b_out(cm), i32c(plane)],
-                        [n_img * 3, 1, 1],
+                        [n_img * channels as u32, 1, 1],
                     ));
                     b_out(cm)
                 }
@@ -597,10 +602,10 @@ impl AugmentExec {
                     fill,
                     tab(tb.put(&bx)),
                     i32c(m_boxes as i64),
-                    i32c(3),
+                    i32c(channels as i64),
                     i32c(ch as i64),
                     i32c(cw as i64),
-                    Binding::int64(3 * plane),
+                    Binding::int64(channels as i64 * plane),
                     Binding::int64(plane),
                     Binding::int64(cw as i64),
                     Binding::int64(1),

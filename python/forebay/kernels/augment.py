@@ -5,7 +5,7 @@ pass (augment_main; MODE 0: the contrast means' partial sums, MODE 1: the output
 (augment_blur, separable, one axis per launch) and post-blur Normalize / RandomErasing
 (augment_post). The op switches are runtime FLAGS (bits: 1 geometric, 2 affine, 4 ColorJitter,
 8 grayscale, 16 gamma, 32 Normalize, 64 RandomErasing, 128 pixel-noise erasing, 256 RandomNoise,
-512 BGR output), so each kernel
+512 BGR output, 1024 Grayscale: one output channel), so each kernel
 compiles to a few variants (MODE, output dtype) that can be prebuilt and launched from Rust."""
 
 import triton
@@ -25,6 +25,7 @@ F_ERASE = tl.constexpr(int(AugFlag.Erase))
 F_EPIX = tl.constexpr(int(AugFlag.Epix))
 F_NOISE = tl.constexpr(int(AugFlag.Noise))
 F_BGR = tl.constexpr(int(AugFlag.Bgr))
+F_MONO = tl.constexpr(int(AugFlag.Mono))
 
 
 @triton.jit
@@ -149,6 +150,25 @@ def _erase(r, g, b, s, img, T, oy, ox, offs, CH, CW, box_ptr, ev_ptr, key_ptr, E
 
 
 @triton.jit
+def _mono(r, g, b):
+    """Grayscale: rgb_to_grayscale's luma, the first channel of the three it is stored from."""
+    gl = r * 0.2989 + g * 0.587 + b * 0.114
+    return gl, gl, gl
+
+
+@triton.jit
+def _store(out_ptr, r, g, b, img, P, offs, m, MONO):
+    """Store image `img`'s block: planes of P elements, three, or one with Grayscale."""
+    if MONO:
+        tl.store(out_ptr + img * P + offs, r, mask=m)
+    else:
+        ob = out_ptr + img * 3 * P
+        tl.store(ob + offs, r, mask=m)
+        tl.store(ob + P + offs, g, mask=m)
+        tl.store(ob + 2 * P + offs, b, mask=m)
+
+
+@triton.jit
 def _unit(v):
     """A pixel in [0, 1]: a uint8 level / 255, or a float32 pixel as it is."""
     if v.dtype.is_floating():
@@ -197,6 +217,7 @@ def augment_main(
     EPIX = (FLAGS & F_EPIX) != 0
     NOISE = (FLAGS & F_NOISE) != 0
     BGR = (FLAGS & F_BGR) != 0
+    MONO = (FLAGS & F_MONO) != 0
     img = tl.program_id(0).to(tl.int64)
     blk = tl.program_id(1)
     s = img // T
@@ -272,6 +293,8 @@ def augment_main(
                 b = tl.exp2(gm * tl.log2(b))
         if NOISE:
             r, g, b = _noise(r, g, b, s, img, T, offs, CH * CW, na_ptr, nk_ptr, NDIST)
+        if MONO:
+            r, g, b = _mono(r, g, b)
         if NORM:
             r = (r - tl.load(norm_ptr + 0)) / tl.load(norm_ptr + 3)
             g = (g - tl.load(norm_ptr + 1)) / tl.load(norm_ptr + 4)
@@ -284,10 +307,7 @@ def augment_main(
             r, g, b = _erase(
                 r, g, b, s, img, T, oy, ox, offs, CH, CW, box_ptr, ev_ptr, key_ptr, EPIX
             )
-        ob = out_ptr + img * 3 * CH * CW
-        tl.store(ob + offs, r, mask=m)
-        tl.store(ob + CH * CW + offs, g, mask=m)
-        tl.store(ob + 2 * CH * CW + offs, b, mask=m)
+        _store(out_ptr, r, g, b, img, CH * CW, offs, m, MONO)
 
 
 @triton.jit
@@ -356,6 +376,7 @@ def augment_post(
     EPIX = (FLAGS & F_EPIX) != 0
     NOISE = (FLAGS & F_NOISE) != 0
     BGR = (FLAGS & F_BGR) != 0
+    MONO = (FLAGS & F_MONO) != 0
     img = tl.program_id(0).to(tl.int64)
     blk = tl.program_id(1)
     s = img // T
@@ -369,6 +390,8 @@ def augment_post(
     b = tl.load(ib + 2 * CH * CW + offs, mask=m, other=0.0)
     if NOISE:
         r, g, b = _noise(r, g, b, s, img, T, offs, CH * CW, na_ptr, nk_ptr, NDIST)
+    if MONO:
+        r, g, b = _mono(r, g, b)
     if NORM:
         r = (r - tl.load(norm_ptr + 0)) / tl.load(norm_ptr + 3)
         g = (g - tl.load(norm_ptr + 1)) / tl.load(norm_ptr + 4)
@@ -379,10 +402,7 @@ def augment_post(
         b = t
     if ERASE:
         r, g, b = _erase(r, g, b, s, img, T, oy, ox, offs, CH, CW, box_ptr, ev_ptr, key_ptr, EPIX)
-    ob = out_ptr + img * 3 * CH * CW
-    tl.store(ob + offs, r, mask=m)
-    tl.store(ob + CH * CW + offs, g, mask=m)
-    tl.store(ob + 2 * CH * CW + offs, b, mask=m)
+    _store(out_ptr, r, g, b, img, CH * CW, offs, m, MONO)
 
 
 @triton.jit

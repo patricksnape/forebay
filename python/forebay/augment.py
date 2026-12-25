@@ -20,11 +20,11 @@ One pass over `uint8 [B, 3, H, W]` (images) or `[B, T, 3, H, W]` (video: one dra
 the float output: the geometric resample (forebay.geometric's RandomScaleCrop / HFlip / VFlip,
 bilinear as grid_sample, no uint8 rounding in between), ColorJitter (brightness, contrast,
 saturation, hue in a per-sample random order, as torchvision), RandomGrayscale, RandomGamma,
-Normalize and RandomErasing, all per pixel in registers. Contrast blends with each image's mean grey
-after the ops before it, so a first launch computes per-block partial sums (no atomics: the result
-is bitwise reproducible). GaussianBlur is a neighbourhood op: with it the pass stops before
-Normalize, two separable Triton passes blur (reflect padding, torchvision's kernel), and a last pass
-normalises / erases.
+Grayscale, Normalize and RandomErasing, all per pixel in registers. Contrast blends with each
+image's mean grey after the ops before it, so a first launch computes per-block partial sums (no
+atomics: the result is bitwise reproducible). GaussianBlur is a neighbourhood op: with it the pass
+stops after RandomGamma, two separable Triton passes blur (reflect padding, torchvision's kernel),
+and a last pass runs the ops after it.
 
 Semantics are torchvision.transforms.v2.functional's on float images (adjust_brightness,
 adjust_contrast, adjust_saturation, adjust_hue, rgb_to_grayscale, adjust_gamma, gaussian_blur,
@@ -34,9 +34,9 @@ batches are the same for any rank layout, thread count or resume. `reference()` 
 draws through torchvision op by op (the correctness oracle: allclose to the fused path).
 
 Ops apply in this order (pass them in it): geometric ops, ColorJitter, RandomGrayscale,
-RandomGamma, GaussianBlur, Normalize, RandomErasing. Other spatial targets of the batch (masks,
-depth, flow, points, boxes by forebay.kinds) get the geometric ops through forebay.geometric with
-the same draws; photometric ops touch only the augmented columns.
+RandomGamma, GaussianBlur, Grayscale, Normalize, RandomErasing. Other spatial targets of the
+batch (masks, depth, flow, points, boxes by forebay.kinds) get the geometric ops through
+forebay.geometric with the same draws; photometric ops touch only the augmented columns.
 """
 
 from __future__ import annotations
@@ -267,12 +267,35 @@ class RandomNoise:
 
 
 @dataclass(frozen=True)
+class Grayscale:
+    """Convert images to one grey channel, as torchvision's `Grayscale`.
+
+    The images leave the chain as `[B, 1, H, W]`, or `[B, T, 1, H, W]` for clips. `Grayscale` comes
+    after the colour and noise transforms, which work on three channels, and before `Normalize`,
+    which then takes one mean and one standard deviation:
+
+    ```python
+    pipe = forebay.Pipeline(plan, forebay.Image()).transform(
+        forebay.RandomResizedCrop(224),
+        forebay.ColorJitter(0.4, 0.4),
+        forebay.Grayscale(),
+        forebay.Normalize((0.5,), (0.5,)),
+    )
+    ```
+
+    The grey level is `0.2989 R + 0.587 G + 0.114 B`. To read images as one channel without colour
+    transforms, use `forebay.Image(pixels=forebay.Pixels(channels=1))`. `RandomGrayscale` converts
+    some of the samples and keeps three channels.
+    """
+
+
+@dataclass(frozen=True)
 class Normalize:
     """Normalise `[0, 1]` floats per channel as `(x - mean) / std`, as torchvision's `normalize`.
 
     Args:
         mean: The mean of each channel, on the `[0, 1]` scale: three, in RGB order, for RGB images,
-            or one per channel for images read with `forebay.Pixels`.
+            one after `Grayscale`, or one per channel for images read with `forebay.Pixels`.
         std: The standard deviation of each channel, in the same order.
         bgr: Write the channels in BGR order, for models trained on images loaded with OpenCV.
 
@@ -329,7 +352,7 @@ class RandomErasing:
         scale: `(lo, hi)`: the box's area as a fraction of the image, drawn uniformly.
         ratio: `(lo, hi)`: the box's aspect ratio, width over height, drawn log-uniformly.
         value: The fill for `mode=CONST`, in the output's units (normalised after `Normalize`). One
-            number, or one per channel.
+            number, or one per channel. After `Grayscale`, one number.
         mode: The [`forebay.EraseMode`][forebay.EraseMode] of the fill.
 
     Raises:
@@ -384,8 +407,8 @@ class Occlude:
             `size`. `None` draws the width independently.
         centered: Place each box by its center rather than its top-left corner.
         fill: A constant fill in the input's 0 to 255 units, passed through `Normalize` when there
-            is one, so `0` is black. One number, or one per channel. `None` fills with the image's
-            mean colour.
+            is one, so `0` is black. One number, or one per channel (one after `Grayscale`).
+            `None` fills with the image's mean colour.
 
     Raises:
         ValueError: `p` is not from 0 to 1.
@@ -430,6 +453,7 @@ AugOp: TypeAlias = (
     | GaussianBlur
     | BoxBlur
     | RandomNoise
+    | Grayscale
     | Normalize
     | RandomErasing
     | Occlude
@@ -444,6 +468,7 @@ _ORDER: tuple[tuple[type, ...], ...] = (
     (RandomGamma,),
     (GaussianBlur, BoxBlur),
     (RandomNoise,),
+    (Grayscale,),
     (Normalize,),
     (RandomErasing,),
     (Occlude,),
@@ -489,8 +514,8 @@ def _check(ops: Sequence[AugOp]) -> None:
     if rank != sorted(rank):
         raise ValueError(
             "augment: ops apply in the order geometric, RandAugment, ColorJitter, RandomGrayscale, "
-            "RandomGamma, GaussianBlur / BoxBlur, RandomNoise, Normalize, RandomErasing, Occlude; "
-            "pass them in that order"
+            "RandomGamma, GaussianBlur / BoxBlur, RandomNoise, Grayscale, Normalize, "
+            "RandomErasing, Occlude; pass them in that order"
         )
     for ts in _ORDER[1:]:
         if sum(isinstance(o, ts) for o in ops) > 1:
@@ -498,6 +523,7 @@ def _check(ops: Sequence[AugOp]) -> None:
     for o in ops:
         if isinstance(o, RandomGamma) and not o.ranges:
             raise ValueError("RandomGamma: at least one (lo, hi) range")
+    _check_channels(ops)
     if any(isinstance(o, RandAugment) for o in ops) and any(isinstance(o, _GEOMETRIC) for o in ops):
         raise ValueError(
             "augment: RandAugment works on the engine's uint8 output; do the crop / flip in the "
@@ -506,8 +532,38 @@ def _check(ops: Sequence[AugOp]) -> None:
         )
 
 
+def _check_channels(ops: Sequence[AugOp]) -> None:
+    """Whether the settings given per channel have as many values as the output has channels."""
+    mono = _one(ops, Grayscale) is not None
+    nm, er, oc = _one(ops, Normalize), _one(ops, RandomErasing), _one(ops, Occlude)
+    if nm is not None and len(nm.mean) != (1 if mono else 3):
+        raise ValueError(
+            f"Normalize: Grayscale leaves one channel, so it takes one mean and one std, such as "
+            f"Normalize((0.5,), (0.5,)), not {len(nm.mean)}"
+            if mono
+            else f"Normalize: RGB images take three means and stds, not {len(nm.mean)}. For one "
+            "grey channel, put forebay.Grayscale() before it"
+        )
+    if not mono:
+        return
+    if nm is not None and nm.bgr:
+        raise ValueError("Normalize(bgr=True): Grayscale leaves one channel, which has no order")
+    given = {
+        "RandomErasing(value=)": None if er is None else er.value,
+        "Occlude(fill=)": None if oc is None else oc.fill,
+    }
+    for name, v in given.items():
+        if isinstance(v, (tuple, list)):
+            raise ValueError(f"{name}: one number after Grayscale, which leaves one channel: {v}")
+
+
 def _one(ops: Iterable[AugOp], t: type[_Op]) -> _Op | None:
     return next((o for o in ops if isinstance(o, t)), None)
+
+
+def _channels3(v: Sequence[float]) -> list[float]:
+    """One value per channel as the kernels' three (Grayscale's one, repeated)."""
+    return [float(x) for x in (tuple(v) * 3 if len(v) == 1 else v)]
 
 
 def _native_aug(ops: Sequence[AugOp]) -> _forebay.AugSpec:
@@ -568,9 +624,8 @@ def _native_aug(ops: Sequence[AugOp]) -> _forebay.AugSpec:
         ),
         normalize=None
         if nm is None
-        else F.Normalize(
-            mean=[float(v) for v in nm.mean], std=[float(v) for v in nm.std], bgr=bool(nm.bgr)
-        ),
+        else F.Normalize(mean=_channels3(nm.mean), std=_channels3(nm.std), bgr=bool(nm.bgr)),
+        mono=_one(ops, Grayscale) is not None,
     )
 
 
@@ -801,7 +856,7 @@ def _occlude_fill(ops: Iterable[AugOp]) -> F64 | None:
         v = (v - np.asarray(nm.mean)) / np.asarray(nm.std)
         if nm.bgr:
             v = v[::-1]
-    return v
+    return v if _one(ops, Grayscale) is None else v[:1]
 
 
 def _occlude_reference(
@@ -924,7 +979,7 @@ def reference(
         occlude: Apply `Occlude`, if any.
 
     Returns:
-        The augmented float32 batch `[N, 3, ch, cw]`.
+        The augmented float32 batch `[N, 3, ch, cw]`, or `[N, 1, ch, cw]` with `Grayscale`.
     """
     import torch
     import torchvision.transforms.v2.functional as TF
@@ -940,7 +995,8 @@ def reference(
     y = _resample_float(x, pr["geometric"], frames, x.device)
     nm, er, bl = _one(ops, Normalize), _one(ops, RandomErasing), _one(ops, GaussianBlur)
     bb, nz = _one(ops, BoxBlur), _one(ops, RandomNoise)
-    out = torch.empty_like(y)
+    mono = _one(ops, Grayscale) is not None
+    out = torch.empty_like(y[:, :1] if mono else y)
     for k in range(N):
         s = k // frames
         img = y[k]
@@ -978,6 +1034,8 @@ def reference(
                 else:
                     v = img[c] + a * _noise_ref(key, idx).view(img.shape[1:])
                 img[c] = v.clamp(0, 1)
+        if mono:
+            img = TF.rgb_to_grayscale(img, num_output_channels=1)
         if nm is not None:
             img = TF.normalize(img, list(nm.mean), list(nm.std))
             if nm.bgr:
@@ -998,12 +1056,12 @@ def reference(
                             int(pr["erase_key"][s]),
                             (fr * 3 + c) * img.shape[1] * img.shape[2] + pix,
                         )
-                        for c in range(3)
+                        for c in range(img.shape[0])
                     ]
                 ).to(img.dtype)
             else:
                 v = torch.tensor(pr["erase_value"][s], device=img.device, dtype=img.dtype)[
-                    :, None, None
+                    : img.shape[0], None, None
                 ]
             img = TF.erase(img, i, j, h, w, v)
         out[k] = img
@@ -1112,7 +1170,8 @@ def fused(
         occlude: Apply `Occlude`, if it is among the ops.
 
     Returns:
-        The augmented batch, `[N, 3, ch, cw]` or `[B, T, 3, ch, cw]`, as the same array type as `x`.
+        The augmented batch, `[N, 3, ch, cw]` or `[B, T, 3, ch, cw]` (one channel with `Grayscale`),
+        as the same array type as `x`.
     """
     from forebay._arrays import cuda_device, host_input, is_host, wrap_like
     from forebay.host import stage_pool

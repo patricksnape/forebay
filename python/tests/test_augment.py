@@ -33,6 +33,31 @@ CASES = {
     "jitter_random_order": [fb.ColorJitter(0.4, 0.4, 0.4, 0.1, p=0.8)],
     "jitter_fixed_order": [fb.ColorJitter(0.4, 0.4, 0.4, 0.1, random_order=False)],
     "grayscale": [fb.RandomGrayscale(0.5)],
+    "one_channel": [fb.Grayscale()],
+    "one_channel_chain": [
+        fb.RandomScaleCrop((48, 64)),
+        fb.ColorJitter(0.4, 0.4, 0.4, 0.1),
+        fb.Grayscale(),
+        fb.Normalize((0.5,), (0.25,)),
+        fb.RandomErasing(0.9, mode=fb.EraseMode.RAND),
+    ],
+    "one_channel_blur": [
+        fb.GaussianBlur(7, sigma=(0.1, 2.0), p=0.5),
+        fb.RandomNoise((0, 0.2), p=0.9, dist=fb.Dist.NORMAL),
+        fb.Grayscale(),
+        fb.Normalize((0.5,), (0.25,)),
+        fb.RandomErasing(0.9, mode=fb.EraseMode.PIXEL),
+    ],
+    "one_channel_occlude": [
+        fb.Grayscale(),
+        fb.Normalize((0.5,), (0.25,)),
+        fb.Occlude(0.9, count=(1, 2), size=(8, 20)),
+    ],
+    "one_channel_occlude_fill": [
+        fb.Grayscale(),
+        fb.Normalize((0.5,), (0.25,)),
+        fb.Occlude(0.9, count=(1, 2), size=(8, 20), fill=128),
+    ],
     "gamma": [fb.RandomGamma((0.5, 2.0), p=0.7)],
     "blur": [fb.GaussianBlur(9, sigma=(0.1, 2.0), p=0.6)],
     "normalize": [fb.Normalize()],
@@ -59,6 +84,10 @@ CASES = {
 }
 
 
+#: Chains whose float rounding adds up.
+LONG = ("simclr", "all_no_blur", "one_channel_chain", "one_channel_blur")
+
+
 @pytest.mark.parametrize("name", list(CASES))
 def test_fused_matches_torchvision(name):
     ops = CASES[name]
@@ -69,7 +98,7 @@ def test_fused_matches_torchvision(name):
     assert out.shape == ref.shape and out.dtype == torch.float32
     err = (out - ref).abs().max().item()
     # Float rounding only (measured: 0..1e-6 per op, 1e-5 resample, 7e-5 whole chains).
-    tol = 2e-4 if name in ("simclr", "all_no_blur") else 5e-5 if name == "geometric" else 5e-6
+    tol = 2e-4 if name in LONG else 5e-5 if name == "geometric" else 5e-6
     assert err < tol, f"{name}: max |fused - torchvision| = {err}"
 
 
@@ -139,6 +168,16 @@ def test_a_clip_s_frames_are_cropped_and_transformed_alike():
 def test_order_checked():
     with pytest.raises(ValueError):
         A.params([fb.Normalize(), fb.ColorJitter(0.1)], np.arange(2), 8, 8)
+
+
+def test_one_channel_clips():
+    ops = [fb.ColorJitter(0.5, 0.5), fb.Grayscale(), fb.Normalize((0.5,), (0.25,))]
+    B, T = 4, 3
+    x = images(B * T, 60, 80, seed=2)
+    out = A.fused(x.reshape(B, T, 3, 60, 80), ops, np.arange(B))
+    assert out.shape == (B, T, 1, 60, 80)
+    ref = A.reference(x, ops, np.arange(B), frames=T)
+    assert (out.reshape(ref.shape) - ref).abs().max().item() < 2e-4
 
 
 def test_asymmetric_jitter_and_occlude():

@@ -4,7 +4,7 @@
 //!
 //! Per image, rows go through the ops in the kernels' order: the geometric resample (bilinear over
 //! uint8 / 255, zero padding, the affine fill), ColorJitter in the sample's order, RandomGrayscale,
-//! RandomGamma, then (after a blur) RandomNoise, Normalize, BGR, RandomErasing and the store in
+//! RandomGamma, then (after a blur) RandomNoise, Grayscale, Normalize, BGR, RandomErasing and the store in
 //! the output dtype; Occlude fills its boxes last. A contrast op needs the image's mean grey after
 //! the ops before it, and a blur its neighbours: those split the rows' pass into passes over float
 //! planes, as the kernels' launches do.
@@ -50,7 +50,7 @@ impl AugmentSpec {
     }
 
     /// Augment `x` (uint8, or float32 in [0, 1], [draws x `frames`, 3, H, W]; a clip's frames share its sample's
-    /// draws) for column `column` into `out` (contiguous [images, 3, ch, cw] of `O`); with
+    /// draws) for column `column` into `out` (contiguous [images, 3, ch, cw] of `O`, one channel with Grayscale); with
     /// `occlude`, Occlude's boxes are filled last. Runs on the calling thread's rayon pool.
     pub fn run<I: Pixel, O: FloatElem>(
         &self,
@@ -75,9 +75,10 @@ impl AugmentSpec {
         }
         let b = Batch::new(self, (x.dims[2], x.dims[3]), t, draws, column, occlude)?;
         let plane = b.ch * b.cw;
-        if out.len() != n_img * 3 * plane {
+        let channels = self.aug.channels();
+        if out.len() != n_img * channels * plane {
             return Err(format!(
-                "augment: output of {} elements for {n_img} images of 3 x {} x {}",
+                "augment: output of {} elements for {n_img} images of {channels} x {} x {}",
                 out.len(),
                 b.ch,
                 b.cw
@@ -86,7 +87,7 @@ impl AugmentSpec {
         if plane == 0 {
             return Ok(());
         }
-        out.par_chunks_mut(3 * plane)
+        out.par_chunks_mut(channels * plane)
             .enumerate()
             .for_each(|(img, o)| image(&b, &x, img, o));
         Ok(())
@@ -164,6 +165,8 @@ struct Batch {
     /// Normalize's mean and std.
     norm: Option<([f32; 3], [f32; 3])>,
     bgr: bool,
+    /// Grayscale: one output channel.
+    mono: bool,
     erase: bool,
     erase_pixel: bool,
     erase_box: Vec<[i32; 4]>,
@@ -183,6 +186,7 @@ impl Batch {
     /// normalised.
     fn stored_values(&self, s: usize) -> bool {
         self.geo.is_empty()
+            && !self.mono
             && self.ord[s].iter().all(|c| !(BRIGHTNESS..=HUE).contains(c))
             && !self.gray[s]
             && self.gamma[s] == 1.0
@@ -257,7 +261,8 @@ impl Batch {
                 .as_ref()
                 .is_some_and(|n| n.dist == NoiseDist::Normal),
             norm: sp.aug.normalize.as_ref().map(|n| (n.mean, n.std)),
-            bgr: sp.aug.normalize.as_ref().is_some_and(|n| n.bgr),
+            bgr: sp.aug.normalize.as_ref().is_some_and(|n| n.bgr) && !sp.aug.mono,
+            mono: sp.aug.mono,
             erase: erase.is_some(),
             erase_pixel: erase.is_some_and(|e| e.mode == EraseMode::Pixel),
             erase_box: a.erase.iter().map(|b| b.map(|v| v as i32)).collect(),
@@ -364,7 +369,7 @@ fn hue(r: f32, g: f32, b: f32, hf: f32) -> (f32, f32, f32) {
 
 multiversion!(fn image[I: Pixel, O: FloatElem](b: &Batch, x: &Planes<'_, I>, img: usize, out: &mut [O]) => image_body[I, O]);
 
-/// Augment image `img` of the batch into `out` ([3, ch, cw]).
+/// Augment image `img` of the batch into `out` ([3, ch, cw], one channel with Grayscale).
 ///
 /// (No closures around the work: they would not be compiled with the caller's target features.)
 #[inline(always)]
@@ -691,8 +696,8 @@ fn gray_gamma(b: &Batch, s: usize, r: &mut [f32], g: &mut [f32], bl: &mut [f32])
     }
 }
 
-/// RandomNoise, Normalize, BGR and RandomErasing on output row `oy` of image `img`, stored into
-/// `out` ([3, ch, cw]).
+/// RandomNoise, Grayscale, Normalize, BGR and RandomErasing on output row `oy` of image `img`, stored into
+/// `out` ([3, ch, cw], one channel with Grayscale).
 #[inline(always)]
 fn finish_row<O: FloatElem>(
     b: &Batch,
@@ -723,8 +728,18 @@ fn finish_row<O: FloatElem>(
             }
         }
     }
+    let channels = if b.mono { 1 } else { 3 };
+    if b.mono {
+        for x in 0..r.len() {
+            r[x] = luma(r[x], g[x], bl[x]);
+        }
+    }
     if let Some((mean, std)) = b.norm {
-        for (c, v) in [&mut *r, &mut *g, &mut *bl].into_iter().enumerate() {
+        for (c, v) in [&mut *r, &mut *g, &mut *bl]
+            .into_iter()
+            .take(channels)
+            .enumerate()
+        {
             for v in v.iter_mut() {
                 *v = (*v - mean[c]) / std[c];
             }
@@ -739,7 +754,7 @@ fn finish_row<O: FloatElem>(
         let y = oy as i32;
         if y >= bi && y < bi + bh {
             let (x0, x1) = (bj.max(0) as usize, (bj + bw).clamp(0, cw as i32) as usize);
-            for (c, v) in chans.iter_mut().enumerate() {
+            for (c, v) in chans.iter_mut().take(channels).enumerate() {
                 if b.erase_pixel {
                     let key = b.erase_key[s];
                     let base = ((fr * 3 + c) * p) as u64 + row0;
@@ -752,7 +767,7 @@ fn finish_row<O: FloatElem>(
             }
         }
     }
-    for (c, v) in chans.iter().enumerate() {
+    for (c, v) in chans.iter().take(channels).enumerate() {
         let o = &mut out[c * p + oy * cw..c * p + oy * cw + cw];
         for (o, &v) in o.iter_mut().zip(v.iter()) {
             *o = O::from_f32(v);
@@ -840,6 +855,8 @@ fn occlude<O: FloatElem>(b: &Batch, boxes: &[[i64; 4]], out: &mut [O]) {
     let p = (ch * cw) as usize;
     let fill: [f32; 3] = b.occlude_fill.unwrap_or_else(|| {
         std::array::from_fn(|c| {
+            // (one channel: its mean, three times)
+            let c = c.min(out.len() / p - 1);
             let sum: f64 = out[c * p..(c + 1) * p]
                 .iter()
                 .map(|v| v.to_f32() as f64)
@@ -853,7 +870,7 @@ fn occlude<O: FloatElem>(b: &Batch, boxes: &[[i64; 4]], out: &mut [O]) {
         }
         let (ya, yb) = (y0.clamp(0, ch) as usize, (y0 + h).clamp(0, ch) as usize);
         let (xa, xb) = (x0.clamp(0, cw) as usize, (x0 + w).clamp(0, cw) as usize);
-        for (c, &f) in fill.iter().enumerate() {
+        for (c, &f) in fill.iter().take(out.len() / p).enumerate() {
             let v = O::from_f32(f);
             for y in ya..yb {
                 let o = c * p + y * cw as usize;

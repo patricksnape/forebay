@@ -245,9 +245,47 @@ def test_other_transforms_and_decoders_are_refused(tmp_path):
         forebay.Pixels(dtype=forebay.DType.INT32)
 
 
-def test_a_colour_image_does_not_become_grey(tmp_path):
+@pytest.mark.parametrize("device", DEVICES)
+@pytest.mark.parametrize("bands", [3, 4])
+def test_colour_becomes_grey_as_pillow_converts_it(tmp_path, device, bands):
+    images = [RNG.integers(0, 256, (16, 16, bands), dtype=np.uint8) for _ in range(4)]
+    root = _dataset(tmp_path, images, "png", _png)
+    x = _batch(root, device, forebay.Pixels(channels=1), forebay.Resize((16, 16)))
+    want = np.stack([np.asarray(PIL.fromarray(a[..., :3]).convert("L")) for a in images])
+    assert x.dtype == np.uint8 and np.array_equal(x[:, 0], want)
+
+
+@pytest.mark.parametrize("device", DEVICES)
+@pytest.mark.parametrize("mode", ["RGB", "L", "CMYK"])
+def test_a_jpeg_becomes_grey(tmp_path, device, mode):
+    y, x = np.mgrid[:48, :64]
+    smooth = np.stack([x * 4, y * 5, (x + y) * 2], -1).astype(np.uint8)
+
+    def write(path, a):
+        PIL.fromarray(a).convert(mode).save(path, quality=95)
+
+    root = _dataset(tmp_path, [np.roll(smooth, 8 * i, 1) for i in range(4)], "jpg", write)
+    got = _batch(root, device, forebay.Pixels(channels=1), forebay.Resize((48, 64)))
+    files = sorted((tmp_path / "img" / "a").iterdir())
+    if mode == "CMYK":
+        want = np.stack([np.asarray(PIL.open(f).convert("RGB").convert("L")) for f in files])
+    else:
+        # (the stored brightness, which Pillow's draft mode reads too)
+        want = np.stack([_luma(f) for f in files])
+    off = np.abs(got[:, 0].astype(int) - want.astype(int)).max()
+    assert got.shape == (4, 1, 48, 64) and off <= (2 if mode == "CMYK" else 0)
+
+
+def _luma(path):
+    im = PIL.open(path)
+    im.draft("L", im.size)
+    assert im.mode == "L"
+    return np.asarray(im)
+
+
+def test_a_file_of_many_bands_does_not_become_grey(tmp_path):
     root = _dataset(
-        tmp_path, [RNG.integers(0, 256, (8, 8, 3), dtype=np.uint8) for _ in range(2)], "png", _png
+        tmp_path, [RNG.integers(0, 256, (8, 8, 5), dtype=np.uint8) for _ in range(2)], "tif", _tiff
     )
     plan = forebay.Plan(forebay.Dataset(root), global_batch_size=2)
     pipe = forebay.Pipeline(plan, forebay.Image(pixels=forebay.Pixels(channels=1))).transform(
@@ -256,6 +294,47 @@ def test_a_colour_image_does_not_become_grey(tmp_path):
     # (every image of the step fails, so none can replace them: the step fails)
     with pytest.raises(RuntimeError, match="every sample of step 0 failed"):
         next(pipe.to_numpy().steps())
+
+
+@pytest.mark.parametrize("device", DEVICES)
+def test_grayscale_leaves_one_channel_after_the_colour_transforms(tmp_path, device):
+    images = [RNG.integers(0, 256, (24, 32, 3), dtype=np.uint8) for _ in range(4)]
+    root = _dataset(tmp_path, images, "png", _png)
+    size = forebay.Resize((24, 32))
+    x = _batch(root, device, forebay.Pixels(), size, forebay.Grayscale())
+    want = np.stack(images) @ np.array([0.2989, 0.587, 0.114]) / 255
+    assert x.shape == (4, 1, 24, 32) and x.dtype == np.float32
+    assert np.abs(x[:, 0] - want).max() < 1e-6
+    n = _batch(
+        root, device, forebay.Pixels(), size, forebay.Grayscale(), forebay.Normalize((0.5,), (0.2,))
+    )
+    assert np.abs(n[:, 0] - (want - 0.5) / 0.2).max() < 1e-5
+    jittered = _batch(
+        root, device, forebay.Pixels(), size, forebay.ColorJitter(0.5, 0.5), forebay.Grayscale()
+    )
+    assert jittered.shape == x.shape and np.abs(jittered - x).max() > 0.01
+
+
+def test_grayscale_checks_the_settings_given_per_channel(tmp_path):
+    from forebay.augment import params
+
+    keys = np.arange(2)
+    grey = forebay.Grayscale()
+    with pytest.raises(ValueError, match="one mean and one std"):
+        params([grey, forebay.Normalize()], keys, 8, 8)
+    with pytest.raises(ValueError, match="three means and stds, not 1"):
+        params([forebay.Normalize((0.5,), (0.5,))], keys, 8, 8)
+    with pytest.raises(ValueError, match="bgr=True"):
+        params([grey, forebay.Normalize((0.5,), (0.5,), bgr=True)], keys, 8, 8)
+    with pytest.raises(ValueError, match="one number after Grayscale"):
+        params([grey, forebay.RandomErasing(value=(0.1, 0.2, 0.3))], keys, 8, 8)
+    with pytest.raises(ValueError, match="in that order"):
+        params([grey, forebay.ColorJitter(0.2)], keys, 8, 8)
+    root = _dataset(tmp_path, [RNG.integers(0, 256, (8, 8), dtype=np.uint8)], "png", _png)
+    plan = forebay.Plan(forebay.Dataset(root), global_batch_size=1)
+    image = forebay.Image(pixels=forebay.Pixels(channels=1))
+    with pytest.raises(ValueError, match="read the images without pixels="):
+        forebay.Pipeline(plan, image).transform(forebay.Resize((8, 8)), forebay.ColorJitter(0.2))
 
 
 def _jp2(path, a):

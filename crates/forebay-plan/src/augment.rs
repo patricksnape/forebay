@@ -148,6 +148,8 @@ pub enum AugFlag {
     Noise = 256,
     /// Normalize's RGB -> BGR output order.
     Bgr = 512,
+    /// Grayscale: one output channel (after RandomNoise, before Normalize).
+    Mono = 1024,
 }
 
 /// geometric_warp's switches (Python: forebay._forebay.WarpFlag, read by forebay.kernels.geometric).
@@ -847,9 +849,16 @@ pub struct AugSpec {
     pub erase: Option<Erase>,
     pub occlude: Option<Occlude>,
     pub normalize: Option<Normalize>,
+    /// Grayscale: one output channel, which Normalize and the ops after it take as the first of their three.
+    pub mono: bool,
 }
 
 impl AugSpec {
+    /// The channels of an output image.
+    pub fn channels(&self) -> usize {
+        if self.mono { 1 } else { 3 }
+    }
+
     /// Occlude's constant fill in output units and order (None: the image's mean colour).
     pub fn occlude_fill(&self) -> Option<[f64; 3]> {
         let f = self.occlude.as_ref()?.fill?;
@@ -862,7 +871,7 @@ impl AugSpec {
 #[pyo3::pymethods]
 impl AugSpec {
     #[new]
-    #[pyo3(signature = (*, jitter=None, gray_p=None, gamma=None, blur=None, box_blur=None, noise=None, erase=None, occlude=None, normalize=None))]
+    #[pyo3(signature = (*, jitter=None, gray_p=None, gamma=None, blur=None, box_blur=None, noise=None, erase=None, occlude=None, normalize=None, mono=false))]
     #[allow(clippy::too_many_arguments)]
     fn py_new(
         jitter: Option<Jitter>,
@@ -874,6 +883,7 @@ impl AugSpec {
         erase: Option<Erase>,
         occlude: Option<Occlude>,
         normalize: Option<Normalize>,
+        mono: bool,
     ) -> Self {
         AugSpec {
             jitter,
@@ -885,6 +895,7 @@ impl AugSpec {
             erase,
             occlude,
             normalize,
+            mono,
         }
     }
 }

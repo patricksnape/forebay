@@ -468,6 +468,7 @@ RNG. The parameters are in the [API reference](../reference/augment.md).
 | `RandomHorizontalFlip`, `RandomVerticalFlip` | `forebay.HFlip`, `forebay.VFlip` (an `HFlip` right after a `RandomResizedCrop` runs in the decoder) | same |
 | `ColorJitter` | `forebay.ColorJitter` | same as v2 on tensors (functional arithmetic, per-sample random order); v1 on PIL images rounds each step to whole levels, about one level away |
 | `RandomGrayscale` | `forebay.RandomGrayscale` | same |
+| `Grayscale()` | `forebay.Grayscale()`, after the colour transforms; without colour transforms, `forebay.Image(pixels=forebay.Pixels(channels=1))` | same; `Pixels(channels=1)` rounds to whole levels as Pillow does, and reads a JPEG's stored brightness |
 | `GaussianBlur` | `forebay.GaussianBlur` | same |
 | `RandomAffine`, `RandomRotation` | `forebay.RandomAffine` (rotation, translation, scale, shear) | same (uniform) |
 | `Normalize` | `forebay.Normalize` (`bgr=True` writes BGR) | same |

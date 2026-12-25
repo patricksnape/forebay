@@ -77,6 +77,10 @@ These also move masks, boxes, points and flow with the image.
     options:
       heading_level: 3
 
+::: forebay.Grayscale
+    options:
+      heading_level: 3
+
 ## Normalisation and erasing
 
 ::: forebay.Normalize

@@ -375,6 +375,7 @@ class AugFlag:
     Epix: ClassVar[AugFlag]
     Noise: ClassVar[AugFlag]
     Bgr: ClassVar[AugFlag]
+    Mono: ClassVar[AugFlag]
     __hash__: ClassVar[None]  # type: ignore[assignment]
     def __eq__(self, other: object, /) -> bool: ...
     def __ne__(self, other: object, /) -> bool: ...
@@ -742,6 +743,7 @@ class AugSpec:
         erase: Erase | None = ...,
         occlude: Occlude | None = ...,
         normalize: Normalize | None = ...,
+        mono: bool = ...,
     ) -> Self: ...
     @property
     def jitter(self) -> Jitter | None: ...
@@ -761,6 +763,8 @@ class AugSpec:
     def occlude(self) -> Occlude | None: ...
     @property
     def normalize(self) -> Normalize | None: ...
+    @property
+    def mono(self) -> bool: ...
 
 @final
 class RaSpec:

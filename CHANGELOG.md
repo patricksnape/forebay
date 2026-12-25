@@ -9,6 +9,8 @@ All notable changes to forebay are recorded here. The format follows
 
 ### Added
 
+- `forebay.Grayscale()` converts images to one grey channel after the colour transforms, as torchvision's `Grayscale`.
+  `Normalize` then takes one mean and one standard deviation.
 - A pipeline whose source names a column that the dataset does not have raises when it is built, and suggests the
   nearest name. The error came with the first batch.
 - `forebay.Tensor("boxes")` without `role=` beside transforms that move the image warns, as `Fields("boxes")` does.
@@ -82,6 +84,7 @@ All notable changes to forebay are recorded here. The format follows
 
 ### Changed
 
+- `forebay.Pixels(channels=1)` converts colour images to grey. They failed to decode.
 - `batch["start"]` of `forebay.Audio` is in seconds, as it is for video. `batch["start_sample"]` is the same position in
   samples, which `start` was.
 - `Resize`, `CenterCrop`, `RandomResizedCrop` and `ResizeShortestEdge` check their sizes, and `.map` and

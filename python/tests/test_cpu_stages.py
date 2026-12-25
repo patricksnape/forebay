@@ -52,6 +52,31 @@ CASES = {
     "jitter_random_order": [fb.ColorJitter(0.4, 0.4, 0.4, 0.1, p=0.8)],
     "jitter_fixed_order": [fb.ColorJitter(0.4, 0.4, 0.4, 0.1, random_order=False)],
     "grayscale": [fb.RandomGrayscale(0.5)],
+    "one_channel": [fb.Grayscale()],
+    "one_channel_chain": [
+        fb.RandomScaleCrop((48, 64)),
+        fb.ColorJitter(0.4, 0.4, 0.4, 0.1),
+        fb.Grayscale(),
+        fb.Normalize((0.5,), (0.25,)),
+        fb.RandomErasing(0.9, mode=fb.EraseMode.RAND),
+    ],
+    "one_channel_blur": [
+        fb.GaussianBlur(7, sigma=(0.1, 2.0), p=0.5),
+        fb.RandomNoise((0, 0.2), p=0.9, dist=fb.Dist.NORMAL),
+        fb.Grayscale(),
+        fb.Normalize((0.5,), (0.25,)),
+        fb.RandomErasing(0.9, mode=fb.EraseMode.PIXEL),
+    ],
+    "one_channel_occlude": [
+        fb.Grayscale(),
+        fb.Normalize((0.5,), (0.25,)),
+        fb.Occlude(0.9, count=(1, 2), size=(8, 20)),
+    ],
+    "one_channel_occlude_fill": [
+        fb.Grayscale(),
+        fb.Normalize((0.5,), (0.25,)),
+        fb.Occlude(0.9, count=(1, 2), size=(8, 20), fill=128),
+    ],
     "gamma": [fb.RandomGamma((0.5, 2.0), p=0.7)],
     "gamma_ranges_blur": [
         fb.RandomGamma(((0.25, 1.0), (1.0, 4.0)), p=0.9),
@@ -111,7 +136,7 @@ def _tol(name):
     # The GPU stage's tolerances against torchvision (test_augment): float rounding only.
     return (
         2e-4
-        if name in ("simclr", "all_no_blur")
+        if name in ("simclr", "all_no_blur", "one_channel_chain", "one_channel_blur")
         else 5e-5
         if name in ("geometric", "affine")
         else 5e-6

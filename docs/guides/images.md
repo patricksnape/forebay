@@ -207,13 +207,25 @@ or the CPU with the same filters as RGB images, so CPU and GPU batches agree. Th
   multiplied by 257. `FLOAT32` keeps the stored values, and float images convert to the integer dtypes rounded
   and clamped.
 - Grey is repeated into three colour channels, and an alpha channel is added (opaque) or dropped to reach the
-  requested count. A colour image never becomes grey and extra bands are never dropped: such an image fails to
-  decode, and `batch["failures"]` counts it.
+  requested count. Extra bands are never dropped: such an image fails to decode, and `batch["failures"]` counts
+  it.
+- `channels=1` converts colour images to grey, `0.299 R + 0.587 G + 0.114 B` rounded, as Pillow's `convert("L")`
+  does. A JPEG stores its brightness separately from its colours, so its brightness is read as stored and the
+  colours are not decoded; a level can differ slightly from one computed from the RGB pixels.
 
 These layouts take the sizing transforms, an `HFlip` that follows them and `Normalize`, with one mean and one
 standard deviation per channel on the `[0, 1]` scale (samples divided by 255 for `UINT8` and 65535 for
 `UINT16`; floats as they are). The colour and other augmentations work on 8-bit RGB, and `pixels` other than
-8-bit RGB need the CPU JPEG decoder, the `AUTO` format and no clips.
+8-bit RGB need the CPU JPEG decoder, the `AUTO` format and no clips. To augment images and train on one grey
+channel, read them as RGB and put [`forebay.Grayscale()`][forebay.Grayscale] after the colour transforms:
+
+```python
+--8<-- "snippets/images_grayscale.py"
+```
+
+```text
+(16, 1, 64, 64) float32
+```
 
 ## Aspect buckets
 
@@ -299,8 +311,8 @@ of its columns.
 - `forebay.Image` yields channels first: `uint8` `[B, 3, H, W]` RGB by default, or the `[B, C, H, W]` of
   [`Pixels`](#bit-depth-and-channels). Normalisation comes from `.transform(forebay.Normalize(...))`, other
   layouts from `.map`.
-- Greyscale images and images with alpha are delivered as 3 channels unless `pixels` asks for their own
-  channels ([Bit depth and channels](#bit-depth-and-channels)). Formats other than those above are not decoded.
+- Greyscale images and images with alpha are delivered as 3 channels unless `pixels` asks for another
+  number ([Bit depth and channels](#bit-depth-and-channels)). Formats other than those above are not decoded.
 - The `GPU` and `HARDWARE` JPEG decoders require `resize_on=GPU`.
 - Video frames stored as JPEG rows are read as clips (see [Clips](clips.md)). The plan's samples are then
   runs of rows, not images.
