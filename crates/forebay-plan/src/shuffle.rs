@@ -29,15 +29,6 @@ impl Shuffle {
         block: 1,
         window: u64::MAX,
     };
-
-    /// Blocks sized for `min_read_bytes` reads of samples averaging `mean_sample_bytes`, mixed over
-    /// windows of `window_blocks` blocks.
-    pub fn for_reads(min_read_bytes: u64, mean_sample_bytes: u64, window_blocks: u64) -> Self {
-        Shuffle {
-            block: min_read_bytes.div_ceil(mean_sample_bytes.max(1)).max(1),
-            window: window_blocks.max(1),
-        }
-    }
 }
 
 /// The order of one epoch.

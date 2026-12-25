@@ -503,8 +503,6 @@ impl<const N: usize> __BindgenBitfieldUnit<[u8; N]> {
 pub const CU_CTX_SCHED_BLOCKING_SYNC: u32 = 4;
 pub const CU_EGL_FRAME_MAX_PLANES: u32 = 3;
 pub const CU_STREAM_DEFAULT: u32 = 0;
-pub const CU_STREAM_NON_BLOCKING: u32 = 1;
-pub const CU_EVENT_DEFAULT: u32 = 0;
 pub const CU_EVENT_BLOCKING_SYNC: u32 = 1;
 pub const CU_EVENT_DISABLE_TIMING: u32 = 2;
 pub const CU_EVENT_WAIT_DEFAULT: u32 = 0;

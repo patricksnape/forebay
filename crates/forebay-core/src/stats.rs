@@ -103,21 +103,6 @@ impl Histogram {
     }
 }
 
-/// Process CPU time (user + system) in seconds, from /proc/self/stat (Linux; 0 elsewhere).
-pub fn process_cpu_seconds() -> f64 {
-    let Ok(s) = std::fs::read_to_string("/proc/self/stat") else {
-        return 0.0;
-    };
-    // Fields after the parenthesised command name; utime and stime are fields 14 and 15 (1-based).
-    let Some(rest) = s.rfind(')').map(|i| &s[i + 2..]) else {
-        return 0.0;
-    };
-    let f: Vec<&str> = rest.split_whitespace().collect();
-    let ticks = |i: usize| f.get(i).and_then(|v| v.parse::<f64>().ok()).unwrap_or(0.0);
-    // CLK_TCK is 100 on every mainstream Linux configuration.
-    (ticks(11) + ticks(12)) / 100.0
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -148,16 +133,5 @@ mod tests {
             assert!(Histogram::lower_bound(i) <= v);
             last = i;
         }
-    }
-
-    #[test]
-    fn cpu_time_reads() {
-        let t0 = process_cpu_seconds();
-        let mut x = 0u64;
-        for i in 0..50_000_000u64 {
-            x = x.wrapping_mul(31).wrapping_add(i);
-        }
-        std::hint::black_box(x);
-        assert!(process_cpu_seconds() >= t0);
     }
 }

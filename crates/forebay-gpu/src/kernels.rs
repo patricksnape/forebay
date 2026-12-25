@@ -1,33 +1,6 @@
-//! CUDA kernels, compiled at runtime with NVRTC (no nvcc needed to build forebay).
-use cudarc::driver::{CudaContext, CudaFunction, DriverError};
-use cudarc::nvrtc::Ptx;
-use std::collections::HashMap;
-use std::sync::{Arc, Mutex, OnceLock};
+//! Descriptors that the Triton kernels read ([`crate::triton`] loads and launches them).
 
-/// Functions already loaded, per (device, source, function): loading a module JIT-compiles its PTX
-/// for the device (~4 ms each; every lane and CPU decode worker loads its kernels: 45 ms of a video
-/// lane's start-up). forebay uses each device's primary context, so the ordinal identifies it.
-fn cached(
-    ctx: &Arc<CudaContext>,
-    src: &'static str,
-    name: &'static str,
-    ptx: &Ptx,
-) -> Result<CudaFunction, DriverError> {
-    type Key = (usize, usize, &'static str);
-    static LOADED: OnceLock<Mutex<HashMap<Key, CudaFunction>>> = OnceLock::new();
-    let key = (ctx.ordinal(), src.as_ptr() as usize, name);
-    let map = LOADED.get_or_init(|| Mutex::new(HashMap::new()));
-    if let Some(f) = map.lock().unwrap().get(&key) {
-        return Ok(f.clone());
-    }
-    let f = ctx.load_module(ptx.clone())?.load_function(name)?;
-    map.lock().unwrap().insert(key, f.clone());
-    Ok(f)
-}
-
-const CROP_RESIZE_SRC: &str = include_str!("kernels/crop_resize.cu");
-
-/// Per-image crop + resize descriptor for [`crop_resize`] (layout matches `CropDesc` in the kernel).
+/// An image and its crop for forebay.kernels.image (read as int64 / int32 / float32 views).
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Default)]
 pub struct CropDesc {
@@ -49,23 +22,7 @@ unsafe impl cudarc::driver::DeviceRepr for CropDesc {}
 // SAFETY: all fields are integers / floats, for which all-zero bits are valid.
 unsafe impl cudarc::driver::ValidAsZeroBits for CropDesc {}
 
-/// A crop + resize kernel in CUDA C, kept for examples/triton_vs_cuda (timing Triton against CUDA C on
-/// new GPUs). The image lane runs forebay.kernels.image through [`crate::triton`], with another filter:
-/// this one averages up to 4 x 4 bilinear samples per output pixel. Load the batched crop + resize kernel (packed RGB staging -> planar
-/// uint8 [B, 3, h, w]):
-/// `crop_resize(staging, descs, out, dw, dh)`, grid (ceil(dw/32), ceil(dh/8), B), block (32, 8).
-pub fn crop_resize(ctx: &Arc<CudaContext>) -> Result<CudaFunction, DriverError> {
-    static PTX: OnceLock<Result<Ptx, String>> = OnceLock::new();
-    let ptx = match PTX
-        .get_or_init(|| cudarc::nvrtc::compile_ptx(CROP_RESIZE_SRC).map_err(|e| format!("{e:?}")))
-    {
-        Ok(p) => p.clone(),
-        Err(e) => panic!("NVRTC failed to compile crop_resize.cu (a bug in forebay): {e}"),
-    };
-    cached(ctx, CROP_RESIZE_SRC, "crop_resize", &ptx)
-}
-
-/// One image for [`unfilter_rgb8`] (layout matches the kernel's struct).
+/// One image for forebay.kernels.blob.blob_unfilter_rgb8 (int64 / int32 views).
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Default)]
 pub struct Rgb8Image {

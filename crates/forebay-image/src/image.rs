@@ -4,7 +4,7 @@
 //! `lookahead` steps ahead, through the forebay-io scheduler (local file or S3). Decode threads draw
 //! each item's crop from its header, reserve the crop's decoded size in a pinned staging buffer and
 //! decode only the crop into it (forebay-codec). [`ImageLane::next_batch`] (the consumer's thread)
-//! uploads the staging buffer with one H2D, runs `crop_resize` into a pooled device buffer and
+//! uploads the staging buffer with one H2D, runs `image_crop_resize` into a pooled device buffer and
 //! returns the batch with a ready event: no host synchronisation anywhere on the path.
 //!
 //! On [`Device::Cpu`] no CUDA context exists: the decode threads also resize, flip and lay out the
@@ -375,7 +375,7 @@ pub use forebay_codec::image::resample::Filter as Interp;
 /// Where the crop is resized to the output size.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Resize {
-    /// Decode threads write the decoded crop; the `crop_resize` kernel resizes, flips and lays out
+    /// Decode threads write the decoded crop; the `image_crop_resize` kernel resizes, flips and lays out
     /// the batch on the lane stream (CPU does decode only).
     Gpu,
     /// Decode threads also resize (antialiased bilinear convolution, like PIL), flip and write

@@ -28,7 +28,3 @@ mountpoint-s3-client = { version = "0.23", optional = true }
 
 [dev-dependencies]
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "time"] }
-
-[[example]]
-name = "sweep"
-required-features = ["object-store"]

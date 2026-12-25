@@ -40,24 +40,7 @@ cc = "1"
 
 [dev-dependencies]
 zstd = "0.13"
-libc = "0.2"
 lz4_flex = "0.13"
-
-[[example]]
-name = "avif_bench"
-required-features = ["image", "libav"]
-
-[[example]]
-name = "rrc_bench"
-required-features = ["image"]
-
-[[example]]
-name = "png_bench"
-required-features = ["image"]
-
-[[example]]
-name = "lossless_study"
-required-features = ["image"]
 
 [[test]]
 name = "decode"

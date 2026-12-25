@@ -23,5 +23,3 @@ ffmpeg-sys-next = { version = "9.1", default-features = false, features = ["avco
 serde = { version = "1", features = ["derive"] }
 thiserror = "2"
 
-[dev-dependencies]
-serde_json = "1"

@@ -30,4 +30,3 @@ thiserror = "2"
 
 [dev-dependencies]
 arrow = "58"
-libc = "0.2"

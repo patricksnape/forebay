@@ -1912,7 +1912,6 @@ dependencies = [
  "forebay-core",
  "image-webp",
  "jpeg2k",
- "libc",
  "lz4_flex",
  "symphonia",
  "symphonia-opus",
@@ -1978,7 +1977,6 @@ dependencies = [
  "forebay-runtime",
  "forebay-source",
  "futures",
- "libc",
  "log",
  "object_store 0.14.2",
  "thiserror 2.0.21",
@@ -1993,7 +1991,6 @@ dependencies = [
  "ffmpeg-sys-next",
  "forebay-codec",
  "serde",
- "serde_json",
  "symphonia",
  "thiserror 2.0.21",
 ]
@@ -2132,9 +2129,7 @@ dependencies = [
  "forebay-runtime",
  "forebay-source",
  "futures",
- "libc",
  "log",
- "object_store 0.14.2",
  "thiserror 2.0.21",
  "tokio",
 ]

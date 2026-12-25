@@ -270,15 +270,3 @@ pub fn decode_avif_rgb(b: &[u8], out: &mut [u8]) -> Result<(u32, u32), String> {
         got.ok_or_else(|| "avif: no picture decoded".to_string())
     })
 }
-
-#[cfg(feature = "image")]
-/// Decode an AVIF's AV1 item without the RGB conversion (timing: examples/avif_bench).
-pub fn decode_avif_planes_only(b: &[u8]) -> Result<(), String> {
-    let a = crate::image::avif::parse(b).map_err(|e| e.to_string())?;
-    let mut dec = CpuDecoder::new(Codec::Av1, &[])?;
-    let mut data = a.config_obus.clone();
-    data.extend_from_slice(&a.data);
-    let mut f = |_: &ff::AVFrame| -> Result<(), String> { Ok(()) };
-    dec.send(&data, 0, &mut f)?;
-    dec.finish(&mut f)
-}
