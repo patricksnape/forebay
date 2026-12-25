@@ -1,17 +1,17 @@
 check: no problems found
-{'steps': 31, 'samples': 1984, 'samples_per_s': 1588.78, 'wait_ms_mean': 8.79, 'wait_ms_p99': 251.02}
+{'steps': 31, 'samples': 1984, 'samples_per_s': 19109.66, 'wait_ms_mean': 3.15, 'wait_ms_p50': 0.14, 'wait_ms_p95': 3.14, 'wait_ms_p99': 5.75, 'step_ms_p50': 0.66, 'step_ms_p95': 3.14}
 forebay explain
 ===============
-delivered: 1920 images in 0.0 s = 46061.5/s; the training loop waited 51% of the time for batches
-decode: 2408 images (0 PNG, 0 FBZC, 2408 JPEG), 0.01 MB each; 12 decode threads 97% busy
-verdict: loader-bound
-stages on the engine's thread, ahead of the loop: Augment 0.52 ms per batch
+delivered: 1920 images in 0.0 s = 52237.7/s; the training loop waited 83% of the time for batches
+decode: 2112 images (0 PNG, 0 FBZC, 2112 JPEG), 0.01 MB each; 12 decode threads 99% busy
+verdict: loader-bound: the training loop is waiting for data
+stages on the engine's thread, ahead of the loop: Augment 0.23 ms per batch
 ceiling: not measured; pipe.ceiling(train_step) measures the IO-free limit (one cached batch repeated), so speedups can be capped where they stop paying
 tuning: Tuning(defaults) (engine defaults)
-first batch after 1.2 s (planning, engine start-up; excluded above)
+first batch after 0.1 s (planning, engine start-up; excluded above)
 
 1. Image decode is CPU-bound
-   why: the 12 decode threads (12 hardware threads here) are 97% busy at 0.20 ms per image
+   why: the 12 decode threads (12 hardware threads here) are 99% busy at 0.21 ms per image
    do:  prime at the training size (forebay.priming.prime_for: fewer pixels to decode), jpeg=forebay.Jpeg.GPU (nvJPEG; the hardware JPEG engine on A100 / H100 frees the CPU), or more CPU per GPU
 
 2. Measure this machine's IO knobs (forebay.tune)

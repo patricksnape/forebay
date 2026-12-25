@@ -34,8 +34,8 @@ rates. It returns a [`Report`][forebay.explain.Report], which `print` shows.
 --8<-- "snippets/output/explain_report.txt"
 ```
 
-In this report the loop waited for data 51% of the time. The 12 decode
-threads were 97% busy, so the first suggestion is to reduce the work of
+In this report the loop waited for data 83% of the time. The 12 decode
+threads were 99% busy, so the first suggestion is to reduce the work of
 decoding images. The loop only computes a mean. Run the same check with
 your model to see how much of that wait remains during training.
 

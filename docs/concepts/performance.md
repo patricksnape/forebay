@@ -23,8 +23,8 @@ and compare `python.wait` with `python.step`.
 ## Find the bottleneck, then remove it
 
 For example, in the [image pipeline](explain.md#explain) on a Ryzen 5 3600
-with an RTX 2060 SUPER, the loop waited for batches 51% of the time. The 12
-decode threads were 97% busy. With little spare CPU capacity,
+with an RTX 2060 SUPER, the loop waited for batches 83% of the time. The 12
+decode threads were 99% busy. With little spare CPU capacity,
 a useful next experiment is to reduce the number of pixels decoded.
 
 1. **Choose one change.** [Tune the pipeline](tuning.md#the-smallest-tune)
