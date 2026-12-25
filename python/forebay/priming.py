@@ -2575,9 +2575,7 @@ def primed_pipeline(
 ) -> "Pipeline":
     """Return `pipe` reading the dataset that `prime_for(pipe, dataset_dir)` wrote.
 
-    Its engines switch to the primed encodings, as `plan_prime` decided. The choice of read plan is
-    stored in the returned pipeline's `_prime_plan`, as
-    `(window or None, its tradeoffs row, {plan: samples/s} when measured)`.
+    Its engines switch to the primed encodings, as `plan_prime` decided.
 
     Args:
         pipe: The pipeline the primed dataset was made for.
@@ -2590,9 +2588,8 @@ def primed_pipeline(
             `forebay.Reads.BLOCKS` reads whole blocks, through `block_plan`'s window plan with
             reuse 1. `ITEMS` reads item by item. `AUTO` uses blocks on object storage, where
             requests dominate, and, for a local dataset, whichever of the two measures faster on
-            this machine over about 2 x 40 batches. From the page cache, item reads cost little and
-            the window path's overhead can make it slower: CLIP's prime read 13.0k samples/s item by
-            item and 11.3k in blocks.
+            this machine over about 2 x 40 batches: from the page cache, item reads cost little and
+            can be the faster.
 
     Returns:
         The pipeline over the primed dataset.

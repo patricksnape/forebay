@@ -326,8 +326,8 @@ verify video: 4 rows, psnr: ok, PSNR mean 37.3 dB min 35.7
   scales the source-pixel crop boxes to the new frame size. Everything after the sources carries over:
   `.transform`, `.map`, `.to_torch` and `tuned`. The [TalkVerse example](../examples/s2v_talkverse.md) uses all
   three video settings together.
-- In a later run, do not prime again. `forebay.priming.primed_pipeline(pipe, "out/")` rebuilds that pipeline
-  from the primed dataset on disk; the zoo's `bench.py` does this when `out/_forebay` exists.
+- In a later run, do not prime again. [`forebay.priming.primed_pipeline(pipe, "out/")`][forebay.priming.primed_pipeline]
+  rebuilds that pipeline from the primed dataset on disk; the zoo's `bench.py` does this when `out/_forebay` exists.
 - After `forebay.prime`, open the primed dataset and build the pipeline yourself, naming what changed:
   `forebay.Pipeline(forebay.Plan(forebay.Dataset("out/"), ...), forebay.Image("img1", format=forebay.ImageFormat.FBZC))`.
   Only FBZC needs a format; JPEG and PNG are detected.
