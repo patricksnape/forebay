@@ -55,7 +55,7 @@ print(t)
 | [`tensor`][forebay.tuning.Tensor] | `chunk_mb`, `local_staged_mb`, `remote_staged_mb`, `local_window`, `remote_window`, `pinned_mb` | the streaming chunk; bytes staged in flight (small for local files, so chunks stay in L3; latency x bandwidth for remote ones); chunks in flight per read; the pinned memory that FBZC items decompressed on the CPU go into on a GPU |
 | [`pools`][forebay.tuning.Pools] | `decoded_pool_mb`, `gpu_pool_mb` | the host pool of decoded samples for audio and boxes; the GPU pool of decompressed volume chunks for boxes, or of whole raw tensor columns (both off by default) |
 | [`stages`][forebay.tuning.Stages] | `threads` | worker threads of the built-in stages (`.transform`, `.mixup`, `.mosaic`, `.heatmaps`) on a CPU pipeline; each pipeline has its own pool, which defaults to all cores |
-| [`python`][forebay.tuning.Python] | `threads`, `lookahead`, `steps_in_flight`, `pinned_mb` | `forebay.Python(fn)`, decoders and windows of arrays: threads calling `fn` (or decoding), steps planned ahead, and steps whose reads run at once; the pinned memory a decoder on a GPU decodes into |
+| [`python`][forebay.tuning.Python] | `threads`, `lookahead`, `steps_in_flight`, `pinned_mb` | `forebay.Python(fn)`, decoders and windows of arrays: threads calling `fn` (or decoding), steps planned ahead, and steps read (by a decoder, also decoded) at once; the pinned memory a decoder on a GPU decodes into |
 | `text` | `{key: `[`Text`][forebay.tuning.Text]`(workers)}` | tokenizer processes for each tokenizing [`forebay.Text`][forebay.Text] source, keyed by the key of its tokens (`forebay.keys.tokens_of(name)`, `<name>_tokens`) |
 
 `io.coalesce_kb` applies to every source. Two reads of one file or object merge into one request when at most

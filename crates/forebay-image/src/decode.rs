@@ -7,8 +7,8 @@ pub use chat_images::CHAT_IMAGES;
 mod tests {
     mod engine {
         use std::path::PathBuf;
-        use std::sync::Arc;
         use std::sync::atomic::{AtomicBool, Ordering};
+        use std::sync::{Arc, Mutex};
 
         use arrow::array::{ArrayRef, RecordBatch, UInt32Array, UInt64Array};
         use arrow::datatypes::Schema;
@@ -244,6 +244,68 @@ mod tests {
             e.finish().unwrap();
             let mut again = started(First::new(), config(&dir, 0, Policy::default()));
             assert_eq!(again.next_batch().unwrap().step, 0);
+        }
+
+        /// [`First`], where a step's first row takes 8 ms: the steps of 4 rows being decoded, and the most at once.
+        struct Slow {
+            first: First,
+            seen: Arc<Mutex<(Vec<u64>, usize)>>,
+        }
+
+        impl CpuDecoder for Slow {
+            fn outputs(&self) -> &[Output] {
+                self.first.outputs()
+            }
+
+            fn decode(&self, item: &Item<'_>, out: &mut Slots<'_>) -> Outcome {
+                let step = item.row / 4;
+                {
+                    let (active, most) = &mut *self.seen.lock().unwrap();
+                    active.push(step);
+                    let mut steps = active.clone();
+                    steps.sort_unstable();
+                    steps.dedup();
+                    *most = (*most).max(steps.len());
+                }
+                let ms = if item.row.is_multiple_of(4) { 8 } else { 1 };
+                std::thread::sleep(std::time::Duration::from_millis(ms));
+                let done = self.first.decode(item, out);
+                let active = &mut self.seen.lock().unwrap().0;
+                let at = active.iter().position(|s| *s == step).unwrap();
+                active.swap_remove(at);
+                done
+            }
+        }
+
+        /// Steps that take long to decode are decoded side by side, `steps_in_flight` at most, and arrive in order: a
+        /// lost step's error after every step before it.
+        #[test]
+        fn long_steps_decode_side_by_side_and_arrive_in_order() {
+            let dir = dataset("slow", &blobs(80, |r| (60..64).contains(&r)));
+            for (n, most) in [(3, 2..=3), (1, 1..=1)] {
+                let seen: Arc<Mutex<(Vec<u64>, usize)>> = Default::default();
+                let dec = Slow {
+                    first: First::new(),
+                    seen: seen.clone(),
+                };
+                let none = forebay_plan::Shuffle::NONE;
+                let mut cfg = ordered(&dir, 0, Policy::default(), none);
+                cfg.steps_in_flight = n;
+                let p = PreparedItems::new(dec, cfg).unwrap();
+                let feed = p.feed();
+                let mut e = p.start(feed).unwrap();
+                for step in 0..15 {
+                    let s = e.next_batch().unwrap();
+                    assert_eq!(s.step, step);
+                    let want: Vec<i64> = (0..4).map(|i| (step * 4 + i) as i64 + 1).collect();
+                    assert_eq!(values(&s), want);
+                }
+                let err = e.next_batch().err().unwrap();
+                assert!(err.to_string().contains("every sample of step 15"), "{err}");
+                e.finish().unwrap();
+                let got = seen.lock().unwrap().1;
+                assert!(most.contains(&got), "{got} steps at once of {n}");
+            }
         }
 
         /// A GPU lane's steps arrive uploaded by its decode thread (the consumer only takes them), the same values as

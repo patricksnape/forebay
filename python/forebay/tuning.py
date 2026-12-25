@@ -367,8 +367,9 @@ class Python:
         threads: The threads that call your function, run the decoder or cut the windows (default
             8).
         lookahead: How many steps ahead to plan (default 4).
-        steps_in_flight: How many steps to read at once (default 2; `forebay.Python` and decoders:
-            the window engine reads `lookahead` steps at once).
+        steps_in_flight: How many steps to read at once, and for a decoder also to decode at once
+            where a step takes 2 ms or more (default 2; `forebay.Python` and decoders: the window
+            engine reads `lookahead` steps at once).
         pinned_mb: A decode engine on a GPU: the pinned host memory, in MiB, that it decodes the
             outputs into and uploads them from, ahead of the loop. The default sizes it to the steps
             the engine holds: `(lookahead + steps_in_flight + 2)` times the largest step's bytes so

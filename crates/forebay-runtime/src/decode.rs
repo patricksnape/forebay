@@ -4,10 +4,11 @@
 //! A [`PreparedItems<D>`] is a decoder of type `D` bound to its data: the row source (the plan's
 //! [`crate::group::RowGroups`], so previews and plan views walk the same groups, and the reads). Started with a feed of
 //! row groups ([`Start`]), it becomes an [`ItemEngine<D>`]: `steps_in_flight` reader threads each take every n-th
-//! group from the feed and read its items (coalesced reads, a window plan's from its resident window), a decode
+//! group from the feed and read its items (coalesced reads, a window plan's from its resident window). A decode
 //! thread takes the reads back in step order, decodes each step on a pool of threads, resolves its failures
-//! ([`forebay_source::example`]) and delivers the steps in order, `lookahead` ahead of the consumer. A decoder sees one
-//! item at a time and writes into the item's slots of the batch's outputs
+//! ([`forebay_source::example`]) and delivers the steps in order. It hands steps that take long to decode to
+//! `steps_in_flight` helpers, which decode them side by side on the same pool. The steps are decoded `lookahead`
+//! ahead of the consumer. A decoder sees one item at a time and writes into the item's slots of the batch's outputs
 //! ([`forebay_source::decoder::decode_batch`]). `D` is a type parameter from the registration to the per-item calls,
 //! so they are direct calls.
 //!
@@ -23,7 +24,7 @@ use std::borrow::Borrow;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, sync_channel};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use cudarc::driver::{CudaContext, CudaSlice, CudaStream};
 use forebay_source::decoder::{
@@ -159,7 +160,7 @@ pub struct ItemConfig {
     pub threads: usize,
     /// Decoded steps held ahead of the consumer.
     pub lookahead: usize,
-    /// Steps read at once.
+    /// Steps read at once, and steps decoded at once where one takes 2 ms or more.
     pub steps_in_flight: usize,
     /// What a failed example becomes (see [`forebay_source::example`]).
     pub failures: Policy,
@@ -778,6 +779,11 @@ impl<D: CpuDecoder + 'static> PreparedItems<D> {
     }
 }
 
+/// Steps that take this long to decode are decoded `steps_in_flight` at a time: their threads would wait for the
+/// slowest item of each. A shorter step keeps the pool busy and its memory in the caches, and one beside it only
+/// competes for both.
+const LONG: Duration = Duration::from_millis(2);
+
 /// How often a waiting `next_batch` looks at the stop handle.
 const POLL: Duration = Duration::from_millis(5);
 
@@ -854,8 +860,52 @@ where
             Some(g) => ValuePool::pinned(keep, g.staging.clone()),
             None => ValuePool::new(keep),
         });
-        // (what a GPU lane's staging is sized to hold: the steps decoded ahead, read, decoding and held)
+        // (what a GPU lane's staging is sized to hold: the steps decoded ahead, decoding, uploading and held)
         let held = lookahead.max(1) + n + 2;
+        let decode = {
+            let (dec, values, log, spans) = (
+                dec.clone(),
+                values.clone(),
+                failure_log.clone(),
+                spans.clone(),
+            );
+            Arc::new(move |r: ReadStep| -> Result<(DecodedStep, Duration)> {
+                let _span = forebay_core::trace::span(c"decode.step");
+                let from = Instant::now();
+                let mut s = decode_step(
+                    &*dec,
+                    &pool,
+                    &*values,
+                    failures,
+                    r.step,
+                    &r.uses,
+                    &r.bufs,
+                    &log,
+                    spans.as_ref(),
+                )?;
+                s.valid = r.valid;
+                Ok((s, from.elapsed()))
+            })
+        };
+        // Helper k decodes the long steps of reader k, beside the other helpers' (none for one step at a time).
+        let mut helpers = Vec::new();
+        for k in 0..if n > 1 { n } else { 0 } {
+            let (jtx, jrx) = sync_channel::<Result<ReadStep>>(1);
+            let (dtx, drx) = sync_channel(1);
+            let decode = decode.clone();
+            handles.push(
+                std::thread::Builder::new()
+                    .name(format!("forebay-decode-step-{k}"))
+                    .spawn(move || {
+                        while let Ok(got) = jrx.recv() {
+                            if dtx.send(got.and_then(&*decode)).is_err() {
+                                return;
+                            }
+                        }
+                    })?,
+            );
+            helpers.push((jtx, drx));
+        }
         let (dec2, stop2, values2) = (dec.clone(), stop.clone(), values.clone());
         handles.push(
             std::thread::Builder::new()
@@ -863,28 +913,42 @@ where
                 .spawn(move || {
                     // (dropped when the thread ends: the copies in flight finish first)
                     let mut uploads = Uploads::default();
-                    for k in 0.. {
+                    let stopped = || Error::Other("decode: reader stopped".into());
+                    // The next step to decode, how many before it the helpers hold, and whether the last was long.
+                    let (mut next, mut ahead, mut long) = (0, 0, false);
+                    loop {
                         if stop2.is_stopped() {
                             return;
                         }
-                        let got = reads[k % reads.len()]
-                            .recv()
-                            .map_err(|_| Error::Other("decode: reader stopped".into()))
-                            .and_then(|r| r);
-                        let out = got.and_then(|r| {
-                            let _span = forebay_core::trace::span(c"decode.step");
-                            let mut s = decode_step(
-                                &*dec2,
-                                &pool,
-                                &*values2,
-                                failures,
-                                r.step,
-                                &r.uses,
-                                &r.bufs,
-                                &failure_log,
-                                spans.as_ref(),
-                            )?;
-                            s.valid = r.valid;
+                        while long && ahead < helpers.len() {
+                            let k = next % n;
+                            // (a step the helpers hold is delivered before a late read is waited for)
+                            let got = match ahead {
+                                0 => reads[k].recv().map_err(|_| stopped()).and_then(|r| r),
+                                _ => match reads[k].try_recv() {
+                                    Ok(got) => got,
+                                    Err(_) => break,
+                                },
+                            };
+                            if helpers[k].0.send(got).is_err() {
+                                return;
+                            }
+                            (next, ahead) = (next + 1, ahead + 1);
+                        }
+                        let out = if ahead > 0 {
+                            let k = (next - ahead) % n;
+                            ahead -= 1;
+                            helpers[k].1.recv().map_err(|_| stopped()).and_then(|r| r)
+                        } else {
+                            let read = &reads[next % n];
+                            next += 1;
+                            read.recv()
+                                .map_err(|_| stopped())
+                                .and_then(|r| r)
+                                .and_then(&*decode)
+                        };
+                        let out = out.and_then(|(s, took)| {
+                            long = took >= LONG;
                             match &gpu {
                                 Some(g) => upload_step(s, &*dec2, g, held, &mut uploads, &values2),
                                 None => Ok(s),
