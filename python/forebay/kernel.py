@@ -903,10 +903,12 @@ class KernelStage:
             library.
 
         Raises:
-            ValueError: The batch holds no GPU array to run on.
+            ValueError: The batch lacks a column that the kernels read, or holds no GPU array to run
+                on.
         """
         from forebay._arrays import cuda_device, wrap_like
 
+        self._need(batch)
         xs: list[Array] = []
         dev: int | None = None
         like_: Array = None
@@ -951,6 +953,7 @@ class KernelStage:
         says where each is (`_forebay.DeliveryStage`), and `name` is the stage's in reports."""
         from forebay import _forebay
 
+        self._need(dtypes)
         names = tuple(dtypes[v] for _, v in self.inputs if isinstance(v, str))
         ex = self._prepare(names, device)
         inputs: list[tuple[int | None, str | None] | tuple[bytes, str, list[int]]] = [
@@ -964,6 +967,16 @@ class KernelStage:
             if not o.keep:
                 del dtypes[o.column]
         return _forebay.DeliveryStage.kernels(ex, inputs, outs, name)
+
+    def _need(self, columns: Iterable[str]) -> None:
+        """Check that `columns`, the batch's, hold every column that the kernels read."""
+        have = list(columns)
+        for _, v in self.inputs:
+            if isinstance(v, str) and v not in have:
+                raise ValueError(
+                    f"kernel {', '.join(k.fn_name() for k in self.kernels)}: the batch has no "
+                    f"column {v!r} to read (it has {', '.join(map(repr, have))})"
+                )
 
     def _prepare(self, names: tuple[str, ...], dev: int) -> F.KernelExec:
         """The executor for these input dtypes on `dev` (checked, compiled, registered: once)."""

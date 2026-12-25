@@ -277,6 +277,7 @@ class Normalize:
         bgr: Write the channels in BGR order, for models trained on images loaded with OpenCV.
 
     Raises:
+        TypeError: `mean` or `std` is a single number.
         ValueError: A `std` is 0, negative or not finite, a `mean` is not finite, or the two differ
             in length.
     """
@@ -287,6 +288,12 @@ class Normalize:
     bgr: bool = False
 
     def __post_init__(self) -> None:
+        given: dict[str, object] = {"mean": self.mean, "std": self.std}
+        for name, x in given.items():
+            if isinstance(x, (int, float)):
+                raise TypeError(
+                    f"Normalize({name}=): one number per channel, such as ({x}, {x}, {x}), not {x}"
+                )
         for v in self.std:
             positive(v, "Normalize(std=)")
         for v in self.mean:

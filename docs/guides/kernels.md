@@ -235,8 +235,8 @@ each planned row ahead of time, in ranges that it joins where it can, and calls
 Forebay joins the results into a batch in the order of the plan. Pass `collate=` to do
 this yourself.
 
-Pass `device=` to move the batch to a GPU. Without it, the batch **stays on the host**,
-even after `.to_torch("cuda:0")`.
+The batch goes where `.to_torch(...)` sends it: `.to_torch("cuda:0")` moves it to that GPU. Pass
+`device=` to send it somewhere else.
 
 The last batch of a partial epoch holds only its real samples.
 

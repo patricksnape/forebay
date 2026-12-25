@@ -43,9 +43,10 @@ channel value.
 <div class="fb-cards" markdown>
 
 <div class="fb-card" markdown>
-**[`forebay.Image`][forebay.Image]** <span class="fb-badge">vs GPU: ≤ a few levels</span>
+**[`forebay.Image`][forebay.Image]** <span class="fb-badge">vs GPU: mean &lt; 1 level</span>
 
-Decodes, crops and resizes images. A GPU pipeline with the same CPU decoder and
+Decodes, crops and resizes images. In fine texture a few pixels differ by up to
+about 20 levels ([Images](../guides/images.md#decoding-and-resizing)). A GPU pipeline with the same CPU decoder and
 CPU resizing gives the same pixels. [Images](../guides/images.md) covers crops,
 letterboxing and aspect buckets.
 </div>

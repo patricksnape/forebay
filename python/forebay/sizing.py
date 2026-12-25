@@ -87,6 +87,9 @@ class Resize:
 class CenterCrop:
     """Keep the centre of each image.
 
+    Where the crop is larger than the image, its borders are black, as with torchvision's
+    `CenterCrop`.
+
     Args:
         size: The crop's size: an int for a square, or `(height, width)`.
     """

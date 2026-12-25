@@ -1492,6 +1492,20 @@ impl Manifest {
         self.meta.blob_columns.iter().position(|c| c == name)
     }
 
+    /// The index of blob column `name`, which a source reads (error: it names the columns there are).
+    pub fn file_column(&self, name: &str) -> Result<usize, String> {
+        self.blob(name).ok_or_else(|| {
+            let have: Vec<_> = (self.meta.blob_columns.iter())
+                .filter(|c| !c.ends_with("_index"))
+                .map(|c| format!("'{c}'"))
+                .collect();
+            format!(
+                "the dataset stores no files or bytes in a column '{name}' (the columns that do: {})",
+                if have.is_empty() { "none".into() } else { have.join(", ") }
+            )
+        })
+    }
+
     pub fn location(&self, row: u64, blob: usize) -> Location<'_> {
         if let Some(g) = &self.grouped {
             let (o, offset, len) = g.locate(row, blob);

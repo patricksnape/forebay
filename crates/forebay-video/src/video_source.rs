@@ -94,10 +94,7 @@ impl VideoRows {
                 "camera {blob:?}: a folder of videos has one video a row"
             )));
         };
-        let of = |c: &str| {
-            m.blob(c)
-                .ok_or_else(|| Error::Other(format!("manifest has no `{c}` blob")))
-        };
+        let of = |c: &str| m.file_column(c).map_err(Error::Other);
         Ok(VideoRows::Manifest {
             m: m.clone(),
             media: of(blob)?,

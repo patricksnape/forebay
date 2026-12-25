@@ -122,10 +122,7 @@ pub fn manifest_locs(
     let m = open_manifest(dir)?;
     let cols: Vec<usize> = names
         .iter()
-        .map(|n| {
-            m.blob(n)
-                .ok_or_else(|| Error::Other(format!("manifest has no blob column `{n}`")))
-        })
+        .map(|n| m.file_column(n).map_err(Error::Other))
         .collect::<Result<_>>()?;
     let objects: Vec<Arc<str>> = m.objects_at(uri);
     Ok((objects, Locs::of(Arc::new(m), cols)))
@@ -286,10 +283,7 @@ impl RowSource {
         };
         let cols: Vec<usize> = names
             .iter()
-            .map(|c| {
-                m.blob(c)
-                    .ok_or_else(|| Error::Other(format!("manifest has no blob column `{c}`")))
-            })
+            .map(|c| m.file_column(c).map_err(Error::Other))
             .collect::<Result<_>>()?;
         let objects: Vec<Arc<str>> = m.objects_at(&cfg.uri);
         let kinds = m.meta.kinds.clone();

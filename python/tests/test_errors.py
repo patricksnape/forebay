@@ -128,3 +128,16 @@ def test_a_table_read_of_some_columns_equals_the_whole_read(tmp_path: Path) -> N
         assert set(got) == set(names)
         for n in names:
             assert _table.tolist(got[n]) == _table.tolist(whole[n]) == list(cols[n])
+
+
+def test_a_column_that_is_not_stored_is_named(ds: str) -> None:
+    plan = forebay.Plan(forebay.Dataset(ds), global_batch_size=4)
+    sized = forebay.Pipeline(plan, forebay.Image("img")).transform(forebay.Resize((8, 8)))
+    for pipe in (forebay.Pipeline(plan, forebay.Image("img")), sized):
+        with pytest.raises((ValueError, RuntimeError), match=r"'img' .*that do: 'image'"):
+            next(iter(pipe.to_numpy().steps()))
+
+
+def test_normalize_takes_one_number_per_channel() -> None:
+    with pytest.raises(TypeError, match=r"Normalize\(mean=\): one number per channel"):
+        forebay.Normalize(0.5, 0.5)  # type: ignore[arg-type]

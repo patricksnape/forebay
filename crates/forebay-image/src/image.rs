@@ -165,9 +165,7 @@ const BUDGET_UNIT: u64 = 64 << 10;
 fn manifest_items(dir: &std::path::Path, uri: &str, blob: &str) -> Result<(Vec<Arc<str>>, Items)> {
     let m = forebay_runtime::rows::open_manifest(dir)?;
     let name = blob;
-    let blob = m
-        .blob(name)
-        .ok_or_else(|| Error::Other(format!("manifest has no `{name}` blob column")))?;
+    let blob = m.file_column(name).map_err(Error::Other)?;
     let objects: Vec<Arc<str>> = m.objects_at(uri);
     Ok((objects, Items::manifest(Arc::new(m), blob, name)))
 }
@@ -280,14 +278,25 @@ pub enum CenterResize {
 fn item_crop(aug: &Aug, w: u32, h: u32, rng: &mut Rng) -> (forebay_codec::image::Rect, i32) {
     let (oh, ow) = (aug.out.0 as f64, aug.out.1 as f64);
     let (wf, hf) = (w as f64, h as f64);
+    // The centred (bw, bh) box; past the image, when the crop is larger than the resized image, is
+    // black (flag 2), as torchvision's center_crop pads. (The tolerance: a crop as large as the
+    // image, computed through a division.)
     let centred = |bw: f64, bh: f64| {
-        let (bw, bh) = (bw.min(wf), bh.min(hf));
-        forebay_codec::image::Rect {
+        let fit = |b: f64, side: f64| {
+            if b > side * (1.0 + 1e-9) {
+                b
+            } else {
+                b.min(side)
+            }
+        };
+        let (bw, bh) = (fit(bw, wf), fit(bh, hf));
+        let r = forebay_codec::image::Rect {
             x: (wf - bw) / 2.0,
             y: (hf - bh) / 2.0,
             w: bw,
             h: bh,
-        }
+        };
+        (r, if bw > wf || bh > hf { 2 } else { 0 })
     };
     // Fit inside (rh, rw) keeping aspect, centred on a black canvas, then the centred (oh, ow)
     // window of the canvas, in image pixels (may reach past the image: the black bars).
@@ -318,10 +327,10 @@ fn item_crop(aug: &Aug, w: u32, h: u32, rng: &mut Rng) -> (forebay_codec::image:
         CropMode::Letterbox => (letterbox(oh, ow), 2),
         CropMode::Center(CenterResize::Short(n)) => {
             let s = n as f64 / wf.min(hf);
-            (centred(ow / s, oh / s), 0)
+            centred(ow / s, oh / s)
         }
         CropMode::Center(CenterResize::Squash(rh, rw)) => {
-            (centred(ow * wf / rw as f64, oh * hf / rh as f64), 0)
+            centred(ow * wf / rw as f64, oh * hf / rh as f64)
         }
         CropMode::Center(CenterResize::Letterbox(rh, rw)) => (letterbox(rh as f64, rw as f64), 2),
         CropMode::ShortEdge(se) => {
@@ -3589,9 +3598,7 @@ fn extra_locs(cfg: &ImageConfig, manifest_dir: Option<&std::path::Path>) -> Resu
             let dir = manifest_dir
                 .ok_or_else(|| Error::Other("clip extras need a Lance (manifest) source".into()))?;
             let m = forebay_runtime::rows::open_manifest(dir)?;
-            let bl = m
-                .blob(&x.blob)
-                .ok_or_else(|| Error::Other(format!("manifest has no `{}` blob column", x.blob)))?;
+            let bl = m.file_column(&x.blob).map_err(Error::Other)?;
             // (object indexes are the lane's: `objects` holds the manifest's objects in the same order)
             Some(Arc::new(forebay_runtime::rows::Locs::of(
                 Arc::new(m),

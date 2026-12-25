@@ -553,9 +553,7 @@ fn open_audio(
 ) -> Result<(Dataset, AudioModel)> {
     let ds = Dataset::open(&cfg.uri, cfg.endpoint.as_deref(), &cfg.region, None, rt)?;
     let m = forebay_runtime::rows::open_manifest(&ds.manifest)?;
-    let bl = m
-        .blob(&cfg.blob)
-        .ok_or_else(|| Error::Other(format!("manifest has no `{}` blob column", cfg.blob)))?;
+    let bl = m.file_column(&cfg.blob).map_err(Error::Other)?;
     let objects: Vec<Arc<str>> = m.objects_at(&cfg.uri);
     let n = m.len();
     let bucketed = !cfg.bucket_edges.is_empty();

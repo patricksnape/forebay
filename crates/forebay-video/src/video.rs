@@ -442,9 +442,7 @@ fn manifest_rows(
     use arrow::datatypes::{DataType, Int32Type, Int64Type};
     let m = forebay_runtime::rows::open_manifest(dir)?;
     let index_col = format!("{blob}_index");
-    let mb = m
-        .blob(blob)
-        .ok_or_else(|| Error::Other(format!("manifest has no `{blob}` blob")))?;
+    let mb = m.file_column(blob).map_err(Error::Other)?;
     let ib = m
         .blob(&index_col)
         .ok_or_else(|| Error::Other(format!("manifest has no `{index_col}` blob")))?;
@@ -465,11 +463,7 @@ fn manifest_rows(
     };
     let fb: Vec<usize> = feats
         .iter()
-        .map(|c| {
-            m.blob(c).ok_or_else(|| {
-                Error::Other(format!("manifest has no `{c}` blob (the feature column)"))
-            })
-        })
+        .map(|c| m.file_column(c).map_err(Error::Other))
         .collect::<Result<_>>()?;
     // (planning needs every video's duration and frame size; locations are read per row)
     let sizes =

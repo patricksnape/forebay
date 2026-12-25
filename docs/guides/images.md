@@ -72,6 +72,7 @@ follow the same crop and flip. If an image fails to decode, its crop box contain
   `Resize(None)` fits each image to its bucket.
 - `ResizeShortestEdge` is described under [detection](#detection-canvases).
 - A `CenterCrop` alone keeps the centre of images stored at one size, without resizing them.
+- A `CenterCrop` larger than the image, or than the resized image, adds black borders, as torchvision's does.
 
 If you omit the sizing transform, Forebay checks the recorded dimensions when you build the
 pipeline. All images must have the same stored size. [`forebay.index.files`](ingest.md#files-and-folders)
@@ -130,8 +131,14 @@ AREA                                1        0.063
 ```
 
 The toy images are smooth gradients, so this table shows decoder rounding rather than the real difference
-between the filters. On natural images, bicubic and bilinear differ by more. The documented bound is that
-nvJPEG stays within the IDCT's rounding of the CPU decoder, at most 3 levels.
+between the filters. In 64 textured images resized to 224 x 224, the CPU and the GPU with the default settings
+differed by 0.27 levels on average and by at most 21, with 0.14% of the pixels more than 3 levels apart.
+
+To match a model trained with PIL's resize, turn DCT scaling off. On the same images `BICUBIC` with
+`dct_scaling=False` stayed within 3 levels of PIL on the GPU, and `BILINEAR` with `resize_on=CPU` and
+`dct_scaling=False` within 1.
+
+EXIF orientation is not applied, as in PIL: rotate such images before you index them.
 
 Which option to pick is a matter of measurement, not a rule. The zoo's baseline is the default: CPU
 decode with GPU resize. Decoding is then CPU bound with as many threads as cores, and

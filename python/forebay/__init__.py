@@ -2995,6 +2995,16 @@ class Pipeline:
             return hw
         a = self._attributes()
         names = _forebay.size_columns(column, list(a.keys()))
+        src = self.plan.dataset
+        if src.kind is SourceKind.MANIFEST and isinstance(src, Dataset):
+            from forebay._manifest import read_meta
+
+            have = read_meta(src._root.rstrip("/") + "/_forebay", src.endpoint)["blob_columns"]
+            if column not in have:
+                raise ValueError(
+                    f"Image: the dataset stores no files or bytes in a column {column!r} (the "
+                    f"columns that do: {', '.join(map(repr, have)) or 'none'})"
+                )
         if names is None:
             raise ValueError(
                 "Image: the images keep their stored size until a transform sizes them, and this "

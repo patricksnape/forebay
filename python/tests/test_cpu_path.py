@@ -490,6 +490,36 @@ def test_image_modes_on_cpu(sized, mode):
                 assert img[:, :ih, :iw].std() > 0
 
 
+@pytest.mark.parametrize(
+    "resize,crop",
+    [(48, (48, 96)), (48, (96, 48)), (48, (80, 80)), ((48, 64), (80, 80)), (64, (64, 64))],
+)
+@pytest.mark.parametrize("device", ["cpu", pytest.param("cuda:0", marks=gpu)])
+def test_center_crop_past_the_image_is_black(sized, resize, crop, device):
+    """As torchvision's: the image is not stretched to the crop."""
+    torch = pytest.importorskip("torch")
+    TF = pytest.importorskip("torchvision.transforms.functional")
+    from PIL import Image
+
+    plan = fb.Plan(fb.Dataset(sized), global_batch_size=48, seed=4)
+    image = fb.Image(dct_scaling=False)
+    pipe = fb.Pipeline(plan, image).transform(fb.Resize(resize), fb.CenterCrop(crop))
+    b = next(iter(pipe.to_torch(device).steps()))[1]
+    files = Path(sized).parent
+    for got, row in zip(b["image"].cpu().numpy().astype(int), b["row"]):
+        im = Image.open(files / f"{int(row):03d}.jpg").convert("RGB")
+        im = TF.resize(im, resize if isinstance(resize, int) else list(resize))
+        w, h = im.size
+        want = np.asarray(TF.center_crop(im, list(crop))).transpose(2, 0, 1).astype(int)
+        # The image's area of the output, and the border around it (not the pixels between the
+        # two: torchvision rounds the resized size and the offset).
+        y = np.abs(np.arange(crop[0]) + 0.5 - crop[0] / 2)[:, None]
+        x = np.abs(np.arange(crop[1]) + 0.5 - crop[1] / 2)[None]
+        image, border = (y < h / 2 - 2) & (x < w / 2 - 2), (y > h / 2 + 2) | (x > w / 2 + 2)
+        assert not got[:, border].any() and not want[:, border].any()
+        assert np.abs(got - want)[:, image].mean() < 8
+
+
 @pytest.mark.parametrize("extra", [None, "flow", "flowz"])
 def test_clips_on_cpu(clipds, extra):
     bs = _take(_clips(clipds, extra), 4)
