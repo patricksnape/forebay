@@ -196,6 +196,31 @@ ENTRIES: dict[str, Upstream] = {
         differs=[
             "the images are read by torchvision's `ImageFolder`; upstream's `ImageNet` class needs the file lists of that dataset",
         ]),
+    "scenes_vggt": Upstream(
+        "facebookresearch/vggt", "a288dd0f14786c93483e45524328726ab7b1b4ce",
+        release="commit of 2026-05-18; no releases",
+        runs="its samplers, dataset base class, crops, colour changes and `DataLoader`, imported from a clone",
+        defaults="8 workers, at most 48 images a batch, `prefetch_factor` 2 (torch's default)",
+        links=[
+            Link("frames and aspect ratio of a step", "training/data/dynamic_dataloader.py", 94, 196,
+                 "class DynamicBatchSampler(Sampler):"),
+            Link("`DataLoader`", "training/data/dynamic_dataloader.py", 17, 91, "class DynamicTorchDataset(ABC):"),
+            Link("crop, resize and 3D points of a frame", "training/data/base_dataset.py", 115, 235,
+                 "def process_one_image("),
+            Link("crop about the principal point", "training/data/dataset_util.py", 26, 158,
+                 "def crop_image_depth_and_intrinsic_by_pp("),
+            Link("depth percentile", "training/data/dataset_util.py", 261, 314, "def threshold_depth_map("),
+            Link("colour changes", "training/data/augmentation.py", 11, 72, "def get_image_augmentation("),
+            Link("colours shared by a scene", "training/data/composed_dataset.py", 123, 131,
+                 "# --- Apply Color Augmentation (training mode only) ---"),
+            Link("settings", "training/config/default_dataset.yaml", 13, 45,
+                 "common_config:  # common config for evaluation"),
+            Link("image size", "training/config/default.yaml", 5, 11, "img_size: 518"),
+        ],
+        differs=[
+            "the scenes are WildRGB-D's, read by a dataset class of ours on upstream's `BaseDataset`; upstream ships classes for Co3D and Virtual KITTI",
+            "`hydra.utils.instantiate` is a stand-in of ours when Hydra is not installed",
+        ]),
     "metric_learning": Upstream(
         "KevinMusgrave/pytorch-metric-learning", "0e0a963a047c4c3e92c262d49f6ae41553338f8b",
         release="3.0.4, installed; 3.0.6 is current",

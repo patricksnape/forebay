@@ -155,6 +155,7 @@ nav:
       - Read Flickr8k images and captions: examples/flickr8k_clip.md
       - Build batches for metric learning: examples/metric_learning.md
       - Cut multiple crops for DINOv2: examples/ssl_dinov2.md
+      - Train VGGT on scenes of posed frames: examples/scenes_vggt.md
       - Bucket images for diffusion training: examples/sd_kohya.md
       - Pack fine-tuning records with TRL: examples/sft_trl.md
       - Fine-tune Qwen2.5-VL on conversations: examples/vlm_llamafactory.md

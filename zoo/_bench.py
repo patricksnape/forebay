@@ -551,12 +551,13 @@ def tuned(pipe, device: str = "cuda:0"):
     return pipe.tuned(rep.tuning)
 
 
-def primed(pipe, out: str, tune: bool = True, **kw):
+def primed(pipe, out: str, tune: bool = True, device: str = "cuda:0", **kw):
     """`pipe` on a primed dataset of its data for it (prime_for into `out`, reused when present), tuned for
-    this machine (forebay.tune) when `tune`."""
-    import forebay
+    this machine (forebay.tune) when `tune`. It is primed with its output on `device`, where the bench runs it (see
+    `tuned`)."""
     from forebay.priming import prime_for, primed_pipeline
 
+    pipe = pipe.to_torch(device)
     if os.path.exists(os.path.join(out, "_forebay")):
         p = primed_pipeline(pipe, out)
     else:
