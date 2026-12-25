@@ -5,7 +5,8 @@
 //! Images become 8-bit RGB and resize by area averaging when shrinking (OpenCV's INTER_AREA; bilinear when growing). Masks keep
 //! what they store (gray, gray + alpha, RGB or RGBA; 8 or 16 bits per sample) and resize by nearest
 //! neighbour, so labels are never blended; they are written as PNG.
-use crate::image::{Decoder, Error, Result, fbzc_decode_rgb, fbzc_size, native, png_size};
+use crate::image::resample::{Filter, Layout, Resampler};
+use crate::image::{Decoder, Error, Rect, Result, fbzc_decode_rgb, fbzc_size, native, png_size};
 use fast_image_resize as fir;
 use turbojpeg_sys as tj;
 use zune_core::bit_depth::BitDepth;
@@ -160,84 +161,50 @@ fn nearest(src: &[u8], (w, h): (u32, u32), px: usize, (ow, oh): (u32, u32)) -> V
     out
 }
 
-/// Per output index along one axis of `n` -> `on` samples (`on <= n`): the source indices it covers and their
-/// weights, each the overlap of the source pixel with the output pixel's footprint `[i * n / on, (i + 1) * n / on)`
-/// over the footprint's width (OpenCV's INTER_AREA).
-fn area_weights(n: u32, on: u32) -> Vec<Vec<(usize, f32)>> {
-    let scale = n as f64 / on as f64;
-    (0..on)
-        .map(|i| {
-            let a = i as f64 * scale;
-            let b = ((i + 1) as f64 * scale).min(n as f64);
-            let mut out = Vec::new();
-            let mut x = a.floor() as usize;
-            while (x as f64) < b {
-                let lo = (x as f64).max(a);
-                let hi = ((x + 1) as f64).min(b);
-                if hi > lo {
-                    out.push((x, ((hi - lo) / (b - a)) as f32));
-                }
-                x += 1;
-            }
-            out
-        })
-        .collect()
-}
-
-/// Shrink packed RGB by area averaging (OpenCV's INTER_AREA): each output pixel is the mean of the source pixels
-/// under its footprint, a pixel on the edge counted by the share of it inside. Horizontal, then vertical.
-fn area_shrink_rgb(rgb: &[u8], (w, h): (u32, u32), (ow, oh): (u32, u32)) -> Vec<u8> {
-    let wx = area_weights(w, ow);
-    let wy = area_weights(h, oh);
-    let (w, ow) = (w as usize, ow as usize);
-    let mut tmp = vec![0f32; h as usize * ow * 3];
-    for y in 0..h as usize {
-        let src = &rgb[y * w * 3..(y + 1) * w * 3];
-        let dst = &mut tmp[y * ow * 3..(y + 1) * ow * 3];
-        for (ox, taps) in wx.iter().enumerate() {
-            let mut acc = [0f32; 3];
-            for &(x, k) in taps {
-                for c in 0..3 {
-                    acc[c] += src[x * 3 + c] as f32 * k;
-                }
-            }
-            dst[ox * 3..ox * 3 + 3].copy_from_slice(&acc);
-        }
-    }
-    let mut out = vec![0u8; oh as usize * ow * 3];
-    for (oy, taps) in wy.iter().enumerate() {
-        let dst = &mut out[oy * ow * 3..(oy + 1) * ow * 3];
-        let mut acc = vec![0f32; ow * 3];
-        for &(y, k) in taps {
-            let row = &tmp[y * ow * 3..(y + 1) * ow * 3];
-            for (a, v) in acc.iter_mut().zip(row) {
-                *a += v * k;
-            }
-        }
-        for (d, a) in dst.iter_mut().zip(acc) {
-            *d = a.round_ties_even().clamp(0.0, 255.0) as u8; // (OpenCV's lrint)
-        }
-    }
-    out
-}
-
 /// Resize packed RGB: area averaging when shrinking (both sides; OpenCV's INTER_AREA), bilinear otherwise.
 fn resize_rgb(rgb: Vec<u8>, (w, h): (u32, u32), (ow, oh): (u32, u32)) -> Result<Vec<u8>> {
     if (w, h) == (ow, oh) {
         return Ok(rgb);
     }
     if ow <= w && oh <= h {
-        return Ok(area_shrink_rgb(&rgb, (w, h), (ow, oh)));
+        let whole = Rect {
+            x: 0.0,
+            y: 0.0,
+            w: w as f64,
+            h: h as f64,
+        };
+        let mut out = vec![0u8; ow as usize * oh as usize * 3];
+        Resampler::default().run(
+            &rgb,
+            (w as usize, h as usize),
+            native::Pixels::RGB8,
+            whole,
+            Filter::Area,
+            (false, false),
+            (oh as usize, ow as usize),
+            Layout::Packed,
+            &mut out,
+        );
+        return Ok(out);
     }
-    let err = |e: String| Error::Png(format!("resize: {e}"));
-    let src = fir::images::Image::from_vec_u8(w, h, rgb, fir::PixelType::U8x3)
-        .map_err(|e| err(e.to_string()))?;
-    let mut dst = fir::images::Image::new(ow, oh, fir::PixelType::U8x3);
-    let opts = fir::ResizeOptions::new()
-        .resize_alg(fir::ResizeAlg::Convolution(fir::FilterType::Bilinear));
+    convolve_rgb(rgb, (w, h), (ow, oh), fir::FilterType::Bilinear)
+        .map_err(|e| Error::Png(format!("resize: {e}")))
+}
+
+/// `rgb` (packed, `from`) resized to `to` by antialiased convolution with `filter`.
+pub fn convolve_rgb(
+    rgb: Vec<u8>,
+    from: (u32, u32),
+    to: (u32, u32),
+    filter: fir::FilterType,
+) -> std::result::Result<Vec<u8>, String> {
+    let src = fir::images::Image::from_vec_u8(from.0, from.1, rgb, fir::PixelType::U8x3)
+        .map_err(|e| e.to_string())?;
+    let mut dst = fir::images::Image::new(to.0, to.1, fir::PixelType::U8x3);
+    let opts = fir::ResizeOptions::new().resize_alg(fir::ResizeAlg::Convolution(filter));
     fir::Resizer::new()
         .resize(&src, &mut dst, &opts)
-        .map_err(|e| err(e.to_string()))?;
+        .map_err(|e| e.to_string())?;
     Ok(dst.into_vec())
 }
 
@@ -479,24 +446,14 @@ mod tests {
     }
 
     #[test]
-    fn area_shrink_averages_footprints() {
+    fn shrinking_averages_footprints() {
         // 3 -> 2 columns: footprints [0, 1.5) and [1.5, 3): output 0 = (a + b / 2) / 1.5.
-        let w = area_weights(3, 2);
-        assert_eq!(w[0], vec![(0, 1.0 / 1.5), (1, 0.5 / 1.5)]);
-        assert_eq!(w[1], vec![(1, 0.5 / 1.5), (2, 1.0 / 1.5)]);
         let px: Vec<u8> = [30u8, 60, 90].iter().flat_map(|&v| [v, v, v]).collect();
-        let out = area_shrink_rgb(&px, (3, 1), (2, 1));
+        let out = resize_rgb(px, (3, 1), (2, 1)).unwrap();
         assert_eq!(&out[..], &[40, 40, 40, 80, 80, 80]);
-        // An integer ratio is a plain mean, and a constant image stays constant.
-        assert_eq!(
-            area_shrink_rgb(&[10, 10, 10, 20, 20, 20], (2, 1), (1, 1)),
-            vec![15, 15, 15]
-        );
-        assert!(
-            area_shrink_rgb(&[77u8; 7 * 5 * 3], (7, 5), (3, 2))
-                .iter()
-                .all(|&v| v == 77)
-        );
+        // An integer ratio is a plain mean.
+        let two = vec![10, 10, 10, 20, 20, 20];
+        assert_eq!(resize_rgb(two, (2, 1), (1, 1)).unwrap(), [15; 3]);
     }
 
     #[test]

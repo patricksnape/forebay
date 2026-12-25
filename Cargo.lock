@@ -1909,6 +1909,7 @@ dependencies = [
  "cc",
  "fast_image_resize",
  "ffmpeg-sys-next",
+ "forebay-core",
  "image-webp",
  "jpeg2k",
  "libc",

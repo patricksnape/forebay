@@ -21,6 +21,7 @@ use std::time::Duration;
 use cudarc::driver::DevicePtr;
 use cudarc::driver::{CudaContext, CudaEvent, CudaSlice, CudaStream, DevicePtrMut};
 use forebay_codec::image::native::{Depth, Pixels};
+use forebay_codec::image::resample::{Layout, Resampler};
 use forebay_codec::image::{CropPlan, Decoder, random_resized_crop};
 use forebay_core::arena::Region;
 use forebay_core::logger::Wait;
@@ -369,144 +370,7 @@ fn item_crop(aug: &Aug, w: u32, h: u32, rng: &mut Rng) -> (forebay_codec::image:
 }
 
 /// The resize filter.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Interp {
-    /// Bilinear samples averaged over the output pixel's footprint (forebay's default).
-    Bilinear,
-    /// PIL / torchvision antialiased bicubic (a = -0.5, support x the downscale, normalised):
-    /// OpenCLIP's and torchvision's default.
-    Bicubic,
-    /// Area averaging (OpenCV's INTER_AREA): every source pixel under the output pixel's footprint,
-    /// weighted by its overlap.
-    Area,
-    /// The source pixel under the output pixel's centre: values never blend (masks, label maps).
-    Nearest,
-}
-
-impl Interp {
-    /// The image kernel's `MODE` argument.
-    pub fn mode(self) -> i32 {
-        match self {
-            Interp::Bilinear => 0,
-            Interp::Bicubic => 1,
-            Interp::Area => 2,
-            Interp::Nearest => 3,
-        }
-    }
-}
-
-/// Area taps of one axis: output pixel `u`'s footprint `[c0 + u s, c0 + (u + 1) s)` in source pixels, as
-/// `(source index, overlap / s)` pairs. Past the image a tap is dropped where the box pads (black there) and
-/// clamped to the edge pixel otherwise, as the image kernel's MODE 2 does.
-fn area_taps(c0: f64, s: f64, n_src: usize, n_out: usize, pad: bool) -> Vec<Vec<(usize, f32)>> {
-    (0..n_out)
-        .map(|u| {
-            let (a, b) = (c0 + u as f64 * s, c0 + (u + 1) as f64 * s);
-            let mut taps = Vec::new();
-            let mut x = a.floor();
-            while x < b {
-                let w = (x + 1.0).min(b) - x.max(a);
-                let inside = x >= 0.0 && x < n_src as f64;
-                if w > 0.0 && (inside || !pad) {
-                    let i = (x.max(0.0) as usize).min(n_src - 1);
-                    taps.push((i, (w / s) as f32));
-                }
-                x += 1.0;
-            }
-            taps
-        })
-        .collect()
-}
-
-/// Area-average the crop box of packed RGB `src` (`sw` x `sh`) into planar `out` (`w` x `h`), flipped
-/// horizontally when `flip`. Separable: rows first, then columns, in f32; rounded half to even (the
-/// kernel's `rint`, OpenCV's `lrint`).
-#[allow(clippy::too_many_arguments)]
-fn area_into(
-    src: &[u8],
-    (sw, sh): (usize, usize),
-    crop: &forebay_codec::image::Rect,
-    (w, h): (usize, usize),
-    pad: bool,
-    flip: bool,
-    out: &mut [u8],
-) {
-    let tx = area_taps(crop.x, crop.w / w as f64, sw, w, pad);
-    let ty = area_taps(crop.y, crop.h / h as f64, sh, h, pad);
-    let mut rows: Vec<u32> = ty.iter().flatten().map(|t| t.0 as u32).collect();
-    rows.sort_unstable();
-    rows.dedup();
-    // Horizontal pass over just the source rows the vertical taps read.
-    let mut hp = vec![0f32; sh * w * 3];
-    for &y in &rows {
-        let y = y as usize;
-        let line = &src[y * sw * 3..(y + 1) * sw * 3];
-        let dst = &mut hp[y * w * 3..(y + 1) * w * 3];
-        for (x, taps) in tx.iter().enumerate() {
-            let mut acc = [0f32; 3];
-            for &(i, k) in taps {
-                for c in 0..3 {
-                    acc[c] += line[i * 3 + c] as f32 * k;
-                }
-            }
-            dst[x * 3..x * 3 + 3].copy_from_slice(&acc);
-        }
-    }
-    let plane = w * h;
-    for (y, taps) in ty.iter().enumerate() {
-        for x in 0..w {
-            let mut acc = [0f32; 3];
-            for &(i, k) in taps {
-                let p = &hp[(i * w + x) * 3..(i * w + x) * 3 + 3];
-                for c in 0..3 {
-                    acc[c] += p[c] * k;
-                }
-            }
-            let ox = if flip { w - 1 - x } else { x };
-            for (c, a) in acc.iter().enumerate() {
-                out[c * plane + y * w + ox] = a.round_ties_even().clamp(0.0, 255.0) as u8;
-            }
-        }
-    }
-}
-
-/// The source pixel index under output pixel `u`'s centre, `floor(c0 + (u + 1/2) s)`, in float32
-/// with one fused multiply-add, exactly as the image kernel's MODE 3 computes it.
-fn nearest_index(c0: f32, s: f32, u: usize) -> f32 {
-    (u as f32 + 0.5).mul_add(s, c0).floor()
-}
-
-/// Nearest-neighbour crop + resize (`Interp::Nearest`): each output pixel takes the source pixel
-/// under its centre, so values such as mask labels never blend. Past the image: the edge pixel, or
-/// black where the box pads.
-fn nearest_into(
-    src: &[u8],
-    (sw, sh): (usize, usize),
-    crop: &forebay_codec::image::Rect,
-    (w, h): (usize, usize),
-    pad: bool,
-    flip: bool,
-    out: &mut [u8],
-) {
-    let (cx, cy) = (crop.x as f32, crop.y as f32);
-    let (sx, sy) = (crop.w as f32 / w as f32, crop.h as f32 / h as f32);
-    let (wf, hf) = (sw as f32, sh as f32);
-    let plane = w * h;
-    for y in 0..h {
-        let yy = nearest_index(cy, sy, y);
-        let yin = (0.0..hf).contains(&yy);
-        let yi = yy.clamp(0.0, hf - 1.0) as usize;
-        for x in 0..w {
-            let xx = nearest_index(cx, sx, if flip { w - 1 - x } else { x });
-            let take = !pad || (yin && (0.0..wf).contains(&xx));
-            let xi = xx.clamp(0.0, wf - 1.0) as usize;
-            let p = &src[(yi * sw + xi) * 3..(yi * sw + xi) * 3 + 3];
-            for c in 0..3 {
-                out[c * plane + y * w + x] = if take { p[c] } else { 0 };
-            }
-        }
-    }
-}
+pub use forebay_codec::image::resample::Filter as Interp;
 
 /// Where the crop is resized to the output size.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1507,12 +1371,12 @@ fn decode_px(
     Some(lossless_desc(w, h, off as u64, position, fixed, aug))
 }
 
-/// A layout other than 8-bit RGB, resized on the CPU: the image decoded whole into `scratch`, then cropped and
-/// resized (crate::px_resize, the GPU kernel's arithmetic) into its slot's planes of the finished batch.
+/// A layout other than 8-bit RGB, resized on the CPU: the image decoded whole into `cr`'s scratch, then
+/// cropped and resized into its slot's planes of the finished batch.
 #[allow(clippy::too_many_arguments)]
 fn decode_px_cpu(
     jpeg: &mut Option<Decoder>,
-    scratch: &mut Vec<u8>,
+    cr: &mut CpuResize,
     b: &Batch,
     slot: usize,
     img: &[u8],
@@ -1522,25 +1386,28 @@ fn decode_px_cpu(
 ) -> Option<()> {
     let (w, h) = px_size(img)?;
     let bytes = w as usize * h as usize * aug.px.bytes();
-    grow(scratch, bytes);
-    px_decode(img, aug.px, w, h, &mut scratch[..bytes], jpeg)?;
+    grow(&mut cr.scratch, bytes);
+    px_decode(img, aug.px, w, h, &mut cr.scratch[..bytes], jpeg)?;
     let d = lossless_desc(w, h, 0, position, fixed, aug);
     let n = aug.px.bytes() * (aug.out.0 * aug.out.1) as usize;
     // SAFETY: slot `slot` owns [CPU_OUT + slot * n, + n) of the staging region (sized for the batch's slots).
     let out =
         unsafe { std::slice::from_raw_parts_mut(b.staging.as_ptr().add(CPU_OUT + slot * n), n) };
-    let crop = crate::px_resize::Crop {
-        rect: [d.x, d.y, d.w, d.h],
-        flags: d.flip,
+    let crop = forebay_codec::image::Rect {
+        x: d.x as f64,
+        y: d.y as f64,
+        w: d.w as f64,
+        h: d.h as f64,
     };
-    crate::px_resize::crop_resize(
-        &scratch[..bytes],
-        w,
-        h,
+    cr.exact.run(
+        &cr.scratch[..bytes],
+        (w as usize, h as usize),
         aug.px,
         crop,
-        aug.interp.mode(),
-        aug.out,
+        aug.interp,
+        (d.flip & 2 != 0, d.flip & 1 != 0),
+        (aug.out.0 as usize, aug.out.1 as usize),
+        Layout::Planar,
         out,
     );
     Some(())
@@ -2317,32 +2184,19 @@ fn lossless_desc(
     }
 }
 
-/// CPU resize: decoded crop -> resized, flipped, planar uint8 [3, H, W] at the item's slot.
-/// Packed RGB `px` (`w` x `h`) into planar `out` (R, G then B planes), mirrored when `flip`: row slices and
-/// zipped iterators, compiled a second time for AVX2 and chosen at run time (the wheel's baseline target has no
-/// byte shuffles; with AVX2 the loop vectorises, about 20 times faster).
-fn to_planar(px: &[u8], out: &mut [u8], w: usize, h: usize, flip: bool) {
-    #[cfg(target_arch = "x86_64")]
-    if std::arch::is_x86_feature_detected!("avx2") {
-        // SAFETY: the CPU has AVX2 (checked above).
-        unsafe { to_planar_avx2(px, out, w, h, flip) };
-        return;
-    }
-    to_planar_rows(px, out, w, h, flip);
-}
+forebay_core::multiversion!(
+    /// Packed RGB `px` (rows of `stride` pixels) into planar `out` (R, G then B planes of `w` x `h`), mirrored when
+    /// `flip`.
+    pub(crate) fn to_planar[](px: &[u8], stride: usize, out: &mut [u8], size: (usize, usize), flip: bool)
+        => to_planar_rows);
 
-#[cfg(target_arch = "x86_64")]
-#[target_feature(enable = "avx2")]
-unsafe fn to_planar_avx2(px: &[u8], out: &mut [u8], w: usize, h: usize, flip: bool) {
-    to_planar_rows(px, out, w, h, flip);
-}
-
+/// Row slices and zipped iterators: with AVX2's byte shuffles the loop vectorises, about 20 times faster.
 #[inline(always)]
-fn to_planar_rows(px: &[u8], out: &mut [u8], w: usize, h: usize, flip: bool) {
+fn to_planar_rows(px: &[u8], stride: usize, out: &mut [u8], (w, h): (usize, usize), flip: bool) {
     let (r, rest) = out.split_at_mut(w * h);
     let (g, b) = rest.split_at_mut(w * h);
     for y in 0..h {
-        let src = px[y * w * 3..(y + 1) * w * 3].as_chunks::<3>().0;
+        let src = px[y * stride * 3..(y * stride + w) * 3].as_chunks::<3>().0;
         let dst = r[y * w..(y + 1) * w]
             .iter_mut()
             .zip(&mut g[y * w..(y + 1) * w])
@@ -2375,6 +2229,8 @@ struct CpuResize {
     dst: fast_image_resize::images::Image<'static>,
     /// The resized part of a box that reaches past the image (packed RGB), reused.
     part: Vec<u8>,
+    /// Area and nearest resizes, and every filter of the layouts other than 8-bit RGB.
+    exact: Resampler,
 }
 
 /// One axis of a source box `[c0, c0 + n_out s)` over an image of `n_src` pixels, resized to
@@ -2520,26 +2376,16 @@ fn decode_one_cpu(
             3 * plane,
         )
     };
-    if aug.interp == Interp::Nearest {
-        nearest_into(
+    if matches!(aug.interp, Interp::Nearest | Interp::Area) {
+        cr.exact.run(
             &cr.scratch[..n],
             (dw as usize, dh as usize),
-            &crop,
-            (w, h),
-            pad,
-            flip,
-            out,
-        );
-        return Some(());
-    }
-    if aug.interp == Interp::Area {
-        area_into(
-            &cr.scratch[..n],
-            (dw as usize, dh as usize),
-            &crop,
-            (w, h),
-            pad,
-            flip,
+            Pixels::RGB8,
+            crop,
+            aug.interp,
+            (pad, flip),
+            (h, w),
+            Layout::Planar,
             out,
         );
         return Some(());
@@ -2594,7 +2440,7 @@ fn decode_one_cpu(
             );
             cr.rs.resize(&ext, &mut cr.dst, &opt).ok()?;
         }
-        to_planar(cr.dst.buffer(), out, w, h, flip);
+        to_planar(cr.dst.buffer(), w, out, (w, h), flip);
         return Some(());
     }
     // The box reaches past the image and pads it: resize the output pixels whose footprints lie
@@ -2673,6 +2519,7 @@ fn decode_worker(
             fast_image_resize::PixelType::U8x3,
         ),
         part: Vec::new(),
+        exact: Resampler::default(),
     };
     // Layouts other than 8-bit RGB: their JPEG decoder (forebay_codec::image::native).
     let mut native: Option<Decoder> = None;
@@ -2717,8 +2564,8 @@ fn decode_worker(
         if aug.cpu_resize {
             let ok = decoded(&job, |j| {
                 if aug.px != Pixels::RGB8 {
-                    let s = &mut cr.scratch;
-                    return decode_px_cpu(&mut native, s, b, job.slot, j, job.draw, job.crop, aug);
+                    let (n, cr) = (&mut native, &mut cr);
+                    return decode_px_cpu(n, cr, b, job.slot, j, job.draw, job.crop, aug);
                 }
                 decode_one_cpu(&mut dec, &mut cr, b, job.slot, j, job.draw, job.crop, aug)
             });
@@ -6879,17 +6726,26 @@ mod extra_tests {
 mod planar_tests {
     use super::to_planar;
 
-    /// The vectorised conversion writes what the per-pixel indexed loop it replaced wrote.
+    /// The vectorised conversion writes what a per-pixel indexed loop writes, for whole rows and for a part of wider
+    /// rows.
     #[test]
     fn to_planar_matches_the_indexed_loop() {
-        for (w, h) in [(224usize, 224usize), (17, 5), (1, 3), (33, 1)] {
-            let px: Vec<u8> = (0..w * h * 3).map(|i| (i * 31 + i / 7) as u8).collect();
+        for (w, h, stride) in [
+            (224usize, 224usize, 224usize),
+            (17, 5, 17),
+            (1, 3, 1),
+            (33, 1, 33),
+            (17, 5, 40),
+        ] {
+            let px: Vec<u8> = (0..stride * h * 3)
+                .map(|i| (i * 31 + i / 7) as u8)
+                .collect();
             for flip in [false, true] {
                 let plane = w * h;
                 let mut want = vec![0u8; 3 * plane];
                 for y in 0..h {
                     for x in 0..w {
-                        let s = (y * w + if flip { w - 1 - x } else { x }) * 3;
+                        let s = (y * stride + if flip { w - 1 - x } else { x }) * 3;
                         let o = y * w + x;
                         want[o] = px[s];
                         want[plane + o] = px[s + 1];
@@ -6897,8 +6753,8 @@ mod planar_tests {
                     }
                 }
                 let mut got = vec![0u8; 3 * plane];
-                to_planar(&px, &mut got, w, h, flip);
-                assert_eq!(got, want, "{w}x{h} flip={flip}");
+                to_planar(&px, stride, &mut got, (w, h), flip);
+                assert_eq!(got, want, "{w}x{h} of {stride} flip={flip}");
             }
         }
     }

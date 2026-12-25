@@ -13,12 +13,13 @@ workspace = true
 [features]
 # The image codecs (`image`): libjpeg-turbo, found through pkg-config, and the Wuffs PNG shim (C, built by build.rs).
 # Off by default, so the default workspace build needs no native libraries.
-image = ["dep:turbojpeg-sys", "dep:zune-png", "dep:zune-core", "dep:fast_image_resize", "dep:image-webp", "dep:tiff", "dep:jpeg2k"]
+image = ["dep:forebay-core", "dep:turbojpeg-sys", "dep:zune-png", "dep:zune-core", "dep:fast_image_resize", "dep:image-webp", "dep:tiff", "dep:jpeg2k"]
 # In-process libavcodec decoding (`libav`): FFmpeg's libraries, found through pkg-config; with `image`, AVIF still
 # images too. Off by default, like `image`.
 libav = ["dep:ffmpeg-sys-next"]
 
 [dependencies]
+forebay-core = { workspace = true, optional = true }
 zstd = "0.13"
 lz4_flex = "0.13"
 thiserror = "2"

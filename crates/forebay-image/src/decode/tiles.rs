@@ -15,10 +15,13 @@
 //! Container (little-endian): `b"FBTL"`, version `u32` (1), tile `u32`, images `u32`, then per image `len u64`,
 //! `width height u32` (stored), `width height u32` (first resize), `width height u32` (second resize), `rows cols
 //! u32` (the grid; 0 0: no grid), then the images' bytes end to end.
-use fast_image_resize as fir;
+use fast_image_resize::FilterType;
+use forebay_codec::image::transcode::convolve_rgb;
 use forebay_source::decoder::{
     CpuDecoder, DType, DecodeError, Item, Outcome, Output, Registration, Slots, Spec,
 };
+
+use crate::image::to_planar;
 
 pub const IMAGE_TILES: Registration<Tiles> = Registration::new(
     "image_tiles",
@@ -162,30 +165,13 @@ fn lanczos(rgb: Vec<u8>, from: (u32, u32), to: (u32, u32)) -> Result<Vec<u8>, De
     if from == to {
         return Ok(rgb);
     }
-    let src = fir::images::Image::from_vec_u8(from.0, from.1, rgb, fir::PixelType::U8x3)
-        .map_err(|e| DecodeError::Fatal(format!("image_tiles: resize: {e}")))?;
-    let mut dst = fir::images::Image::new(to.0, to.1, fir::PixelType::U8x3);
-    let opts = fir::ResizeOptions::new()
-        .resize_alg(fir::ResizeAlg::Convolution(fir::FilterType::Lanczos3));
-    fir::Resizer::new()
-        .resize(&src, &mut dst, &opts)
-        .map_err(|e| DecodeError::Fatal(format!("image_tiles: resize: {e}")))?;
-    Ok(dst.into_vec())
+    convolve_rgb(rgb, from, to, FilterType::Lanczos3)
+        .map_err(|e| DecodeError::Fatal(format!("image_tiles: resize: {e}")))
 }
 
 /// Write the `t x t` square of `rgb` (packed, `width` wide) at (`x0`, `y0`) into `out`, channels first.
 fn planar(rgb: &[u8], width: usize, (x0, y0): (usize, usize), t: usize, out: &mut [u8]) {
-    let (r, rest) = out.split_at_mut(t * t);
-    let (g, b) = rest.split_at_mut(t * t);
-    for y in 0..t {
-        let row = &rgb[((y0 + y) * width + x0) * 3..((y0 + y) * width + x0 + t) * 3];
-        let o = y * t;
-        for (x, px) in row.as_chunks::<3>().0.iter().enumerate() {
-            r[o + x] = px[0];
-            g[o + x] = px[1];
-            b[o + x] = px[2];
-        }
-    }
+    to_planar(&rgb[(y0 * width + x0) * 3..], width, out, (t, t), false);
 }
 
 impl CpuDecoder for Tiles {

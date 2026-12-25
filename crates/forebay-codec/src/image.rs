@@ -11,6 +11,7 @@
 pub mod avif;
 pub mod formats;
 pub mod native;
+pub mod resample;
 pub mod transcode;
 use std::ffi::CStr;
 

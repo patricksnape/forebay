@@ -3,7 +3,6 @@
 #[doc(hidden)]
 pub mod decode;
 pub mod image;
-mod px_resize;
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {

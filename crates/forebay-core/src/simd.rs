@@ -1,5 +1,5 @@
-//! Run-time selection of CPU code's instruction set ([`multiversion!`]): forebay-augment's CPU stages and
-//! forebay-video's host colour conversion of video frames.
+//! Run-time selection of CPU code's instruction set ([`multiversion!`]): the CPU's augment stages,
+//! image resizes and host colour conversion of video frames.
 
 /// Whether this CPU runs the AVX2 + FMA bodies (x86-64; detected once, then cached by std).
 #[cfg(target_arch = "x86_64")]
@@ -26,7 +26,8 @@ pub fn avx2_fma() -> bool {
 /// ```
 #[macro_export]
 macro_rules! multiversion {
-    ($vis:vis fn $name:ident [$($g:tt)*] ($($a:ident : $t:ty),* $(,)?) => $body:ident $([$($gb:tt)*])?) => {
+    ($(#[$meta:meta])* $vis:vis fn $name:ident [$($g:tt)*] ($($a:ident : $t:ty),* $(,)?) => $body:ident $([$($gb:tt)*])?) => {
+        $(#[$meta])*
         $vis fn $name<$($g)*>($($a: $t),*) {
             #[cfg(target_arch = "x86_64")]
             {

@@ -286,7 +286,7 @@ starts with `image`, and so on.
 | `Pipeline._iter_image`; `ImageLane`; `forebay-image` `image.rs` | `image*` |
 | `forebay-gpu` `nvjpeg.rs` (GPU JPEG decode) | `image*` but `image-cpu` |
 | `forebay_codec::image` (JPEG headers, crop plans, PNG, FBZC and AVIF images), `forebay_codec::libav` (`decode_avif_rgb`) | `image*` |
-| `forebay-image` `px_resize.rs`, `forebay_codec::image` CPU decode (CPU image lane) | `image-cpu` |
+| `forebay_codec::image` CPU decode and `resample.rs` (CPU image lane) | `image-cpu` |
 | `forebay_codec::pack`; `forebay.Pack` | `image-pack` |
 | `Pipeline._iter_joined`, `_lane_subs`; `forebay-pipeline` `join.rs`; `forebay-source` `lib.rs` (`fanout`, the join contract); `python/src/join.rs` (the native image + tensor join) | `image-tensor`, `image-geometric` |
 | `Pipeline._iter_multi`, `_whole_examples` (several image columns, raw bytes beside lanes) | none: add a workload before relying on a check |

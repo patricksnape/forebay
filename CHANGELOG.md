@@ -83,9 +83,9 @@ All notable changes to forebay are recorded here. The format follows
   and holds one more float32 batch on the GPU while it runs.
 - RandAugment's rotations, shears and translations of images use float32 too: about 2 times faster on a consumer GPU with
   the default settings. An op's result may differ from PIL's by one level of 255, in under 1% of the pixels.
-- Decoded images of layouts other than 8-bit RGB (masks, 16-bit and floating-point images) are converted to the batch's
-  layout much faster. On a 6-core CPU, 512 x 512 masks load 2.7 times faster on the CPU and 5.3 times with a GPU, and
-  16-bit images up to 1.5 and 1.8 times.
+- Images of layouts other than 8-bit RGB (masks, 16-bit and floating-point images) load much faster: on a 6-core CPU, 3 to
+  17 times where the CPU resizes them, and 1.2 to 5.8 times where the GPU does. `AREA` and `NEAREST` resizes of 8-bit RGB
+  on the CPU are 1.2 times faster. A 16-bit sample resized on the CPU may differ from before by 1 level of 65535.
 - `.mosaic` and `.mixup` raise an error for an image whose mask, points or other targets they would leave behind. They
   changed the image alone, so the targets no longer fitted it.
 - A label outside `Mixup(num_classes=)` is an error. It gave targets that did not add up to 1.
