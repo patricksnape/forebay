@@ -468,11 +468,11 @@ def test_a_clip_with_a_failed_frame_is_replaced_whole(frames: str) -> None:
         forebay.Dataset(frames),
         global_batch_size=3,
         seed=1,
-        units=forebay.Clips(frames=4, group="track", crop="box"),
+        units=forebay.Clips(frames=4, group="track"),
     )
     pipe = (
         forebay.Pipeline(plan, forebay.Image(), forebay.Fields("label", "uid", "hist"))
-        .transform(forebay.Resize((8, 8)))
+        .transform(forebay.CropBox("box"), forebay.Resize((8, 8)))
         .to_numpy()
     )
     got = _epoch(pipe)

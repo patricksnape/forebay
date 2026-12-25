@@ -830,10 +830,10 @@ def test_a_lost_step_of_image_clips_zeroes_every_frame(data: Data, device: str) 
         global_batch_size=2,
         seed=0,
         shuffle=forebay.Shuffle.NONE,
-        units=forebay.Clips(frames=2, group="track", crop="box"),
+        units=forebay.Clips(frames=2, group="track"),
     )
     p = forebay.Pipeline(plan, forebay.Image(), forebay.Fields("uid")).transform(
-        forebay.Resize((8, 8))
+        forebay.CropBox("box"), forebay.Resize((8, 8))
     )
     for fs in forebay.OnFailure:
         pipe = p.to_numpy(on_failure=fs) if device == "cpu" else p.to_torch("cuda:0", on_failure=fs)

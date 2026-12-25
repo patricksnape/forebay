@@ -199,9 +199,16 @@ def test_video_features_on_cpu(vds):
     assert ((fr[:, 1] - fr[:, 0] == 2) | (fr[:, 0] == -1)).all() and (
         fr[:, 2] - fr[:, 1] == 1
     ).all()
-    b = _take(_video(vds, clips=dict(crop="pad"), ops=(fb.Resize((48, 64), fill=(255, 0, 0)),)), 1)[
-        0
-    ]
+    b = _take(
+        _video(
+            vds,
+            ops=(
+                fb.CropBox("pad"),
+                fb.Resize((48, 64), fill=(255, 0, 0)),
+            ),
+        ),
+        1,
+    )[0]
     v = b["video"]
     # The pad colour past the frame.
     assert (v[:, :, 0, 0, 0] == 255).all() and (v[:, :, 1:, 0, 0] == 0).all()
@@ -267,7 +274,8 @@ def test_video_cpu_vs_gpu(vds):
     # The CPU lane uses the GPU kernel's maths: at most one level apart on a few pixels (fused
     # multiply-adds), with the same CPU decoder or with NVDEC (H.264 decodes bit-exactly).
     kw = dict(
-        plan=dict(seed=1, shuffle=fb.Shuffle.NONE), clips=dict(crop="box", jitter=(0.1, 0.05))
+        plan=dict(seed=1, shuffle=fb.Shuffle.NONE),
+        ops=(fb.CropBox("box", jitter=(0.1, 0.05)), fb.Resize((48, 64))),
     )
     cpu = _take(_video(vds, **kw), 2)
     dev = _take(_video(vds, decode=fb.VideoDecode.CPU, **kw).to_numpy(0), 2)

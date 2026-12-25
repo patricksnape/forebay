@@ -1,12 +1,12 @@
-"""Image clips: video frames stored as image rows in order, read as T-frame clips: `.image(clips=)`.
+"""Image clips: video frames stored as image rows in order, read as T-frame clips.
+
+`forebay._bind` compiles `Clips(group=)` into them:
 
 ```python
 units = ClipUnits(
     first=[0, 120], rows=[120, 80], box=[(10, 20, 110, 140), (0, 0, 64, 64)]
 )
-p.image(clips=forebay.Clips(8, stride=units, jitter=(0.1, 0.05))).transform(
-    forebay.Resize((256, 256))
-)
+FrameClips(8, units, jitter=(0.1, 0.05))
 ```
 
 The plan's items are then units; each becomes `frames` consecutive rows at a random start, cropped
@@ -26,6 +26,7 @@ from forebay.options import Codec, DType, DTypeArg, dtype_of
 
 #: One unit's crop box: x0, y0, x1, y1 in source pixels.
 Box: TypeAlias = tuple[float, float, float, float]
+_NO_BOX: Box = (0.0, 0.0, 0.0, 0.0)
 
 
 @dataclass(frozen=True, init=False)
@@ -41,7 +42,8 @@ class ClipUnits:
     Args:
         first: Each unit's first image row.
         rows: Each unit's number of rows, at least 1.
-        box: Each unit's crop box, `(x0, y0, x1, y1)` in source pixels.
+        box: Each unit's crop box, `(x0, y0, x1, y1)` in source pixels. `None`: whole images, whose
+            sizes the dataset does not record.
         extra_row: Each unit's row whose `extra` column the clip delivers. `None` uses each clip's
             first row.
         window_of: For each unit, the unit it is a window of, as set by `Clips.windowed()`. `None`
@@ -54,7 +56,7 @@ class ClipUnits:
 
     first: tuple[int, ...]
     rows: tuple[int, ...]
-    box: tuple[Box, ...]
+    box: tuple[Box, ...] | None
     extra_row: tuple[int, ...] | None
     window_of: tuple[int, ...] | None = field(repr=False)
 
@@ -62,22 +64,22 @@ class ClipUnits:
         self,
         first: Iterable[SupportsInt],
         rows: Iterable[SupportsInt],
-        box: Iterable[Iterable[SupportsFloat]],
+        box: Iterable[Iterable[SupportsFloat]] | None,
         extra_row: Iterable[SupportsInt] | None = None,
         window_of: Iterable[SupportsInt] | None = None,
     ) -> None:
         s = object.__setattr__
         s(self, "first", tuple(int(v) for v in first))
         s(self, "rows", tuple(int(v) for v in rows))
-        boxes = tuple(tuple(float(c) for c in b) for b in box)
-        if any(len(b) != 4 for b in boxes):
+        boxes = None if box is None else tuple(tuple(float(c) for c in b) for b in box)
+        if boxes is not None and any(len(b) != 4 for b in boxes):
             raise ValueError("ClipUnits.box: (x0, y0, x1, y1) per unit")
         s(self, "box", boxes)
         n = len(self.first)
-        if len(self.rows) != n or len(self.box) != n:
+        held = n if self.box is None else len(self.box)
+        if len(self.rows) != n or held != n:
             raise ValueError(
-                "ClipUnits: first, rows and box differ in length "
-                f"({n}, {len(self.rows)}, {len(self.box)})"
+                f"ClipUnits: first, rows and box differ in length ({n}, {len(self.rows)}, {held})"
             )
         if any(r < 1 for r in self.rows):
             raise ValueError("ClipUnits.rows: at least 1 row per unit")
@@ -202,7 +204,7 @@ class FrameClips:
         box: list[Box] = []
         xr: list[int] = []
         parent: list[int] = []
-        for i, (f, n, b) in enumerate(zip(u.first, u.rows, u.box)):
+        for i, (f, n, b) in enumerate(zip(u.first, u.rows, u.box or [_NO_BOX] * len(u))):
             if n <= t:
                 starts = [0]
             else:
@@ -218,8 +220,25 @@ class FrameClips:
                 parent.append(i)
                 if u.extra_row is not None:
                     xr.append(u.extra_row[i])
-        units = ClipUnits(first, rows, box, xr if u.extra_row is not None else None, parent)
+        units = ClipUnits(
+            first,
+            rows,
+            None if u.box is None else box,
+            xr if u.extra_row is not None else None,
+            parent,
+        )
         return replace(self, units=units, window_stride=None)
 
-    def _units_wire(self) -> list[tuple[int, int, Box]]:
-        return [(a, n, b) for a, n, b in zip(self.units.first, self.units.rows, self.units.box)]
+    def _units_wire(self, reads: bool = True) -> list[tuple[int, int, Box]]:
+        """The units for the image engine; `reads`: it decodes them, so each needs its box.
+
+        Raises:
+            ValueError: The engine reads whole images whose sizes the dataset does not record."""
+        u = self.units
+        if u.box is None and reads:
+            raise ValueError(
+                "forebay.Image: these units read whole images, and the dataset records no sizes of "
+                "them: give it columns width and height, or crop the images to a box with "
+                "transform(forebay.CropBox(...), ...)"
+            )
+        return list(zip(u.first, u.rows, u.box or [_NO_BOX] * len(u)))

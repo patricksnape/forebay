@@ -178,9 +178,10 @@ attributes of the units the plan samples.
 To sample each face in a photograph separately, give `from_table(box="box")`
 one row per face. Store the corners in `box_x0`, `box_y0`, `box_x1` and
 `box_y1` in source pixels. If you call the set `faces`, use
-`units=forebay.Rows(within="faces", crop="box")`. Each sample is one
+`units=forebay.Rows(within="faces")` and open the pipeline's transforms with
+[`forebay.CropBox("box")`][forebay.CropBox]. Each sample is one
 face with the attributes of its photograph. You can use the same four
-columns on a video interval with `Clips(within="actions", crop="box")`.
+columns on a video interval with `Clips(within="actions")`.
 
 ## Other ways to add annotations
 

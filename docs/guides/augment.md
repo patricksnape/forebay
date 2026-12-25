@@ -40,7 +40,7 @@ After creating `data/shapes`, run this script to save `data/augment_grid.png`. A
 
 ```text
 original                 torch.uint8 (8, 3, 128, 128)
-RandomScaleCrop HFlip    torch.uint8 (8, 3, 96, 96)
+RandomScale RandomCrop   torch.uint8 (8, 3, 96, 96)
 RandomAffine             torch.uint8 (8, 3, 128, 128)
 ColorJitter Grayscale    torch.float32 (8, 3, 128, 128)
 RandAugment              torch.float32 (8, 3, 128, 128)
@@ -115,9 +115,9 @@ The second also changes colours. Do the masks and boxes still line up?
 geometric: torch.uint8 (8, 3, 96, 96) | augment: torch.float32 (8, 3, 96, 96)
 mask torch.uint8 (8, 96, 96) boxes (8, 1, 4) points (8, 3, 2)
 same draws: True True
-0 box [4.2, 50.7, 86.3, 90.2] mask extent [4, 51, 86, 90]
-1 box [8.1, 47.6, 69.5, 93.2] mask extent [8, 48, 69, 93]
-2 box [14.0, 13.0, 70.0, 79.0] mask extent [14, 13, 70, 79]
+0 box [4.0, 50.3, 85.0, 90.7] mask extent [4, 50, 85, 91]
+1 box [5.9, 48.0, 69.4, 94.0] mask extent [6, 48, 69, 94]
+2 box [12.4, 10.5, 71.5, 82.2] mask extent [12, 10, 71, 82]
 ```
 
 Look at sample 0. The box starts at `(4.2, 50.7)` and the first mask pixels start at `(4, 51)`.
@@ -212,7 +212,7 @@ Correctness is checked against torchvision itself. `forebay.augment.reference` r
 ```
 
 ```text
-max |fused - torchvision| = 5.042552947998047e-05 on values up to 2.327763319015503
+max |fused - torchvision| = 4.7633424401283264e-05 on values up to 2.1933014392852783
 ValueError: augment: ops apply in the order geometric, RandAugment, ColorJitter, RandomGrayscale, RandomGamma, GaussianBlur / BoxBlur, RandomSolarize, RandomNoise, Grayscale, Normalize, RandomErasing, Occlude; pass them in that order
 ```
 

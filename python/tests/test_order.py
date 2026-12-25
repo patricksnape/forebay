@@ -1,6 +1,6 @@
 """Plan(order=): each epoch's units given explicitly (fb.Order, Order.from_keys, fb.row_keys), and
-Clips(cover=True): every frame of every video once, in order (with Last.PARTIAL). CPU lanes always;
-the video and GPU tests with FOREBAY_GPU_TESTS=1 (the video ones also need ffmpeg)."""
+Clips(at=fb.Grid()): every frame of every video once, in order (with Last.PARTIAL). CPU lanes
+always; the video and GPU tests with FOREBAY_GPU_TESTS=1 (the video ones also need ffmpeg)."""
 
 import os
 import shutil
@@ -141,7 +141,7 @@ def test_python_lane_follows_the_order(root):
     assert [int(r) for r in b["r"]] == list(range(0, 16, 2))
 
 
-# --- video: Clips(cover=True), and an order over its units
+# --- video: Clips(at=fb.Grid()), and an order over its units
 
 
 @pytest.fixture(scope="module")
@@ -198,7 +198,7 @@ def test_chunks_deliver_every_frame_once(vroot, T):
     plan = fb.Plan(
         ds,
         global_batch_size=3,
-        units=fb.Clips(frames=T, cover=True),
+        units=fb.Clips(frames=T, at=fb.Grid()),
         shuffle=fb.Shuffle.NONE,
         last=fb.Last.PARTIAL,
     )
@@ -235,7 +235,7 @@ def test_order_over_unit_table(vroot):
     plan = fb.Plan(
         ds,
         global_batch_size=2,
-        units=fb.Clips(frames=16, cover=True),
+        units=fb.Clips(frames=16, at=fb.Grid()),
         order=order,
         last=fb.Last.PARTIAL,
     )
@@ -254,7 +254,7 @@ def test_chunks_table(vroot):
     plan = fb.Plan(
         fb.Dataset(vroot),
         global_batch_size=1,
-        units=fb.Clips(frames=16, cover=True),
+        units=fb.Clips(frames=16, at=fb.Grid()),
         shuffle=fb.Shuffle.NONE,
         last=fb.Last.PARTIAL,
     )
@@ -268,4 +268,4 @@ def test_chunks_table(vroot):
         and abs(u["hi"][3] - 50 / 25) < 1e-9
     )
     with pytest.raises(ValueError, match="at least 1"):
-        fb.Clips(frames=0, cover=True)
+        fb.Clips(frames=0, at=fb.Grid())

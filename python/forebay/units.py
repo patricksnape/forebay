@@ -31,7 +31,7 @@ from typing import TYPE_CHECKING, Any, TypeAlias
 
 import numpy as np
 
-from forebay.options import Align, DocumentOrder, DocumentPacking, Short, check_option
+from forebay.options import DocumentOrder, DocumentPacking, Short, check_option
 
 if TYPE_CHECKING:
     from forebay._typing import NDArray
@@ -176,38 +176,170 @@ class RowAt:
 
 
 @dataclass(frozen=True)
+class Anywhere:
+    """Place patches or clips at random, for `Patches(at=)` and `Clips(at=)` (the default).
+
+    A patch lies wholly inside an image. In a volume it is centred on a random voxel. A clip starts
+    anywhere in its row or span that leaves room for it."""
+
+
+@dataclass(frozen=True)
+class Point:
+    """Centre each image's crop on a point the dataset records, such as a camera's principal point.
+
+    ```python
+    # Crops of the output's shape, centred on the columns cx and cy.
+    crop = forebay.RandomResizedCrop(224, ratio=None, at=forebay.Point("cx", "cy"))
+    ```
+
+    For `RandomResizedCrop(at=)` and `Patches(at=)`. A crop that would reach past the image shrinks
+    around the point, so a point at the image's edge gives a crop of a pixel or two; a patch, which
+    keeps its size, moves inside.
+
+    Args:
+        x: The numeric column of the point's distance from the image's left edge, in pixels.
+        y: The column of its distance from the top edge."""
+
+    x: str
+    y: str
+
+
+@dataclass(frozen=True)
+class Keyframe:
+    """Start clips on random keyframes, for `Clips(at=)`.
+
+    This needs less decoding than starting anywhere, but gives fewer distinct clips."""
+
+
+@dataclass(frozen=True)
+class Even:
+    """Space the clips of each row or span evenly, for `Clips(at=, per_row=)`.
+
+    The `per_row` clips lie at the centres of equal parts, leaving room for the clip: test-time
+    evaluation, as mmaction2's `SampleFrames(test_mode=True)`."""
+
+
+@dataclass(frozen=True)
+class RowTime:
+    """Place one clip per row, at a time the row gives, for `Clips(at=, offsets=)`.
+
+    The clip's frames are at the row's time plus each of the `offsets`. The rows of one video are
+    its frames, each naming the shared video, as in LeRobot's datasets.
+
+    ```python
+    # The frame of each row, and the one 0.1 seconds before it.
+    clips = forebay.Clips(
+        frames=2, offsets=(-0.1, 0.0), at=forebay.RowTime("timestamp", clamp="episode_index")
+    )
+    ```
+
+    Args:
+        column: The column of each row's time in its video, in seconds.
+        clamp: A column grouping rows into episodes. A frame before the episode's first row or after
+            its last repeats that edge frame and is marked -1 in `batch["frame"]`."""
+
+    column: str
+    _: KW_ONLY
+    clamp: str | None = None
+
+
+@dataclass(frozen=True)
+class Foreground:
+    """Centre a share of the patches on the foreground of a label column, for `Patches(at=)`.
+
+    `fraction` of the patches are centred on a voxel whose label is above 0 and the rest on
+    background (MONAI's `RandCropByPosNegLabel`: its `pos=1, neg=1` is `fraction=0.5`). The centres
+    are drawn from the label index written at ingest, so no volume is read to place them.
+
+    Args:
+        column: The label column.
+        fraction: The share of patches centred on foreground.
+
+    Raises:
+        ValueError: `fraction` is outside `[0, 1]`."""
+
+    column: str = "label"
+    _: KW_ONLY
+    fraction: float = 0.5
+
+    def __post_init__(self) -> None:
+        if not 0.0 <= self.fraction <= 1.0:
+            raise ValueError(f"Foreground(fraction={self.fraction}): a share in [0, 1]")
+
+
+@dataclass(frozen=True)
+class ByClass:
+    """Centre patches on the classes of a label column, drawn by weight, for `Patches(at=)`.
+
+    A class is drawn with `weights`, indexed by label value (0 = background), then a voxel of that
+    class (MONAI's `RandCropByLabelClasses` with `ratios=`). Classes a volume lacks are left out.
+
+    Args:
+        column: The label column.
+        weights: One weight per label value, from 0.
+
+    Raises:
+        ValueError: No weight is given, or one is negative."""
+
+    column: str = "label"
+    _: KW_ONLY
+    weights: tuple[float, ...] = ()
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "weights", tuple(float(w) for w in self.weights))
+        if not self.weights or min(self.weights) < 0:
+            raise ValueError("ByClass(weights=): one weight of at least 0 per label value")
+
+
+@dataclass(frozen=True)
+class Grid:
+    """Place patches or clips side by side, each once per epoch, for `Patches(at=)` or `Clips(at=)`.
+
+    Along each axis the patches start at `0, stride, 2 * stride, ...` while they fit. Clips are back
+    to back and cover every frame of a video exactly once, for evaluation over whole videos. A
+    video's last clip is padded, marked -1 in `batch["frame"]`. With `Clips(group=)`, each run of
+    frame rows is cut into clips, and a remainder of at least half a clip gets a last clip that ends
+    at the run's end.
+
+    Args:
+        stride: The step between patches, one entry per axis or one number for all. `None` (or a
+            `None` entry) is the patch's size: patches side by side, without overlap. Clips take
+            `None`.
+
+    Raises:
+        ValueError: An entry is below 1."""
+
+    _: KW_ONLY
+    stride: tuple[int | None, ...] | int | None = None
+
+    def __post_init__(self) -> None:
+        st = self.stride
+        if isinstance(st, Sequence):
+            st = tuple(None if x is None else int(x) for x in st)
+            object.__setattr__(self, "stride", st)
+        if any(x is not None and x < 1 for x in (st if isinstance(st, tuple) else (st,))):
+            raise ValueError(f"Grid(stride={self.stride}): entries of at least 1")
+
+
+@dataclass(frozen=True)
 class Rows:
     """One sample per row, or per region of an annotation set (the default unit).
 
     ```python
     plan = forebay.Plan(ds, global_batch_size=256)  # one sample per row
     # One sample per face, cropped to it.
-    plan = forebay.Plan(ds, global_batch_size=32, units=forebay.Rows(within="faces", crop="box"))
+    plan = forebay.Plan(ds, global_batch_size=32, units=forebay.Rows(within="faces"))
+    pipe = forebay.Pipeline(plan, forebay.Image()).transform(
+        forebay.CropBox("box"), forebay.Resize((224, 224))
+    )
     ```
 
     Args:
         within: An annotation set of regions (`Annotator.from_table(box=)`): one sample per region
-            instead of per row. A region inherits its row's columns.
-        crop: A box, as four numeric columns `<crop>_x0`, `<crop>_y0`, `<crop>_x1`, `<crop>_y1` in
-            source pixels (of the region set with `within=`, else of the dataset): an `Image` source
-            decodes only the box.
-        jitter: With `crop=`, a random change of each box: `(scale, shift)`, the largest relative
-            change of its size and of its centre, drawn per sample.
-
-    Raises:
-        ValueError: `within=` without `crop=`, or a jitter below 0."""
+            instead of per row. A region inherits its row's columns. Crop the images to the regions
+            with [`CropBox`][forebay.CropBox]."""
 
     within: str | None = None
-    _: KW_ONLY
-    crop: str | None = None
-    jitter: tuple[float, float] = (0.0, 0.0)
-
-    def __post_init__(self) -> None:
-        object.__setattr__(self, "jitter", (float(self.jitter[0]), float(self.jitter[1])))
-        if self.within is not None and self.crop is None:
-            raise ValueError(f"Rows(within={self.within!r}): regions are boxes: give crop= too")
-        if min(self.jitter) < 0 or (self.crop is None and self.jitter != (0.0, 0.0)):
-            raise ValueError("Rows(jitter=): (scale, shift) of at least 0, with crop=")
 
 
 @dataclass(frozen=True)
@@ -269,7 +401,7 @@ class Clips:
     plan = forebay.Plan(ds, global_batch_size=8, units=forebay.Clips(frames=16, fps=8))
     # Two clips per annotated action, evenly placed (test-time evaluation), three views each.
     clips = forebay.Clips(
-        frames=16, per_row=2, align=forebay.Align.EVEN, within="actions",
+        frames=16, per_row=2, at=forebay.Even(), within="actions",
         views=forebay.ThreeViews(224),
     )
     plan = forebay.Plan(ds, global_batch_size=6, shuffle=forebay.Shuffle.NONE, units=clips)
@@ -277,11 +409,12 @@ class Clips:
 
     By default a clip is `frames` consecutive frames from a random start. Choose other frames with
     one of `stride`, `fps`, `offsets`, `spread` or `whole`. Which part of a row a clip may come from
-    is `within=` (an annotation set of spans), `tile=` (windows of equal length) or `cover=` (every
-    frame once). A source decodes exactly the clip the plan names, seeking to the nearest keyframe.
+    is `within=` (an annotation set of spans) or `tile=` (windows of equal length), and where in it
+    clips lie is `at=`. A source decodes exactly the clip the plan names, seeking to the nearest
+    keyframe. [`CropBox`][forebay.CropBox] crops clips to a box.
 
     Frames stored as image rows (one row per frame, with a column naming each row's video or track)
-    are clips over runs of rows: `Clips(frames=8, group="track", crop="box")`.
+    are clips over runs of rows: `Clips(frames=8, group="track")`.
 
     Args:
         frames: The frames per clip. A tuple of counts makes frame-count tiers: each video's clip
@@ -290,11 +423,10 @@ class Clips:
             `Buckets(batch=)`).
         stride: Take every `stride`-th source frame.
         fps: Take frames at this rate, whatever the video's own. Not with `stride`.
-        offsets: The frames' times from the clip's start (or from `at`), in seconds: one per frame.
+        offsets: The frames' times from the clip's start (or from the row's time with
+            [`RowTime`][forebay.RowTime]), in seconds: one per frame.
         spread: Spread the frames evenly over this many seconds.
         whole: Read every frame of the row or span.
-        align: Where clips start. `Align.RANDOM` anywhere, `KEYFRAME` on keyframes, and `EVEN` at
-            the centres of `per_row` equal parts of the span (test-time evaluation).
         short: What to do with a video shorter than the clip: `Short.PAD` repeats the last frame,
             `SKIP` takes the next sample instead.
         per_row: Clips per row or span, each its own sample.
@@ -302,21 +434,12 @@ class Clips:
             spans instead of the whole rows. A span inherits its row's columns.
         tile: Cut each row or span into windows of equal length ([`Tile`][forebay.Tile]), each a
             sample.
-        cover: Cut each video into back-to-back clips of `frames` frames that cover every frame
-            exactly once, read whole (evaluation over whole videos; a video's last clip is padded,
-            marked -1 in `batch["frame"]`). With `group=`, each run of frame rows is cut into
-            back-to-back clips of `frames` rows (a remainder of at least half a clip gets a last
-            clip that ends at the run's end).
-        crop: A box, as four numeric columns `<crop>_x0` .. `<crop>_y1` in source pixels (of the
-            span set with `within=`, else of the dataset): each clip is cropped to it.
+        at: Where the clips of a row or span lie: [`Anywhere`][forebay.Anywhere] (the default),
+            starting on a [`Keyframe`][forebay.Keyframe], [`Even`][forebay.Even] parts of it, a
+            [`Grid`][forebay.Grid] of back-to-back clips that covers every frame once, or at each
+            row's own time ([`RowTime`][forebay.RowTime]).
         views: Spatial views ([`ThreeViews`][forebay.ThreeViews] or
             [`CenterView`][forebay.CenterView]): each clip becomes one sample per view.
-        jitter: With `crop=`, a random change of each box: `(scale, shift)`, drawn per sample.
-        at: A column of each row's time in its video, in seconds: one clip per row, its frames at
-            `at + offsets`. Rows of one video are its frames, each naming the shared video
-            (LeRobot).
-        clamp: With `at=`, a column grouping rows into episodes: a frame before the episode's first
-            row or after its last repeats that edge frame and is marked -1 in `batch["frame"]`.
         group: For frames stored as image rows: the column that names each row's video or track.
             Each run of consecutive rows with one value is a unit that clips are drawn from.
         column: The video column whose frame counts, rates and sizes place the clips.
@@ -331,17 +454,12 @@ class Clips:
     offsets: tuple[float, ...] | None = None
     spread: float | None = None
     whole: bool = False
-    align: Align = Align.RANDOM
     short: Short = Short.PAD
     per_row: int = 1
     within: str | None = None
     tile: Tile | None = None
-    cover: bool = False
-    crop: str | None = None
+    at: Anywhere | Keyframe | Even | Grid | RowTime = Anywhere()
     views: ThreeViews | CenterView | None = None
-    jitter: tuple[float, float] = (0.0, 0.0)
-    at: str | None = None
-    clamp: str | None = None
     group: str | None = None
     column: str = "media"
 
@@ -349,9 +467,8 @@ class Clips:
         s = object.__setattr__
         if isinstance(self.frames, (list, tuple)):
             s(self, "frames", tuple(int(f) for f in self.frames))
-        s(self, "align", Align.of(self.align, "Clips(align=)"))
         s(self, "short", Short.of(self.short, "Clips(short=)"))
-        s(self, "jitter", (float(self.jitter[0]), float(self.jitter[1])))
+        check_option(self.at, (Anywhere, Keyframe, Even, Grid, RowTime), "Clips(at=)")
         if self.offsets is not None:
             s(self, "offsets", tuple(float(x) for x in self.offsets))
         check_option(self.tile, (Tile, type(None)), "Clips(tile=)")
@@ -367,7 +484,8 @@ class Clips:
             raise ValueError(f"Clips(fps={self.fps}): a positive rate")
         if self.offsets is not None and (len(self.tiers) > 1 or len(self.offsets) != self.tiers[0]):
             raise ValueError(f"Clips(offsets=): one offset per frame ({self.frames} frames)")
-        if self.at is not None and (
+        at = f"Clips(at=forebay.{type(self.at).__name__}(...))"
+        if isinstance(self.at, RowTime) and (
             self.offsets is None
             or self.within is not None
             or self.per_row != 1
@@ -375,44 +493,28 @@ class Clips:
             or self.tile is not None
         ):
             raise ValueError(
-                "Clips(at=): anchors one clip per row at offsets= "
-                "(no within=, tile=, per_row= or views=)"
+                f"{at}: one clip per row, its frames at offsets= (no within=, tile=, per_row= or "
+                "views=)"
             )
-        if self.clamp is not None and self.at is None:
-            raise ValueError("Clips(clamp=): clamps the episodes of anchored clips: give at= too")
-        if self.crop is not None and self.views is not None:
-            raise ValueError(
-                "Clips: give crop= (a box per span) or views= (boxes per clip), not both"
-            )
-        if min(self.jitter) < 0 or (
-            self.crop is None and self.group is None and self.jitter != (0.0, 0.0)
-        ):
-            raise ValueError("Clips(jitter=): (scale, shift) of at least 0, with crop=")
-        froms = [
-            n
-            for n, v in (
-                ("within", self.within),
-                ("tile", self.tile),
-                ("cover", self.cover or None),
-                ("at", self.at),
-            )
-            if v is not None
-        ]
-        if len(froms) > 1 and froms != ["within", "tile"]:
-            raise ValueError(
-                f"Clips: {' and '.join(froms)} both say which part of a row clips come from"
-            )
-        if self.align is Align.EVEN and (self.at is not None or self.cover):
-            raise ValueError(
-                "Clips(align=forebay.Align.EVEN) places per_row clips in each span: "
-                "not with at= or cover="
-            )
+        if isinstance(self.at, Grid):
+            if self.at.stride is not None:
+                raise ValueError(f"{at}: clips on a grid are back to back: leave stride= out")
+            if self.within is not None or self.tile is not None or self.per_row != 1:
+                raise ValueError(
+                    f"{at}: covers each whole row once (no within=, tile= or per_row=)"
+                )
+        if isinstance(self.at, Even) and self.tile is not None:
+            raise ValueError(f"{at}: places per_row clips in each row or span (no tile=)")
         if self.group is not None and (
-            self.within is not None or self.at is not None or self.views is not None
+            self.within is not None
+            or self.per_row != 1
+            or self.views is not None
+            or not isinstance(self.at, (Anywhere, Grid))
         ):
             raise ValueError(
                 "Clips(group=): clips of image rows come from runs of the group column (tile= cuts "
-                "each run into windows, cover= into back-to-back clips)"
+                "each run into windows, at=forebay.Grid() into back-to-back clips; no within=, "
+                "per_row= or views=)"
             )
         if self.tile is not None and (self.tile.frames is None) != (self.group is None):
             raise ValueError(
@@ -476,107 +578,6 @@ class Spans:
             raise ValueError(
                 f"Spans(seconds={self.seconds}, max_seconds={self.max_seconds}): positive lengths"
             )
-
-
-@dataclass(frozen=True)
-class Anywhere:
-    """Place patches uniformly at random, for `Patches(at=)` (the default).
-
-    A patch lies wholly inside an image. In a volume it is centred on a random voxel."""
-
-
-@dataclass(frozen=True)
-class Point:
-    """Centre each image's crop on a point the dataset records, such as a camera's principal point.
-
-    ```python
-    # Crops of the output's shape, centred on the columns cx and cy.
-    crop = forebay.RandomResizedCrop(224, ratio=None, at=forebay.Point("cx", "cy"))
-    ```
-
-    For `RandomResizedCrop(at=)` and `Patches(at=)`. A crop that would reach past the image shrinks
-    around the point, so a point at the image's edge gives a crop of a pixel or two; a patch, which
-    keeps its size, moves inside.
-
-    Args:
-        x: The numeric column of the point's distance from the image's left edge, in pixels.
-        y: The column of its distance from the top edge."""
-
-    x: str
-    y: str
-
-
-@dataclass(frozen=True)
-class Foreground:
-    """Centre a share of the patches on the foreground of a label column, for `Patches(at=)`.
-
-    `fraction` of the patches are centred on a voxel whose label is above 0 and the rest on
-    background (MONAI's `RandCropByPosNegLabel`: its `pos=1, neg=1` is `fraction=0.5`). The centres
-    are drawn from the label index written at ingest, so no volume is read to place them.
-
-    Args:
-        column: The label column.
-        fraction: The share of patches centred on foreground.
-
-    Raises:
-        ValueError: `fraction` is outside `[0, 1]`."""
-
-    column: str = "label"
-    _: KW_ONLY
-    fraction: float = 0.5
-
-    def __post_init__(self) -> None:
-        if not 0.0 <= self.fraction <= 1.0:
-            raise ValueError(f"Foreground(fraction={self.fraction}): a share in [0, 1]")
-
-
-@dataclass(frozen=True)
-class ByClass:
-    """Centre patches on the classes of a label column, drawn by weight, for `Patches(at=)`.
-
-    A class is drawn with `weights`, indexed by label value (0 = background), then a voxel of that
-    class (MONAI's `RandCropByLabelClasses` with `ratios=`). Classes a volume lacks are left out.
-
-    Args:
-        column: The label column.
-        weights: One weight per label value, from 0.
-
-    Raises:
-        ValueError: No weight is given, or one is negative."""
-
-    column: str = "label"
-    _: KW_ONLY
-    weights: tuple[float, ...] = ()
-
-    def __post_init__(self) -> None:
-        object.__setattr__(self, "weights", tuple(float(w) for w in self.weights))
-        if not self.weights or min(self.weights) < 0:
-            raise ValueError("ByClass(weights=): one weight of at least 0 per label value")
-
-
-@dataclass(frozen=True)
-class Grid:
-    """Place patches on a regular grid, for `Patches(at=)`: every patch once per epoch.
-
-    Along each axis the patches start at `0, stride, 2 * stride, ...` while they fit.
-
-    Args:
-        stride: The step between patches, one entry per axis or one number for all. `None` (or a
-            `None` entry) is the patch's size: patches side by side, without overlap.
-
-    Raises:
-        ValueError: An entry is below 1."""
-
-    _: KW_ONLY
-    stride: tuple[int | None, ...] | int | None = None
-
-    def __post_init__(self) -> None:
-        st = self.stride
-        if isinstance(st, Sequence):
-            st = tuple(None if x is None else int(x) for x in st)
-            object.__setattr__(self, "stride", st)
-        if any(x is not None and x < 1 for x in (st if isinstance(st, tuple) else (st,))):
-            raise ValueError(f"Grid(stride={self.stride}): entries of at least 1")
 
 
 @dataclass(frozen=True)
@@ -918,6 +919,9 @@ __all__ = [
     "Anywhere",
     "Point",
     "Foreground",
+    "Keyframe",
+    "Even",
+    "RowTime",
     "ByClass",
     "Buckets",
     "BucketMetric",

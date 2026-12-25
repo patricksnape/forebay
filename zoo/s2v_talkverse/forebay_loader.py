@@ -106,7 +106,7 @@ def pipeline(
         ds,
         global_batch_size=batch,
         seed=seed,
-        units=forebay.Clips(frames=FRAMES, fps=FPS, within=spans, crop="box"),
+        units=forebay.Clips(frames=FRAMES, fps=FPS, within=spans),
         batching=forebay.Buckets(sizes=shapes, of=idx),
     )
     pipe = forebay.Pipeline(
@@ -123,7 +123,7 @@ def pipeline(
             shape=(None, DIM),
             pad=MAX_TOKENS,
         ),
-    )
+    ).transform(forebay.CropBox("box"))
     return pipe.tuned(tuning) if tuning is not None else pipe
 
 

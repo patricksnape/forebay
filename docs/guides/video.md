@@ -109,8 +109,8 @@ as `-1` in `batch["frame"]`. This is the default, `short=forebay.Short.PAD`. Wit
 next samples. Whole-video decoding gives complete videos at a fixed shape: each batch has `frames` slots,
 and the unused slots repeat the last frame and show `-1`.
 
-The alignment decides where clips start. The default, `align=forebay.Align.RANDOM`, lets a clip start
-at any time. `align=forebay.Align.KEYFRAME` starts clips only on keyframes that leave room for the clip. This decodes less but gives
+The alignment decides where clips start. The default, `at=forebay.Anywhere()`, lets a clip start
+at any time. `at=forebay.Keyframe()` starts clips only on keyframes that leave room for the clip. This decodes less but gives
 fewer distinct starts ([GOP](#gop-the-biggest-lever-for-random-access)).
 
 ## Decode paths
@@ -206,12 +206,12 @@ span boxes   [[0.0, 0.0, 64.0, 64.0], [64.0, 64.0, 64.0, 64.0]]
   letterbox or pillarbox. The padding is black by default, or `fill=` a grey value or an `(r, g, b)` colour. The `crop` the
   batch reports is then the whole padded region in source pixels: `[-32, 0, 192, 128]` for a square
   frame in a 64 x 96 output.
-- **A box per video**, `Clips(crop="box")`, reads the box from four numeric columns of the dataset,
+- **A box per video**, [`CropBox("box")`][forebay.CropBox] as the first transform, reads the box from four numeric columns of the dataset,
   `box_x0`, `box_y0`, `box_x1`, `box_y1`, in source pixels.
-- **A box per span**, `Clips(within="tracks", crop="box")`, reads the box from the columns of an
+- **A box per span**, `Clips(within="tracks")` with the same `CropBox("box")`, reads the box from the columns of an
   [annotation set](annotations.md) of spans, such as face tracks or objects. Multi-view crops are
   `Clips(views=forebay.ThreeViews(short))` ([below](#spans-and-windows-what-an-epoch-is-made-of)).
-- **Jitter**, `Clips(crop=..., jitter=(scale, shift))`, perturbs the box by fractions of its size, using the
+- **Jitter**, `CropBox(..., jitter=(scale, shift))`, perturbs the box by fractions of its size, using the
   planner's keys. A box is first expanded to the output's aspect ratio. Boxes that reach past the frame are padded
   with `Resize(fill=)`, which by default repeats the nearest edge pixel.
 
@@ -258,7 +258,7 @@ shows.
 
 There are three levers, and the plan view's `decoded_per_shown` shows the effect of each:
 
-1. Keyframe-aligned starts (`forebay.Align.KEYFRAME`) remove the lead-in, but the starts fall on the GOP
+1. Keyframe-aligned starts (`Clips(at=forebay.Keyframe())`) remove the lead-in, but the starts fall on the GOP
    grid, one per GOP per video.
 2. A shorter GOP at encode time shrinks the lead-in, and the file grows.
 3. Both together.
@@ -275,8 +275,8 @@ the byte budget, by default 1.3 times the smallest re-encode's bytes. Ties go to
 ```
 
 ```text
-source, GOP 2 s, RANDOM  : 2.05 frames decoded per frame shown
-source, GOP 2 s, KEYFRAME: 1.16 frames decoded per frame shown
+source, GOP 2 s, Anywhere: 2.05 frames decoded per frame shown
+source, GOP 2 s, Keyframe: 1.16 frames decoded per frame shown
 GOP selection: 4 videos re-encoded per candidate, 80 planned clips each
   gop      bytes/s   x smallest  decoded/clip  decoded/shown  NVDEC ms/clip  starts/s
   source        23 kB     0.92x         17.4          2.18          2.64      0.50
@@ -285,8 +285,8 @@ GOP selection: 4 videos re-encoded per candidate, 80 planned clips each
   1 s           26 kB     1.06x         12.9          1.61          1.95      1.00
   2 s           25 kB     1.00x         17.4          2.18          2.63      0.50
   chosen: the cheapest decode within 1.3x the smallest re-encode's bytes
-primed,  GOP 0.5 s, RANDOM  : 1.34 frames decoded per frame shown
-primed,  GOP 0.5 s, KEYFRAME: 1.0 frames decoded per frame shown
+primed,  GOP 0.5 s, Anywhere: 1.34 frames decoded per frame shown
+primed,  GOP 0.5 s, Keyframe: 1.0 frames decoded per frame shown
 ```
 
 The toy source has a 2 s GOP, so random starts decode 2.05 frames per frame shown. Re-encoding at 0.5 s
@@ -323,7 +323,7 @@ epoch spends indexing time on every video, about 30 ms each here (5 ms when inde
 large bucket is still better ingested once than indexed on the fly on every machine. The cache is per
 machine and not shared. There is no manifest, so
 `forebay.attributes(ds)` (the planner columns `duration`, `fps`, `width` and so on), annotation sets and
-clips placed from the manifest (`Clips(align=forebay.Align.EVEN)`, `views=`, `cover=`) fail on a folder source.
+clips placed from the manifest (`Clips(at=forebay.Even())`, `at=forebay.Grid()`, `views=`) fail on a folder source.
 `Clips(tile=)` works.
 
 `forebay.index.files` keeps the files where they are and writes the manifest and the per-file media indexes next
@@ -356,9 +356,9 @@ multiview 36 units; batch rows [0, 0, 0, 0, 0, 0]
 - **`Clips(within="scenes")`** takes clips from the spans of an [annotation set](annotations.md): scenes,
   events, captions or face tracks (with a box, for `crop=`). `within=` and `tile=` together cut each span
   into windows.
-- **`Clips(frames=F, cover=True)`** makes back-to-back clips that cover every frame of every video once
+- **`Clips(frames=F, at=forebay.Grid())`** makes back-to-back clips that cover every frame of every video once
   ([below](#every-frame-of-every-video-evaluation)).
-- **`Clips(per_row=K, align=forebay.Align.EVEN, views=forebay.ThreeViews(short))`** sets up test-time
+- **`Clips(per_row=K, at=forebay.Even(), views=forebay.ThreeViews(short))`** sets up test-time
   multi-view evaluation, as mmaction2's `SampleFrames(test_mode)` with `ThreeCrop` does. It places `K` clips
   at the centres of equal parts of each video, each with three square views: first, last and centre along
   the long side. `forebay.CenterView(short)` gives one central view. Samples run in video order and each
@@ -375,7 +375,7 @@ columns. The batch key `unit` says which span or window a clip came from.
 
 Training draws random clips. Evaluation often has to see every frame of every test video exactly once, in
 order, as in landmark tracking, per-frame detection or video VAEs.
-`Clips(frames=F, cover=True)` cuts each video into back-to-back chunks of `F` frames, using the frame counts
+`Clips(frames=F, at=forebay.Grid())` cuts each video into back-to-back chunks of `F` frames, using the frame counts
 and rates in the manifest, and decodes every frame of each chunk. Two more plan settings deliver them whole:
 
 - `shuffle=forebay.Shuffle.NONE` goes video by video and chunk by chunk.
@@ -458,7 +458,7 @@ and now, and the next 16 actions. LeRobot calls these `delta_timestamps`. In LeR
 one row per frame: a column names the shared video, `timestamp` is the frame's time in it, and
 `episode_index` groups the rows into episodes. Forebay has two halves that share the plan:
 
-- `Clips(offsets=[...], at="timestamp", clamp="episode_index")` makes one clip per row, with frames at these
+- `Clips(offsets=[...], at=forebay.RowTime("timestamp", clamp="episode_index"))` makes one clip per row, with frames at these
   *seconds* from the row's time. A frame before its episode's first row or after its last repeats the edge
   frame and shows `-1` in `batch["frame"]`.
 - `forebay.Fields(column, rows=forebay.RowOffsets(deltas, group="episode_index"))` reads a column at
@@ -487,7 +487,7 @@ Here one video holds two episodes, at 0.5-2.0 s and 2.0-3.5 s, and the dataset h
 `state` column. At the start of episode 1 (rows 24-27), the frame 0.125 s earlier would belong to episode 0,
 so it is `-1`. The state row before it is clamped to the episode's first row and marked in its padding mask.
 This is the whole of `zoo/lerobot_pusht`: a 206-episode AV1 mp4 read with
-`Clips(frames=2, offsets=(-0.1, 0), at="timestamp", clamp="episode_index")`,
+`Clips(frames=2, offsets=(-0.1, 0), at=RowTime("timestamp", clamp="episode_index"))`,
 `Fields("observation.state", rows=RowOffsets([-1, 0], group="episode_index"))` and
 `Fields("action", rows=RowOffsets(range(-1, 15), group="episode_index"))`. It is checked equal to LeRobot's
 batches, exactly for state, actions and the padding masks, and to 0.36 levels for frames. It runs at 29,092

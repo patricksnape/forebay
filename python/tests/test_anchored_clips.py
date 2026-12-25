@@ -1,5 +1,5 @@
-"""`forebay.Clips(at=, clamp=, offsets=)`: one clip per row, anchored at the row's time in a shared
-video and kept inside its episode, as LeRobot reads video frames for `delta_timestamps`.
+"""`forebay.Clips(offsets=, at=RowTime(...))`: one clip per row, at the row's time in a shared video
+and kept inside its episode, as LeRobot reads video frames for `delta_timestamps`.
 
 The dataset is LeRobot's layout with one row per frame: every row names the one video holding all
 episodes back to back, with its episode and its time in that video. The reference is LeRobot's query
@@ -105,7 +105,9 @@ def _per_frame(video: str, tmp_path: Path) -> forebay.Dataset:
     return forebay.Dataset(out)
 
 
-CLIPS = forebay.Clips(len(OFFSETS), offsets=OFFSETS, at="video_time", clamp="episode")
+CLIPS = forebay.Clips(
+    len(OFFSETS), offsets=OFFSETS, at=forebay.RowTime("video_time", clamp="episode")
+)
 
 
 def _batches(
@@ -194,7 +196,7 @@ def test_anchored_clips_are_lerobot_pushts_unit_table(video: str, tmp_path: Path
 def test_refusals() -> None:
     with pytest.raises(ValueError, match="one offset per frame"):
         forebay.Clips(3, offsets=(0.0, 0.1))
-    with pytest.raises(ValueError, match="anchors one clip per row"):
-        forebay.Clips(2, at="t")
-    with pytest.raises(ValueError, match="give at= too"):
-        forebay.Clips(2, offsets=(0.0, 0.1), clamp="episode")
+    with pytest.raises(ValueError, match="one clip per row"):
+        forebay.Clips(2, at=forebay.RowTime("t"))
+    with pytest.raises(TypeError, match=r"Clips\(at=\)"):
+        forebay.Clips(2, offsets=(0.0, 0.1), at="t")

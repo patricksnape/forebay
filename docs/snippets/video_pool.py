@@ -13,7 +13,7 @@ plan = forebay.Plan(
     units=forebay.Clips(
         frames=8,
         stride=2,
-        align=forebay.Align.EVEN,
+        at=forebay.Even(),
         views=forebay.ThreeViews(64),
     ),
 )

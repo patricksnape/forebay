@@ -24,12 +24,11 @@ comes with face tracks of 2 seconds, each a span of time with a box around the f
 with the landmarks in `landmarks.npz`.
 
 The tracks are an [annotation set](../guides/annotations.md) of spans with boxes. The plan
-takes one clip from each track and crops it to the track's box.
+takes one clip from each track. The first transform crops it to the track's box.
 
 ```python
-units = forebay.Clips(
-    frames=8, stride=1, within="tracks", crop="box", jitter=(0.1, 0.05)
-)
+units = forebay.Clips(frames=8, stride=1, within="tracks")
+crop = forebay.CropBox("box", jitter=(0.1, 0.05))
 ```
 
 [`forebay.Video`][forebay.Video] decodes the clip, and three more steps follow in
@@ -55,7 +54,7 @@ Most of each video frame is not the face. The loader has two variants that read 
 |---|---|
 | `pipeline` | The original videos. |
 | `pipeline_precrop` | A primed dataset with one small video per track, cut around the face. Each is the box enlarged 1.2 times, at 308 x 308 in H.264, with a keyframe every 0.5 s. Decoding touches about 13% of the source pixels. |
-| `pipeline_frames` | The JPEG frames that STAR extracts, one row per frame. [`forebay.Image`][forebay.Image] reads them under `forebay.Clips(group="track", crop="box")` and decodes only the box around each face. |
+| `pipeline_frames` | The JPEG frames that STAR extracts, one row per frame. [`forebay.Image`][forebay.Image] reads them under `forebay.Clips(group="track")` and decodes only the box around each face. |
 
 <details markdown="1">
 <summary>The complete loader</summary>

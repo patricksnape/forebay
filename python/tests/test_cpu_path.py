@@ -482,10 +482,12 @@ def _clips(clipds, extra=None, **kw):
         fb.Dataset(clipds),
         global_batch_size=3,
         seed=2,
-        units=fb.Clips(frames=4, group="track", crop="box", jitter=(0.1, 0.05)),
+        units=fb.Clips(frames=4, group="track"),
     )
     more = () if extra is None else (fb.Tensor(extra),)
-    return fb.Pipeline(plan, fb.Image(**kw), *more).transform(fb.Resize((32, 40)))
+    return fb.Pipeline(plan, fb.Image(**kw), *more).transform(
+        fb.CropBox("box", jitter=(0.1, 0.05)), fb.Resize((32, 40))
+    )
 
 
 @pytest.mark.parametrize("mode", list(_MODES))

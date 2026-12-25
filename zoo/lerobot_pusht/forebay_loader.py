@@ -72,7 +72,9 @@ def pipeline(
         global_batch_size=batch,
         seed=seed,
         units=forebay.Clips(
-            frames=len(img), offsets=img, at="video_time", clamp="episode"
+            frames=len(img),
+            offsets=img,
+            at=forebay.RowTime("video_time", clamp="episode"),
         ),
     )
     return (

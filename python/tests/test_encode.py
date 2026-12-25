@@ -116,7 +116,7 @@ def test_writer_encodes_frame_arrays_with_nvenc(tmp_path):
         global_batch_size=2,
         seed=0,
         shuffle=fb.Shuffle.NONE,
-        units=fb.Clips(frames=24, align=fb.Align.KEYFRAME, column="video"),
+        units=fb.Clips(frames=24, at=fb.Keyframe(), column="video"),
     )
     pipe = fb.Pipeline(plan, fb.Video("video"))
     a = plan.attributes().values

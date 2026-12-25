@@ -61,7 +61,7 @@ def test_strings_are_rejected_with_the_member_to_pass():
         "forebay.Interpolation.BICUBIC",
     )
     _rejects(lambda: fb.Video(decode="hybrid"), "forebay.VideoDecode.HYBRID")
-    _rejects(lambda: fb.Clips(align="keyframe"), "forebay.Align.KEYFRAME")
+    _rejects(lambda: fb.Clips(at="keyframe"), "Clips(at=)")
     _rejects(lambda: fb.Clips(short="skip"), "forebay.Short.SKIP")
     _rejects(
         lambda: fb.Pipeline(clips, fb.Video()).transform(fb.Resize((224, 224), fit="contain")),

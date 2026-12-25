@@ -294,7 +294,7 @@ class Video:
         sample: The number of videos re-encoded at every candidate interval to measure them.
         steps: The pipeline steps planned over each candidate to count decoded frames.
         min_starts_per_s: The fewest keyframes per second a candidate may give, measured on the
-            encoded sample. This matters for pipelines with `align=forebay.Align.KEYFRAME`, whose
+            encoded sample. This matters for pipelines with `Clips(at=forebay.Keyframe())`, whose
             clips start only on keyframes, so the interval also limits how many distinct starts
             there are. `None` means 1.0 for keyframe-aligned pipelines and no limit otherwise.
         pipeline: The pipeline whose clips the interval is chosen for. `None` uses the primed

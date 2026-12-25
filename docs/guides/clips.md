@@ -37,7 +37,7 @@ each with eight RGB frames of 32 × 32 pixels.
 
 ### Read successive clips
 
-Set `cover=True` to split each episode into eight-frame clips. Compare
+Set `at=forebay.Grid()` to split each episode into eight-frame clips. Compare
 the first batch with the one above.
 
 ```python
@@ -100,9 +100,9 @@ For pairs stored in two image columns, see the [RAFT example](../examples/flow_r
 
 ### Keep the crop steady
 
-Use `crop="centre"` to select a rectangle in source pixels. The index
-records its corners in `centre_x0`, `centre_y0`, `centre_x1` and
-`centre_y1`. The earlier examples used `crop="frame"` for the whole image.
+Open the transforms with [`forebay.CropBox("centre")`][forebay.CropBox] to
+select a rectangle in source pixels. The index records its corners in
+`centre_x0`, `centre_y0`, `centre_x1` and `centre_y1`.
 
 ```python
 --8<-- "snippets/clips_basic.py:crop"
@@ -149,8 +149,8 @@ batch contained eight clips of eight frames at 256 × 256 pixels.
 
 </details>
 
-For a single face in a still image, use `forebay.Rows(crop="box")`
-as in the [facial landmarks example](../examples/landmarks_rwsa.md).
+For a single face in a still image, use `forebay.CropBox("box")` with the
+default units, as in the [facial landmarks example](../examples/landmarks_rwsa.md).
 
 ## Limits
 

@@ -98,13 +98,13 @@ def pipeline(
             frames=frames,
             stride=1,
             within="tracks",
-            crop="box",
-            jitter=tuple(jitter),
         ),
     )
     p = (
         forebay.Pipeline(plan, forebay.Video(decode=decode))
-        .transform(forebay.Resize((size, size)))
+        .transform(
+            forebay.CropBox("box", jitter=jitter), forebay.Resize((size, size))
+        )
         .map(Landmarks(meta, size), targets=lmk_of("video"))
     )
     if augment:
@@ -180,13 +180,13 @@ def pipeline_precrop(
         forebay.Dataset(uri),
         global_batch_size=batch,
         seed=seed,
-        units=forebay.Clips(
-            frames=frames, stride=1, crop="box", jitter=tuple(jitter)
-        ),
+        units=forebay.Clips(frames=frames, stride=1),
     )
     p = (
         forebay.Pipeline(plan, forebay.Video(decode=decode))
-        .transform(forebay.Resize((size, size)))
+        .transform(
+            forebay.CropBox("box", jitter=jitter), forebay.Resize((size, size))
+        )
         .map(PrecropLandmarks(meta, size), targets=lmk_of("video"))
     )
     if augment:
@@ -262,13 +262,13 @@ def pipeline_frames(
         forebay.Dataset(uri),
         global_batch_size=batch,
         seed=seed,
-        units=forebay.Clips(
-            frames=frames, group="track", crop="box", jitter=tuple(jitter)
-        ),
+        units=forebay.Clips(frames=frames, group="track"),
     )
     p = (
         forebay.Pipeline(plan, forebay.Image())
-        .transform(forebay.Resize((size, size)))
+        .transform(
+            forebay.CropBox("box", jitter=jitter), forebay.Resize((size, size))
+        )
         .map(FrameLandmarks(meta, size), targets=lmk_of("image"))
     )
     if augment:

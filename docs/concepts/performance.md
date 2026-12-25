@@ -459,7 +459,7 @@ at saturation.
 |---|---|
 | Decode on idle CPU cores too | Use `forebay.Video(decode=forebay.VideoDecode.HYBRID)` and adjust `forebay.tuning.Video(cpu_decoders=...)`. |
 | Use more NVDEC sessions | Increase `forebay.tuning.Video(sessions=...)` for this video source. |
-| Start clips on keyframes | `align=forebay.Align.KEYFRAME` reduces extra decoding but limits possible clip starts. |
+| Start clips on keyframes | `at=forebay.Keyframe()` reduces extra decoding but limits possible clip starts. |
 | Re-encode with short GOPs | [Shorten the interval between keyframes](../guides/video.md#gop-the-biggest-lever-for-random-access) for more flexible random access. |
 | Store a downscaled copy or pre-crop the videos | Reduce the number of pixels decoded. You can also [store clips as frames](../guides/clips.md). |
 | Turn on the decoded pool | Use `forebay.tuning.Video(gpu_pool_mb=...)` when several samples use the same clip. |

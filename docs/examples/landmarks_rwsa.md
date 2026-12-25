@@ -33,10 +33,11 @@ Some WFLW images hold several faces, so an image and a sample are not the same t
 `train.tsv` into 7,500 faces and writes them as the annotation set `faces`. Each face
 names the row of its image and a crop box.
 
-The plan then takes one sample per face.
+The plan then takes one sample per face, and the first transform crops it to its box.
 
 ```python
-units = forebay.Rows(within="faces", crop="box")
+units = forebay.Rows(within="faces")
+crop = forebay.CropBox("box")
 ```
 
 [`forebay.Image`][forebay.Image] decodes only the box around each face. It uses

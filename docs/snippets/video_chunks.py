@@ -9,7 +9,7 @@ ds = forebay.Dataset("data/vds")  # 8 videos of 64 or 96 frames at 16 fps
 plan = forebay.Plan(
     ds,
     global_batch_size=4,
-    units=forebay.Clips(frames=24, cover=True),
+    units=forebay.Clips(frames=24, at=forebay.Grid()),
     shuffle=forebay.Shuffle.NONE,
     last=forebay.Last.PARTIAL,
 )

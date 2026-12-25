@@ -189,7 +189,7 @@ with `pipe.tradeoffs()` first.
   blocks. `bench/io/read_shapes.py` in the forebay repository runs this whole sweep; on ImageNet over S3 with 20 ms
   it measured global 2.0k, runs 4.3 to 4.7k, `Blocks(64, 16)` 4.9k, windows 7.6 to 8.6k, and a primed copy read
   in blocks 10.0k samples/s (any `group_rows` from 16 to 256).
-- **Video clips aligned to keyframes** (`Plan(units=forebay.Clips(..., align=forebay.Align.KEYFRAME))`) skip decoding up to a
+- **Video clips aligned to keyframes** (`Plan(units=forebay.Clips(..., at=forebay.Keyframe()))`) skip decoding up to a
   keyframe; clip starts move by up to one GOP (prime with a short GOP to make that small).
 
 ### When the ladder runs out

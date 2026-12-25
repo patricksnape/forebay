@@ -14,8 +14,8 @@ clip's 92,160 samples, loads the caption's T5 embedding from a `.pt`, and draws 
 The buckets come from the manifest's width / height (no decode); each eligible
 video's span (frames 0 .. frames - 40) and crop box are an annotation set written once next to the dataset
 (`annotate_clips`: a new manifest version, the videos untouched). `forebay.Plan(units=forebay.Clips(frames=145,
-fps=25, within="clips-fasttalk-720", crop="box"), batching=forebay.Buckets(sizes=shapes, of=bucket))` places the
-clips; `forebay.Video(audio=forebay.ClipAudio(rate=16000, mono=True, seconds=144 / 25))` decodes only the clip's
+fps=25, within="clips-fasttalk-720"), batching=forebay.Buckets(sizes=shapes, of=bucket))` places the
+clips; `forebay.CropBox("box")` crops them; `forebay.Video(audio=forebay.ClipAudio(rate=16000, mono=True, seconds=144 / 25))` decodes only the clip's
 frames on the GPU and reads the clip's audio window, and `forebay.Tensor("context", dtype=forebay.DType.BFLOAT16,
 shape=(None, 4096), pad=512)` reads the video's embedding with the clip.
 

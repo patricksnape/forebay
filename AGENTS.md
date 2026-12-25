@@ -42,8 +42,8 @@ for step, batch in pipe.epoch(0):                                         # batc
 ```
 
 The plan says what one sample is and which samples each step gets, from the dataset's manifest alone:
-`Plan(units=forebay.Rows() | Clips(...) | Spans(...) | Boxes(...) | TokenWindows(n))` (rows, clips of video,
-spans of audio, boxes of volumes, token windows) and `Plan(batching=forebay.Buckets(...) | forebay.Budget(...))`.
+`Plan(units=forebay.Rows() | Clips(...) | Spans(...) | Patches(...) | TokenWindows(n))` (rows, clips of video,
+spans of audio, patches of images and volumes, token windows) and `Plan(batching=forebay.Buckets(...) | forebay.Budget(...))`.
 `plan.steps(e)`, `plan.samples(e)` and `plan.view(steps=)` need no sources. Each source reads one column at the
 plan's addresses: `forebay.Image`, `Video`, `Audio`, `Tokens`, `Text`, `Tensor`, `Fields`, `Bytes`, `Python`; a
 source that cannot read the plan's units raises naming the `units=` it needs. A source's `name=` is its batch key
@@ -172,7 +172,7 @@ These are decisions, not suggestions; a change that breaks one needs the maintai
 
 - **Explicit APIs.** Library code never reads environment variables for its own settings (debug switches, tool
   paths, test hooks); those are arguments. Environment variables belong to scripts.
-- **No magic strings.** Options are enums or structured specs (`forebay.Jpeg.GPU`, `forebay.Runs(64)`), and an
+- **No magic strings.** Options are enums or structured specs (`forebay.On.GPU`, `forebay.Runs(64)`), and an
   option changed in one place is changed everywhere at once: one pattern per concept, no half-migrations.
 - **Machine-dependent knobs live in `forebay.Tuning`**, chosen at run time and measured by `forebay.tune`, never
   compiled-in constants.

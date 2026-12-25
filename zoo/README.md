@@ -35,13 +35,13 @@ need the packages in `requirements-llm.txt`, in an environment of their own, and
 | [clip_wds](clip_wds/README.md) | open_clip webdataset | tar shards in place, `forebay.Text` with text ops and a tokenizer |
 | [medical_monai](medical_monai/README.md) | MONAI RandCropByPosNegLabeld | `Patches` with `Foreground`, background above an image threshold |
 | [flow_raft](flow_raft/README.md) | RAFT FlowAugmentor | asymmetric `ColorJitter`, `Occlude`, vector-field targets |
-| [video_multiview](video_multiview/README.md) | mmaction2 5 clips x 3 crops | `Clips(per_row=, align=EVEN, views=ThreeViews)` |
+| [video_multiview](video_multiview/README.md) | mmaction2 5 clips x 3 crops | `Clips(per_row=, at=Even(), views=ThreeViews)` |
 | [image_cls_timm](image_cls_timm/README.md) | timm RandAugment + RandomErasing + Mixup | `RandAugment` with PIL's arithmetic, `RandomErasing`, `Mixup` |
 | [sd_kohya](sd_kohya/README.md) | kohya sd-scripts buckets / repeats / captions | aspect buckets, `Resize(fit=forebay.Fit.COVER)`, repeats, caption ops |
 | [faces_star](faces_star/README.md) | STAR on 300VW | clips within face tracks, `HFlip` pairs, normal `RandomAffine`, point targets on video |
-| [landmarks_rwsa](landmarks_rwsa/README.md) | STAR / RwSa AlignmentDataset on WFLW | `Rows(within=, crop=)` over face regions, `Heatmaps`, texture ops, BGR |
+| [landmarks_rwsa](landmarks_rwsa/README.md) | STAR / RwSa AlignmentDataset on WFLW | `Rows(within=)` and `CropBox` over face regions, `Heatmaps`, texture ops, BGR |
 | [asr_lhotse](asr_lhotse/README.md) | Lhotse DynamicBucketingSampler | `Budget` batching with a variable batch size |
-| [lerobot_pusht](lerobot_pusht/README.md) | LeRobot v3 delta_timestamps | AV1 video in place, `RowOffsets`, `Clips(at=, clamp=)`, several cameras |
+| [lerobot_pusht](lerobot_pusht/README.md) | LeRobot v3 delta_timestamps | AV1 video in place, `RowOffsets`, `Clips(at=RowTime(clamp=))`, several cameras |
 | [s2v_talkverse](s2v_talkverse/README.md) | TalkVerse VideoDatasetWithContextDynamicReso | aspect buckets with crop boxes per video, clip audio in sync with the frames, a text embedding with the clip |
 | [t2v_wan](t2v_wan/README.md) | musubi-tuner Wan dataset (BucketSelector, load_video, head clips) | images and videos in one plan keyed by (frames, height, width), latents whose shape varies with the key |
 | [av2_cbgs](av2_cbgs/README.md) | mmdet3d CBGS | `Balance(multi=forebay.Multi.SUM)`, seven cameras, times of previous sweeps |

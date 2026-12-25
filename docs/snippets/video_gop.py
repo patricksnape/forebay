@@ -4,20 +4,23 @@ src = "data/vds"  # keyframe every 2 s (32 frames at 16 fps)
 primed = "data/vds_gop"
 
 
-def decoded_per_shown(uri: str, align: forebay.Align) -> float:
+def decoded_per_shown(
+    uri: str, at: forebay.Anywhere | forebay.Keyframe
+) -> float:
     """How many frames the plan decodes for each frame it shows."""
     plan = forebay.Plan(
         forebay.Dataset(uri),
         global_batch_size=4,
         seed=0,
-        units=forebay.Clips(frames=8, align=align),
+        units=forebay.Clips(frames=8, at=at),
     )
     return round(plan.view(resolve=True).summary()["decoded_per_shown"], 2)
 
 
-for align in (forebay.Align.RANDOM, forebay.Align.KEYFRAME):
+for at in (forebay.Anywhere(), forebay.Keyframe()):
+    name = type(at).__name__
     print(
-        f"source, GOP 2 s, {align.name:8}: {decoded_per_shown(src, align)} frames decoded per frame shown"
+        f"source, GOP 2 s, {name:8}: {decoded_per_shown(src, at)} frames decoded per frame shown"
     )
 
 # Find the GOP that suits these clips: re-encode a sample at each candidate and
@@ -47,7 +50,8 @@ forebay.prime(
     primed,
     transcode={"media": forebay.writer.Video(gop=0.5)},
 )
-for align in (forebay.Align.RANDOM, forebay.Align.KEYFRAME):
+for at in (forebay.Anywhere(), forebay.Keyframe()):
+    name = type(at).__name__
     print(
-        f"primed,  GOP 0.5 s, {align.name:8}: {decoded_per_shown(primed, align)} frames decoded per frame shown"
+        f"primed,  GOP 0.5 s, {name:8}: {decoded_per_shown(primed, at)} frames decoded per frame shown"
     )

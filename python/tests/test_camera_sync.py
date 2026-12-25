@@ -46,7 +46,7 @@ def cameras(tmp_path_factory: pytest.TempPathFactory) -> forebay.Dataset:
     [
         forebay.Clips(frames=8, stride=2, column="front"),
         forebay.Clips(frames=8, fps=8, column="front"),
-        forebay.Clips(frames=8, stride=2, column="front", align=forebay.Align.KEYFRAME),
+        forebay.Clips(frames=8, stride=2, column="front", at=forebay.Keyframe()),
         forebay.Clips(frames=8, stride=2, column="front", tile=forebay.Tile(1.0)),
     ],
     ids=["stride", "fps", "keyframe", "tile"],

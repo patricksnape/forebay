@@ -37,8 +37,7 @@ plan = forebay.Plan(
     units=forebay.Clips(
         frames=2,
         offsets=[-0.125, 0.0],
-        at="timestamp",
-        clamp="episode",
+        at=forebay.RowTime("timestamp", clamp="episode"),
         column="front",
     ),
 )

@@ -11,21 +11,23 @@ rows, or one-frame clips of a box of an image row). No media is read. The specs 
 from __future__ import annotations
 
 from collections.abc import Sequence
+from dataclasses import replace
 from typing import TYPE_CHECKING, Any
 
 import numpy as np
 
-from forebay.options import Align
 from forebay.units import (
     Anywhere,
     CenterView,
     Clips,
+    Even,
     Grid,
     Patches,
     Point,
     RowAt,
     RowOffsets,
     Rows,
+    RowTime,
     ThreeViews,
     Tile,
     box_columns,
@@ -34,7 +36,7 @@ from forebay.units import (
 if TYPE_CHECKING:
     from forebay import Dataset, Pack, Pipeline, _UnitTable
     from forebay._typing import NDArray
-    from forebay._clips import ClipUnits
+    from forebay._clips import Box, ClipUnits
     from forebay._offsets import Offsets
 
 
@@ -46,7 +48,7 @@ def _boxes(
     missing = [c for c in cols if c not in source]
     if missing:
         raise ValueError(
-            f"crop={crop!r}: {what} has no column {missing[0]!r} (a box is the columns "
+            f"CropBox({crop!r}): {what} has no column {missing[0]!r} (a box is the columns "
             f"{', '.join(cols)})"
         )
     xs = [np.asarray(source[c], float)[at] for c in cols]
@@ -97,8 +99,10 @@ def _view_boxes(
     return out
 
 
-def unit_table(ds: Dataset | Pack, clips: Clips) -> _UnitTable:
+def unit_table(ds: Dataset | Pack, clips: Clips, box: str | None = None) -> _UnitTable:
     """The video engine's unit table of `clips` over `ds`, from the manifest and annotation sets.
+
+    `box`: the box each clip is cropped to (`CropBox`): its span's, or its row's without `within=`.
 
     Units run span by span (row by row without `within=`), each span's clips in time order and each
     clip's views in order, so a unit's view number is `clip * views + view`.
@@ -121,18 +125,19 @@ def unit_table(ds: Dataset | Pack, clips: Clips) -> _UnitTable:
             )
         sizes = (np.asarray(attrs[wh[0]], np.int64), np.asarray(attrs[wh[1]], np.int64))
     crops = None
-    if clips.crop is not None:
+    if box is not None:
         crops = (
-            _boxes(it, clips.crop, np.arange(len(row)), f"annotation set {clips.within!r}")
+            _boxes(it, box, np.arange(len(row)), f"annotation set {clips.within!r}")
             if it is not None
-            else _boxes(attrs, clips.crop, row, "the dataset")
+            else _boxes(attrs, box, row, "the dataset")
         )
-    if clips.at is not None:
-        return _anchored(attrs, clips)
+    if isinstance(clips.at, RowTime):
+        table = _anchored(attrs, clips, clips.at)
+        return table if crops is None else replace(table, box=tuple(crops))
     vid: list[int] = []
     st: list[float] = []
     en: list[float] = []
-    box: list[tuple[float, float, float, float]] = []
+    boxed: list[tuple[float, float, float, float]] = []
     if len(clips.tiers) > 1:
         raise ValueError(
             "Clips(frames=(...)): frame-count tiers are a media plan's: "
@@ -147,9 +152,9 @@ def unit_table(ds: Dataset | Pack, clips: Clips) -> _UnitTable:
             if clips.views is not None and sizes is not None
             else [crops[i] if crops is not None else None]
         )
-        if clips.align is Align.EVEN:
+        if isinstance(clips.at, Even):
             if fps is None:
-                raise ValueError("Clips(align=forebay.Align.EVEN) needs the manifest's fps column")
+                raise ValueError("Clips(at=forebay.Even()) needs the manifest's fps column")
             f = float(fps[r])
             n = int(round((b - a) * f))
             avg = (n - span_frames + 1) / clips.per_row
@@ -166,12 +171,12 @@ def unit_table(ds: Dataset | Pack, clips: Clips) -> _UnitTable:
                 st.append(s0)
                 en.append(s1)
                 if v is not None:
-                    box.append(v)
-    return forebay._UnitTable(tuple(vid), tuple(st), tuple(en), tuple(box) if box else None)
+                    boxed.append(v)
+    return forebay._UnitTable(tuple(vid), tuple(st), tuple(en), tuple(boxed) if boxed else None)
 
 
-def _anchored(attrs: Any, clips: Clips) -> _UnitTable:
-    """The units of `Clips(at=, offsets=, clamp=)`: one per row.
+def _anchored(attrs: Any, clips: Clips, at: RowTime) -> _UnitTable:
+    """The units of `Clips(offsets=, at=RowTime(...))`: one per row.
 
     A unit's frames are at the row's anchor plus the offsets. It spans its frames' times and one
     frame period past the last, with a thousandth of a period to spare, so that float rounding
@@ -182,18 +187,18 @@ def _anchored(attrs: Any, clips: Clips) -> _UnitTable:
         ValueError: A named column, or the manifest's fps column, is missing."""
     import forebay
 
-    assert clips.at is not None and clips.offsets is not None
-    for c in (clips.at, clips.clamp, "fps"):
+    assert clips.offsets is not None
+    for c in (at.column, at.clamp, "fps"):
         if c is not None and c not in attrs:
-            raise ValueError(f"Clips(at=): the dataset has no column {c!r}")
-    t = np.asarray(attrs[clips.at], np.float64)
+            raise ValueError(f"Clips(at=forebay.RowTime(...)): the dataset has no column {c!r}")
+    t = np.asarray(attrs[at.column], np.float64)
     period = 1.0 / np.asarray(attrs["fps"], np.float64)
     off = clips.offsets
     start = t + off[0]
     end = start + (off[-1] - off[0]) + period * 1.001
     clamp = None
-    if clips.clamp is not None:
-        g = np.asarray(attrs[clips.clamp])
+    if at.clamp is not None:
+        g = np.asarray(attrs[at.clamp])
         _, inv = np.unique(g, return_inverse=True)
         lo = np.full(inv.max() + 1 if len(inv) else 0, np.inf)
         hi = np.full_like(lo, -np.inf)
@@ -205,36 +210,55 @@ def _anchored(attrs: Any, clips: Clips) -> _UnitTable:
     )
 
 
-def clip_units(ds: Dataset | Pack, rows: Rows) -> ClipUnits:
+def clip_units(ds: Dataset | Pack, rows: Rows, box: str | None, column: str) -> ClipUnits:
     """The image engine's one-frame clip units of `rows` over `ds`.
 
-    One unit per row, or per span of `within=`, each the box `crop` of its row's image.
+    One unit per row, or per region of `within=`: the box `box` (`CropBox`) of its row's image, or
+    the whole image of `column` without one.
 
     Raises:
-        ValueError: `crop` is not given (a one-frame clip unit is a box), or a named set or column
-            is missing."""
+        ValueError: A named set or column is missing."""
     import forebay
     from forebay._clips import ClipUnits
+    from forebay.annotations import dataset_rows
 
-    if rows.crop is None:
-        raise ValueError("Rows: units of image boxes need crop=")
     attrs = forebay.attributes(ds)
+    it = None
     if rows.within is None:
-        from forebay.annotations import dataset_rows
-
-        at = np.arange(dataset_rows(ds))
-        boxes = _boxes(attrs, rows.crop, at, "the dataset")
-        first = at
+        first = np.arange(dataset_rows(ds))
+    elif rows.within not in attrs.intervals:
+        raise ValueError(
+            f"within={rows.within!r}: no annotation set of that name "
+            f"(have {sorted(attrs.intervals)})"
+        )
     else:
-        if rows.within not in attrs.intervals:
-            raise ValueError(
-                f"within={rows.within!r}: no annotation set of that name "
-                f"(have {sorted(attrs.intervals)})"
-            )
         it = attrs.intervals[rows.within]
         first = np.asarray(it["row"], np.int64)
-        boxes = _boxes(it, rows.crop, np.arange(len(first)), f"annotation set {rows.within!r}")
+    if box is None:
+        boxes = _whole(attrs, column, first)
+    elif it is None:
+        boxes = _boxes(attrs, box, first, "the dataset")
+    else:
+        boxes = _boxes(it, box, np.arange(len(first)), f"annotation set {rows.within!r}")
     return ClipUnits(first=first, rows=np.ones(len(first), np.int64), box=boxes)
+
+
+def row_boxes(ds: Dataset | Pack, box: str, rows: Sequence[int]) -> tuple[Box, ...]:
+    """The box `box` of each of `rows`, from the dataset's columns."""
+    import forebay
+
+    return tuple(_boxes(forebay.attributes(ds), box, np.asarray(rows, np.int64), "the dataset"))
+
+
+def _whole(attrs: Any, column: str, rows: NDArray) -> list[Box] | None:
+    """The whole image of `column` on each of `rows`; None when the dataset records no sizes."""
+    from forebay import _forebay
+
+    wh = _forebay.size_columns(column, list(attrs.keys()))
+    if wh is None:
+        return None
+    w, h = (np.asarray(attrs[c], float)[rows] for c in wh)
+    return [(0.0, 0.0, float(x), float(y)) for x, y in zip(w, h)]
 
 
 def image_patches(p: Pipeline, u: Patches, column: str) -> int | NDArray:
@@ -401,15 +425,14 @@ def row_offsets(
     return Offsets(v[order], spec.deltas, groups, key=key, out=out or column, positions=positions)
 
 
-def group_units(ds: Dataset | Pack, clips: Clips, column: str) -> ClipUnits:
+def group_units(ds: Dataset | Pack, clips: Clips, column: str, box: str | None = None) -> ClipUnits:
     """The image engine's clip units of `Clips(group=)` over frame rows.
 
-    One unit per run of consecutive rows that share a `group` value, its box the `crop` columns of
-    the run's first row (else the whole stored image of `column`).
+    One unit per run of consecutive rows that share a `group` value, its box the `box`
+    (`CropBox`) of the run's first row, or the whole stored image of `column` without one.
 
     Raises:
-        ValueError: A named column is missing, or the dataset records no sizes of `column` to box
-            whole frames."""
+        ValueError: A named column is missing."""
     import forebay
     from forebay import _forebay
     from forebay._clips import ClipUnits
@@ -431,18 +454,15 @@ def group_units(ds: Dataset | Pack, clips: Clips, column: str) -> ClipUnits:
     counts = np.diff(np.r_[first, len(g)])
     keep = valid[first] if len(first) else np.zeros(0, bool)
     starts, counts = first[keep], counts[keep]
-    if clips.crop is not None:
-        boxes = _boxes(attrs, clips.crop, starts, "the dataset")
+    boxes: list[Box] | None = None
+    if box is not None:
+        boxes = _boxes(attrs, box, starts, "the dataset")
     else:
         wh = _forebay.size_columns(column, list(attrs.keys()))
-        if wh is None:
-            raise ValueError(
-                f"Clips(group=): the dataset records no sizes of image column {column!r} "
-                "to box whole frames: give crop="
-            )
-        # The largest frame of the run: a frame indexing could not read is 0 x 0.
-        w, h = (np.maximum.reduceat(np.asarray(attrs[c], float), first)[keep] for c in wh)
-        boxes = [(0.0, 0.0, float(x), float(y)) for x, y in zip(w, h)]
+        if wh is not None:
+            # The largest frame of the run: a frame indexing could not read is 0 x 0.
+            w, h = (np.maximum.reduceat(np.asarray(attrs[c], float), first)[keep] for c in wh)
+            boxes = [(0.0, 0.0, float(x), float(y)) for x, y in zip(w, h)]
     return ClipUnits(first=starts, rows=counts, box=boxes)
 
 
@@ -453,7 +473,7 @@ def tile_units(units: ClipUnits, tile: Tile) -> ClipUnits:
     without one); a remainder of at least `tile.min_tail` rows (half a window without one) gets a
     last window that ends at the run's end, and a run shorter than a window is one window. Each
     window keeps its run's box."""
-    from forebay._clips import ClipUnits
+    from forebay._clips import _NO_BOX, ClipUnits
 
     assert tile.frames is not None
     w = int(tile.frames)
@@ -462,7 +482,8 @@ def tile_units(units: ClipUnits, tile: Tile) -> ClipUnits:
     first: list[int] = []
     rows: list[int] = []
     box: list[tuple[float, float, float, float]] = []
-    for f, n, b in zip(units.first, units.rows, units.box):
+    known = units.box is not None
+    for f, n, b in zip(units.first, units.rows, units.box or [_NO_BOX] * len(units)):
         if n <= w:
             starts = [0]
         else:
@@ -475,7 +496,7 @@ def tile_units(units: ClipUnits, tile: Tile) -> ClipUnits:
             first.append(f + s0)
             rows.append(min(w, n - s0))
             box.append(b)
-    return ClipUnits(first=first, rows=rows, box=box)
+    return ClipUnits(first=first, rows=rows, box=box if known else None)
 
 
 def rows_at(ds: Dataset | Pack, at: RowAt, rows: Sequence[int]) -> list[int]:

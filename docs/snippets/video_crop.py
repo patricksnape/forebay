@@ -39,10 +39,11 @@ def first(clips: forebay.Clips, *ops: Any) -> forebay.Batch:
 clips = forebay.Clips(frames=4)
 b = first(clips, forebay.Resize((64, 64)))
 print("whole frame ", b["video"].shape, b["crop"][0].tolist())
-b = first(forebay.Clips(frames=4, crop="box"), forebay.Resize((64, 64)))
+b = first(clips, forebay.CropBox("box"), forebay.Resize((64, 64)))
 print("box         ", b["crop"][0].tolist())
 b = first(
-    forebay.Clips(frames=4, crop="box", jitter=(0.25, 0.25)),
+    clips,
+    forebay.CropBox("box", jitter=(0.25, 0.25)),
     forebay.Resize((64, 64)),
 )
 print(
@@ -85,7 +86,8 @@ ann.from_table(
 )
 ann.commit()
 b = first(
-    forebay.Clips(frames=4, within="tracks", crop="box"),
+    forebay.Clips(frames=4, within="tracks"),
+    forebay.CropBox("box"),
     forebay.Resize((64, 64)),
 )
 print("span boxes  ", b["crop"].tolist())

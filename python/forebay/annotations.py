@@ -339,7 +339,8 @@ class Annotator:
         sample the spans with `Plan(units=forebay.Clips(within=name))`. With `box`, each row of the
         table annotates a region of an image, the box in its columns `<box>_x0`, `<box>_y0`,
         `<box>_x1`, `<box>_y1` (source pixels): sample the regions with
-        `Plan(units=forebay.Rows(within=name, crop=box))`.
+        `Plan(units=forebay.Rows(within=name))` and crop to the box with
+        [`forebay.CropBox(box)`][forebay.CropBox].
 
         Args:
             table: A `.csv`, `.tsv`, `.parquet` or `.arrow` file, a pyarrow table, a pandas

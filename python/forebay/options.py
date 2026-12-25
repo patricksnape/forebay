@@ -565,15 +565,10 @@ class Interpolation(Option):
 
 
 class Align(Option):
-    """Choose where clips start, for `Clips(align=)`."""
+    """The video engine's clip starts: `Clips(at=)` as `forebay._bind` passes it."""
 
     RANDOM = "random"
-    """Clips start anywhere in the row or span."""
     KEYFRAME = "keyframe"
-    """Clips start only on keyframes, which needs less decoding but gives fewer distinct clips."""
-    EVEN = "even"
-    """`Clips(per_row=)` clips at the centres of equal parts of each row or span, leaving room for
-    the clip (test-time evaluation, as mmaction2's `SampleFrames(test_mode=True)`)."""
 
 
 class Short(Option):
@@ -612,12 +607,12 @@ class Fit(Option):
 
 
 class VideoCrop(Option):
-    """Choose where crop boxes come from, for `Clips(crop=)`.
+    """The video engine's crops: `CropBox` as `forebay._bind` passes it.
 
     The argument also accepts one box per video, or `None` for the whole frame."""
 
     UNITS = "units"
-    """Crop each clip to its unit's box, from the plan's crop boxes (`Clips(crop=)`, `views=`)."""
+    """Crop each clip to its unit's box, from the plan's crop boxes (`CropBox`, `Clips(views=)`)."""
 
 
 class VideoOutput(Option):
@@ -1122,11 +1117,11 @@ __all__ = [
     "On",
     "ImageFormat",
     "Interpolation",
-    "Align",
     "Short",
     "VideoDecode",
     "Fit",
     "VideoCrop",
+    "Align",
     "VideoOutput",
     "OnError",
     "OnFailure",

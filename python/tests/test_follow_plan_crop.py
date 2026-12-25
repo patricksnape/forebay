@@ -1,7 +1,7 @@
 """Followers get the plan's crop box and its jitter (`forebay._declare.follow_crops`).
 
 landmarks_rwsa's layout: one sample per face box of an image row
-(`forebay.Rows(within="faces", crop="box")`), decoded as a one-frame clip of the box with a jitter
+(`forebay.CropBox("box")`), decoded as a one-frame clip of the box with a jitter
 of its size and shift, then resized. The face's landmarks, in source pixels, follow the image
 natively (the geometric executor) from the crop the engine reports. The reference is the zoo's own
 construction: `forebay.geometric.crop_points` of the reported crop, in plain NumPy. Boxes follow
@@ -105,11 +105,11 @@ def test_followers_take_the_plan_crop_and_jitter(images: str, device: str) -> No
         global_batch_size=3,
         seed=2,
         last=forebay.Last.PARTIAL,
-        units=forebay.Rows(within="faces", crop="box", jitter=(0.2, 0.1)),
+        units=forebay.Rows(within="faces"),
     )
     pipe = (
         forebay.Pipeline(plan, forebay.Image())
-        .transform(forebay.Resize((S, S)))
+        .transform(forebay.CropBox("box", jitter=(0.2, 0.1)), forebay.Resize((S, S)))
         .map(_Attach())
         .map(D.follow_crops(srcs))
     )

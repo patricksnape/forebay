@@ -46,10 +46,13 @@ def _index(d: Path, paths: list[str]) -> forebay.Dataset:
     return forebay.index.table(str(d), {"media": paths, **box}, file_columns=files).dataset
 
 
-def _pipe(ds: forebay.Dataset, n: int, *ops: Any, crop: Any = None, **kw: Any) -> forebay.Pipeline:
-    clips = forebay.Clips(frames=4, stride=2, crop=crop)
+def _pipe(
+    ds: forebay.Dataset, n: int, *ops: Any, box: str | None = None, **kw: Any
+) -> forebay.Pipeline:
+    clips = forebay.Clips(frames=4, stride=2)
     plan = forebay.Plan(ds, global_batch_size=n, seed=3, shuffle=forebay.Shuffle.NONE, units=clips)
-    return forebay.Pipeline(plan, forebay.Video(**kw)).transform(*ops)
+    crop = () if box is None else (forebay.CropBox(box),)
+    return forebay.Pipeline(plan, forebay.Video(**kw)).transform(*crop, *ops)
 
 
 def _first(pipe: forebay.Pipeline) -> dict[str, Any]:
@@ -121,8 +124,8 @@ def test_crops_of_rotated_videos_match_the_cpu(
     for degrees in (90, 180, 270):
         ds = turned[degrees][0]
         size = forebay.Resize((40, 32))
-        host = _first(_pipe(ds, 1, size, crop="box").to_numpy())
-        card = _first(_to(_pipe(ds, 1, size, crop="box", **decode), device))
+        host = _first(_pipe(ds, 1, size, box="box").to_numpy())
+        card = _first(_to(_pipe(ds, 1, size, box="box", **decode), device))
         off = np.abs(host["video"].astype(np.int16) - card["video"].astype(np.int16))
         assert off.max() <= 2, (degrees, off.max())
 

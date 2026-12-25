@@ -119,11 +119,11 @@ def pipeline(
         forebay.Dataset(uri),
         global_batch_size=batch,
         seed=seed,
-        units=forebay.Rows(within="faces", crop="box"),
+        units=forebay.Rows(within="faces"),
     )
     p = (
         forebay.Pipeline(plan, forebay.Image())
-        .transform(forebay.Resize((size, size)))
+        .transform(forebay.CropBox("box"), forebay.Resize((size, size)))
         .map(
             Landmarks(landmarks(meta), size),
             targets={

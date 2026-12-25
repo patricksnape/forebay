@@ -31,7 +31,7 @@ plan = forebay.Plan(
     forebay.Dataset(uri),
     global_batch_size=1,
     seed=0,
-    units=forebay.Clips(frames=145, fps=25, within=spans, crop="box"),
+    units=forebay.Clips(frames=145, fps=25, within=spans),
     # idx: the bucket of each video
     batching=forebay.Buckets(sizes=shapes, of=idx),
 )
@@ -43,8 +43,8 @@ plan never draws it.
 
 **Which shape it gets.** The loader works out each video's bucket and crop box from the
 width and height in the manifest, without decoding anything.
-[`forebay.Buckets`][forebay.Buckets] gives every batch a single shape. The `crop="box"`
-region of each video has the aspect ratio of its bucket.
+[`forebay.Buckets`][forebay.Buckets] gives every batch a single shape. The
+[`forebay.CropBox`][forebay.CropBox] region of each video has the aspect ratio of its bucket.
 
 **What is read.** [`forebay.Video`][forebay.Video] decodes the frames of the clip.
 [`forebay.ClipAudio`][forebay.ClipAudio] reads the audio from the clip's first frame

@@ -79,7 +79,6 @@ from forebay.options import (
     DECODE_ON,
     JPEG_ON,
     frozen,
-    Align,
     Blobs,
     Blocks,
     Documents,
@@ -120,13 +119,16 @@ from forebay.options import (
     dtype_of,
     shuffle_of,
 )
-from forebay.options import VideoCrop as _VideoCrop
+from forebay.options import Align as _Align, VideoCrop as _VideoCrop
 from forebay.errors import FailedSample, ReadFailed, Stage, StepFailed, TooManyFailures, listing
 from forebay.capabilities import capabilities, gpu_available
 from forebay._clips import FrameClips
 from forebay import units as _units_mod
 from forebay.units import (
     Anywhere,
+    Even,
+    Keyframe,
+    RowTime,
     BucketMetric,
     Budget,
     Buckets,
@@ -256,7 +258,15 @@ from forebay import gop, kinds, priming, sizing, text  # noqa: E402
 from forebay.priming import prime
 from forebay.tuning import Tuning, tune
 from forebay.geometric import HFlip, RandomAffine, RandomCrop, RandomScale, VFlip
-from forebay.sizing import CenterCrop, Fused, Pad, RandomResizedCrop, Resize, ResizeShortestEdge
+from forebay.sizing import (
+    CenterCrop,
+    CropBox,
+    Fused,
+    Pad,
+    RandomResizedCrop,
+    Resize,
+    ResizeShortestEdge,
+)
 from forebay import schema as _schema
 from forebay.augment import (
     BoxBlur,
@@ -308,7 +318,7 @@ _AugmentOp: TypeAlias = (
 )
 #: What .transform takes: the sizing transforms (forebay.sizing), then the ops above.
 _TransformOp: TypeAlias = (
-    Resize | CenterCrop | RandomResizedCrop | ResizeShortestEdge | Pad | _AugmentOp
+    CropBox | Resize | CenterCrop | RandomResizedCrop | ResizeShortestEdge | Pad | _AugmentOp
 )
 from forebay import text as _text  # noqa: F401
 from forebay.spec import (
@@ -353,6 +363,7 @@ __all__ = [
     "CenterCrop",
     "RandomResizedCrop",
     "ResizeShortestEdge",
+    "CropBox",
     "Pad",
     "RandomScale",
     "RandomCrop",
@@ -407,6 +418,9 @@ __all__ = [
     "RowOffsets",
     "RowAt",
     "Anywhere",
+    "Keyframe",
+    "Even",
+    "RowTime",
     "Foreground",
     "ByClass",
     "Buckets",
@@ -442,7 +456,6 @@ __all__ = [
     "Draws",
     "EpochLength",
     "Interpolation",
-    "Align",
     "Short",
     "VideoDecode",
     "Fit",
@@ -1486,8 +1499,7 @@ class _Segments:
 class _UnitTable:
     """The video engine's units: each a video's row with a start and an end in seconds.
 
-    `forebay._bind` compiles `Clips(within=, crop=, views=, per_row=, align=, at=, clamp=, cover=)`
-    into one.
+    `forebay._bind` compiles `Clips(within=, views=, per_row=, at=)` and `CropBox` into one.
 
     `box`: a crop box `(x0, y0, x1, y1)` per unit, in source pixels (`VideoCrop.UNITS`). `clamp`: a
     span `(lo, hi)` per unit, in seconds, that `offsets=` may read: frames outside it repeat the
@@ -1503,7 +1515,7 @@ class _UnitTable:
     def chunks(cls, ds: Dataset, frames: int, where: str | None = None) -> _UnitTable:
         """Units of `frames` frames, back to back, covering every frame of every video once.
 
-        This is `Clips(cover=True)`.
+        This is `Clips(at=Grid())`.
         A video's last chunk is shorter, its missing frames padding (-1 in `batch["frame"]`). The
         chunks are cut from each video's frame count and frame rate in the manifest, each boundary
         half a frame before the chunk's first frame.
@@ -2390,7 +2402,7 @@ class _Image:
     mask: bool = False
     jpeg2000: On = On.CPU
     tiff: On = On.CPU
-    #: Clips of one frame that are samples of `Rows(crop=)`: delivered as images `[B, 3, H, W]`.
+    #: Clips of one frame, the samples of `Rows`: delivered as images `[B, 3, H, W]`.
     one_frame: bool = False
     #: Its source's key, when several images read the column ("": the only one).
     name: str = ""
@@ -2429,7 +2441,7 @@ class _Video:
     #: None: the stored size (no transform sized the column), resolved when the pipeline is built.
     size: tuple[int, int] | None = None
     manifest: str | None = None
-    align: Align = Align.RANDOM
+    align: _Align = _Align.RANDOM
     short: Short = Short.PAD
     buckets: tuple[tuple[int, int, int], ...] | None = None
     sample_buckets: tuple[int, ...] | None = None
@@ -3276,13 +3288,21 @@ class Pipeline:
             n = _stored_pixels(self.plan.dataset, im.column, im.mask)[0]
         return n, _PIXEL_DTYPES[im.pixels.dtype], im.mask
 
-    def _resolved(self, im: _Image) -> _Image:
+    def _resolved(self, im: _Image, plans: bool = False) -> _Image:
         """Return `im` with its stored size filled in.
 
         That is an image column no transform sized, or a centre crop of images stored at one
-        size."""
+        size. `plans`: the images are only planned, not read.
+
+        Raises:
+            ValueError: Clips or boxes, which have no stored size, are read without a size."""
         if im.size is not None and not (im.stored_crop and im.crop_resize is None):
             return im
+        if im.clips is not None and not plans:
+            raise ValueError(
+                "forebay.Image: clips, and images cropped to a box, need an output size: give one "
+                "with transform(forebay.Resize((height, width))), after the CropBox if there is one"
+            )
         hw = self._stored_size(im.column)
         if im.size is None:
             return replace(im, size=hw)
@@ -3486,7 +3506,7 @@ class Pipeline:
         frames: int = 16,
         stride: int | None = None,
         fps: float | None = None,
-        align: Align = Align.RANDOM,
+        align: _Align = _Align.RANDOM,
         short: Short = Short.PAD,
         buckets: Sequence[Sequence[int]] | None = None,
         bucket_of: Sequence[int] | None = None,
@@ -3500,11 +3520,11 @@ class Pipeline:
         column: str = "media",
     ) -> Pipeline:
         """Read clips of a column of videos (`forebay.Video` under `forebay.Clips`)."""
-        align = Align.of(align, "Clips(align=)")
+        align = _Align.of(align, "Clips(at=)")
         short = Short.of(short, "Clips(short=)")
         decode = VideoDecode.of(decode, "Video(decode=)")
         if crop is not None and not isinstance(crop, (list, tuple)):
-            crop = _VideoCrop.of(crop, "Clips(crop=)")
+            crop = _VideoCrop.of(crop, "CropBox")
         if stride is not None and fps is not None:
             raise ValueError("give stride or fps, not both")
         shapes: tuple[tuple[int, int, int], ...] | None = None
@@ -4495,6 +4515,7 @@ class Pipeline:
 
         | stage | transforms |
         |---|---|
+        | a box | `CropBox` |
         | sizing | `Resize`, `CenterCrop`, `RandomResizedCrop`, `ResizeShortestEdge`, `Pad` |
         | geometric | `RandomScale`, flips, `RandomCrop`, `RandomAffine`; or `RandAugment` alone |
         | colour | `ColorJitter`, `RandomGrayscale`, `RandomGamma` |
@@ -4553,7 +4574,7 @@ class Pipeline:
         from forebay.geometric import lowered
         from forebay.sizing import fuse
 
-        from forebay import _declare
+        from forebay import _bind, _declare
 
         # (the followers declared on the sources and by earlier maps move with their images)
         targets: Mapping[str, Role] | None = _declare.targets(self._declarations()) or None
@@ -4561,10 +4582,13 @@ class Pipeline:
         ecols = tuple(self._engine_key(c) for c in cols)
         if (conversations := self._sized_conversations(cols, ops, dtype)) is not None:
             return conversations
+        written, box = ops, None
+        if ops and isinstance(ops[0], CropBox):
+            box, ops = ops[0], ops[1:]
         fused, rest = fuse(ops)
         # (a chain of scales and crops that the engine cannot run raises here)
         lowered(rest)
-        p = replace(self, _written=(*self._written, _as_written("transform", ops)))
+        p = replace(self, _written=(*self._written, _as_written("transform", written)))
         from forebay._offsets import Offsets
         from forebay.text import Text as _TextStage
 
@@ -4576,13 +4600,16 @@ class Pipeline:
             for m in self._maps
             if not isinstance(m, (Offsets, _TextStage)) and not own.isdisjoint(_transformed(m, own))
         ]
-        if fused is not None and before:
+        opening = ((box,) if box is not None else ()) + (fused.ops if fused is not None else ())
+        if opening and before:
             raise ValueError(
-                f"transform: {', '.join(type(o).__name__ for o in fused.ops)} run in the decoder, "
+                f"transform: {', '.join(type(o).__name__ for o in opening)} run in the decoder, "
                 f"before every stage, so they cannot follow the {type(before[-1]).__name__} "
                 "stage added before them: put the transform chain that sizes the images before "
                 ".map() and the other stages"
             )
+        if box is not None:
+            p = _bind.boxed(p, box, ecols)
         from forebay.geometric import (
             FollowCrops,
             Geometric,
@@ -4595,13 +4622,11 @@ class Pipeline:
 
         if fused is not None:
             what = ", ".join(type(o).__name__ for o in fused.ops)
-            specs = ([self._image] if self._image is not None else []) + list(self._more_images)
-            videos = ([self._video] if self._video is not None else []) + list(self._more_videos)
+            specs = ([p._image] if p._image is not None else []) + list(p._more_images)
+            videos = ([p._video] if p._video is not None else []) + list(p._more_videos)
             # (a video's engine key: "video" for the one camera, each camera's column for several)
             vcols = [
-                m
-                for m in videos
-                if (m.column if self._more_videos else VideoKey.VIDEO.value) in ecols
+                m for m in videos if (m.column if p._more_videos else VideoKey.VIDEO.value) in ecols
             ]
             if not any(m.key in ecols for m in specs) and not vcols:
                 raise ValueError(
@@ -4617,7 +4642,7 @@ class Pipeline:
                 for c, r in self._left_behind(etargets).items()
                 if owner.get(self._key_of(c)) in cols
             }
-            follow, masks = self._followers(what, specs, ecols, left, bool(vcols))
+            follow, masks = p._followers(what, specs, ecols, left, bool(vcols))
             if specs:
                 nearest = replace(fused, interpolation=Interpolation.NEAREST)
                 sized = [
@@ -8316,7 +8341,7 @@ class Pipeline:
         im, p = self._image, self.plan
         assert im is not None
         # No to_*() call: the stored size, checked here.
-        im = self._resolved(im)
+        im = self._resolved(im, plans=not gpu)
         kw: _LaneKw = dict(
             size=im.size,
             seed=p.seed,
@@ -8338,7 +8363,7 @@ class Pipeline:
             kind=p.dataset.kind.value,
             resize=self._resize(im).value,
             clip_frames=im.clips.frames if im.clips else 0,
-            clip_units=im.clips._units_wire() if im.clips else None,
+            clip_units=im.clips._units_wire(gpu) if im.clips else None,
             clip_jitter=im.clips.jitter if im.clips else (0.0, 0.0),
             clip_extra=im.clips.extra._wire() if im.clips and im.clips.extra else None,
             staging_mb=(self._tuning.image.staging_mb or 0) if self._tuning is not None else 0,
@@ -9823,7 +9848,7 @@ class Pipeline:
                 if draw_b is None
                 else np.frombuffer(draw_b, np.int64)
             )
-            # Regions of rows (`Rows(crop=)`): one image per sample.
+            # Boxes of rows (`CropBox`): one image per sample.
             if im.clips and im.one_frame:
                 crops = lib.host(drawn.copy())
             elif im.clips:

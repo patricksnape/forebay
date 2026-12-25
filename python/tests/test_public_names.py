@@ -160,6 +160,7 @@ GONE = (
     "ClipUnits",
     "ClipExtra",
     "VideoCrop",
+    "Align",
     "Window",
 )
 

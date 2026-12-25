@@ -116,7 +116,8 @@ RNG. The parameters are in the [API reference](https://forebay.readthedocs.io/en
 | `RandomAdjustSharpness`, `RandomPosterize`, `RandomEqualize`, `RandomAutocontrast` | only inside `forebay.RandAugment`'s timm op set | not standalone |
 | `RandAugment` (torchvision) | `forebay.RandAugment` | timm's `rand-m9-mstd0.5-inc1`, not torchvision's op set |
 | `AutoAugment`, `TrivialAugmentWide`, `AugMix` | none | `.map`, a kernel, or a `forebay.Python` source with the torchvision transform on CPU |
-| `RandomCrop`, `Pad`, `RandomPerspective`, `ElasticTransform`, `RandomIoUCrop`, `SanitizeBoundingBoxes` | none | `RandomScaleCrop` is scale-then-crop (RAFT's), not `RandomCrop`; boxes and points follow the geometry but are not clipped or dropped |
+| `RandomCrop` | `forebay.RandomCrop` | on images of one size, without padding; `forebay.RandomScale` before it scales them |
+| `RandomPerspective`, `ElasticTransform`, `RandomIoUCrop`, `SanitizeBoundingBoxes` | none | boxes and points follow the geometry but are not clipped or dropped |
 | `Lambda`, custom `nn.Module` transform | `.map` (batch, torch) or `.kernel` (Triton) | [Custom kernels and .map](https://forebay.readthedocs.io/en/latest/guides/kernels/) |
 | timm `RandAugment('rand-m9-mstd0.5-inc1')` | `forebay.RandAugment(m=9, mstd=0.5)` | same, except bilinear only (timm picks bilinear or bicubic per op) |
 | timm `RandomErasing(mode='pixel')`, `Mixup` / `CutMix` | `forebay.RandomErasing(mode=forebay.EraseMode.PIXEL)`, `forebay.Mixup(...)` | same |

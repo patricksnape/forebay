@@ -92,7 +92,7 @@ print(mix(baseline), mix(candidate))
 3. **What `tradeoffs()` reports.** `pipe.tradeoffs()` lists each candidate plan's requests, bytes, estimated rate
    and the diversity it gives up; quote it next to the measured gain.
 
-For video, aligning clips to keyframes (`align=forebay.Align.KEYFRAME`) changes where clips start: compare the
+For video, aligning clips to keyframes (`at=forebay.Keyframe()`) changes where clips start: compare the
 distribution of clip start times against the baseline's (a KS test), and say how far the starts moved (at most one
 GOP; prime with a short GOP to make it small).
 

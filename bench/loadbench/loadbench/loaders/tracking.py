@@ -6,7 +6,7 @@ frames: the frame-folder pipeline most landmark codebases use (STAR AlignmentDat
     cv2.imread per frame, one affine crop + resize per clip with cv2.warpAffine, landmarks mapped by
     the same matrix) in DataLoader workers.
 forebay: the videos ingested to Lance (H.264, 0.5 s GOPs), the units written as an annotation set of spans with a
-    box (`unit_set`), Plan(units=fb.Clips(within=UNITS, crop="box", jitter=...)) and fb.Video(), then
+    box (`unit_set`), Plan(units=fb.Clips(within=UNITS)), fb.CropBox("box", jitter=...) and fb.Video(), then
     .transform(fb.Resize((224, 224))): decode + crop + resize on the GPU; landmarks gathered by batch["frame"] and
     mapped by batch["crop"].
 """
@@ -128,9 +128,9 @@ def forebay(uri: str, meta: str, batch: int = 8, frames: int = 8, size: int = 25
     lm = dict(np.load(os.path.join(meta, "landmarks.npz")))
     ds = fb.Dataset(uri, endpoint=endpoint)
     unit_set(ds, meta)
-    clips = fb.Clips(frames=frames, stride=1, within=UNITS, crop="box", jitter=tuple(jitter))
+    clips = fb.Clips(frames=frames, stride=1, within=UNITS)
     pipe = (fb.Pipeline(fb.Plan(ds, global_batch_size=batch, units=clips), fb.Video(decode=fb.VideoDecode(decode)))
-            .transform(fb.Resize((size, size))).to_torch("cuda:0", tuning=fb.Tuning(video=fb.tuning.Video(cpu_decoders=cpu_threads))))
+            .transform(fb.CropBox("box", jitter=tuple(jitter)), fb.Resize((size, size))).to_torch("cuda:0", tuning=fb.Tuning(video=fb.tuning.Video(cpu_decoders=cpu_threads))))
     for _, b in pipe.steps():
         fr, cr = b["frame"].numpy(), b["crop"].numpy()
         pts = np.stack([lm[vids[r]][np.clip(fr[i], 0, len(lm[vids[r]]) - 1)] for i, r in enumerate(b["row"])])
@@ -146,10 +146,10 @@ def jpeg_pipeline(uri: str, meta: str, batch: int = 8, frames: int = 8, size: in
 
     ds = fb.Dataset(uri, endpoint=endpoint)
     frame_units(ds, meta)
-    clips = fb.Clips(frames=frames, group="w7_unit", crop="box", jitter=tuple(jitter))
+    clips = fb.Clips(frames=frames, group="w7_unit")
     return (fb.Pipeline(fb.Plan(ds, global_batch_size=batch, where="w7_unit >= 0", units=clips, **plan),
                         fb.Image(dct_scaling=dct_scaling))
-            .transform(fb.Resize((size, size) if isinstance(size, int) else size)))
+            .transform(fb.CropBox("box", jitter=tuple(jitter)), fb.Resize((size, size) if isinstance(size, int) else size)))
 
 
 def forebay_jpeg(uri: str, meta: str, batch: int = 8, frames: int = 8, size: int = 256, jitter=(0.1, 0.05),
@@ -197,9 +197,9 @@ def forebay_precrop(uri: str, meta: str, batch: int = 8, frames: int = 8, size: 
         ann = fb.annotations.annotate(ds, "w7_precrop")
         ann.from_table({"key": list(keys), **_box_columns([box] * len(keys))}, on="key")
         ann.commit()
-    clips = fb.Clips(frames=frames, stride=1, crop="box", jitter=tuple(jitter))
+    clips = fb.Clips(frames=frames, stride=1)
     pipe = (fb.Pipeline(fb.Plan(ds, global_batch_size=batch, units=clips), fb.Video(decode=fb.VideoDecode(decode)))
-            .transform(fb.Resize((size, size))).to_torch("cuda:0", tuning=fb.Tuning(video=fb.tuning.Video(cpu_decoders=cpu_threads))))
+            .transform(fb.CropBox("box", jitter=tuple(jitter)), fb.Resize((size, size))).to_torch("cuda:0", tuning=fb.Tuning(video=fb.tuning.Video(cpu_decoders=cpu_threads))))
     for _, b in pipe.steps():
         fr, cr = b["frame"].numpy(), b["crop"].numpy()
         pts = []

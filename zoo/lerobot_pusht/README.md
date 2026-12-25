@@ -13,7 +13,7 @@ The dataset is read in place. `forebay_loader.index(PUSHT, DIR)` indexes LeRobot
 frame (`episode`, `frame_index`, `video_time` = the episode's from_timestamp + timestamp, `observation.state`,
 `action`), every row naming the one mp4 (`forebay.index.table(..., file_columns={"media": forebay.index.File()})`: a
 sidecar media index under DIR, the video untouched). `forebay.Plan(units=forebay.Clips(frames=2, offsets=(-0.1, 0),
-at="video_time", clamp="episode"))` anchors one clip per frame, clamped to its episode;
+at=forebay.RowTime("video_time", clamp="episode")))` anchors one clip per frame, clamped to its episode;
 `forebay.Video(decode=forebay.VideoDecode.CPU)` (AV1 via libdav1d), `forebay.Fields("observation.state",
 rows=forebay.RowOffsets((-1, 0), group="episode", order="frame_index"))` and `forebay.Fields("action",
 rows=forebay.RowOffsets((-1 .. 14), group="episode", order="frame_index"))`.

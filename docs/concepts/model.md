@@ -101,7 +101,7 @@ the samples without decoding them.
 
 | `Plan(units=)` | one sample is |
 |---|---|
-| [`forebay.Rows()`][forebay.Rows] (default) | a row, or a region of one (`Rows(within=, crop=)`) |
+| [`forebay.Rows()`][forebay.Rows] (default) | a row, or a region of one (`Rows(within=)`) |
 | [`forebay.RandomRows(column)`][forebay.RandomRows] | several random rows of a group, such as frames of a scene |
 | [`forebay.Clips(...)`][forebay.Clips] | a window along a row's time axis: a clip of a video, or of frames stored as image rows |
 | [`forebay.Spans(...)`][forebay.Spans] | a window of a row's audio |

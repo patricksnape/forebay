@@ -44,8 +44,12 @@ from forebay.sources import (
     keys,
     random_groups,
 )
+from forebay.sizing import CropBox
 from forebay.units import (
     Anywhere,
+    Even,
+    Keyframe,
+    RowTime,
     BucketMetric,
     Budget,
     Buckets,
@@ -425,7 +429,7 @@ def _bucket_of(pipe: Pipeline, b: Buckets, column: str) -> Any:
     return nearest(attrs[names[0]], attrs[names[1]], b.spatial, b.metric).tolist()
 
 
-def video_units(plan: Plan, clips: Clips) -> Any:
+def video_units(plan: Plan, clips: Clips, box: str | None = None) -> Any:
     """The video engine's units of `clips`.
 
     A unit table, segments, annotated spans, time windows, or None (one unit per row)."""
@@ -433,15 +437,19 @@ def video_units(plan: Plan, clips: Clips) -> Any:
     from forebay.spec import Intervals, TimeWindows
 
     ds = plan.dataset
-    if clips.cover:
+    if isinstance(clips.at, Grid):
         if not isinstance(ds, Dataset):
             raise ValueError(
-                "Clips(cover=True): a forebay.Dataset of videos (its manifest's frames and fps)"
+                "Clips(at=forebay.Grid()): a forebay.Dataset of videos (its manifest's frames and "
+                "fps)"
             )
-        return _UnitTable.chunks(ds, clips.tiers[0])
-    if clips.at is not None:
-        return _units.unit_table(ds, clips)
+        table = _UnitTable.chunks(ds, clips.tiers[0])
+        return table if box is None else replace(table, box=_units.row_boxes(ds, box, table.video))
+    if isinstance(clips.at, RowTime):
+        return _units.unit_table(ds, clips, box)
     if clips.tile is not None:
+        if box is not None:
+            raise ValueError("CropBox: clips of Clips(tile=) of videos are not cropped to boxes")
         t = clips.tile
         # Clips: a video's windows are in seconds.
         assert t.seconds is not None
@@ -450,14 +458,14 @@ def video_units(plan: Plan, clips: Clips) -> Any:
         return TimeWindows(t.seconds, t.stride, clips.within, t.min_tail)
     simple = (
         clips.per_row == 1
-        and clips.align is not Align.EVEN
-        and clips.crop is None
+        and not isinstance(clips.at, Even)
+        and box is None
         and clips.views is None
     )
     if clips.within is not None and simple:
         return Intervals(clips.within)
     if clips.within is not None or not simple:
-        return _units.unit_table(ds, clips)
+        return _units.unit_table(ds, clips, box)
     return None
 
 
@@ -475,7 +483,7 @@ def _video(p: Pipeline, plan: Plan, src: Video, first: bool, sources: Sequence[A
         bucket_of = _bucket_of(p, b, b.column or src.column)
     units = p._units
     crop: Any = VideoCrop.UNITS if getattr(units, "box", None) is not None else None
-    align = Align.RANDOM if clips.align is Align.EVEN else clips.align
+    align = Align.KEYFRAME if isinstance(clips.at, Keyframe) else Align.RANDOM
     p = p._add_video(
         frames=clips.tiers[0],
         stride=clips.stride,
@@ -487,10 +495,9 @@ def _video(p: Pipeline, plan: Plan, src: Video, first: bool, sources: Sequence[A
         manifest=None if src.manifest_path is None else path_str(src.manifest_path),
         decode=src.decode,
         crop=crop,
-        crop_jitter=clips.jitter,
         offsets=clips.offsets,
         spread=clips.spread,
-        whole=clips.whole or clips.cover,
+        whole=clips.whole or isinstance(clips.at, Grid),
         column=src.column,
     )
     if src.audio is not None:
@@ -503,18 +510,22 @@ def _video(p: Pipeline, plan: Plan, src: Video, first: bool, sources: Sequence[A
     return p
 
 
-def _image_clips(p: Pipeline, plan: Plan, src: Image, sources: Sequence[Any]) -> Any:
-    """The image engine's clips of the plan's unit, or None (one image per row)."""
+def _image_clips(
+    p: Pipeline, plan: Plan, src: Image, sources: Sequence[Any], box: CropBox | None
+) -> Any:
+    """The image engine's clips of the plan's unit, or None (one whole image per row)."""
     from forebay import _units
     from forebay._clips import ClipExtra, FrameClips
 
     u = plan.units
+    name, jitter = (None, (0.0, 0.0)) if box is None else (box.box, box.jitter)
     if isinstance(u, RandomRows):
         return None
     if isinstance(u, Rows):
-        if u.crop is None:
+        if box is None and u.within is None:
             return None
-        return FrameClips(1, _units.clip_units(plan.dataset, u), jitter=u.jitter)
+        units = _units.clip_units(plan.dataset, u, name, src.column)
+        return FrameClips(1, units, jitter=jitter)
     if isinstance(u, Patches):
         return None
     assert isinstance(u, Clips)
@@ -545,7 +556,7 @@ def _image_clips(p: Pipeline, plan: Plan, src: Image, sources: Sequence[Any]) ->
                 raise ValueError("Pipeline: clips of frames deliver one tensor column per clip")
             extra = ClipExtra(t.column, dtype, tuple(int(x) for x in shape if x is not None), codec)
             extra_of = t
-    units = _units.group_units(plan.dataset, u, src.column)
+    units = _units.group_units(plan.dataset, u, src.column, name)
     if u.tile is not None:
         units = _units.tile_units(units, u.tile)
     if extra_of is not None and extra_of.rows is not None:
@@ -555,10 +566,58 @@ def _image_clips(p: Pipeline, plan: Plan, src: Image, sources: Sequence[Any]) ->
     return FrameClips(
         u.tiers[0],
         units,
-        jitter=u.jitter,
+        jitter=jitter,
         extra=extra,
-        window_stride=u.tiers[0] if u.cover else None,
+        window_stride=u.tiers[0] if isinstance(u.at, Grid) else None,
     )
+
+
+def boxed(p: Pipeline, box: CropBox, keys: Sequence[str]) -> Pipeline:
+    """`p` with the images or clips `keys` (as the engines name them) cropped to `box`.
+
+    Raises:
+        ValueError: The plan's units have no box, `keys` leaves out an image or camera that shares
+            them, or a chain sized the images already."""
+    from forebay import _units
+    from forebay.keys import VideoKey
+
+    plan, u, sources = p.plan, p.plan.units, p._sources
+    who = f"transform: CropBox({box.box!r})"
+    images = [s for s in sources if isinstance(s, Image)]
+    videos = [*([p._video] if p._video is not None else []), *p._more_videos]
+    lanes = [*([p._image] if p._image is not None else []), *p._more_images]
+    if (
+        not isinstance(u, (Rows, Clips))
+        or (isinstance(u, Clips) and u.views is not None)
+        or is_media(plan)
+        or any(_several_images(plan, s) for s in images)
+    ):
+        raise ValueError(
+            f"{who} crops one box of each row, region or clip: Plan(units=) of forebay.Rows(...) "
+            f"or of forebay.Clips(...) without views= or tiers (this plan's are {_unit_repr(u)})"
+        )
+    have = [m.key for m in lanes] + [
+        v.column if p._more_videos else VideoKey.VIDEO.value for v in videos
+    ]
+    left = [p._key_of(k) for k in have if k not in keys]
+    if not have or left:
+        raise ValueError(
+            f"{who} crops every image and clip of a sample: "
+            + (f"name {left} in columns= too" if left else "this pipeline reads none")
+        )
+    if any(m.sized for m in lanes) or any(v.sized for v in videos):
+        raise ValueError(f"{who} opens the first chain that sizes the images")
+    if any(m.name for m in lanes):
+        raise ValueError(f"{who}: several images read one column, which is decoded once and whole")
+    if videos:
+        assert isinstance(u, Clips)
+        cut = [replace(v, crop=VideoCrop.UNITS, crop_jitter=box.jitter) for v in videos]
+        p = replace(
+            p, _units=video_units(plan, u, box.box), _video=cut[0], _more_videos=tuple(cut[1:])
+        )
+    for i, s in enumerate(images):
+        p = _image(p, plan, s, i == 0, sources, box)
+    return p
 
 
 def _patched(p: Pipeline, u: Patches, sources: Sequence[Any]) -> Pipeline:
@@ -607,7 +666,14 @@ def _patched(p: Pipeline, u: Patches, sources: Sequence[Any]) -> Pipeline:
     return p._following({c: r for c, r in targets.items() if isinstance(r, Role)})
 
 
-def _image(p: Pipeline, plan: Plan, src: Image, first: bool, sources: Sequence[Any]) -> Pipeline:
+def _image(
+    p: Pipeline,
+    plan: Plan,
+    src: Image,
+    first: bool,
+    sources: Sequence[Any],
+    box: CropBox | None = None,
+) -> Pipeline:
     from forebay import _decode
     from forebay._decode import Decoder
 
@@ -636,7 +702,7 @@ def _image(p: Pipeline, plan: Plan, src: Image, first: bool, sources: Sequence[A
         bucket_of = _bucket_of(p, b, b.column or src.column)
     if isinstance(b, RandomSize):
         buckets = b.sizes
-    clips = _image_clips(p, plan, src, sources)
+    clips = _image_clips(p, plan, src, sources, box)
     shared = sum(isinstance(s, Image) and s.column == src.column for s in sources) > 1
     p = p._add_image(
         column=src.column,
@@ -1302,7 +1368,7 @@ def addressed(plan: Plan) -> tuple[Any, ...]:
     if isinstance(b, Budget) or (isinstance(b, Buckets) and b.seconds is not None):
         return (Audio(audio or "audio"),)
     col = _image_column(plan, IMAGE_CODECS)
-    if col is not None or u.crop is not None:
+    if col is not None or (u.within is not None):
         return (Image(col or "image"),)
     if audio is not None:
         return (Audio(audio),)

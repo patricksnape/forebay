@@ -18,7 +18,8 @@ crop keeps, and at a reduced resolution where the format allows it. These chains
 in detectron2 |
 | `ResizeShortestEdge(sizes)`, `Pad(multiple_of=n)` | the same, its sides multiples of `n` |
 
-A `CenterCrop(s)` can also follow the stretched and `CONTAIN` forms. An `HFlip()` right after
+A [`CropBox`][forebay.CropBox] before `Resize((h, w))` crops to a box that the dataset records. A
+`CenterCrop(s)` can also follow the stretched and `CONTAIN` forms. An `HFlip()` right after
 `RandomResizedCrop`, `ResizeShortestEdge` or the `COVER` form also runs in the decoder.
 """
 
@@ -53,6 +54,7 @@ def _check_size(size: Any, where: str) -> None:
 
 __all__ = [
     "CenterCrop",
+    "CropBox",
     "Pad",
     "RandomResizedCrop",
     "Resize",
@@ -240,6 +242,44 @@ class Pad:
         at_least(self.multiple_of, 1, "forebay.Pad(multiple_of=)")
 
 
+@dataclass(frozen=True)
+class CropBox:
+    """Crop each image or clip to a box that the dataset or an annotation set records.
+
+    It comes first in a chain, before the `Resize((height, width))` that gives the output's size.
+    The image decoders read only the box:
+
+    ```python
+    # One sample per annotated face, its box scaled by up to 20% and moved by up to 10%.
+    plan = forebay.Plan(ds, global_batch_size=32, units=forebay.Rows(within="faces"))
+    pipe = forebay.Pipeline(plan, forebay.Image()).transform(
+        forebay.CropBox("box", jitter=(0.2, 0.1)), forebay.Resize((224, 224))
+    )
+    ```
+
+    Where a box reaches past the image, the image's edge is repeated. A clip keeps one box for all
+    its frames.
+
+    Args:
+        box: The box's name: the four numeric columns `<box>_x0`, `<box>_y0`, `<box>_x1` and
+            `<box>_y1`, in source pixels. They belong to the annotation set that the plan's units
+            name with `within=`, or else to the dataset.
+        jitter: `(scale, shift)`: the largest relative change of the box's size and of its centre,
+            drawn per sample.
+
+    Raises:
+        ValueError: `jitter` is not two numbers of at least 0."""
+
+    box: str
+    _: KW_ONLY
+    jitter: tuple[float, float] = (0.0, 0.0)
+
+    def __post_init__(self) -> None:
+        if len(tuple(self.jitter)) != 2 or min(self.jitter) < 0:
+            raise ValueError(f"CropBox(jitter={self.jitter}): (scale, shift) of at least 0")
+        object.__setattr__(self, "jitter", (float(self.jitter[0]), float(self.jitter[1])))
+
+
 SIZING = (Resize, CenterCrop, RandomResizedCrop, ResizeShortestEdge, Pad)
 
 
@@ -282,6 +322,8 @@ def fuse(ops: Sequence[object]) -> tuple[Fused | None, tuple[object, ...]]:
     from forebay.geometric import HFlip
 
     ops = tuple(ops)
+    if any(isinstance(o, CropBox) for o in ops):
+        raise ValueError("transform: a CropBox opens the chain, before any other transform")
     n = 0
     while n < len(ops) and isinstance(ops[n], SIZING):
         n += 1

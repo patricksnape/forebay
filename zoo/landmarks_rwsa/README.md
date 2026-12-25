@@ -12,8 +12,8 @@ bit-exact fast labels, `OLPCR_FAST_LABELS=1`, one OpenCV thread per worker).
 
 ## Forebay pipeline
 
-One sample per face, `forebay.Plan(units=forebay.Rows(within="faces",
-crop="box"))` + `forebay.Image()` (only the box is decoded), a `.map` putting the
+One sample per face, `forebay.Plan(units=forebay.Rows(within="faces"))` +
+`forebay.Image()` + `.transform(forebay.CropBox("box"), forebay.Resize((256, 256)))` (only the box is decoded), a `.map` putting the
 landmarks into the crop (`forebay.geometric.crop_points(..., coords=forebay.Coords.INDEX)`), declared
 `targets={"lmk": forebay.Target(forebay.Role.POINTS_INDEX, belongs_to="image")}`, then
 `.transform(HFlip(0.5, pairs=FLIP_WFLW), RandomAffine(18, scale=0.1, translate=(0.05, 0.05),

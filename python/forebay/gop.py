@@ -649,9 +649,7 @@ def choose_per_video(
         },
     )
     if pipe._video.align is Align.KEYFRAME:
-        rep.notes.append(
-            "align=forebay.Align.KEYFRAME: longer GOPs also mean fewer distinct clip starts"
-        )
+        rep.notes.append("at=forebay.Keyframe(): longer GOPs also mean fewer distinct clip starts")
     # Probes the allocation does not use.
     for g in (lo, hi):
         for r in rows:

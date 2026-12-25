@@ -77,7 +77,7 @@ if not os.path.exists(os.path.join(two, "_forebay")):
                         file_columns={"cam_a": forebay.index.File(), "cam_b": forebay.index.File()})
 img = R.DELTAS["observation.image"]
 plan2 = forebay.Plan(forebay.Dataset(two), global_batch_size=16, seed=0,
-                     units=forebay.Clips(frames=len(img), offsets=img, at="video_time", clamp="episode", column="cam_a"))
+                     units=forebay.Clips(frames=len(img), offsets=img, at=forebay.RowTime("video_time", clamp="episode"), column="cam_a"))
 p2 = (forebay.Pipeline(plan2, forebay.Video("cam_a", name="cam_a", decode=forebay.VideoDecode.CPU),
                        forebay.Video("cam_b", name="cam_b", decode=forebay.VideoDecode.CPU))
       .transform(forebay.Resize((96, 96)), columns=["cam_a", "cam_b"])

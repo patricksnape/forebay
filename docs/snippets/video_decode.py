@@ -9,7 +9,7 @@ plan = forebay.Plan(
     ds,
     global_batch_size=4,
     seed=0,
-    units=forebay.Clips(frames=8, align=forebay.Align.KEYFRAME),
+    units=forebay.Clips(frames=8, at=forebay.Keyframe()),
 )
 
 

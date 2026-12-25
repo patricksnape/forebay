@@ -14,7 +14,7 @@ def forebay(uri: str, batch: int = 16, frames: int = 16, stride: int = 4, size: 
     import forebay as fb
 
     src = fb.Dataset(uri, endpoint=endpoint, kind=fb.SourceKind(kind))
-    clips = fb.Clips(frames=frames, stride=stride, align=fb.Align(align),
+    clips = fb.Clips(frames=frames, stride=stride, at=fb.Keyframe() if align == "keyframe" else fb.Anywhere(),
                      tile=fb.Tile(segments) if segments else None)
     batching = fb.Buckets(sizes=[tuple(b) for b in buckets]) if buckets else None
     plan = fb.Plan(src, global_batch_size=batch, units=clips, batching=batching)

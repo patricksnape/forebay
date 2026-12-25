@@ -11,6 +11,10 @@ Pass these to [`Pipeline.transform`][forebay.Pipeline.transform], in the order o
       show_root_heading: false
       show_root_toc_entry: false
 
+::: forebay.CropBox
+    options:
+      heading_level: 3
+
 ::: forebay.Resize
     options:
       heading_level: 3

@@ -365,7 +365,7 @@ def test_video_arrays_are_encoded_and_read_by_the_video_lane(tmp_path: Path) -> 
     assert ix.rows == 3
     ds = forebay.Dataset(str(tmp_path / "ds"))
     assert {"duration_s", "fps", "frames", "width", "height", "video_codec", "label"} <= set(ds[0])
-    clips = forebay.Clips(frames=12, align=forebay.Align.KEYFRAME, column="video")
+    clips = forebay.Clips(frames=12, at=forebay.Keyframe(), column="video")
     attrs = forebay.Plan(ds, global_batch_size=3, seed=0, units=clips).attributes().values
     np.testing.assert_array_equal(np.asarray(attrs["frames"]), [12] * 3)
     np.testing.assert_array_equal(np.asarray(attrs["width"]), [48] * 3)
@@ -515,15 +515,13 @@ def test_image_and_video_columns_each_record_their_sizes(tmp_path: Path) -> None
     _, b = next(forebay.Pipeline(plan, forebay.Image("image")).to_numpy().steps())
     assert np.asarray(b["image"]).shape == (4, 3, 12, 16)
     np.testing.assert_array_equal(np.asarray(b["image"])[2], images[2].transpose(2, 0, 1))
-    clips = forebay.Clips(frames=12, align=forebay.Align.KEYFRAME, column="video")
+    clips = forebay.Clips(frames=12, at=forebay.Keyframe(), column="video")
     pipe = forebay.Pipeline(replace(plan, units=clips), forebay.Video("video"))
     assert abs(float(pipe.plan.attributes().values["duration_s"][0]) - 1.0) < 0.1
     _, v = next(pipe.to_numpy().steps())
     assert np.asarray(v["video"]).shape == (4, 12, 3, 32, 48)
     # The planner's units take the video column's frame size: a centre box of the short side.
-    views = forebay.Clips(
-        frames=4, align=forebay.Align.EVEN, views=forebay.CenterView(32), column="video"
-    )
+    views = forebay.Clips(frames=4, at=forebay.Even(), views=forebay.CenterView(32), column="video")
     pipe = forebay.Pipeline(replace(plan, units=views), forebay.Video("video"))
     assert tuple(pipe._units.box[0]) == (8.0, 0.0, 40.0, 32.0)
 

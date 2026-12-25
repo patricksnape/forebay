@@ -35,8 +35,8 @@ dataset.
 ```
 
 **The frames.** The plan makes one clip per row, with `offsets=(-0.1, 0.0)`.
-`at="video_time"` anchors the clip at the row's time in the video. `clamp="episode"` keeps
-it inside the episode, so a frame before the start repeats the first one, as LeRobot pads.
+`at=forebay.RowTime("video_time", clamp="episode")` anchors the clip at the row's time in
+the video and keeps it inside the episode, so a frame before the start repeats the first one, as LeRobot pads.
 [`forebay.Video`][forebay.Video] decodes the frames. AV1 decodes on the CPU here, with
 libdav1d.
 

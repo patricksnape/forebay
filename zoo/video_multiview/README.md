@@ -9,7 +9,7 @@ scores averaged.
 
 ## Forebay pipeline
 
-`forebay.Clips(frames=16, stride=4, per_row=5, align=forebay.Align.EVEN, views=forebay.ThreeViews(224))`
+`forebay.Clips(frames=16, stride=4, per_row=5, at=forebay.Even(), views=forebay.ThreeViews(224))`
 makes the views the plan's samples (each clip at the centre of its part, with its crop box), counted from the
 manifest. `Plan(shuffle=forebay.Shuffle.NONE, global_batch_size=k * 15, units=...)` +
 `forebay.Pipeline(plan, forebay.Video()).transform(forebay.Resize((224, 224)))` then puts whole videos in each

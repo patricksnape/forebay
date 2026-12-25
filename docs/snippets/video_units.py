@@ -92,7 +92,7 @@ plan = forebay.Plan(
         frames=8,
         stride=2,
         per_row=2,
-        align=forebay.Align.EVEN,
+        at=forebay.Even(),
         views=forebay.ThreeViews(64),
     ),
 )

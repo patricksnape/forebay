@@ -1,5 +1,5 @@
 """Video test-time multi-view (mmaction2 / VideoMAE K400: 5 clips x 3 crops, clip_len 16,
-frame_interval 4): forebay Clips(per_row=5, align=EVEN, views=ThreeViews(224)) vs mmaction's
+frame_interval 4): forebay Clips(per_row=5, at=Even(), views=ThreeViews(224)) vs mmaction's
 SampleFrames(test_mode) + ThreeCrop (ported, reference.py). Per view: frame numbers == mmaction's frame indices; crop box == ThreeCrop's
 box in source pixels; a batch holds whole videos (views grouped by row); pixels vs decord decode +
 cv2 short-side resize + crop (mmaction's own decode / resize path).

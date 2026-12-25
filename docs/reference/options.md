@@ -88,13 +88,6 @@ All are in `forebay.options`. The ones you need most are also available directly
       show_attribute_values: false
       show_bases: false
 
-::: forebay.options.Align
-    options:
-      heading_level: 3
-      show_labels: false
-      show_attribute_values: false
-      show_bases: false
-
 ::: forebay.options.Short
     options:
       heading_level: 3

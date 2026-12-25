@@ -24,7 +24,7 @@ The model scores the 15 views of each video, and the average is the prediction.
 ```
 
 [`forebay.Clips`][forebay.Clips] describes the views. `per_row=5` with
-`align=forebay.Align.EVEN` puts 5 clips at the centres of equal parts, and
+`at=forebay.Even()` puts 5 clips at the centres of equal parts, and
 [`forebay.ThreeViews(224)`][forebay.ThreeViews] takes three square views of each. A clip
 spans exactly (frames - 1) x stride + 1 frames of the video.
 

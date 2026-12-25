@@ -194,10 +194,10 @@ def test_primed_pipeline_keeps_units_crop_boxes_and_buckets(tmp_path, monkeypatc
         fb.Dataset("ds"),
         global_batch_size=1,
         seed=3,
-        units=fb.Clips(frames=4, fps=8, within="spans", crop="box"),
+        units=fb.Clips(frames=4, fps=8, within="spans"),
         batching=fb.Buckets(sizes=shapes, of=buckets),
     )
-    p = fb.Pipeline(plan, fb.Video())
+    p = fb.Pipeline(plan, fb.Video()).transform(fb.CropBox("box"))
     specs, _, notes = fb.priming.plan_prime(p)
     # A downscale.
     assert specs["media"].short_side is not None and specs["media"].short_side < 96, notes

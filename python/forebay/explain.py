@@ -715,11 +715,11 @@ def _explain_video(pipe: Pipeline, st: _Stats, verdict: _Verdict) -> Report:
         starts = max(1.0, 10.0 / max(gop, 1e-3))
         f.append(
             Finding(
-                "Start clips on keyframes (align=forebay.Align.KEYFRAME)",
+                "Start clips on keyframes (at=forebay.Keyframe())",
                 f"{100 * lead_first:.0f}% of decoded frames are lead-in before each clip's first "
                 f"frame (mean GOP {gop:.2f} s); aligned starts decode none of it. Trade-off: "
                 f"starts fall on the GOP grid (~{starts:.0f} start points per 10 s of video)",
-                "Plan(units=forebay.Clips(..., align=forebay.Align.KEYFRAME))",
+                "Plan(units=forebay.Clips(..., at=forebay.Keyframe()))",
                 gain=1 / max(1 - lead_first, 0.2) if loader_bound else 1.0,
             )
         )
@@ -780,7 +780,8 @@ def _explain_video(pipe: Pipeline, st: _Stats, verdict: _Verdict) -> Report:
                     "cut after. Re-encoding each video (or unit) cropped to its box (plus the "
                     "jitter margin) decodes only those pixels (300VW faces: 2.7k -> 18k "
                     "frames/s); alternatively store the frames as JPEG rows read as forebay.Image "
-                    "under Clips(group=, crop=), which decodes only the region (12.75k frames/s)",
+                    "under Clips(group=) with a CropBox, which decodes only the region (12.75k "
+                    "frames/s)",
                     "ffmpeg -i in.mp4 -vf crop=W:H:X:Y (even integer X, Y, W, H) -c:v libx264 "
                     "-crf 18 out.mp4 per box with margin, then shift the boxes by (X, Y)",
                     gain=gain,

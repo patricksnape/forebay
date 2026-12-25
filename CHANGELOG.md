@@ -115,6 +115,12 @@ All notable changes to forebay are recorded here. The format follows
   with `Shuffle.NONE`, `Runs` or `Blocks` raises, because a rule composes its batches from a window.
 - `forebay.On` says where a step runs, and replaces the enums `Jpeg`, `Jpeg2000`, `Tiff`, `Decompress` and `ResizeOn`:
   `Image(jpeg=forebay.On.GPU, resize_on=forebay.On.GPU)`. Each argument refuses the members it cannot use.
+- `forebay.CropBox("box", jitter=(0.2, 0.1))` crops images and clips to a box of the dataset or of an annotation set, as
+  the first of the transforms. It replaces `crop=` and `jitter=` of `Rows` and `Clips`. A box also crops clips that cover
+  whole videos and clips at a row's time. `Rows(within=)` alone reads each region's whole image.
+- `Clips(at=)` takes one placement: `Anywhere()` (the default), `Keyframe()`, `Even()`, `Grid()` or
+  `RowTime("timestamp", clamp="episode_index")`. It replaces `align=`, `cover=`, `clamp=` and `at=` as a string, and the
+  enum `forebay.Align`. `Clips(group=)` refuses the placements that rows of frames cannot have.
 - `forebay.RandomScaleCrop` is now two transforms, `RandomScale` and `RandomCrop`, which still run as one resample.
   `RandomScale` takes factors, `scale=(0.5, 2.0)`, in place of exponents of 2, and `stretch=` a factor too. `RandomCrop`
   also works alone.

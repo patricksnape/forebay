@@ -1,6 +1,6 @@
 """mmaction2's test-time multi-view sampling for video, loaded with forebay.
 
-`forebay.Clips(per_row=, align=forebay.Align.EVEN, views=forebay.ThreeViews())`
+`forebay.Clips(per_row=, at=forebay.Even(), views=forebay.ThreeViews())`
 makes clips x crops samples per video, in video order. The plan does not shuffle, and its batch is a multiple of the views per
 video, so each batch holds whole videos. `batch["view"]` and `batch["row"]`
 group each video's views.
@@ -30,7 +30,7 @@ def pipeline(
             frames=FRAMES,
             stride=STRIDE,
             per_row=CLIPS,
-            align=forebay.Align.EVEN,
+            at=forebay.Even(),
             views=forebay.ThreeViews(224),
         ),
     )

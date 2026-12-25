@@ -66,6 +66,18 @@ Pass one of these as `Plan(units=)` to say what one sample is.
     options:
       heading_level: 3
 
+::: forebay.Keyframe
+    options:
+      heading_level: 3
+
+::: forebay.Even
+    options:
+      heading_level: 3
+
+::: forebay.RowTime
+    options:
+      heading_level: 3
+
 ::: forebay.Point
     options:
       heading_level: 3
