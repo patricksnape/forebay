@@ -28,6 +28,7 @@ need the packages in `requirements-llm.txt`, in an environment of their own.
 | [flickr8k_clip](flickr8k_clip/README.md) | lance-deeplearning-recipes CLIP (Flickr8k) | a Lance dataset in place, list-of-strings captions (`forebay.text.Longest`), BERT tokens |
 | [cinic10_lance](cinic10_lance/README.md) | lance-deeplearning-recipes CINIC-10 | images in a plain binary Lance column, in place; string labels as category codes |
 | [metric_learning](metric_learning/README.md) | pytorch-metric-learning MPerClassSampler | `Balance` + `PerBatch` in a `StorageWindow` |
+| [ssl_dinov2](ssl_dinov2/README.md) | DINOv2 multi-crop transform, block masks and collate | ten `Image` sources on one column with a `random_group` each, `block_masks` |
 | [detection_lvis](detection_lvis/README.md) | detectron2 RepeatFactor + aspect grouping + ResizeShortestEdge / pad | `RepeatFactor`, `Homogeneous`, `ResizeShortestEdge` on a per-batch canvas, instance boxes and polygons |
 | [clip_wds](clip_wds/README.md) | open_clip webdataset | tar shards in place, `forebay.Text` with text ops and a tokenizer |
 | [medical_monai](medical_monai/README.md) | MONAI RandCropByPosNegLabeld | `Boxes` with `Foreground`, background above an image threshold |

@@ -22,6 +22,8 @@ ENTRIES: dict[str, list[str]] = {
     "clip_wds": ["{root}/datasets/zoo/coco-wds", "{root}/datasets/zoo/coco-wds-baked"],
     "metric_learning": ["{root}/datasets/in500/train/folder", "{root}/datasets/zoo/in500-index",
                         "{root}/datasets/zoo/in500-ml-primed3"],
+    "ssl_dinov2": ["{root}/datasets/in500/train/folder", "{root}/datasets/zoo/in500-index",
+                   "{root}/datasets/zoo/in500-dino-primed", "{root}/dinov2-upstream"],
     "detection_lvis": ["{root}/datasets/zoo/lvis-val2017"],
     "detection_yolo": ["{root}/datasets/zoo/yolo-lvis"],
     "sd_kohya": ["{root}/datasets/zoo/kohya-lvis"],
@@ -53,7 +55,7 @@ ENTRIES: dict[str, list[str]] = {
     "sft_trl": ["{root}/datasets/zoo/tldr/tldr", "{root}/datasets/zoo/tldr/gpt2", "{root}/datasets/zoo/tldr-gpt2"],
 }
 
-PRIMED: dict[str, int] = {"image_cls_timm": 2, "clip_wds": 1, "metric_learning": 2, "cinic10_lance": 1,
+PRIMED: dict[str, int] = {"image_cls_timm": 2, "clip_wds": 1, "metric_learning": 2, "ssl_dinov2": 2, "cinic10_lance": 1,
                           "flickr8k_clip": 1, "flow_raft": 2, "s2v_talkverse": 2, "ava256": 2}
 
 

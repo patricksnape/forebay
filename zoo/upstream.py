@@ -177,6 +177,25 @@ ENTRIES: dict[str, Upstream] = {
             "`pin_memory=True` and a tuned `prefetch_factor`, which `create_loader` has no argument for",
             "Posterize to 0 bits returns black: Pillow 10 and later raise where older versions did that, which stops a worker",
         ]),
+    "ssl_dinov2": Upstream(
+        "facebookresearch/dinov2", "7764ea0f912e53c92e82eb78a2a1631e92725fc8",
+        release="commit of 2026-06-03; no releases",
+        runs="its transform, mask generator, sampler, collate and `DataLoader`, imported from a clone",
+        defaults="10 workers, batches of 64 images, `prefetch_factor` 2 (torch's default)",
+        links=[
+            Link("crops and colour changes", "dinov2/data/augmentations.py", 19, 118,
+                 "class DataAugmentationDINO(object):"),
+            Link("blur probability", "dinov2/data/transforms.py", 12, 21,
+                 "class GaussianBlur(transforms.RandomApply):"),
+            Link("block masks", "dinov2/data/masking.py", 11, 86, "class MaskingGenerator:"),
+            Link("collate", "dinov2/data/collate.py", 10, 49, "def collate_data_and_cast("),
+            Link("`DataLoader`", "dinov2/data/loaders.py", 176, 232, "def make_data_loader("),
+            Link("crop, mask and loader settings", "dinov2/configs/ssl_default_config.yaml", 62, 67,
+                 "batch_size_per_gpu: 64"),
+        ],
+        differs=[
+            "the images are read by torchvision's `ImageFolder`; upstream's `ImageNet` class needs the file lists of that dataset",
+        ]),
     "metric_learning": Upstream(
         "KevinMusgrave/pytorch-metric-learning", "0e0a963a047c4c3e92c262d49f6ae41553338f8b",
         release="3.0.4, installed; 3.0.6 is current",

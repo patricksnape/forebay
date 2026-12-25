@@ -154,6 +154,7 @@ nav:
       - Convert MNIST with from_loader: examples/mnist_from_loader.md
       - Read Flickr8k images and captions: examples/flickr8k_clip.md
       - Build batches for metric learning: examples/metric_learning.md
+      - Cut multiple crops for DINOv2: examples/ssl_dinov2.md
       - Bucket images for diffusion training: examples/sd_kohya.md
       - Pack fine-tuning records with TRL: examples/sft_trl.md
       - Evaluate multiple views of a video: examples/video_multiview.md
