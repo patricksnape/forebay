@@ -22,7 +22,7 @@ pytestmark = [
 
 #: The mosaics' side, the most boxes of an image, and a row whose image is truncated.
 S, PAD, BAD = 96, 6, 7
-SHORT = forebay.ResizeShortestEdge(S, max_size=S, divisibility=S)
+SHORT = forebay.ResizeShortestEdge(S, max_size=S), forebay.Pad(multiple_of=S)
 NORM = forebay.Normalize((0.5, 0.5, 0.5), (0.25, 0.25, 0.25))
 
 
@@ -50,7 +50,7 @@ def dataset_dir(tmp_path_factory: pytest.TempPathFactory) -> str:
     return forebay.index.table(str(root / "ds"), table, file_columns=files).dataset.dataset_dir
 
 
-def pipe(dataset_dir: str, *more: Any, zero: bool = False, ops: Any = (SHORT,), **plan: Any) -> Any:
+def pipe(dataset_dir: str, *more: Any, zero: bool = False, ops: Any = SHORT, **plan: Any) -> Any:
     plan = {"global_batch_size": 6, "seed": 3, **plan}
     p = forebay.Pipeline(
         forebay.Plan(forebay.Dataset(dataset_dir), **plan),
@@ -83,7 +83,7 @@ def test_mosaics(dataset_dir: str, more: Any, last: forebay.Last, zero: bool) ->
 
 
 def test_boxes_follow_an_affine(dataset_dir: str) -> None:
-    ops = (SHORT, forebay.HFlip(), forebay.RandomAffine(20, translate=(0.1, 0.1)), NORM)
+    ops = (*SHORT, forebay.HFlip(), forebay.RandomAffine(20, translate=(0.1, 0.1)), NORM)
     p = pipe(dataset_dir, ops=ops, last=forebay.Last.PARTIAL)
     assert both(p, stages=2)[0]["boxes"].shape == (6, PAD, 4)
 
@@ -99,6 +99,6 @@ def test_what_the_thread_cannot_do_runs_from_python(dataset_dir: str) -> None:
     # Boxes end to end instead of padded, and images of another size than the mosaic's.
     plan = forebay.Plan(forebay.Dataset(dataset_dir), global_batch_size=6)
     ragged = forebay.Pipeline(plan, forebay.Image(), forebay.Fields("boxes"))
-    assert ragged.transform(SHORT, NORM).to_torch("cuda:0")._native_prefix() == 1
+    assert ragged.transform(*SHORT, NORM).to_torch("cuda:0")._native_prefix() == 1
     other = pipe(dataset_dir).mosaic(forebay.Mosaic(imgsz=S * 2))
     assert other._native_prefix() == 1

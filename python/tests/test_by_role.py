@@ -67,7 +67,7 @@ def _unpad(values: object, lengths: object) -> list[np.ndarray]:
     return [v[i, : n[i]] for i in range(len(n))]
 
 
-SIZE = forebay.ResizeShortestEdge(S, max_size=S, divisibility=S)
+SIZE = forebay.ResizeShortestEdge(S, max_size=S), forebay.Pad(multiple_of=S)
 M = forebay.Mosaic(imgsz=S, degrees=5.0)
 
 
@@ -79,8 +79,8 @@ def test_mosaic_finds_the_boxes_and_classes_by_role(tmp_path: Path) -> None:
         forebay.Tensor("boxes", role=forebay.Role.BOXES, belongs_to="image", pad=6),
         forebay.Tensor("cls", belongs_to="boxes", pad=6),
     )
-    before = _first(forebay.Pipeline(_plan(ds), *srcs).transform(SIZE))
-    got = _first(forebay.Pipeline(_plan(ds), *srcs).transform(SIZE).mosaic(M))
+    before = _first(forebay.Pipeline(_plan(ds), *srcs).transform(*SIZE))
+    got = _first(forebay.Pipeline(_plan(ds), *srcs).transform(*SIZE).mosaic(M))
     from forebay import mosaic as MO
 
     boxes, cls = (
@@ -114,7 +114,7 @@ def test_mosaic_finds_the_boxes_and_classes_by_role(tmp_path: Path) -> None:
 
     mapped = _first(
         forebay.Pipeline(_plan(ds), forebay.Image())
-        .transform(SIZE)
+        .transform(*SIZE)
         .map(
             attach,
             targets={

@@ -105,7 +105,10 @@ def test_mixup_after_a_join(dataset_dir: str) -> None:
 
 
 AFFINE = forebay.RandomAffine(20, translate=(0.1, 0.1))
-CROP = forebay.RandomScaleCrop((32, 32))
+CROP = (
+    forebay.RandomScale((2**-0.2, 2**0.6), stretch=2**0.2, stretch_p=0.8, p=0.8, margin=8),
+    forebay.RandomCrop((32, 32)),
+)
 
 
 @pytest.mark.parametrize("ops", [OPS, (AFFINE, NORM)], ids=["crop", "affine"])
@@ -145,7 +148,7 @@ def sizes_dir(tmp_path_factory: pytest.TempPathFactory) -> str:
     return str(root / "ds")
 
 
-SHORT = forebay.ResizeShortestEdge((40, 56), max_size=80, divisibility=16)
+SHORT = forebay.ResizeShortestEdge((40, 56), max_size=80), forebay.Pad(multiple_of=16)
 #: With a window, a batch's canvas fits its largest image; without one, the largest possible.
 WINDOWS = [None, forebay.StorageWindow(reuse=1, block_mb=1)]
 
@@ -156,15 +159,15 @@ def canvases(batches: list[Any]) -> set[Any]:
 
 @pytest.mark.parametrize("window", WINDOWS, ids=["", "window"])
 @pytest.mark.parametrize("last", [forebay.Last.WRAP, forebay.Last.PARTIAL])
-@pytest.mark.parametrize("then", [(), (AFFINE,), (CROP,)], ids=["", "affine", "crop"])
+@pytest.mark.parametrize("then", [(), (AFFINE,), CROP], ids=["", "affine", "crop"])
 def test_short_edge_canvases(
     sizes_dir: str, then: Any, last: forebay.Last, window: forebay.StorageWindow | None
 ) -> None:
-    ops = (SHORT, forebay.HFlip(), *then, forebay.ColorJitter(0.4, 0.4, 0.4), NORM)
+    ops = (*SHORT, forebay.HFlip(), *then, forebay.ColorJitter(0.4, 0.4, 0.4), NORM)
     plan = {"last": last, "global_batch_size": 3, "shuffle": window or forebay.Shuffle.GLOBAL}
     joined = pipe(sizes_dir, POINTS, ops=ops, **plan)
     got = both(joined, stages=len(joined._maps))
-    if then == (CROP,):
+    if then == CROP:
         assert canvases(got) == {(32, 32)}
     elif window is None:
         assert canvases(got) == {(80, 80)}
@@ -178,9 +181,9 @@ def test_mixup_and_heatmaps_of_short_edge_canvases(
     sizes_dir: str, window: forebay.StorageWindow | None
 ) -> None:
     plan = {"global_batch_size": 2, "shuffle": window or forebay.Shuffle.GLOBAL}
-    mixed = pipe(sizes_dir, ops=(SHORT, NORM), **plan)
+    mixed = pipe(sizes_dir, ops=(*SHORT, NORM), **plan)
     both(mixed.mixup(forebay.Mixup(num_classes=4, cutmix_alpha=1.0)), stages=2)
-    p = pipe(sizes_dir, POINTS, ops=(SHORT, NORM), **plan).heatmaps(forebay.Heatmaps(stride=4))
+    p = pipe(sizes_dir, POINTS, ops=(*SHORT, NORM), **plan).heatmaps(forebay.Heatmaps(stride=4))
     # (heatmaps need the canvas before the loop starts)
     assert p._native_prefix() == len(p._maps) - (window is not None)
     for _, b in p.epoch(0):

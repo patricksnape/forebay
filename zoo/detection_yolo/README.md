@@ -10,7 +10,7 @@ M, clipped, box_candidates (w, h > 2, area > 10% of the scaled box, aspect < 100
 
 ## Forebay pipeline
 
-`forebay.Pipeline(plan, forebay.Image()).transform(forebay.ResizeShortestEdge(640, max_size=640, divisibility=640))` (long side
+`forebay.Pipeline(plan, forebay.Image()).transform(forebay.ResizeShortestEdge(640, max_size=640), forebay.Pad(multiple_of=640))` (long side
 640, top-left), each image's boxes and classes from the dataset (`forebay.Tensor("boxes", role=forebay.Role.BOXES,
 belongs_to="image", pad=300)`, `forebay.Tensor("cls", belongs_to="boxes", pad=300)`), `.mosaic(forebay.Mosaic(imgsz=640))` (GPU canvas,
 grid_sample warp with cv2's pixel convention, the same box rules), draws keyed by seed and position.

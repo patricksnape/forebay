@@ -73,7 +73,7 @@ def test_square_lands_where_crop_points_says(ds, mode, resize):
         )
     elif mode is Crop.SHORT_EDGE:
         p = fb.Pipeline(plan, fb.Image()).transform(
-            fb.ResizeShortestEdge((120, 140), max_size=200, divisibility=32), fb.HFlip()
+            fb.ResizeShortestEdge((120, 140), max_size=200), fb.Pad(multiple_of=32), fb.HFlip()
         )
     else:
         p = fb.Pipeline(plan, fb.Image(resize_on=resize)).transform(

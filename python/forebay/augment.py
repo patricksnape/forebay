@@ -5,7 +5,8 @@ pipe = (
     forebay.Pipeline(plan, forebay.Image())
     .transform(
         forebay.Resize((256, 256)),
-        forebay.RandomScaleCrop((224, 224), scale=(0.0, 0.5)),
+        forebay.RandomScale((1.0, 1.4)),
+        forebay.RandomCrop(224),
         forebay.HFlip(0.5),
         forebay.ColorJitter(0.4, 0.4, 0.4, 0.1, p=0.8),
         forebay.RandomGrayscale(0.2),
@@ -17,8 +18,8 @@ pipe = (
 ```
 
 One pass over `uint8 [B, 3, H, W]` (images) or `[B, T, 3, H, W]` (video: one draw per clip) writes
-the float output: the geometric resample (forebay.geometric's RandomScaleCrop / HFlip / VFlip,
-bilinear as grid_sample, no uint8 rounding in between), ColorJitter (brightness, contrast,
+the float output: the geometric resample (forebay.geometric's RandomScale, RandomCrop and
+flips, bilinear as grid_sample, no uint8 rounding in between), ColorJitter (brightness, contrast,
 saturation, hue in a per-sample random order, as torchvision), RandomGrayscale, RandomGamma,
 Grayscale, Normalize and RandomErasing, all per pixel in registers. Contrast blends with each
 image's mean grey after the ops before it, so a first launch computes per-block partial sums (no
@@ -69,7 +70,8 @@ from forebay.geometric import (
     HFlip,
     Params,
     RandomAffine,
-    RandomScaleCrop,
+    RandomCrop,
+    RandomScale,
     VFlip,
     _targets_of,
 )
@@ -81,7 +83,7 @@ if TYPE_CHECKING:
 
     from forebay import _forebay
 
-_GEOMETRIC = (RandomScaleCrop, HFlip, VFlip, RandomAffine)
+_GEOMETRIC = (RandomScale, RandomCrop, HFlip, VFlip, RandomAffine)
 
 
 @dataclass(frozen=True)
@@ -478,7 +480,8 @@ from forebay.randaugment import GEOMETRIC, RandAugment  # noqa: E402
 
 #: Every op `Pipeline.transform` takes.
 AugOp: TypeAlias = (
-    RandomScaleCrop
+    RandomScale
+    | RandomCrop
     | HFlip
     | VFlip
     | RandomAffine

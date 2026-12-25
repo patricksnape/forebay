@@ -42,7 +42,11 @@ base = (
     .transform(forebay.Resize((128, 128)))
     .map(Annotations(), targets=targets)
 )
-ops = (forebay.RandomScaleCrop((96, 96), scale=(0.0, 0.3)), forebay.HFlip(0.5))
+ops = (
+    forebay.RandomScale((1.0, 1.25), stretch=1.1),
+    forebay.HFlip(0.5),
+    forebay.RandomCrop(96),
+)
 
 # Geometric ops only: every target follows by its role, and the image stays
 # uint8.

@@ -66,10 +66,10 @@ def _labelled(ds: forebay.Dataset) -> forebay.Pipeline:
 
 
 def test_mosaic_refuses_a_mask(ds: forebay.Dataset) -> None:
-    size = forebay.ResizeShortestEdge(64, max_size=64, divisibility=64)
+    size = forebay.ResizeShortestEdge(64, max_size=64), forebay.Pad(multiple_of=64)
     m = forebay.Mosaic(64)
-    forebay.Pipeline(_plan(ds), *_targets()).transform(size).mosaic(m)
-    pipe = forebay.Pipeline(_plan(ds), *_targets(), forebay.Image("mask", **MASK)).transform(size)
+    forebay.Pipeline(_plan(ds), *_targets()).transform(*size).mosaic(m)
+    pipe = forebay.Pipeline(_plan(ds), *_targets(), forebay.Image("mask", **MASK)).transform(*size)
     with pytest.raises(ValueError, match=r"mosaic would change 'image' and leave 'mask' \(MASK\)"):
         pipe.mosaic(m)
 
@@ -132,8 +132,12 @@ def test_mixup_leaves_labels_that_a_map_may_change(ds: forebay.Dataset) -> None:
         lambda: forebay.Occlude(size=(9, 3)),
         lambda: forebay.RandomResizedCrop(8, scale=(1.0, 0.1)),
         lambda: forebay.RandomResizedCrop(8, ratio=(0.0, 1.0)),
-        lambda: forebay.RandomScaleCrop((8, 8), scale=(0.6, -0.2)),
-        lambda: forebay.RandomScaleCrop((8, 8), stretch=-1),
+        lambda: forebay.RandomScale((1.5, 0.8)),
+        lambda: forebay.RandomScale((0.0, 1.0)),
+        lambda: forebay.RandomScale((1.0, 2.0), stretch=0.5),
+        lambda: forebay.RandomScale((1.0, 2.0), margin=-1),
+        lambda: forebay.RandomCrop(0),
+        lambda: forebay.Pad(multiple_of=0),
         lambda: forebay.RandomAffine(translate=(-0.1, 0)),
         lambda: forebay.RandomAffine(scale=(0.0, 1.0)),
         lambda: forebay.RandomAffine((10, -10)),
@@ -155,7 +159,7 @@ def test_impossible_settings_are_refused(make: Any) -> None:
 def test_settings_at_their_limits_are_taken() -> None:
     forebay.ColorJitter(brightness=2.0)
     forebay.RandAugment(mstd=float("inf"))
-    forebay.RandomScaleCrop((8, 8), scale=(-0.2, 0.6))
+    forebay.RandomScale((1.0, 1.0), stretch=1.0, p=0.0)
     forebay.RandomAffine(scale=0.1, dist=forebay.Dist.NORMAL)
     forebay.Normalize((0, 0, 0), (1, 1, 1))
     forebay.BoxBlur((0, 0))

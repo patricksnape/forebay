@@ -14,11 +14,14 @@ JITTER = forebay.ColorJitter(
     0.4, 0.4, 0.4, 0.5 / 3.14, asymmetric=0.2, random_order=True
 )
 ERASER = forebay.Occlude(p=0.5, count=(1, 2), size=(50, 100), columns=("img2",))
-# RAFT's spatial augmentation: a random scale and crop, then flips.
+# RAFT's spatial augmentation. Its scales and stretches are exponents of 2.
 GEO = (
-    forebay.RandomScaleCrop((368, 768), scale=(-0.2, 0.6)),
+    forebay.RandomScale(
+        (2**-0.2, 2**0.6), stretch=2**0.2, stretch_p=0.8, p=0.8, margin=8
+    ),
     forebay.HFlip(0.5),
     forebay.VFlip(0.1),
+    forebay.RandomCrop((368, 768)),
 )
 
 

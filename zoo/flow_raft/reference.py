@@ -3,7 +3,7 @@
   ColorJitter(0.4, 0.4, 0.4, 0.5 / 3.14) draw; otherwise one draw on the stacked pair;
 - eraser_transform: with probability 0.5, randint(1, 3) boxes on img2, corners uniform in the
   image, sides randint(50, 100), filled with img2's mean colour.
-(The spatial part is forebay.geometric's RandomScaleCrop / HFlip / VFlip, checked in
+(The spatial part is forebay.geometric's RandomScale / HFlip / VFlip / RandomCrop, checked in
 bench/spec/check_sintel.py.) `draws` records the random decisions of n samples.
 
 Upstream (README.md links each line, and says where this differs):

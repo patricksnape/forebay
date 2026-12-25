@@ -35,7 +35,8 @@ CASES = {
     "grayscale": [fb.RandomGrayscale(0.5)],
     "one_channel": [fb.Grayscale()],
     "one_channel_chain": [
-        fb.RandomScaleCrop((48, 64)),
+        fb.RandomScale((2**-0.2, 2**0.6), stretch=2**0.2, stretch_p=0.8, p=0.8, margin=8),
+        fb.RandomCrop((48, 64)),
         fb.ColorJitter(0.4, 0.4, 0.4, 0.1),
         fb.Grayscale(),
         fb.Normalize((0.5,), (0.25,)),
@@ -64,9 +65,15 @@ CASES = {
     "solarize_every_value": [fb.RandomSolarize(0, p=0.6)],
     "normalize": [fb.Normalize()],
     "erasing": [fb.RandomErasing(0.9, value=(0.1, 0.2, 0.3))],
-    "geometric": [fb.RandomScaleCrop((48, 64), scale=(-0.2, 0.4)), fb.HFlip(0.5), fb.VFlip(0.3)],
+    "geometric": [
+        fb.RandomScale((2**-0.2, 2**0.4), stretch=2**0.2, stretch_p=0.8, p=0.8, margin=8),
+        fb.RandomCrop((48, 64)),
+        fb.HFlip(0.5),
+        fb.VFlip(0.3),
+    ],
     "simclr": [
-        fb.RandomScaleCrop((48, 64), scale=(0.0, 0.5)),
+        fb.RandomScale((1.0, 2**0.5), stretch=2**0.2, stretch_p=0.8, p=0.8, margin=8),
+        fb.RandomCrop((48, 64)),
         fb.HFlip(0.5),
         fb.ColorJitter(0.8, 0.8, 0.8, 0.2, p=0.8),
         fb.RandomGrayscale(0.2),
@@ -75,7 +82,8 @@ CASES = {
         fb.RandomErasing(0.5),
     ],
     "all_no_blur": [
-        fb.RandomScaleCrop((48, 64)),
+        fb.RandomScale((2**-0.2, 2**0.6), stretch=2**0.2, stretch_p=0.8, p=0.8, margin=8),
+        fb.RandomCrop((48, 64)),
         fb.HFlip(0.5),
         fb.ColorJitter(0.4, 0.4, 0.4, 0.1),
         fb.RandomGrayscale(0.2),
@@ -131,7 +139,8 @@ def test_deterministic_and_dtype():
 
 def test_video_one_draw_per_clip():
     ops = [
-        fb.RandomScaleCrop((40, 56)),
+        fb.RandomScale((2**-0.2, 2**0.6), stretch=2**0.2, stretch_p=0.8, p=0.8, margin=8),
+        fb.RandomCrop((40, 56)),
         fb.HFlip(0.5),
         fb.ColorJitter(0.5, 0.5, 0.5, 0.2),
         fb.Normalize(),
@@ -151,7 +160,8 @@ def test_video_one_draw_per_clip():
 def test_a_clip_s_frames_are_cropped_and_transformed_alike():
     # Identical frames stay identical: each clip draws once.
     ops = [
-        fb.RandomScaleCrop((40, 56)),
+        fb.RandomScale((2**-0.2, 2**0.6), stretch=2**0.2, stretch_p=0.8, p=0.8, margin=8),
+        fb.RandomCrop((40, 56)),
         fb.HFlip(0.5),
         fb.RandomAffine(degrees=20, translate=(0.1, 0.1)),
         fb.ColorJitter(0.4, 0.4, 0.4, 0.1),
@@ -206,7 +216,8 @@ def test_asymmetric_jitter_and_occlude():
 
 def test_affine_fused_equals_reference():
     ops = [
-        fb.RandomScaleCrop((48, 64), scale=(0.0, 0.3)),
+        fb.RandomScale((1.0, 2**0.3), stretch=2**0.2, stretch_p=0.8, p=0.8, margin=8),
+        fb.RandomCrop((48, 64)),
         fb.HFlip(0.5),
         fb.RandomAffine(
             degrees=30, translate=(0.1, 0.1), scale=(0.8, 1.2), shear=10, fill=(124, 116, 104)
@@ -267,7 +278,8 @@ def test_affine_points_follow_the_image():
     import torch.nn.functional as F
 
     op = [
-        fb.RandomScaleCrop((60, 70), scale=(0.1, 0.3)),
+        fb.RandomScale((2**0.1, 2**0.3), stretch=2**0.2, stretch_p=0.8, p=0.8, margin=8),
+        fb.RandomCrop((60, 70)),
         fb.HFlip(1.0),
         fb.RandomAffine(degrees=40, scale=(0.9, 1.1)),
     ]
@@ -436,7 +448,8 @@ def test_intrinsics_follow_the_image():
     # OpenCV pixel coordinates.
     pts_cv = proj(K)
     ops = [
-        fb.RandomScaleCrop((48, 64), scale=(0.0, 0.3)),
+        fb.RandomScale((1.0, 2**0.3), stretch=2**0.2, stretch_p=0.8, p=0.8, margin=8),
+        fb.RandomCrop((48, 64)),
         fb.HFlip(0.5),
         fb.RandomAffine(degrees=20, scale=(0.9, 1.1)),
     ]

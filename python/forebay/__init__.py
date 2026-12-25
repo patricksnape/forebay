@@ -255,8 +255,8 @@ from forebay import writer  # noqa: E402
 from forebay import gop, kinds, priming, sizing, text  # noqa: E402
 from forebay.priming import prime
 from forebay.tuning import Tuning, tune
-from forebay.geometric import HFlip, RandomAffine, RandomScaleCrop, VFlip
-from forebay.sizing import CenterCrop, Fused, RandomResizedCrop, Resize, ResizeShortestEdge
+from forebay.geometric import HFlip, RandomAffine, RandomCrop, RandomScale, VFlip
+from forebay.sizing import CenterCrop, Fused, Pad, RandomResizedCrop, Resize, ResizeShortestEdge
 from forebay import schema as _schema
 from forebay.augment import (
     BoxBlur,
@@ -286,9 +286,10 @@ from forebay.mosaic import Mosaic
 #: Ops run in this order: geometric, RandAugment, ColorJitter, RandomGrayscale, RandomGamma,
 #: GaussianBlur / BoxBlur, RandomSolarize, RandomNoise, Grayscale, Normalize, RandomErasing,
 #: Occlude.
-_GeometricOp: TypeAlias = RandomScaleCrop | HFlip | VFlip | RandomAffine
+_GeometricOp: TypeAlias = RandomScale | RandomCrop | HFlip | VFlip | RandomAffine
 _AugmentOp: TypeAlias = (
-    RandomScaleCrop
+    RandomScale
+    | RandomCrop
     | HFlip
     | VFlip
     | RandomAffine
@@ -306,7 +307,9 @@ _AugmentOp: TypeAlias = (
     | Occlude
 )
 #: What .transform takes: the sizing transforms (forebay.sizing), then the ops above.
-_TransformOp: TypeAlias = Resize | CenterCrop | RandomResizedCrop | ResizeShortestEdge | _AugmentOp
+_TransformOp: TypeAlias = (
+    Resize | CenterCrop | RandomResizedCrop | ResizeShortestEdge | Pad | _AugmentOp
+)
 from forebay import text as _text  # noqa: F401
 from forebay.spec import (
     Balance,
@@ -350,7 +353,9 @@ __all__ = [
     "CenterCrop",
     "RandomResizedCrop",
     "ResizeShortestEdge",
-    "RandomScaleCrop",
+    "Pad",
+    "RandomScale",
+    "RandomCrop",
     "HFlip",
     "VFlip",
     "RandomAffine",
@@ -2870,7 +2875,7 @@ class Pipeline:
                 f"transform: {what}: the video decoder resizes each clip's region to a size, so a "
                 "video chain opens with forebay.Resize((height, width)), fit=forebay.Fit.CONTAIN "
                 "for a letterbox; random crops follow it on the decoded clips "
-                "(forebay.RandomScaleCrop, forebay.RandomAffine)"
+                "(forebay.RandomCrop, forebay.RandomAffine)"
             )
         size = fused.size
         if vd.buckets is not None:
@@ -2910,7 +2915,7 @@ class Pipeline:
             raise ValueError(
                 f"transform: {what} run in the decoder, before the batch exists, and {listed} "
                 f"cannot follow them: {why}. Size everything after decoding instead: keep the "
-                "images' stored size and use a geometric op such as RandomScaleCrop, which moves "
+                "images' stored size and use a geometric op such as RandomCrop, which moves "
                 "every target by its role"
             )
 
@@ -4490,8 +4495,8 @@ class Pipeline:
 
         | stage | transforms |
         |---|---|
-        | sizing | `Resize`, `CenterCrop`, `RandomResizedCrop`, `ResizeShortestEdge` |
-        | geometric | `RandomScaleCrop`, `HFlip`, `VFlip`, `RandomAffine`; or `RandAugment` alone |
+        | sizing | `Resize`, `CenterCrop`, `RandomResizedCrop`, `ResizeShortestEdge`, `Pad` |
+        | geometric | `RandomScale`, flips, `RandomCrop`, `RandomAffine`; or `RandAugment` alone |
         | colour | `ColorJitter`, `RandomGrayscale`, `RandomGamma` |
         | blur and noise | `GaussianBlur` or `BoxBlur`, `RandomSolarize`, `RandomNoise` |
         | one grey channel | `Grayscale` |
@@ -4545,6 +4550,7 @@ class Pipeline:
                 a transform's options are invalid, or a target cannot follow the transforms."""
         ops = tuple(frozen(o) for o in ops)
         from forebay.augment import Augment
+        from forebay.geometric import lowered
         from forebay.sizing import fuse
 
         from forebay import _declare
@@ -4556,6 +4562,8 @@ class Pipeline:
         if (conversations := self._sized_conversations(cols, ops, dtype)) is not None:
             return conversations
         fused, rest = fuse(ops)
+        # (a chain of scales and crops that the engine cannot run raises here)
+        lowered(rest)
         p = replace(self, _written=(*self._written, _as_written("transform", ops)))
         from forebay._offsets import Offsets
         from forebay.text import Text as _TextStage
@@ -4580,7 +4588,8 @@ class Pipeline:
             Geometric,
             HFlip,
             RandomAffine,
-            RandomScaleCrop,
+            RandomCrop,
+            RandomScale,
             VFlip,
         )
 
@@ -4648,7 +4657,9 @@ class Pipeline:
         if (
             rest
             and dtype is None
-            and all(isinstance(o, (RandomScaleCrop, HFlip, VFlip, RandomAffine)) for o in rest)
+            and all(
+                isinstance(o, (RandomScale, RandomCrop, HFlip, VFlip, RandomAffine)) for o in rest
+            )
         ):
             # Geometric ops only: every target, columns included, keeps its dtype (uint8 stays).
             geo = cast("tuple[_GeometricOp, ...]", rest)
@@ -4745,7 +4756,7 @@ class Pipeline:
                 forebay.Tensor("boxes", role=forebay.Role.BOXES, belongs_to="image", pad=300),
                 forebay.Tensor("cls", belongs_to="boxes", pad=300),
             )
-            .transform(forebay.ResizeShortestEdge(640, max_size=640, divisibility=640))
+            .transform(forebay.ResizeShortestEdge(640, max_size=640), forebay.Pad(multiple_of=640))
             .mosaic(m)
         )
         ```

@@ -18,9 +18,19 @@ H, W = 120, 160
 OPS = {
     "hflip": (G.HFlip(1.0),),
     "vflip": (G.VFlip(1.0),),
-    "zoom crop": (G.RandomScaleCrop((96, 128), scale=(0.6, 0.6)),),
-    "crop + hflip": (G.RandomScaleCrop((96, 128), scale=(0.6, 0.6)), G.HFlip(1.0)),
-    "shrink crop": (G.RandomScaleCrop((48, 64), scale=(-0.6, -0.6)),),
+    "zoom crop": (
+        G.RandomScale((2**0.6, 2**0.6), stretch=2**0.2, stretch_p=0.8, p=0.8, margin=8),
+        G.RandomCrop((96, 128)),
+    ),
+    "crop + hflip": (
+        G.RandomScale((2**0.6, 2**0.6), stretch=2**0.2, stretch_p=0.8, p=0.8, margin=8),
+        G.RandomCrop((96, 128)),
+        G.HFlip(1.0),
+    ),
+    "shrink crop": (
+        G.RandomScale((2**-0.6, 2**-0.6), stretch=2**0.2, stretch_p=0.8, p=0.8, margin=8),
+        G.RandomCrop((48, 64)),
+    ),
     "affine": (G.RandomAffine(degrees=(17, 17), scale=(1.1, 1.1), translate=(0.0, 0.0), p=1.0),),
 }
 

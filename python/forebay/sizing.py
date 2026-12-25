@@ -16,6 +16,7 @@ crop keeps, and at a reduced resolution where the format allows it. These chains
 | `CenterCrop(s)` | the centre of images that are stored at one size |
 | `ResizeShortestEdge(sizes)` | the short side resized, padded to the largest image of the batch, as
 in detectron2 |
+| `ResizeShortestEdge(sizes)`, `Pad(multiple_of=n)` | the same, its sides multiples of `n` |
 
 A `CenterCrop(s)` can also follow the stretched and `CONTAIN` forms. An `HFlip()` right after
 `RandomResizedCrop`, `ResizeShortestEdge` or the `COVER` form also runs in the decoder.
@@ -50,7 +51,14 @@ def _check_size(size: Any, where: str) -> None:
         at_least(size, 1, where)
 
 
-__all__ = ["CenterCrop", "RandomResizedCrop", "Resize", "ResizeShortestEdge", "short_edge_sizes"]
+__all__ = [
+    "CenterCrop",
+    "Pad",
+    "RandomResizedCrop",
+    "Resize",
+    "ResizeShortestEdge",
+    "short_edge_sizes",
+]
 
 
 def _hw(size: int | Sequence[int], what: str) -> tuple[int, int]:
@@ -177,8 +185,8 @@ class ResizeShortestEdge:
 
     It works as detectron2's `ResizeShortestEdge` does.
 
-    The long side is capped at `max_size`, and the batch is padded on the right and bottom to a
-    canvas whose sides are multiples of `divisibility`. With a
+    The long side is capped at `max_size`, and the batch is padded with black on the right and
+    bottom to one canvas. A [`Pad`][forebay.Pad] after it rounds the canvas up. With a
     [`StorageWindow`][forebay.StorageWindow], the canvas fits the batch's largest image; otherwise
     it fits the largest image possible. Each image's resized `(height, width)` is in
     `batch["image_size"]`. It needs the dataset's `width` and `height` attributes.
@@ -186,7 +194,6 @@ class ResizeShortestEdge:
     Args:
         sizes: One to sixteen short-side lengths, in pixels; each image draws one.
         max_size: The longest the long side may be, in pixels.
-        divisibility: The canvas's sides are rounded up to multiples of this.
         interpolation: The resampling filter.
 
     Raises:
@@ -197,7 +204,6 @@ class ResizeShortestEdge:
     sizes: int | tuple[int, ...]
     _: KW_ONLY
     max_size: int = 1333
-    divisibility: int = 32
     interpolation: Interpolation = Interpolation.BILINEAR
 
     def __post_init__(self) -> None:
@@ -206,7 +212,35 @@ class ResizeShortestEdge:
         Interpolation.of(self.interpolation, "forebay.ResizeShortestEdge(interpolation=)")
 
 
-SIZING = (Resize, CenterCrop, RandomResizedCrop, ResizeShortestEdge)
+@dataclass(frozen=True)
+class Pad:
+    """Round a batch's canvas up to a multiple of a number, after `ResizeShortestEdge`.
+
+    Backbones that halve their input several times need sides divisible by 32, for example. The
+    padding is black, on the right and the bottom, and flips move each image inside it.
+
+    ```python
+    # detectron2's training sizes.
+    forebay.ResizeShortestEdge((640, 672, 704, 736, 768, 800), max_size=1333),
+    forebay.Pad(multiple_of=32)
+    ```
+
+    Args:
+        multiple_of: The canvas's height and width are rounded up to multiples of this.
+
+    Raises:
+        TypeError: `multiple_of` is not a whole number.
+        ValueError: `multiple_of` is below 1.
+    """
+
+    _: KW_ONLY
+    multiple_of: int
+
+    def __post_init__(self) -> None:
+        at_least(self.multiple_of, 1, "forebay.Pad(multiple_of=)")
+
+
+SIZING = (Resize, CenterCrop, RandomResizedCrop, ResizeShortestEdge, Pad)
 
 
 @dataclass(frozen=True)
@@ -255,7 +289,7 @@ def fuse(ops: Sequence[object]) -> tuple[Fused | None, tuple[object, ...]]:
     if late:
         raise ValueError(
             f"transform: {', '.join(late)} after {type(ops[n]).__name__}: the sizing transforms "
-            f"(Resize, CenterCrop, RandomResizedCrop, ResizeShortestEdge) open the chain, "
+            f"(Resize, CenterCrop, RandomResizedCrop, ResizeShortestEdge, Pad) open the chain, "
             f"before any other transform"
         )
     head, rest = ops[:n], ops[n:]
@@ -277,7 +311,7 @@ def _decoder_run(head: tuple[object, ...]) -> Fused:
     a = head[0]
     b = head[1] if len(head) > 1 else None
     if len(head) > 2:
-        raise ValueError(f"transform: {names}: at most a resize and a centre crop open the chain")
+        raise ValueError(f"transform: {names}: at most a resize and a crop or pad open the chain")
     if isinstance(a, RandomResizedCrop) and b is None:
         low, high = a.ratio or (1.0, 1.0)
         return Fused(
@@ -289,15 +323,16 @@ def _decoder_run(head: tuple[object, ...]) -> Fused:
             interpolation=a.interpolation,
             ops=head,
         )
-    if isinstance(a, ResizeShortestEdge) and b is None:
+    if isinstance(a, ResizeShortestEdge) and (b is None or isinstance(b, Pad)):
+        step = 1 if b is None else int(b.multiple_of)
         sizes = (a.sizes,) if isinstance(a.sizes, int) else tuple(int(x) for x in a.sizes)
         if not sizes or len(sizes) > 16:
             raise ValueError("ResizeShortestEdge: 1-16 short-side lengths")
-        m = -(-int(a.max_size) // int(a.divisibility)) * int(a.divisibility)
+        m = -(-int(a.max_size) // step) * step
         return Fused(
             Crop.SHORT_EDGE,
             (m, m),
-            crop_resize=sizes + (int(a.max_size), int(a.divisibility)),
+            crop_resize=sizes + (int(a.max_size), step),
             interpolation=a.interpolation,
             ops=head,
         )
@@ -357,7 +392,7 @@ def _decoder_run(head: tuple[object, ...]) -> Fused:
     raise ValueError(
         f"transform: {names}: not a chain the image decoder runs; the sizing transforms open the "
         f"chain as one of: RandomResizedCrop; Resize, CenterCrop; Resize; CenterCrop; "
-        f"ResizeShortestEdge"
+        f"ResizeShortestEdge, with a Pad after it or without"
     )
 
 

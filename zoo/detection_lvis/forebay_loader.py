@@ -45,9 +45,8 @@ def train_pipeline(
         shuffle=forebay.StorageWindow(reuse=8, pool_mb=128, block_mb=8),
     )
     return forebay.Pipeline(plan, forebay.Image()).transform(
-        forebay.ResizeShortestEdge(
-            tuple(range(640, 801, 32)), max_size=1333, divisibility=32
-        ),
+        forebay.ResizeShortestEdge(tuple(range(640, 801, 32)), max_size=1333),
+        forebay.Pad(multiple_of=32),
         forebay.HFlip(),
     )
 

@@ -29,7 +29,9 @@ def pipeline(
             pad=MAX_BOXES,
         ),
         forebay.Tensor("cls", belongs_to="boxes", pad=MAX_BOXES),
-    ).transform(forebay.ResizeShortestEdge(S, max_size=S, divisibility=S))
+    ).transform(
+        forebay.ResizeShortestEdge(S, max_size=S), forebay.Pad(multiple_of=S)
+    )
     if mosaic:
         p = p.mosaic(forebay.Mosaic(imgsz=S))
     return p

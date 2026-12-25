@@ -75,9 +75,9 @@ class RandAugment:
     PIL affine transforms with bilinear sampling, and pixels brought in from outside the image take
     `fill`. timm chooses bilinear or bicubic sampling at random; Forebay always uses bilinear.
 
-    RandAugment works on uint8 images. Do not combine it with the geometric ops `RandomScaleCrop`,
-    `HFlip`, `VFlip` or `RandomAffine` in one chain: open the chain with `RandomResizedCrop` and
-    `HFlip`, which run in the image decoder, as in
+    RandAugment works on uint8 images. Do not combine it with the geometric ops `RandomScale`,
+    `RandomCrop`, `HFlip`, `VFlip` or `RandomAffine` in one chain: open the chain with
+    `RandomResizedCrop` and `HFlip`, which run in the image decoder, as in
     `transform(forebay.RandomResizedCrop(224), forebay.HFlip(), forebay.RandAugment(), ...)`.
 
     Boxes, masks, points and the image's other targets follow its rotations, shears and

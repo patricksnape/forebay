@@ -244,7 +244,7 @@ indexes a capture came from survive a new index of the data.
 | `image-window` | `image` under `forebay.StorageWindow(reuse=4)` with a 256 MiB GPU decoded pool |
 | `image-rule` | `image-window` over the labelled table with `forebay.PerBatch("label", k=16)` |
 | `image-augment` | `image` with `ColorJitter`, `GaussianBlur`, `Normalize` and `RandomErasing` |
-| `image-geometric` | `Resize`, then `RandomScaleCrop` and `HFlip` moving the image and a `forebay.Role.POINTS` tensor |
+| `image-geometric` | `Resize`, then `RandomScale`, `RandomCrop` and `HFlip` moving the image and a `forebay.Role.POINTS` tensor |
 | `image-kernel` | `Resize` and `CenterCrop`, then a user `forebay.kernel.Kernel` (`gate_kernels.py`) |
 | `image-pack` | `image` from a local `forebay.Pack` |
 | `image-cpu` | `image` on a CPU pipeline (`to_numpy()`) |

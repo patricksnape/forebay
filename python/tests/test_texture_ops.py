@@ -29,7 +29,8 @@ CASES = {
         fb.Occlude(1.0, count=(1, 3), size=(5, 20), aspect_jitter=3, fill=(255, 0, 0))
     ],
     "rwsa_texture": [
-        fb.RandomScaleCrop((48, 64)),
+        fb.RandomScale((2**-0.2, 2**0.6), stretch=2**0.2, stretch_p=0.8, p=0.8, margin=8),
+        fb.RandomCrop((48, 64)),
         fb.RandomGrayscale(0.2),
         fb.RandomGamma(((0.25, 1.0), (1.0, 4.0)), p=0.2),
         fb.BoxBlur((0.0, 3.2), p=0.3),

@@ -27,6 +27,10 @@ Pass these to [`Pipeline.transform`][forebay.Pipeline.transform], in the order o
     options:
       heading_level: 3
 
+::: forebay.Pad
+    options:
+      heading_level: 3
+
 ## Geometric
 
 These also move masks, boxes, points and flow with the image.
@@ -39,7 +43,11 @@ These also move masks, boxes, points and flow with the image.
     options:
       heading_level: 3
 
-::: forebay.RandomScaleCrop
+::: forebay.RandomScale
+    options:
+      heading_level: 3
+
+::: forebay.RandomCrop
     options:
       heading_level: 3
 

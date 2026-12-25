@@ -11,20 +11,21 @@ One draw per sample, applied consistently to every target column by its role (`f
 ```python
 pipe = (forebay.Pipeline(plan, forebay.Image("img1"), forebay.Image("img2"),
                          forebay.Tensor("flow", role=forebay.Role.VECTOR_FIELD, belongs_to="img1"))
-        .transform(forebay.RandomScaleCrop((368, 768), scale=(-0.2, 0.6)),
-                   forebay.HFlip(0.5), forebay.VFlip(0.1), columns=["img1", "img2"]))
+        .transform(forebay.RandomScale((0.87, 1.52)), forebay.HFlip(0.5), forebay.VFlip(0.1),
+                   forebay.RandomCrop((368, 768)), columns=["img1", "img2"]))
 ```
 
 Draws are a pure function of (the sample's draw key, op), and the draw key holds the plan seed and
 the sample's use (`forebay.random`): the same for any rank layout, thread count or resume.
-RandomScaleCrop, HFlip and VFlip follow RAFT's FlowAugmentor (scale 2^U(lo, hi) with p `p`, per-axis
-stretch 2^U(-s, s) with p `stretch_p`, scaled size at least crop + margin, random crop; flips after
-the resize, before the crop). Layouts: image engines give `[B, C, H, W]`; raw tensors `[B, H, W, C]`
-(C = 2 for flow); masks / depth may be `[B, H, W]`.
+RandomScale, HFlip, VFlip and RandomCrop follow RAFT's FlowAugmentor (a log-uniform scale with p
+`p`, a per-axis stretch with p `stretch_p`, scaled size at least crop + margin, random crop; flips
+after the resize, before the crop). Layouts: image engines give `[B, C, H, W]`; raw tensors
+`[B, H, W, C]` (C = 2 for flow); masks / depth may be `[B, H, W]`.
 """
 
 from __future__ import annotations
 
+import math
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import KW_ONLY, dataclass
 from typing import TYPE_CHECKING, Any, Literal, TypeAlias, overload
@@ -130,55 +131,135 @@ def to_device_many(
 
 
 @dataclass(frozen=True)
-class RandomScaleCrop:
-    """Rescale each sample randomly, then crop `size` at a random position, as RAFT's FlowAugmentor.
+class RandomScale:
+    """Scale each sample by a random factor, before a [`RandomCrop`][forebay.RandomCrop].
 
-    With probability `p`, the sample is scaled by `2^U(lo, hi)` on both axes. With probability
-    `stretch_p`, each axis is also stretched on its own, by `2^U(-stretch, stretch)`. The scaled
-    size is then raised, if needed, to at least `size + margin` on each axis, and a crop of `size`
-    is taken at a uniformly random origin. Flips ([`forebay.HFlip`][forebay.HFlip] and
-    [`forebay.VFlip`][forebay.VFlip]) apply after the resize and before the crop.
+    ```python
+    # RAFT's FlowAugmentor: 0.87 to 1.52 times, and up to 1.15 times more on one axis.
+    pipe.transform(
+        forebay.RandomScale((2**-0.2, 2**0.6), stretch=2**0.2, stretch_p=0.8, p=0.8, margin=8),
+        forebay.HFlip(),
+        forebay.RandomCrop((368, 768)),
+    )
+    ```
+
+    Factors are drawn evenly on a logarithmic scale, so halving is as likely as doubling. Scaling
+    and cropping are one resample. The samples of a batch differ in size after it, so a
+    `RandomCrop` must follow. A factor too small for the crop to fit is raised until it does.
 
     Every target column is transformed by its role, as described in the `forebay.geometric` module.
     A vector field's values are scaled by the drawn factors, not by the ratio of the rounded sizes.
 
     Args:
-        size: The output `(height, width)`, in pixels.
-        scale: `(lo, hi)`: the range of the exponent of the scale applied to both axes. RAFT's
-            default is `(-0.2, 0.6)`.
-        stretch: The largest exponent of the per-axis stretch.
+        scale: The smallest and largest factor, such as `(0.5, 2.0)`.
+        stretch: The largest factor by which each axis is also stretched on its own, at least 1. The
+            factor is drawn from `1 / stretch` to `stretch`.
         stretch_p: The probability of stretching the axes separately.
-        p: The probability of rescaling at all. Otherwise the scale is 1, and the crop still
-            happens.
-        margin: The pixels by which the scaled size must exceed `size`, so that a crop always fits.
+        p: The probability of scaling at all. Otherwise the sample keeps its size.
+        margin: The pixels by which a scaled sample must exceed the crop on each axis.
 
     Raises:
-        ValueError: `p` or `stretch_p` is not from 0 to 1, `scale` is reversed, or `stretch` or
-            `margin` is negative.
+        ValueError: `p` or `stretch_p` is not from 0 to 1, `scale` is not positive or is reversed,
+            `stretch` is below 1, or `margin` is negative.
     """
 
-    size: tuple[int, int]
+    scale: tuple[float, float]
     _: KW_ONLY
-    scale: tuple[float, float] = (-0.2, 0.6)
-    stretch: float = 0.2
-    stretch_p: float = 0.8
-    p: float = 0.8
-    margin: int = 8
+    stretch: float = 1.0
+    stretch_p: float = 1.0
+    p: float = 1.0
+    margin: int = 0
 
     def __post_init__(self) -> None:
         fields(fraction, self, "p stretch_p")
-        fields(span, self, "scale")
-        fields(not_negative, self, "stretch")
+        fields(positive_span, self, "scale")
         fields(zero_or_more, self, "margin")
+        if not self.stretch >= 1:
+            raise ValueError(f"RandomScale(stretch=): a factor of at least 1, not {self.stretch}")
+
+
+@dataclass(frozen=True)
+class RandomCrop:
+    """Crop `size` at a random position of each sample.
+
+    It works on the decoded batch, whose images have one size, and moves every target column by its
+    role. For a random crop of stored images inside the decoder, use
+    [`RandomResizedCrop`][forebay.RandomResizedCrop]. Flips of the same chain apply before the crop.
+
+    Args:
+        size: The output size: an int for a square, or `(height, width)`.
+
+    Raises:
+        TypeError: `size` is not a whole number or a pair of them.
+        ValueError: `size` is below 1.
+    """
+
+    size: int | tuple[int, int]
+
+    def __post_init__(self) -> None:
+        from forebay.sizing import _check_size
+
+        _check_size(self.size, "forebay.RandomCrop(size=)")
+
+
+@dataclass(frozen=True)
+class _ScaleCrop:
+    """A chain's `RandomScale` and `RandomCrop` as the engine's one op.
+
+    `scale` and `stretch` are exponents of 2."""
+
+    size: tuple[int, int]
+    scale: tuple[float, float] = (0.0, 0.0)
+    stretch: float = 0.0
+    stretch_p: float = 0.0
+    p: float = 0.0
+    margin: int = 0
+
+
+def _exponent(factor: float) -> float:
+    """The exponent of 2 that gives `factor`, to 12 decimals (`2**0.6` gives 0.6 exactly)."""
+    return round(math.log2(factor), 12)
+
+
+def lowered(ops: Sequence[Any]) -> list[Any]:
+    """`ops` with their `RandomScale` and `RandomCrop` as one `_ScaleCrop`.
+
+    Raises:
+        ValueError: A `RandomScale` has no `RandomCrop` after it, or either is repeated."""
+    scales = [i for i, o in enumerate(ops) if isinstance(o, RandomScale)]
+    crops = [i for i, o in enumerate(ops) if isinstance(o, RandomCrop)]
+    if not scales and not crops:
+        return list(ops)
+    if len(scales) > 1 or len(crops) > 1:
+        raise ValueError("transform: at most one RandomScale and one RandomCrop")
+    if not crops or (scales and scales[0] > crops[0]):
+        raise ValueError(
+            "transform: RandomScale gives every sample its own size, so a crop to one size follows "
+            "it: add forebay.RandomCrop((height, width)) after it"
+        )
+    size = ops[crops[0]].size
+    one = _ScaleCrop((size, size) if isinstance(size, int) else (int(size[0]), int(size[1])))
+    if scales:
+        o: RandomScale = ops[scales[0]]
+        one = _ScaleCrop(
+            one.size,
+            scale=(_exponent(o.scale[0]), _exponent(o.scale[1])),
+            stretch=_exponent(o.stretch),
+            stretch_p=o.stretch_p,
+            p=o.p,
+            margin=o.margin,
+        )
+    return [
+        one if i == crops[0] else o for i, o in enumerate(ops) if not isinstance(o, RandomScale)
+    ]
 
 
 @dataclass(frozen=True)
 class HFlip:
     """Mirror every target horizontally: images, masks, flow, points, boxes and intrinsics.
 
-    A vector field's x component is negated. With
-    [`forebay.RandomScaleCrop`][forebay.RandomScaleCrop], the flip applies after its resize and
-    before its crop.
+    A vector field's x component is negated. With [`RandomScale`][forebay.RandomScale] and
+    [`RandomCrop`][forebay.RandomCrop], the flip applies after the resize and before the crop.
 
     Args:
         p: The probability of flipping a sample.
@@ -277,7 +358,7 @@ class RandomAffine:
             span(self.degrees, "RandomAffine(degrees=)")
 
 
-GeometricOp: TypeAlias = "RandomScaleCrop | HFlip | VFlip | RandomAffine | RandAugment"
+GeometricOp: TypeAlias = "RandomScale | RandomCrop | HFlip | VFlip | RandomAffine | RandAugment"
 
 
 def _range(v: float | Sequence[float] | None, name: str) -> tuple[float, float]:
@@ -337,8 +418,8 @@ def _native_geo(ops: Sequence[GeometricOp]) -> list[_forebay.GeoOp]:
     from forebay._forebay import GeoOp
 
     spec: list[GeoOp] = []
-    for o in ops:
-        if isinstance(o, RandomScaleCrop):
+    for o in lowered(ops):
+        if isinstance(o, _ScaleCrop):
             spec.append(
                 GeoOp.ScaleCrop(
                     size=(int(o.size[0]), int(o.size[1])),
@@ -465,8 +546,8 @@ def params_reference(
     ch, cw = H, W
     aff: RandomAffine | None = None
     ra: RandAugment | None = None
-    for o in ops:
-        if isinstance(o, RandomScaleCrop):
+    for o in lowered(ops):
+        if isinstance(o, _ScaleCrop):
             ch, cw = o.size
             min_s = max((ch + o.margin) / H, (cw + o.margin) / W)
             s = 2 ** (o.scale[0] + (o.scale[1] - o.scale[0]) * u(_D.ScaleCrop, 0))

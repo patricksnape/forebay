@@ -47,7 +47,8 @@ pipe = (
         forebay.Plan(ds, global_batch_size=8, seed=0), forebay.Image()
     )
     .transform(
-        forebay.ResizeShortestEdge((96, 128), max_size=192, divisibility=32),
+        forebay.ResizeShortestEdge((96, 128), max_size=192),
+        forebay.Pad(multiple_of=32),
         forebay.HFlip(),
     )
     .to_torch("cuda:0")

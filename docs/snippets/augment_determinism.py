@@ -4,8 +4,9 @@ import forebay
 
 ds = forebay.Dataset("data/shapes/ds")
 OPS = (
-    forebay.RandomScaleCrop((96, 96)),
+    forebay.RandomScale((0.9, 1.5), stretch=1.1),
     forebay.HFlip(0.5),
+    forebay.RandomCrop(96),
     forebay.ColorJitter(0.4, 0.4, 0.4, 0.1),
     forebay.RandomErasing(0.5),
 )

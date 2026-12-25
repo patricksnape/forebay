@@ -11,7 +11,7 @@ checked in bench/spec/check_sintel.py.
 ## Forebay pipeline
 
 The flow read as `forebay.Tensor("flow", role=forebay.Role.VECTOR_FIELD, belongs_to="img1")`, then
-`.transform(RandomScaleCrop, HFlip, VFlip, ColorJitter(..., asymmetric=0.2), Occlude(p=0.5, count=(1, 2),
+`.transform(RandomScale, HFlip, VFlip, RandomCrop, ColorJitter(..., asymmetric=0.2), Occlude(p=0.5, count=(1, 2),
 size=(50, 100), columns=("img2",)), columns=("img1", "img2"))`.
 
 ## Check

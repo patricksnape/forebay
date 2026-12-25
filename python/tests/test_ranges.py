@@ -50,10 +50,10 @@ def test_a_probability_is_from_0_to_1(spec, name):
         spec(**{name: "0.5"})
 
 
-def test_random_scale_crop_checks_both_probabilities():
+def test_random_scale_checks_both_probabilities():
     for name in ("p", "stretch_p"):
-        with pytest.raises(ValueError, match=rf"RandomScaleCrop\({name}=\)"):
-            forebay.RandomScaleCrop((8, 8), **{name: 2})
+        with pytest.raises(ValueError, match=rf"RandomScale\({name}=\)"):
+            forebay.RandomScale((1.0, 2.0), **{name: 2})
 
 
 #: Knobs where 0 means none, or no limit.

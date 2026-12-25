@@ -54,7 +54,8 @@ CASES = {
     "grayscale": [fb.RandomGrayscale(0.5)],
     "one_channel": [fb.Grayscale()],
     "one_channel_chain": [
-        fb.RandomScaleCrop((48, 64)),
+        fb.RandomScale((2**-0.2, 2**0.6), stretch=2**0.2, stretch_p=0.8, p=0.8, margin=8),
+        fb.RandomCrop((48, 64)),
         fb.ColorJitter(0.4, 0.4, 0.4, 0.1),
         fb.Grayscale(),
         fb.Normalize((0.5,), (0.25,)),
@@ -107,9 +108,15 @@ CASES = {
         fb.Normalize(),
         fb.Occlude(p=1.0, count=(1, 3), size=(0.1, 0.4), relative=True, centered=True, fill=0),
     ],
-    "geometric": [fb.RandomScaleCrop((48, 64), scale=(-0.2, 0.4)), fb.HFlip(0.5), fb.VFlip(0.3)],
+    "geometric": [
+        fb.RandomScale((2**-0.2, 2**0.4), stretch=2**0.2, stretch_p=0.8, p=0.8, margin=8),
+        fb.RandomCrop((48, 64)),
+        fb.HFlip(0.5),
+        fb.VFlip(0.3),
+    ],
     "affine": [
-        fb.RandomScaleCrop((48, 64), scale=(0.0, 0.3)),
+        fb.RandomScale((1.0, 2**0.3), stretch=2**0.2, stretch_p=0.8, p=0.8, margin=8),
+        fb.RandomCrop((48, 64)),
         fb.HFlip(0.5),
         _AFFINE,
         fb.ColorJitter(0.3, 0.3, 0.3, 0.05),
@@ -120,7 +127,8 @@ CASES = {
         fb.Normalize(),
     ],
     "simclr": [
-        fb.RandomScaleCrop((48, 64), scale=(0.0, 0.5)),
+        fb.RandomScale((1.0, 2**0.5), stretch=2**0.2, stretch_p=0.8, p=0.8, margin=8),
+        fb.RandomCrop((48, 64)),
         fb.HFlip(0.5),
         fb.ColorJitter(0.8, 0.8, 0.8, 0.2, p=0.8),
         fb.RandomGrayscale(0.2),
@@ -129,7 +137,8 @@ CASES = {
         fb.RandomErasing(0.5),
     ],
     "all_no_blur": [
-        fb.RandomScaleCrop((48, 64)),
+        fb.RandomScale((2**-0.2, 2**0.6), stretch=2**0.2, stretch_p=0.8, p=0.8, margin=8),
+        fb.RandomCrop((48, 64)),
         fb.HFlip(0.5),
         fb.ColorJitter(0.4, 0.4, 0.4, 0.1),
         fb.RandomGrayscale(0.2),
@@ -295,7 +304,8 @@ def test_randaugment_equals_gpu():
 
 GEO_OPS = [
     (
-        G.RandomScaleCrop((200, 300), scale=(-0.2, 0.6)),
+        G.RandomScale((2**-0.2, 2**0.6), stretch=2**0.2, stretch_p=0.8, p=0.8, margin=8),
+        G.RandomCrop((200, 300)),
         G.HFlip(0.5, pairs=((0, 1), (2, 4))),
         G.VFlip(0.3),
     ),
@@ -311,7 +321,8 @@ GEO_OPS = [
         G.HFlip(0.5),
     ),
     (
-        G.RandomScaleCrop((180, 260)),
+        G.RandomScale((2**-0.2, 2**0.6), stretch=2**0.2, stretch_p=0.8, p=0.8, margin=8),
+        G.RandomCrop((180, 260)),
         G.RandomAffine(degrees=10, dist=fb.Dist.NORMAL, translate=(0.05, 0.05), scale=0.1),
     ),
 ]
@@ -530,7 +541,8 @@ def root(tmp_path_factory):
 
 
 _PIPE_OPS = [
-    fb.RandomScaleCrop((40, 40)),
+    fb.RandomScale((2**-0.2, 2**0.6), stretch=2**0.2, stretch_p=0.8, p=0.8, margin=8),
+    fb.RandomCrop((40, 40)),
     fb.HFlip(0.5),
     fb.ColorJitter(0.4, 0.4, 0.4, 0.1),
     fb.Normalize(),
@@ -587,7 +599,7 @@ def test_cpu_stages_need_neither_torch_nor_cuda(root):
         import numpy as np
         import forebay as fb
         p = (fb.Pipeline(fb.Plan(fb.Dataset({root!r}), global_batch_size=8, seed=3), fb.Image())
-             .transform(fb.RandomResizedCrop(48), fb.HFlip(), fb.RandomScaleCrop((40, 40)), fb.HFlip(0.5), fb.ColorJitter(0.4, 0.4, 0.4, 0.1), fb.Normalize()))
+             .transform(fb.RandomResizedCrop(48), fb.HFlip(), fb.RandomScale((2**-0.2, 2**0.6), stretch=2**0.2, stretch_p=0.8, p=0.8, margin=8), fb.RandomCrop((40, 40)), fb.HFlip(0.5), fb.ColorJitter(0.4, 0.4, 0.4, 0.1), fb.Normalize()))
         it = p.steps()
         _, b = next(it)
         it.close()
@@ -636,7 +648,11 @@ def test_text_take_checks_the_valid_flags():
 FLOAT_CHAINS = [
     (fb.Normalize(),),
     (fb.HFlip(), fb.Normalize()),
-    (fb.RandomScaleCrop((24, 28)), fb.HFlip()),
+    (
+        fb.RandomScale((2**-0.2, 2**0.6), stretch=2**0.2, stretch_p=0.8, p=0.8, margin=8),
+        fb.RandomCrop((24, 28)),
+        fb.HFlip(),
+    ),
     (fb.RandomAffine(degrees=20.0), fb.ColorJitter(0.4, 0.4, 0.4, 0.1), fb.GaussianBlur(5)),
     (fb.ColorJitter(0.4, 0.4, 0.4), fb.RandomGrayscale(0.5), fb.RandomErasing(p=1.0)),
 ]

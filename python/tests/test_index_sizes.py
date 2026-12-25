@@ -160,13 +160,16 @@ def test_a_missing_and_a_damaged_file_cost_their_own_rows_only(messy):
 
 
 @pytest.mark.parametrize(
-    "op",
-    [forebay.RandomResizedCrop(16), forebay.ResizeShortestEdge([16], max_size=32)],
+    "ops",
+    [
+        (forebay.RandomResizedCrop(16),),
+        (forebay.ResizeShortestEdge([16], max_size=32), forebay.Pad(multiple_of=32)),
+    ],
     ids=["rrc", "se"],
 )
-def test_rows_without_a_file_fail_and_name_the_reason(messy, op):
+def test_rows_without_a_file_fail_and_name_the_reason(messy, ops):
     plan = forebay.Plan(messy, global_batch_size=12, seed=0)
-    pipe = forebay.Pipeline(plan, forebay.Image()).transform(op).to_numpy()
+    pipe = forebay.Pipeline(plan, forebay.Image()).transform(*ops).to_numpy()
     with pytest.warns(RuntimeWarning, match="2 sample"):
         ((_, batch),) = list(pipe.epoch(0))
     assert batch["failures"] == 2

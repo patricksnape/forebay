@@ -6,7 +6,7 @@ import pytest
 torch = pytest.importorskip("torch")
 
 import forebay as fb  # noqa: E402
-from forebay.geometric import HFlip, RandomScaleCrop, VFlip, apply, params  # noqa: E402
+from forebay.geometric import HFlip, RandomCrop, RandomScale, VFlip, apply, params  # noqa: E402
 
 
 def batch(B=16, H=120, W=200):
@@ -42,7 +42,12 @@ TARGETS = {
     "pts": fb.Role.POINTS,
     "boxes": fb.Role.BOXES,
 }
-OPS = (RandomScaleCrop((64, 96), scale=(-0.2, 0.4)), HFlip(0.5), VFlip(0.5))
+OPS = (
+    RandomScale((2**-0.2, 2**0.4), stretch=2**0.2, stretch_p=0.8, p=0.8, margin=8),
+    RandomCrop((64, 96)),
+    HFlip(0.5),
+    VFlip(0.5),
+)
 
 
 def test_consistent_roles():
@@ -87,3 +92,27 @@ def test_deterministic_by_draw_key():
     assert torch.equal(a3["image"], a1["image"][perm])
     other = {**b, "draw": [d + 1 for d in b["draw"]]}
     assert not torch.equal(apply(other, OPS, TARGETS)["image"], a1["image"])
+
+
+def test_scale_and_crop_are_one_op_with_exact_exponents():
+    from forebay.geometric import _ScaleCrop, lowered
+
+    raft = RandomScale((2**-0.2, 2**0.6), stretch=2**0.2, stretch_p=0.8, p=0.8, margin=8)
+    one = _ScaleCrop((368, 768), (-0.2, 0.6), 0.2, 0.8, 0.8, 8)
+    assert lowered((raft, HFlip(), RandomCrop((368, 768)))) == [HFlip(), one]
+    assert lowered((HFlip(), RandomCrop(32))) == [HFlip(), _ScaleCrop((32, 32))]
+    # Flips come before the crop wherever the chain lists them.
+    keys = np.arange(16)
+    a = params((raft, HFlip(), RandomCrop((64, 96))), keys, 100, 140)
+    b = params((raft, RandomCrop((64, 96)), HFlip()), keys, 100, 140)
+    np.testing.assert_array_equal(a["crop"], b["crop"])
+
+
+def test_scale_needs_a_crop_after_it():
+    from forebay.geometric import lowered
+
+    for ops in ((RandomScale((0.5, 2)),), (RandomCrop(8), RandomScale((0.5, 2)))):
+        with pytest.raises(ValueError, match="add forebay.RandomCrop"):
+            lowered(ops)
+    with pytest.raises(ValueError, match="at most one"):
+        lowered((RandomCrop(8), RandomCrop(8)))

@@ -19,7 +19,7 @@ to produce floating-point inputs for the model.
 | A frame filled without stretching | `Resize((h, w), fit=forebay.Fit.COVER)` crops the excess at the centre. |
 | The entire image at its original aspect ratio | `Resize((h, w), fit=forebay.Fit.CONTAIN)` pads the edges with black. |
 | The entire image stretched to a fixed size | `Resize((h, w))` |
-| A batch of images for [object detection](#detection-canvases) | `ResizeShortestEdge(sizes, max_size)` caps the long side and pads the batch. |
+| A batch of images for [object detection](#detection-canvases) | `ResizeShortestEdge(sizes, max_size)` caps the long side and pads the batch; `Pad(multiple_of=32)` rounds the padded size up. |
 
 ### Compare five ways to resize a photo
 
@@ -264,8 +264,8 @@ without `of=`, a plan with `Buckets(sizes=)` raises when the pipeline is iterate
 [`forebay.ResizeShortestEdge`][forebay.ResizeShortestEdge] reproduces detectron2's
 `ResizeShortestEdge(sizes, max_size, "choice")` followed by `ImageList` padding. The short side is resized to
 one of the lengths in `sizes`, which holds 1 to 16 lengths and is drawn per image, and the long side is
-capped at `max_size`. The images are placed top-left on a canvas whose side is rounded up to
-`divisibility`, with zeros elsewhere. `batch["image_size"]` is an `int64 [B, 2]` array with the `(h, w)` of
+capped at `max_size`. The images are placed top-left on one canvas, with zeros elsewhere.
+[`forebay.Pad(multiple_of=32)`][forebay.Pad] rounds the canvas up to multiples of 32. `batch["image_size"]` is an `int64 [B, 2]` array with the `(h, w)` of
 each image on the canvas. An `HFlip()` that follows mirrors half of them in the decoder.
 
 With a window plan ([`forebay.StorageWindow`][forebay.StorageWindow]), the canvas is the largest resized size in the
@@ -273,7 +273,7 @@ batch, rounded up. Otherwise it is the largest canvas possible. In the example a
 rounded to 32 is 192, so the batch is `192 x 192` even though no image fills it. `detection_lvis` uses
 window plans with `Homogeneous("orient")` to get tight canvases.
 [`forebay.sizing.short_edge_sizes`][forebay.sizing.short_edge_sizes] recomputes the resized shapes of items from the
-seed, for moving boxes in a `.map` stage. `detection_yolo` sets `sizes`, `max_size` and `divisibility` all
+seed, for moving boxes in a `.map` stage. `detection_yolo` sets `sizes`, `max_size` and `Pad(multiple_of=)` all
 to 640 to get letterboxed 640 images for its mosaic.
 
 ## Several image columns

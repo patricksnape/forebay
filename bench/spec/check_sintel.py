@@ -1,6 +1,6 @@
 """Sintel on the column model: forebay.index.table pairs (frames shared between pairs, the .flo payload at
 offset 12 as raw float32), two image lanes + a flow tensor declared a vector field of img1, joint transforms
-(RandomScaleCrop + flips, RAFT semantics). No-aug batches == the files (PNG pixels, .flo floats);
+(RandomScale + flips + RandomCrop, RAFT semantics). No-aug batches == the files (PNG pixels, .flo floats);
 augmented flow stays consistent with the images (warping img2 by it matches img1 as well as before
 augmenting, far better than mismatched pairs); deterministic and resumable.
 python bench/spec/check_sintel.py SINTEL_TRAINING SCRATCH"""
@@ -35,7 +35,7 @@ print(f"{len(rows)} pairs; kinds:", {k: v.codec for k, v in fb.kinds.kinds(fb.Da
 def pipe(aug=True, **plan):
     p = (fb.Pipeline(fb.Plan(fb.Dataset(root), global_batch_size=4, seed=0, **plan), fb.Image(column="img1", dct_scaling=False), fb.Image(column="img2", dct_scaling=False), fb.Tensor("flow", dtype=fb.DType.FLOAT32, shape=(436, 1024, 2), role=fb.Role.VECTOR_FIELD, belongs_to="img1")).transform(fb.Resize((436, 1024)), columns=["img1"]).transform(fb.Resize((436, 1024)), columns=["img2"]).tuned(fb.Tuning(image=fb.tuning.Image(staging_mb=96))))
     if aug:
-        p = p.transform(fb.RandomScaleCrop((368, 768), scale=(-0.2, 0.6)), fb.HFlip(0.5), fb.VFlip(0.1))
+        p = p.transform(fb.RandomScale((2**-0.2, 2**0.6), stretch=2**0.2, stretch_p=0.8, p=0.8, margin=8), fb.RandomCrop((368, 768)), fb.HFlip(0.5), fb.VFlip(0.1))
     return p.to_torch("cuda:0", tuning=fb.Tuning(loader=fb.tuning.Loader(threads=8)))
 
 

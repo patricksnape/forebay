@@ -35,7 +35,7 @@ only has to name the two images.
 
 | RAFT | Forebay |
 |---|---|
-| random scale, stretch and crop | [`RandomScaleCrop`][forebay.RandomScaleCrop] |
+| random scale and stretch, then crop | [`RandomScale`][forebay.RandomScale] and [`RandomCrop`][forebay.RandomCrop] |
 | flips | [`HFlip`][forebay.HFlip] and [`VFlip`][forebay.VFlip] |
 | `color_transform` | [`ColorJitter`][forebay.ColorJitter] with `asymmetric=0.2`, which gives the second image its own draw with probability 0.2 |
 | `eraser_transform` | [`Occlude`][forebay.Occlude] with `columns=("img2",)`, which restricts the boxes to the second image |

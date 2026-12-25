@@ -274,7 +274,9 @@ def test_images_of_one_column_must_decode_alike(data: dict[str, forebay.Dataset]
         forebay.Pipeline(plan, *jpeg)
     p = forebay.Pipeline(plan, a, forebay.Image(name="b"))
     with pytest.raises(ValueError, match="each needs one size"):
-        p.transform(forebay.ResizeShortestEdge(32, max_size=64), columns=["a"])
+        p.transform(
+            forebay.ResizeShortestEdge(32, max_size=64), forebay.Pad(multiple_of=32), columns=["a"]
+        )
     with pytest.raises(ValueError, match="not empty"):
         forebay.Image(random_group="")
     mask = forebay.Image("mask", role=forebay.Role.MASK, belongs_to="a", random_group="z")

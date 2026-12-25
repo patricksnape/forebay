@@ -24,7 +24,12 @@ def _cases():
     geo_sets = [
         (),
         (G.HFlip(0.5),),
-        (G.RandomScaleCrop((368, 768), scale=(-0.2, 0.6)), G.HFlip(0.5), G.VFlip(0.1)),
+        (
+            G.RandomScale((2**-0.2, 2**0.6), stretch=2**0.2, stretch_p=0.8, p=0.8, margin=8),
+            G.RandomCrop((368, 768)),
+            G.HFlip(0.5),
+            G.VFlip(0.1),
+        ),
         (
             G.RandomAffine(
                 degrees=15, translate=(0.1, 0.1), scale=(0.8, 1.2), shear=(-5, 5, -3, 3), p=0.7
@@ -34,7 +39,11 @@ def _cases():
             G.RandomAffine(degrees=18, translate=(0.05, 0.05), scale=0.1, dist=fb.Dist.NORMAL),
             G.HFlip(0.5),
         ),
-        (G.RandomScaleCrop((200, 300)), G.RandomAffine(degrees=10, shear=8, fill=(124, 116, 104))),
+        (
+            G.RandomScale((2**-0.2, 2**0.6), stretch=2**0.2, stretch_p=0.8, p=0.8, margin=8),
+            G.RandomCrop((200, 300)),
+            G.RandomAffine(degrees=10, shear=8, fill=(124, 116, 104)),
+        ),
     ]
     aug_sets = [
         (),

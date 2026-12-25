@@ -115,6 +115,11 @@ All notable changes to forebay are recorded here. The format follows
   with `Shuffle.NONE`, `Runs` or `Blocks` raises, because a rule composes its batches from a window.
 - `forebay.On` says where a step runs, and replaces the enums `Jpeg`, `Jpeg2000`, `Tiff`, `Decompress` and `ResizeOn`:
   `Image(jpeg=forebay.On.GPU, resize_on=forebay.On.GPU)`. Each argument refuses the members it cannot use.
+- `forebay.RandomScaleCrop` is now two transforms, `RandomScale` and `RandomCrop`, which still run as one resample.
+  `RandomScale` takes factors, `scale=(0.5, 2.0)`, in place of exponents of 2, and `stretch=` a factor too. `RandomCrop`
+  also works alone.
+- `forebay.ResizeShortestEdge(divisibility=n)` is now a transform of its own after it, `forebay.Pad(multiple_of=n)`.
+  Without a `Pad`, the canvas is not rounded up.
 - `forebay.Blocks(block, window=)` is now `Blocks(block, mix=)`.
 - `forebay.Image(select=forebay.Patches())` replaces `select=forebay.Tiles()` for conversations with images, and
   delivers the patches alone. The overview, each whole image resized to one patch, is a second `forebay.Image` of the

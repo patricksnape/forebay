@@ -463,11 +463,14 @@ _MODES = {
     "letterbox": ({}, (fb.Resize((48, 48), fit=fb.Fit.CONTAIN),)),
     "center_letterbox": ({}, (fb.Resize((56, 56), fit=fb.Fit.CONTAIN), fb.CenterCrop(48))),
     "cover_buckets": ({"buckets": _BUCKETS}, (fb.Resize(None, fit=fb.Fit.COVER), fb.HFlip())),
-    "short_edge": ({}, (fb.ResizeShortestEdge((48, 64), max_size=96, divisibility=16), fb.HFlip())),
+    "short_edge": (
+        {},
+        (fb.ResizeShortestEdge((48, 64), max_size=96), fb.Pad(multiple_of=16), fb.HFlip()),
+    ),
     # (window plans: each batch's canvas is its largest image, rounded up)
     "short_edge_window": (
         {"window": True},
-        (fb.ResizeShortestEdge((32, 48), max_size=96, divisibility=16), fb.HFlip()),
+        (fb.ResizeShortestEdge((32, 48), max_size=96), fb.Pad(multiple_of=16), fb.HFlip()),
     ),
 }
 

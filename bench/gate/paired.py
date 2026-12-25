@@ -673,7 +673,7 @@ def _image_geometric(name: str, data: Path, tokens: Path, tokens_small: Path) ->
                              forebay.Tensor("t", dtype=forebay.DType.FLOAT32, shape=(8, 2), role=forebay.Role.POINTS,
                                             belongs_to="image"))
             .transform(forebay.Resize((256, 256)))
-            .transform(forebay.RandomScaleCrop((224, 224), scale=(0.0, 0.3)), forebay.HFlip(0.5))
+            .transform(forebay.RandomScale((1.0, 2**0.3), stretch=2**0.2, stretch_p=0.8, p=0.8, margin=8), forebay.RandomCrop((224, 224)), forebay.HFlip(0.5))
             .to_torch("cuda:0"))
 
 

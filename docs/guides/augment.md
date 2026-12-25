@@ -179,7 +179,8 @@ comparable op in that library that was not compared parameter by parameter.
 
 | op | what it does | same / closest |
 |---|---|---|
-| [`forebay.RandomScaleCrop`][forebay.RandomScaleCrop] | scales by `2^U(lo, hi)`, with an optional per-axis stretch, then crops at random to the output size | RAFT `FlowAugmentor` spatial transform; no torchvision equivalent (`RandomResizedCrop` runs in the image decoder) |
+| [`forebay.RandomScale`][forebay.RandomScale] | scales by a random factor, with an optional stretch of each axis; a `RandomCrop` follows it, in the same resample | RAFT `FlowAugmentor` spatial transform; torchvision `RandomResizedCrop` runs in the image decoder |
+| [`forebay.RandomCrop`][forebay.RandomCrop] | crops at a random position | torchvision `RandomCrop` (closest: no padding) |
 | [`forebay.HFlip`][forebay.HFlip], [`forebay.VFlip`][forebay.VFlip] | flips with probability `p`, and can re-index landmarks | torchvision `RandomHorizontalFlip` / `RandomVerticalFlip`; albumentations `HorizontalFlip` / `VerticalFlip` (closest) |
 | [`forebay.RandomAffine`][forebay.RandomAffine] | rotates, translates, scales and shears about the centre; `forebay.Dist.NORMAL` draws from normals (STAR / RwSa alignment) | torchvision `RandomAffine` (same, uniform); albumentations `Affine` (closest) |
 | [`forebay.RandAugment`][forebay.RandAugment] | applies `n` ops per image from timm's 15 increasing-severity ops, with PIL arithmetic and `uint8` between ops | timm `rand-m9-mstd0.5-inc1` (same, except bilinear only; timm picks bilinear or bicubic) |
@@ -224,7 +225,7 @@ time.
 
 RandAugment works on `uint8` images with PIL's arithmetic, and rounds each op's result to `uint8` as timm's PIL
 pipeline does. Rotations, shears and translations are within one level of PIL's in under 1% of the pixels, and equal
-elsewhere. It cannot be combined with the batch geometric ops (`RandomScaleCrop`, `HFlip`, `VFlip`,
+elsewhere. It cannot be combined with the batch geometric ops (`RandomScale`, `RandomCrop`, `HFlip`, `VFlip`,
 `RandomAffine`) in one chain, and trying raises an error. Open the chain with `RandomResizedCrop` and `HFlip`,
 which run in the decoder, as timm does: `transform(forebay.RandomResizedCrop(224), forebay.HFlip(),
 forebay.RandAugment(), ...)`.
@@ -305,7 +306,7 @@ images letterboxed by `ResizeShortestEdge` plus your per-image boxes and classes
 ```python
 pipe = (
     forebay.Pipeline(plan, forebay.Image(), forebay.Fields("label"))
-    .transform(forebay.ResizeShortestEdge(640, max_size=640, divisibility=640))
+    .transform(forebay.ResizeShortestEdge(640, max_size=640), forebay.Pad(multiple_of=640))
     # batch["boxes"]: per image [n, 4] xyxy, batch["cls"]: [n]
     .map(
         attach_boxes,
@@ -386,7 +387,7 @@ kind may appear once:
 
 0. the sizing transforms (`RandomResizedCrop`, `Resize`, `CenterCrop`, `ResizeShortestEdge`), with an
    `HFlip` right after them, all in the decoder
-1. geometric ops (`RandomScaleCrop`, `HFlip` / `VFlip`, `RandomAffine`)
+1. geometric ops (`RandomScale`, `HFlip` / `VFlip`, `RandomCrop`, `RandomAffine`)
 2. `RandAugment` (alone, never with geometric ops)
 3. `ColorJitter`, `RandomGrayscale`, `RandomGamma`
 4. `GaussianBlur` or `BoxBlur` (one of them)

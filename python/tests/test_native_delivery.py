@@ -256,7 +256,11 @@ def test_crops_of_unread_images_are_drawn_for_the_size_the_decoder_makes(
     # As an annotation set with the images' width and height gives them.
     sizes = (np.full(40, 130, np.int64), np.full(40, 95, np.int64))
     monkeypatch.setattr("forebay.annotations.set_sizes", lambda ds, column: sizes)
-    ops = (forebay.RandomScaleCrop((32, 48)), NORM)
+    ops = (
+        forebay.RandomScale((2**-0.2, 2**0.6), stretch=2**0.2, stretch_p=0.8, p=0.8, margin=8),
+        forebay.RandomCrop((32, 48)),
+        NORM,
+    )
     out = []
     for native in (True, False):
         out.append(batches(pipe(str(tmp_path / "ds"), *ops, zero=True), (0,), native))

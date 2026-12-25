@@ -15,7 +15,8 @@ import forebay.geometric as G  # noqa: E402
 
 OPS = [
     (
-        G.RandomScaleCrop((200, 300), scale=(-0.2, 0.6)),
+        G.RandomScale((2**-0.2, 2**0.6), stretch=2**0.2, stretch_p=0.8, p=0.8, margin=8),
+        G.RandomCrop((200, 300)),
         G.HFlip(0.5, pairs=((0, 1), (2, 4))),
         G.VFlip(0.3),
     ),
@@ -31,7 +32,8 @@ OPS = [
         G.HFlip(0.5),
     ),
     (
-        G.RandomScaleCrop((180, 260)),
+        G.RandomScale((2**-0.2, 2**0.6), stretch=2**0.2, stretch_p=0.8, p=0.8, margin=8),
+        G.RandomCrop((180, 260)),
         G.RandomAffine(degrees=10, dist=fb.Dist.NORMAL, translate=(0.05, 0.05), scale=0.1),
     ),
 ]
@@ -161,7 +163,8 @@ def test_rust_randaugment_lut_ops_equal_reference(name):
 
 _EXEC_OPS = [
     (
-        G.RandomScaleCrop((200, 300), scale=(-0.2, 0.3)),
+        G.RandomScale((2**-0.2, 2**0.3), stretch=2**0.2, stretch_p=0.8, p=0.8, margin=8),
+        G.RandomCrop((200, 300)),
         G.HFlip(0.5),
         A.ColorJitter(0.4, 0.4, 0.4, 0.1),
         A.Normalize(),
@@ -182,7 +185,8 @@ _EXEC_OPS = [
     ),
     (G.HFlip(0.5), A.RandomErasing(0.7, mode=fb.EraseMode.CONST, value=(0.1, 0.2, 0.3))),
     (
-        G.RandomScaleCrop((200, 300), scale=(-0.2, 0.3)),
+        G.RandomScale((2**-0.2, 2**0.3), stretch=2**0.2, stretch_p=0.8, p=0.8, margin=8),
+        G.RandomCrop((200, 300)),
         A.ColorJitter(0.4, 0.4, 0.4, 0.1),
         A.Occlude(p=0.8, count=(1, 3), size=(20, 60)),
     ),

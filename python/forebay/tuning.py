@@ -325,8 +325,9 @@ class Pools:
             0, off). When it is full, it drops the data that the plan needs furthest ahead. The
             batches do not depend on it.
         gpu_pool_mb: The size of a pool in GPU memory, in MiB (default 0, off). For patches it keeps
-            the volume chunks decompressed there (`decompress=forebay.On.GPU`), and later patches are
-            cut from it with no read, upload or decompression; it works as `decoded_pool_mb` does,
+            the volume chunks decompressed there (`decompress=forebay.On.GPU`), and later
+            patches are cut from it with no read, upload or decompression; it works as
+            `decoded_pool_mb` does,
             and a pipeline takes one of the two. For `forebay.Tensor` columns of raw items it keeps
             every row, when they all fit: they are loaded once, and each batch is gathered on the
             GPU.

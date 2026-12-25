@@ -5,8 +5,9 @@ import forebay
 from forebay.augment import fused, reference
 
 ops = (
-    forebay.RandomScaleCrop((96, 96), scale=(0.0, 0.3)),
+    forebay.RandomScale((1.0, 1.25), stretch=1.1),
     forebay.HFlip(0.5),
+    forebay.RandomCrop(96),
     forebay.ColorJitter(0.4, 0.4, 0.4, 0.1),
     forebay.RandomGrayscale(0.2),
     forebay.GaussianBlur(7, sigma=(0.5, 2.0), p=0.5),

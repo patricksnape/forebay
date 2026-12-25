@@ -56,11 +56,12 @@ targets = {
 }
 ROWS = {
     "original": plain,
-    "RandomScaleCrop\nHFlip": plain.map(
+    "RandomScale\nRandomCrop": plain.map(
         Annotations(), targets=targets
     ).transform(
-        forebay.RandomScaleCrop((96, 96), scale=(0.0, 0.3), stretch_p=0.0),
+        forebay.RandomScale((1.0, 1.25)),
         forebay.HFlip(0.5),
+        forebay.RandomCrop(96),
     ),
     "RandomAffine": plain.transform(
         forebay.RandomAffine(
@@ -92,7 +93,8 @@ ROWS = {
     "Mosaic": (
         forebay.Pipeline(plan, forebay.Image())
         .transform(
-            forebay.ResizeShortestEdge(128, max_size=128, divisibility=128)
+            forebay.ResizeShortestEdge(128, max_size=128),
+            forebay.Pad(multiple_of=128),
         )
         .map(
             MosaicBoxes(),
