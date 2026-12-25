@@ -152,6 +152,54 @@ def test_bicubic_matches_pil(tmp_path, resize):
     assert bic < 1.0 and bic < bil, errs
 
 
+@pytest.mark.parametrize("filt", list(fb.Interpolation))
+@pytest.mark.parametrize("size", [160, 48], ids=["mild", "strong"])
+@pytest.mark.parametrize("op", ["random", "centre"])
+@pytest.mark.parametrize("subsampling", [0, 2], ids=["444", "420"])
+@pytest.mark.parametrize("resize", [fb.ResizeOn.GPU, fb.ResizeOn.CPU])
+def test_a_jpeg_crops_as_its_decoded_pixels_do(tmp_path, resize, subsampling, op, size, filt):
+    """Only a region of a JPEG is decoded, yet its crops equal those of a PNG of the whole decoded
+    image, in the outer two pixels as inside: the region holds the pixels the filter weighs."""
+    rng = np.random.default_rng(6)
+    rows = {"jpg": [], "png": []}
+    for i in range(12):
+        h, w = int(rng.integers(300, 420)), int(rng.integers(420, 480))
+        blocks = rng.normal(128, 60, (h // 4 + 1, w // 4 + 1, 3))
+        im = np.clip(np.kron(blocks, np.ones((4, 4, 1)))[:h, :w], 0, 255).astype(np.uint8)
+        jpg, png = tmp_path / f"{i:03d}.jpg", tmp_path / f"{i:03d}.png"
+        PIL.fromarray(im).save(jpg, quality=95, subsampling=subsampling)
+        PIL.open(jpg).convert("RGB").save(png)
+        for kind, p in (("jpg", jpg), ("png", png)):
+            rows[kind].append({"image": str(p), "label": i, "width": w, "height": h})
+    if op == "random":
+        chain = (fb.RandomResizedCrop(size, scale=(0.2, 0.9), interpolation=filt),)
+    else:  # (a crop that touches the image's top and bottom)
+        chain = (fb.Resize(size, interpolation=filt), fb.CenterCrop(size))
+    got = {}
+    for kind, r in rows.items():
+        d = tmp_path / kind
+        d.mkdir()
+        fb.index.table(str(d), r, file_columns={"image": fb.index.File()})
+        plan = fb.Plan(fb.Dataset(str(d)), global_batch_size=12, seed=1)
+        pipe = fb.Pipeline(plan, fb.Image(dct_scaling=False, resize_on=resize)).transform(*chain)
+        it = pipe.to_torch("cuda:0").steps()
+        _, b = next(it)
+        assert b["failures"] == 0
+        got[kind] = b["image"].cpu().numpy().astype(int), np.asarray(b["crop"]).copy()
+        it.close()
+    (jpg, crops), (png, same) = got["jpg"], got["png"]
+    assert np.array_equal(crops, same)
+    if op == "centre":
+        assert np.allclose(crops[:, 1], 0, atol=1e-6)
+    off = np.abs(jpg - png)
+    ring = np.ones(off.shape[-2:], bool)
+    ring[2:-2, 2:-2] = False
+    assert off[..., ring].max() <= 1 and off[..., ~ring].max() <= 1, (
+        off[..., ring].max(),
+        off.max(),
+    )
+
+
 def _area(img, box, size, pad):
     """Area averaging of the box (x, y, w, h) of an HWC image to size x size.
 

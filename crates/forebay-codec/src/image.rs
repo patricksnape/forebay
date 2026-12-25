@@ -17,6 +17,8 @@ use std::ffi::CStr;
 
 use turbojpeg_sys as tj;
 
+use resample::Filter;
+
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
     #[error("avif: {0}")]
@@ -160,25 +162,20 @@ impl Decoder {
             w: hd.width as f64,
             h: hd.height as f64,
         };
-        let p = CropPlan::new(hd, full, 8, false);
+        let p = CropPlan::new(hd, full, 8, None);
         out.resize(p.bytes(), 0);
         self.decode_into(jpeg, &p, out)
     }
 
-    /// Decodes just enough of `jpeg` to produce `crop` (source pixels) at >= `min` (w, h): see
-    /// [`CropPlan::for_output`]. Resizes `out` to fit.
+    /// Decodes per `plan` ([`CropPlan::for_output`]). Resizes `out` to fit.
     pub fn decode_crop(
         &mut self,
         jpeg: &[u8],
-        hd: Header,
-        crop: Rect,
-        min: (u32, u32),
-        scale: bool,
+        plan: &CropPlan,
         out: &mut Vec<u8>,
     ) -> Result<Decoded> {
-        let p = CropPlan::for_output(hd, crop, min, scale);
-        out.resize(p.bytes(), 0);
-        self.decode_into(jpeg, &p, out)
+        out.resize(plan.bytes(), 0);
+        self.decode_into(jpeg, plan, out)
     }
 
     /// Decodes per `plan` into `out` (at least `plan.bytes()` long; packed RGB, pitch width * 3).
@@ -292,8 +289,17 @@ pub struct CropPlan {
 
 impl CropPlan {
     /// The smallest power-of-two DCT scale n/8 at which `crop` still covers `min` (w, h)
-    /// (`scale = false` keeps full resolution), cropped to whole iMCU columns and the crop's rows.
-    pub fn for_output(hd: Header, crop: Rect, (min_w, min_h): (u32, u32), scale: bool) -> Self {
+    /// (`scale = false` keeps full resolution), cropped to the crop and the pixels past its edges that `filter` weighs
+    /// (in whole iMCU columns). `size` (w, h) is the box resized to `min`: the crop's, or a larger one's that leaves
+    /// the image and of which the crop is the part inside.
+    pub fn for_output(
+        hd: Header,
+        crop: Rect,
+        size: (f64, f64),
+        (min_w, min_h): (u32, u32),
+        scale: bool,
+        filter: Filter,
+    ) -> Self {
         let mut eighths = 8;
         if scale {
             // libjpeg-turbo's fast scaled IDCTs are the power-of-two ones.
@@ -304,25 +310,31 @@ impl CropPlan {
                 eighths /= 2;
             }
         }
-        Self::new(hd, crop, eighths, true)
+        let reach =
+            |size: f64, out: u32| filter.reach(size * eighths as f64 / 8.0 / out.max(1) as f64);
+        let margin = (reach(size.0, min_w), reach(size.1, min_h));
+        Self::new(hd, crop, eighths, Some(margin))
     }
 
-    fn new(hd: Header, crop: Rect, eighths: u32, region: bool) -> Self {
+    /// `margin`: decode only `crop` and this many decoded pixels (x, y) around it.
+    fn new(hd: Header, crop: Rect, eighths: u32, margin: Option<(f64, f64)>) -> Self {
         let s = eighths as f64 / 8.0;
         // Scaled image size: TJSCALED(dim) = ceil(dim * num / denom).
         let sw = (hd.width as u64 * eighths as u64).div_ceil(8) as i32;
         let sh = (hd.height as u64 * eighths as u64).div_ceil(8) as i32;
-        let (rx, ry, rw, rh) = if region && hd.subsamp >= 0 {
+        let (rx, ry, rw, rh) = if let (Some((mx, my)), 0..) = (margin, hd.subsamp) {
             // iMCU width per TJSAMP (turbojpeg.h `tjMCUWidth`, a header-only table): 444, 422, 420,
             // GRAY, 440, 411, 441.
             const MCU_W: [i32; 7] = [8, 16, 16, 8, 8, 32, 8];
             let mcu = MCU_W.get(hd.subsamp as usize).copied().unwrap_or(8);
             let smcu = ((mcu as u32 * eighths).div_ceil(8)).max(1) as i32;
-            let x0 = ((crop.x * s).floor() as i32).clamp(0, sw - 1);
+            // (libjpeg-turbo interpolates the chroma of a region's first and last column as if the image ended there)
+            let mx = mx + f64::from(mcu > 8);
+            let x0 = ((crop.x * s - mx).floor() as i32).clamp(0, sw - 1);
             let x0 = x0 / smcu * smcu;
-            let y0 = ((crop.y * s).floor() as i32).clamp(0, sh - 1);
-            let x1 = (((crop.x + crop.w) * s).ceil() as i32).clamp(x0 + 1, sw);
-            let y1 = (((crop.y + crop.h) * s).ceil() as i32).clamp(y0 + 1, sh);
+            let y0 = ((crop.y * s - my).floor() as i32).clamp(0, sh - 1);
+            let x1 = (((crop.x + crop.w) * s + mx).ceil() as i32).clamp(x0 + 1, sw);
+            let y1 = (((crop.y + crop.h) * s + my).ceil() as i32).clamp(y0 + 1, sh);
             (x0, y0, x1 - x0, y1 - y0)
         } else {
             (0, 0, sw, sh)

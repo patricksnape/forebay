@@ -1,4 +1,10 @@
-use forebay_codec::image::{Decoder, Rect};
+use forebay_codec::image::resample::Filter;
+use forebay_codec::image::{CropPlan, Decoder, Header, Rect};
+
+/// A bilinear resize of `crop` to `out` (w, h).
+fn plan(hd: Header, crop: Rect, out: (u32, u32), scale: bool) -> CropPlan {
+    CropPlan::for_output(hd, crop, (crop.w, crop.h), out, scale, Filter::Bilinear)
+}
 
 /// A synthetic 640x480 4:2:0 JPEG (gradients + noise, generated for this test).
 fn sample() -> Option<Vec<u8>> {
@@ -21,7 +27,7 @@ fn full_crop_scaled_agree_on_size() {
     };
     let hd = dec.header(&j).unwrap();
     let c = dec
-        .decode_crop(&j, hd, crop, (224, 224), false, &mut buf)
+        .decode_crop(&j, &plan(hd, crop, (224, 224), false), &mut buf)
         .unwrap();
     assert!(
         c.crop.x >= 0.0 && c.crop.x + c.crop.w <= c.width as f64 + 1e-9,
@@ -29,7 +35,7 @@ fn full_crop_scaled_agree_on_size() {
     );
     let hd = dec.header(&j).unwrap();
     let s = dec
-        .decode_crop(&j, hd, crop, (100, 100), true, &mut buf)
+        .decode_crop(&j, &plan(hd, crop, (100, 100), true), &mut buf)
         .unwrap();
     assert!(s.eighths < 8, "{s:?}");
 }
@@ -102,7 +108,7 @@ fn a_header_with_no_scan_does_not_lend_an_older_size_to_the_next_image() {
         h: 380.0,
     };
     let c = dec
-        .decode_crop(&j, hd, crop, (224, 224), true, &mut buf)
+        .decode_crop(&j, &plan(hd, crop, (224, 224), true), &mut buf)
         .unwrap();
     assert!(c.width > 0 && c.height > 0, "{c:?}");
 }
@@ -134,4 +140,28 @@ fn cmyk_decodes_to_rgb() {
     assert!(dec.decode_full(&j[..200], &mut buf).is_err());
     let rgb = sample().unwrap();
     assert_eq!(dec.decode_full(&rgb, &mut buf).unwrap().width, 640);
+}
+
+#[test]
+fn a_crop_keeps_the_pixels_its_filter_weighs() {
+    let j = sample().unwrap();
+    let hd = Decoder::new().unwrap().header(&j).unwrap();
+    let crop = Rect {
+        x: 100.0,
+        y: 100.0,
+        w: 200.0,
+        h: 200.0,
+    };
+    // (rows: columns also round out to whole iMCUs)
+    let rows = |filter, size| {
+        let p = CropPlan::for_output(hd, crop, size, (50, 50), false, filter);
+        (100 - p.y, p.y + p.height as i32 - 300)
+    };
+    let own = (crop.w, crop.h);
+    assert_eq!(rows(Filter::Nearest, own), (0, 0));
+    assert_eq!(rows(Filter::Area, own), (0, 0));
+    assert_eq!(rows(Filter::Bilinear, own), (3, 3));
+    assert_eq!(rows(Filter::Bicubic, own), (7, 7));
+    // The part inside the image of a box twice as large: the filter is as wide as the box's downscale.
+    assert_eq!(rows(Filter::Bilinear, (400.0, 400.0)), (5, 5));
 }

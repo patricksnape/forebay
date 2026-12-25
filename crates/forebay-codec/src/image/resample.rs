@@ -26,6 +26,17 @@ impl Filter {
     pub fn mode(self) -> i32 {
         self as i32
     }
+
+    /// How far past a crop's edge its outermost output pixels weigh source pixels, for a crop of `s` source pixels
+    /// per output pixel: the filter's support from the output pixel's centre, `s / 2` inside the edge, and a pixel
+    /// for the source pixels it covers in part.
+    pub fn reach(self, s: f64) -> f64 {
+        match self {
+            Filter::Bilinear => s.max(1.0) - s / 2.0 + 1.0,
+            Filter::Bicubic => 2.0 * s.max(1.0) - s / 2.0 + 1.0,
+            Filter::Area | Filter::Nearest => 0.0,
+        }
+    }
 }
 
 /// Keys cubic (a = -0.5).

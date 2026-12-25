@@ -23,6 +23,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use cudarc::driver::{CudaContext, LaunchConfig, PushKernelArg, sys};
+use forebay_codec::image::resample::Filter;
 use forebay_codec::image::{CropPlan, Decoder, random_resized_crop};
 use forebay_core::arena::Region;
 use forebay_core::stats::process_cpu_seconds;
@@ -171,7 +172,14 @@ fn decode_worker(
                 random_resized_crop(hd.width, hd.height, (0.08, 1.0), (0.75, 4.0 / 3.0), || {
                     rng.f()
                 });
-            let plan = CropPlan::for_output(hd, crop, (OUT, OUT), scale);
+            let plan = CropPlan::for_output(
+                hd,
+                crop,
+                (crop.w, crop.h),
+                (OUT, OUT),
+                scale,
+                Filter::Bilinear,
+            );
             let off = b.used.fetch_add(plan.bytes(), Relaxed);
             if off + plan.bytes() > b.staging.len() {
                 return None; // staging full (sized for the worst case: shouldn't happen)

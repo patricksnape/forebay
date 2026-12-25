@@ -71,6 +71,8 @@ follow the same crop and flip. If an image fails to decode, its crop box contain
   `scale ... decrease` followed by `pad` does, which SPDL's `load_image_batch` uses. With aspect buckets,
   `Resize(None)` fits each image to its bucket.
 - `ResizeShortestEdge` is described under [detection](#detection-canvases).
+- Source pixels just past a crop's edge take part in the resize, as with PIL's `resize(box=)`, so a crop is the
+  same region of the resized image. torchvision's `RandomResizedCrop` crops first, so its outermost pixels differ.
 - A `CenterCrop` alone keeps the centre of images stored at one size, without resizing them.
 - A `CenterCrop` larger than the image, or than the resized image, adds black borders, as torchvision's does.
 

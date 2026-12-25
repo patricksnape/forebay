@@ -13,7 +13,8 @@ use fast_image_resize::{
     FilterType, PixelType, ResizeAlg, ResizeOptions, Resizer,
     images::{Image, ImageRef},
 };
-use forebay_codec::image::{Decoder, random_resized_crop};
+use forebay_codec::image::resample::Filter;
+use forebay_codec::image::{CropPlan, Decoder, random_resized_crop};
 
 const OUT: u32 = 224;
 
@@ -70,10 +71,20 @@ fn one(
     let crop = random_resized_crop(hd.width, hd.height, (0.08, 1.0), (0.75, 4.0 / 3.0), || {
         rng.f()
     });
+    let plan = |scale| {
+        CropPlan::for_output(
+            hd,
+            crop,
+            (crop.w, crop.h),
+            (OUT, OUT),
+            scale,
+            Filter::Bilinear,
+        )
+    };
     let d = match mode {
         "full" | "full-noresize" => dec.decode_full(jpeg, buf),
-        "crop" | "crop-noresize" => dec.decode_crop(jpeg, hd, crop, (OUT, OUT), false, buf),
-        _ => dec.decode_crop(jpeg, hd, crop, (OUT, OUT), true, buf),
+        "crop" | "crop-noresize" => dec.decode_crop(jpeg, &plan(false), buf),
+        _ => dec.decode_crop(jpeg, &plan(true), buf),
     }
     .ok()?;
     let c = if mode.starts_with("full") {

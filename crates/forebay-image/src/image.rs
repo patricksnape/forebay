@@ -1451,7 +1451,14 @@ fn decode_one(
             w: hd.width as f64,
             h: hd.height as f64,
         };
-        let plan = CropPlan::for_output(hd, whole, (aug.out.1, aug.out.0), false);
+        let plan = CropPlan::for_output(
+            hd,
+            whole,
+            (whole.w, whole.h),
+            (aug.out.1, aug.out.0),
+            false,
+            aug.interp,
+        );
         let mut res = reserve(b, plan.bytes())?;
         let d = dec
             .decode_into(jpeg, &plan, res.buf(b, plan.bytes()))
@@ -1483,7 +1490,8 @@ fn decode_one(
             (c, None)
         }
     };
-    let plan = CropPlan::for_output(hd, crop, (aug.out.1, aug.out.0), aug.dct);
+    let size = want.map_or((crop.w, crop.h), |r| (r[2] as f64, r[3] as f64));
+    let plan = CropPlan::for_output(hd, crop, size, (aug.out.1, aug.out.0), aug.dct, aug.interp);
     let mut res = reserve(b, plan.bytes())?;
     let d = dec
         .decode_into(jpeg, &plan, res.buf(b, plan.bytes()))
@@ -2348,7 +2356,14 @@ fn decode_one_cpu(
                 h: (crop.y + crop.h).clamp(y0 + 1.0, hf) - y0,
             }
         };
-        let plan = CropPlan::for_output(hd, inner, (aug.out.1, aug.out.0), aug.dct);
+        let plan = CropPlan::for_output(
+            hd,
+            inner,
+            (crop.w, crop.h),
+            (aug.out.1, aug.out.0),
+            aug.dct,
+            aug.interp,
+        );
         grow(&mut cr.scratch, plan.bytes());
         let d = dec
             .decode_into(jpeg, &plan, &mut cr.scratch[..plan.bytes()])

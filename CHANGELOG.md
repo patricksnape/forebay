@@ -327,6 +327,9 @@ All notable changes to forebay are recorded here. The format follows
 
 ### Fixed
 
+- The edge pixels of a cropped JPEG weigh the source pixels just past the crop, as they do for every other format and
+  for nvJPEG. The CPU's JPEG decode left those pixels out, so the outer two pixels of a crop could be off by up to 30
+  levels. Decoding them makes pipelines that are limited by JPEG decoding a few per cent slower.
 - A `CenterCrop` larger than the resized image, or than the stored one, adds black borders as torchvision's does. It
   stretched the image to the crop, without a warning.
 - A column name that the dataset does not store, a kernel input that the batch does not hold and `Normalize(0.5, 0.5)`
