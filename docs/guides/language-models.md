@@ -257,7 +257,7 @@ row of a table:
 conversation ends before that image, and the image is left out of the row with its pixels (`image_index` says which
 images a row kept).
 
-A processor of this family resizes an image, cuts it into 512 x 512 patches, and adds an overview: the whole image
+SmolVLM's processor resizes an image, cuts it into 512 x 512 patches, and adds an overview: the whole image
 resized to one patch. The patches and the overview are two `forebay.Image` sources of the one column:
 
 | Source | Delivers |
@@ -272,8 +272,8 @@ well, so the pixels are the processor's. `forebay.Interpolation.LANCZOS` is the 
 a source you do not need, and add one for each further size.
 
 Whole images of a conversation take one `forebay.Resize((height, width))` and no other transform. Normalise them in a
-`.map`, as below. `tokenize` accepts processors that resize to a longest edge and split images into square patches, as
-Idefics3's does (SmolVLM, Idefics3), and refuses others.
+`.map`, as below. `tokenize` accepts the processors of Idefics3 and SmolVLM, and those of
+[Qwen2-VL, Qwen2.5-VL and Qwen3-VL](#qwen-vl). It refuses others.
 
 A conversation is one row, so it is one example: its ids, masks and images are in the same slot of the same step, and
 an image that fails to decode replaces the whole conversation with another of its batch. `forebay.Fields(*forebay.ingest.Chat.COLUMNS)`
@@ -299,6 +299,39 @@ Lanczos filters round differently (at most 6 levels, 0.12 on average, for the ex
 
 ```text
 (3, 2010) (3, 30, 3, 512, 512)
+```
+
+### Qwen-VL
+
+A Qwen processor resizes an image once, to sides that are multiples of 28 pixels (32 for Qwen3-VL) and an area between
+its `min_pixels` and `max_pixels`, and cuts it into 14 x 14 patches (16 x 16). It has no overview, so one source reads
+the images: `forebay.Image(Chat.IMAGES, name="patches", select=forebay.Patches())` delivers `(patches, 3, 14, 14)`,
+`uint8`, in the order the model merges them. Set the pixel limits on the processor you give to `tokenize`.
+
+The dataset has two more columns, which you add to `forebay.Fields`:
+
+| Column | Holds |
+|---|---|
+| `image_grid_thw` | per image, `(1, rows, columns)` of its patches |
+| `position_ids` | per id, Qwen's `(time, height, width)` position in its conversation |
+
+The function below makes the model's inputs from a batch. The conversations of a batch lie end to end in one row, so no id is padding.
+The patches cross to the GPU as `uint8`, an eighth of the bytes of the processor's `pixel_values`, and are normalised
+there.
+
+```python
+--8<-- "snippets/qwen_vl_map.py"
+```
+
+Call the model with `use_cache=False`. Transformers separates packed conversations by their positions only without a
+cache. With one, each conversation also attends to those before it, and nothing warns you.
+
+```python
+--8<-- "snippets/qwen_vl.py"
+```
+
+```text
+(1, 1098) (3864, 1176)
 ```
 
 ## Windows

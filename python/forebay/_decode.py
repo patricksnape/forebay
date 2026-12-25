@@ -17,7 +17,7 @@ import numpy as np
 
 from forebay import _trace
 from forebay.keys import _ZEROED, Meta, field_of, is_null_of, length_of, offsets_of
-from forebay.options import DType
+from forebay.options import DType, Interpolation
 
 if TYPE_CHECKING:
     from forebay import Pipeline, _Lane
@@ -31,6 +31,8 @@ OptionValue: TypeAlias = bool | int | float | str | Sequence[int]
 #: options: "patches", the batch key of the patches, and `whole_option(key)`, `[height, width,
 #: filter]`, for each batch key of whole images.
 CHAT_IMAGES = "chat_images"
+#: The numbers its options and containers give the filters it resizes with (`resample::Filter`).
+FILTERS = {Interpolation.BILINEAR: 0, Interpolation.BICUBIC: 1, Interpolation.LANCZOS: 4}
 #: The whole images no `transform` has sized.
 UNSIZED = [0, 0, 0]
 

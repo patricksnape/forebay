@@ -3,20 +3,20 @@
 //!
 //! A row's value is a container that `forebay.ingest.tokenize(column=forebay.ingest.Chat(images=...))` writes: the
 //! row's images, each with the sizes the processor's rule gives it, so the token ids written beside them and the
-//! pixels delivered here come from one decision. The decoder decodes each image to 8-bit RGB and resizes it (Lanczos,
-//! 3 lobes) to its first size (the longest edge rule), then to its second (multiples of the patch). From that it
-//! writes the outputs asked for, each ragged, uint8 and channels first, in the order of the row's images:
+//! pixels delivered here come from one decision. The decoder decodes each image to 8-bit RGB and resizes it with the
+//! processor's filter to its first size, then to its second (multiples of the patch; the same size where a processor
+//! resizes once). From that it writes the outputs asked for, each ragged, uint8 and channels first, in the order of the row's images:
 //!
-//! - option `patches`, an output's name: the image's `rows x cols` patches in row-major order, `(patches, 3, side,
-//!   side)`. An image without a grid (one that fits one patch) has none.
+//! - option `patches`, an output's name: the image's `rows x cols` patches, `(patches, 3, side, side)`: blocks of
+//!   `merge x merge` patches in row-major order, and each block's patches in row-major order. An image without a grid (one that fits one patch) has none.
 //! - options `image.<name>`, `[height, width, filter]`: the whole image resized to that size with [`Filter`]
 //!   `filter`, `(images, 3, height, width)`. A size of 0 0 is one the pipeline has yet to choose.
 //!
 //! The column's kind gives the side of a patch, `(None, 3, side, side)`; a container written for another side fails
 //! the batch (the index and the kind disagree).
 //!
-//! Container (little-endian): `b"FBTL"`, version `u32` (1), side `u32`, images `u32`, then per image `len u64`,
-//! `width height u32` (stored), `width height u32` (first resize), `width height u32` (second resize), `rows cols
+//! Container (little-endian): `b"FBTL"`, version `u32` (2), side `u32`, images `u32`, the resizes' [`Filter`] `u32`,
+//! merge `u32`, then per image `len u64`, `width height u32` (stored), `width height u32` (first resize), `width height u32` (second resize), `rows cols
 //! u32` (the grid; 0 0: no grid), then the images' bytes end to end.
 use fast_image_resize::FilterType;
 use forebay_codec::image::resample::Filter;
@@ -35,10 +35,12 @@ pub const CHAT_IMAGES: Registration<ChatImages> = Registration::new(
 );
 
 const MAGIC: &[u8; 4] = b"FBTL";
-const HEADER: usize = 16;
+const HEADER: usize = 24;
 const ENTRY: usize = 40;
-/// The largest side an image is resized to (the processors' 4k bound).
+/// The largest side of an output.
 const MAX_SIDE: u32 = 4096;
+/// The most pixels an image is resized to.
+const MAX_PIXELS: u64 = 1 << 25;
 /// What the options of whole images start with, before the output's name.
 const WHOLE: &str = "image.";
 
@@ -80,14 +82,7 @@ fn open(spec: &Spec) -> Result<ChatImages, String> {
         if !(0..=MAX_SIDE as i64).contains(&h) || !(0..=MAX_SIDE as i64).contains(&w) {
             return Err(format!("option {key:?}: {h}x{w} is not in [1, {MAX_SIDE}]"));
         }
-        let filter = [
-            (Filter::Bilinear, FilterType::Bilinear),
-            (Filter::Bicubic, FilterType::CatmullRom), // (Keys a = -0.5: PIL's bicubic)
-            (Filter::Lanczos, FilterType::Lanczos3),
-        ]
-        .into_iter()
-        .find_map(|(a, b)| (a.mode() as i64 == f).then_some(b))
-        .ok_or_else(|| {
+        let filter = filter_of(f).ok_or_else(|| {
             format!("option {key:?}: these images resize with bilinear, bicubic or Lanczos filters")
         })?;
         let (h, w) = (h as usize, w as usize);
@@ -98,6 +93,17 @@ fn open(spec: &Spec) -> Result<ChatImages, String> {
         return Err("nothing to deliver: give \"patches\" or an \"image.<name>\"".into());
     }
     Ok(d)
+}
+
+/// The convolution of [`Filter`] number `f`.
+fn filter_of(f: i64) -> Option<FilterType> {
+    [
+        (Filter::Bilinear, FilterType::Bilinear),
+        (Filter::Bicubic, FilterType::CatmullRom), // (Keys a = -0.5: PIL's bicubic)
+        (Filter::Lanczos, FilterType::Lanczos3),
+    ]
+    .into_iter()
+    .find_map(|(a, b)| (a.mode() as i64 == f).then_some(b))
 }
 
 /// An output of whole images.
@@ -114,6 +120,14 @@ pub struct ChatImages {
     side: usize,
     patches: bool,
     whole: Vec<Whole>,
+}
+
+/// A container's images, and how they are resized and cut.
+struct Images<'a> {
+    entries: Vec<Entry<'a>>,
+    filter: FilterType,
+    /// Patches per side of the blocks that order an image's patches.
+    merge: usize,
 }
 
 /// One image of a container.
@@ -141,14 +155,18 @@ fn u32_at(b: &[u8], at: usize) -> u32 {
 
 impl ChatImages {
     /// The images of a container, checked: sizes in bounds, grids that match the second size, bytes present.
-    fn parse<'a>(&self, b: &'a [u8]) -> Result<Vec<Entry<'a>>, DecodeError> {
+    fn parse<'a>(&self, b: &'a [u8]) -> Result<Images<'a>, DecodeError> {
         if b.is_empty() {
-            return Ok(Vec::new());
+            return Ok(Images {
+                entries: Vec::new(),
+                filter: FilterType::Bilinear,
+                merge: 1,
+            });
         }
         if b.len() < HEADER || &b[..4] != MAGIC {
             return Err(corrupt("not a chat_images container"));
         }
-        if u32_at(b, 4) != 1 {
+        if u32_at(b, 4) != 2 {
             return Err(corrupt(format!(
                 "chat_images container version {}",
                 u32_at(b, 4)
@@ -162,6 +180,12 @@ impl ChatImages {
             )));
         }
         let n = u32_at(b, 12) as usize;
+        let filter = filter_of(u32_at(b, 16) as i64)
+            .ok_or_else(|| corrupt(format!("resize filter {}", u32_at(b, 16))))?;
+        let merge = u32_at(b, 20);
+        if merge == 0 {
+            return Err(corrupt("blocks of 0 patches"));
+        }
         let mut at = HEADER
             .checked_add(n.checked_mul(ENTRY).ok_or_else(|| corrupt("image count"))?)
             .ok_or_else(|| corrupt("image count"))?;
@@ -181,15 +205,21 @@ impl ChatImages {
                 }
             }
             for (w, h) in [first, second] {
-                if w > MAX_SIDE || h > MAX_SIDE {
+                if w as u64 * h as u64 > MAX_PIXELS {
                     return Err(corrupt(format!(
-                        "image {i}: resized to {w}x{h}, past {MAX_SIDE}"
+                        "image {i}: resized to {w}x{h}, past {MAX_PIXELS} pixels"
                     )));
                 }
             }
             let fits = match grid {
                 (0, 0) => second == (tile, tile),
-                (r, c) => r > 0 && c > 0 && second == (c * tile, r * tile),
+                (r, c) => {
+                    let covers = |n: u32, side: u32| n > 0 && n.checked_mul(tile) == Some(side);
+                    covers(r, second.1)
+                        && covers(c, second.0)
+                        && r.is_multiple_of(merge)
+                        && c.is_multiple_of(merge)
+                }
             };
             if !fits {
                 return Err(corrupt(format!(
@@ -210,7 +240,11 @@ impl ChatImages {
             });
             at = end;
         }
-        Ok(out)
+        Ok(Images {
+            entries: out,
+            filter,
+            merge: merge as usize,
+        })
     }
 }
 
@@ -231,13 +265,19 @@ fn resize(
     pass(pass(rgb, from, rows)?, rows, to)
 }
 
+/// The (row, column) of each patch of a grid, a block of `m x m` after another.
+fn in_blocks(rows: usize, cols: usize, m: usize) -> impl Iterator<Item = (usize, usize)> {
+    let blocks = (0..rows / m).flat_map(move |r| (0..cols / m).map(move |c| (r, c)));
+    blocks.flat_map(move |(r, c)| (0..m * m).map(move |k| (r * m + k / m, c * m + k % m)))
+}
+
 impl CpuDecoder for ChatImages {
     fn outputs(&self) -> &[Output] {
         &self.outputs
     }
 
     fn measure(&self, item: &Item<'_>, rows: &mut [usize]) -> Outcome {
-        let images = self.parse(item.bytes)?;
+        let images = self.parse(item.bytes)?.entries;
         rows.fill(images.len());
         if self.patches {
             rows[0] = images.iter().map(Entry::patches).sum();
@@ -254,7 +294,8 @@ impl CpuDecoder for ChatImages {
         let t = self.side;
         let patch = 3 * t * t;
         let mut at = 0;
-        for (i, e) in self.parse(item.bytes)?.iter().enumerate() {
+        let images = self.parse(item.bytes)?;
+        for (i, e) in images.entries.iter().enumerate() {
             let (rgb, w, h) = forebay_codec::image::transcode::decode_rgb(e.bytes)
                 .map_err(|err| corrupt(format!("image {i}: {err}")))?;
             if (w, h) != e.stored {
@@ -263,13 +304,13 @@ impl CpuDecoder for ChatImages {
                     e.stored.0, e.stored.1
                 )));
             }
-            let first = resize(rgb, e.stored, e.first, FilterType::Lanczos3)?;
-            let mut image = resize(first, e.first, e.second, FilterType::Lanczos3)?;
+            let first = resize(rgb, e.stored, e.first, images.filter)?;
+            let mut image = resize(first, e.first, e.second, images.filter)?;
             if self.patches {
                 let slot = out.get::<u8>(0)?;
                 let (rows, cols) = (e.grid.0 as usize, e.grid.1 as usize);
                 let width = cols * t;
-                for (r, c) in (0..rows).flat_map(|r| (0..cols).map(move |c| (r, c))) {
+                for (r, c) in in_blocks(rows, cols, images.merge) {
                     let from = &image[(r * t * width + c * t) * 3..];
                     to_planar(from, width, &mut slot[at..at + patch], (t, t), false);
                     at += patch;
@@ -305,10 +346,16 @@ mod tests {
     /// An image of a test container: encoded bytes, stored size, first size, second size, grid.
     type Image = (Vec<u8>, (u32, u32), (u32, u32), (u32, u32), (u32, u32));
 
-    /// A container of `images` for tiles of `tile`.
+    /// A container of `images` for patches of `tile`, resized with a Lanczos filter.
     fn container(tile: u32, images: &[Image]) -> Vec<u8> {
+        blocks(tile, 1, images)
+    }
+
+    /// The same, with patches in blocks of `merge x merge`.
+    fn blocks(tile: u32, merge: u32, images: &[Image]) -> Vec<u8> {
         let mut b = MAGIC.to_vec();
-        for v in [1, tile, images.len() as u32] {
+        let filter = Filter::Lanczos.mode() as u32;
+        for v in [2, tile, images.len() as u32, filter, merge] {
             b.extend(v.to_le_bytes());
         }
         for (bytes, s, f, sec, g) in images {
@@ -375,6 +422,33 @@ mod tests {
         assert_eq!(of(0)[48..52], red(4..8));
         assert_eq!(of(2)[..8], red(0..8));
         assert_eq!(of(1).len(), 2 * 3 * 2 * 4);
+    }
+
+    #[test]
+    fn patches_come_block_after_block() {
+        let order: Vec<_> = in_blocks(2, 4, 2).collect();
+        let first = [(0, 0), (0, 1), (1, 0), (1, 1)];
+        assert_eq!(order[..4], first);
+        assert_eq!(order[4..], first.map(|(r, c)| (r, c + 2)));
+        let dec = decoder(&[patches()]).unwrap();
+        let grid = |r, c| {
+            (
+                png(4 * c, 4 * r),
+                (4 * c, 4 * r),
+                (4 * c, 4 * r),
+                (4 * c, 4 * r),
+                (r, c),
+            )
+        };
+        let whole = blocks(4, 2, &[grid(2, 4)]);
+        let mut rows = [0];
+        dec.measure(&Item::new(&whole, 0, 0), &mut rows).unwrap();
+        assert_eq!(rows, [8]);
+        let cut = blocks(4, 2, &[grid(1, 4)]);
+        assert!(matches!(
+            dec.measure(&Item::new(&cut, 0, 0), &mut rows),
+            Err(DecodeError::Corrupt(_))
+        ));
     }
 
     #[test]

@@ -4646,21 +4646,20 @@ class Pipeline:
         whole = {_decode.whole_option(c) for c in cols}
         found = whole & {k for d in lanes for k in d.decoder.options}
         a = ops[0] if len(ops) == 1 else None
-        filters = {Interpolation.BILINEAR: 0, Interpolation.BICUBIC: 1, Interpolation.LANCZOS: 4}
         if (
             len(found) != len(whole)
             or dtype is not None
             or not isinstance(a, Resize)
             or not isinstance(a.size, tuple)
             or a.fit is not Fit.SQUASH
-            or a.interpolation not in filters
+            or a.interpolation not in _decode.FILTERS
         ):
             raise ValueError(
                 f"transform: {list(cols)}: the whole images of conversations take one "
                 "forebay.Resize((height, width)), bilinear, bicubic or Lanczos, and their patches "
                 "(select=) none: transform the batch in a .map"
             )
-        size = [int(a.size[0]), int(a.size[1]), filters[a.interpolation]]
+        size = [int(a.size[0]), int(a.size[1]), _decode.FILTERS[a.interpolation]]
         done = []
         for d in self._decoders:
             mine = found & set(d.decoder.options)

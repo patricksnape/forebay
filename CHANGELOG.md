@@ -9,6 +9,10 @@ All notable changes to forebay are recorded here. The format follows
 
 ### Added
 
+- `forebay.ingest.tokenize(column=forebay.ingest.Chat(images=...))` takes the processors of Qwen2-VL, Qwen2.5-VL and
+  Qwen3-VL, and writes `image_grid_thw` and `position_ids` beside the other columns.
+  `forebay.Image(forebay.ingest.Chat.IMAGES, select=forebay.Patches())` delivers their patches, which equal the
+  processor's.
 - `forebay.Interpolation.LANCZOS` resizes images with PIL's antialiased Lanczos filter, on the CPU and the GPU.
 - `Plan(units=forebay.Patches((height, width)))` cuts patches of 2D images at their own resolution, at random
   (`per_row=` of each image) or on a grid (`at=forebay.Grid(stride=)`). Masks, one-channel images,

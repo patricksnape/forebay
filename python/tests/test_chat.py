@@ -221,6 +221,7 @@ def test_the_size_of_an_image_processor_is_a_mapping_or_a_size_dict() -> None:
             size=kind(longest_edge=1456),
             max_image_size=kind(longest_edge=364),
             do_image_splitting=True,
+            resample=1,
         )
         rule = _Rule(ip)
         assert (rule.longest, rule.tile) == (1456, 364)

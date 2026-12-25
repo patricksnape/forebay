@@ -4,6 +4,8 @@ Each record is a conversation whose messages hold image placeholders, and a list
 conversation is rendered and masked as `forebay.ingest.Chat` renders text conversations; then each
 placeholder is expanded into the ids the vision-language model's processor gives an image of that
 size, and the images are written beside the ids with the sizes the processor's rule resizes them to.
+Two families of processors have a rule here: Idefics3's (SmolVLM) and Qwen2-VL's (Qwen2.5-VL,
+Qwen3-VL).
 `forebay.Image(forebay.ingest.Chat.IMAGES)` reads them as the processor's pixels: its patches
 (`select=forebay.Patches()`), and the whole images.
 """
@@ -19,11 +21,13 @@ from collections.abc import Mapping, Sequence
 from typing import TYPE_CHECKING, Any
 
 import numpy as np
+from numpy.typing import NDArray
 
+from forebay._decode import FILTERS
 from forebay._indexed import Indexed
 from forebay._output import Output
 from forebay.kinds import Kind
-from forebay.options import Codec, DType
+from forebay.options import Codec, DType, Interpolation
 from forebay.text import local_path
 
 if TYPE_CHECKING:
@@ -32,6 +36,11 @@ if TYPE_CHECKING:
 #: The processors' bound on a resized image's side.
 _MAX_SIDE = 4096
 _MAGIC = b"FBTL"
+#: What a rule makes of a `(width, height)` image: its size after the first resize, after the
+#: second, and its `(rows, columns)` of patches, 0 0 for an image with none.
+_Sizes = tuple[tuple[int, int], tuple[int, int], tuple[int, int]]
+#: Filters by PIL's `Resampling` number, which a processor's `resample` is.
+_FILTERS = {1: Interpolation.LANCZOS, 2: Interpolation.BILINEAR, 3: Interpolation.BICUBIC}
 
 
 def _processor(source: object) -> Any:
@@ -65,8 +74,23 @@ def _longest_edge(size: Any) -> int | None:
     return None if edge is None else int(edge)
 
 
+def _filter(ip: Any) -> Interpolation:
+    """The filter image processor `ip` resizes with."""
+    resample = getattr(ip, "resample", None)
+    f = _FILTERS.get(int(resample or 0))
+    if f is None:
+        raise ValueError(
+            f"forebay.ingest.Chat(images=): the image processor resizes with {resample!r}, not "
+            "a bilinear, bicubic or Lanczos filter"
+        )
+    return f
+
+
 class _Rule:
     """The resize-and-split rule of an Idefics3-family image processor (SmolVLM, Idefics3)."""
+
+    #: Patches come one by one, in row-major order.
+    merge = 1
 
     def __init__(self, ip: Any) -> None:
         kind = type(ip).__name__
@@ -76,17 +100,17 @@ class _Rule:
             raise ValueError(
                 f"forebay.ingest.Chat(images=): the image processor {kind} is not one forebay "
                 "delivers pixels for: those that resize to a longest edge and split into square "
-                "tiles (Idefics3ImageProcessor: SmolVLM, Idefics3)"
+                "tiles (Idefics3ImageProcessor: SmolVLM, Idefics3), and those of Qwen2-VL, "
+                "Qwen2.5-VL and Qwen3-VL (Qwen2VLImageProcessor)"
             )
+        self.filter = _filter(ip)
         self.resize = bool(getattr(ip, "do_resize", True))
         self.longest = longest
         self.tile = tile
         self.split = bool(ip.do_image_splitting)
 
-    def sizes(self, w: int, h: int) -> tuple[tuple[int, int], tuple[int, int], tuple[int, int]]:
-        """((width, height) after the first resize, after the second, (rows, cols) of tiles).
-
-        0 0: none."""
+    def sizes(self, w: int, h: int) -> _Sizes:
+        """The sizes and the grid of a `w` x `h` image."""
         if self.resize:
             if w >= h:
                 w1, h1 = self.longest, int(self.longest / (w / h))
@@ -114,10 +138,102 @@ class _Rule:
         return (w1, h1), (w2, h2), grid
 
 
+class _QwenRule:
+    """The resize-and-split rule of a Qwen2-VL-family image processor.
+
+    One resize, to sides that are multiples of `patch x merge` pixels, within the processor's
+    pixel limits."""
+
+    def __init__(self, ip: Any) -> None:
+        self.ip = ip
+        self.tile, self.merge = int(ip.patch_size), int(ip.merge_size)
+        size = ip.size
+        self.least = int(size.get("shortest_edge") or ip.min_pixels)
+        self.most = int(size.get("longest_edge") or ip.max_pixels)
+        self.filter = _filter(ip)
+        if not getattr(ip, "do_resize", True):
+            raise ValueError("forebay.ingest.Chat(images=): the image processor must resize images")
+
+    @staticmethod
+    def reads(ip: Any) -> bool:
+        """Whether `ip` is of this family."""
+        return all(hasattr(ip, a) for a in ("patch_size", "merge_size", "temporal_patch_size"))
+
+    def sizes(self, w: int, h: int) -> _Sizes:
+        """The sizes and the grid of a `w` x `h` image."""
+        if max(w, h) > 200 * min(w, h):
+            raise ValueError(
+                f"forebay.ingest.Chat(images=): the processor refuses a {w}x{h} image: one side is "
+                "more than 200 times the other"
+            )
+        f = self.tile * self.merge
+        # (round() rounds halves to even, as the processor's does)
+        h1, w1 = round(h / f) * f, round(w / f) * f
+        if h1 * w1 > self.most:
+            by = math.sqrt(h * w / self.most)
+            h1, w1 = (max(f, math.floor(x / by / f) * f) for x in (h, w))
+        elif h1 * w1 < self.least:
+            by = math.sqrt(self.least / (h * w))
+            h1, w1 = (math.ceil(x * by / f) * f for x in (h, w))
+        rows, cols = h1 // self.tile, w1 // self.tile
+        # (transformers 4 takes no None for the third argument)
+        theirs = int(self.ip.get_number_of_image_patches(h, w, {}))
+        if theirs != rows * cols:
+            raise ValueError(
+                f"forebay.ingest.Chat(images=): the image processor {type(self.ip).__name__} cuts "
+                f"a {w}x{h} image into {theirs} patches, not {rows * cols}: its resize rule is not "
+                "Qwen2-VL's"
+            )
+        return (w1, h1), (w1, h1), (rows, cols)
+
+
+class _QwenExpansion:
+    """The ids a Qwen processor puts in place of one image placeholder: one per block of patches."""
+
+    def __init__(self, proc: Any, rule: _QwenRule) -> None:
+        self.rule = rule
+        self.token = str(getattr(proc, "image_token", "<|image_pad|>"))
+        tok = proc.tokenizer
+        self.id = int(tok.convert_tokens_to_ids(self.token))
+        #: The ids that open and close an image, which go when the image does.
+        self.around = tuple(
+            int(tok.convert_tokens_to_ids(t)) for t in ("<|vision_start|>", "<|vision_end|>")
+        )
+
+    def __call__(self, w: int, h: int) -> list[int]:
+        rows, cols = self.rule.sizes(w, h)[2]
+        return [self.id] * (rows * cols // self.rule.merge**2)
+
+
+def _positions(
+    n: int, spans: Sequence[tuple[int, int]], grids: Sequence[tuple[int, int]], merge: int
+) -> NDArray[np.int64]:
+    """Qwen's (time, height, width) position of each of `n` ids, `(n, 3)`.
+
+    Text counts up. An image's ids share one time and take its blocks' rows and columns, and the
+    text after it goes on past the largest of them."""
+    out = np.empty((n, 3), np.int64)
+    at = pos = 0
+    for (start, end), grid in zip(spans, grids):
+        rows, cols = grid[0] // merge, grid[1] // merge
+        out[at:start] = np.arange(pos, pos + start - at)[:, None]
+        pos += start - at
+        out[start:end, 0] = pos
+        out[start:end, 1] = pos + np.repeat(np.arange(rows), cols)
+        out[start:end, 2] = pos + np.tile(np.arange(cols), rows)
+        pos += max(rows, cols)
+        at = end
+    out[at:] = np.arange(pos, pos + n - at)[:, None]
+    return out
+
+
 class _Expansion:
     """The ids a processor puts in place of one image placeholder, for each image size.
 
     Each size is probed once."""
+
+    #: The ids beside an expansion are the text's.
+    around: tuple[int, ...] = ()
 
     def __init__(self, proc: Any, rule: _Rule) -> None:
         self.proc, self.rule = proc, rule
@@ -183,13 +299,11 @@ def _image_bytes(path: str, column: str, v: Any) -> bytes:
 
 
 def _container(
-    tile: int,
-    images: Sequence[
-        tuple[bytes, tuple[int, int], tuple[tuple[int, int], tuple[int, int], tuple[int, int]]]
-    ],
+    rule: _Rule | _QwenRule, images: Sequence[tuple[bytes, tuple[int, int], _Sizes]]
 ) -> bytes:
     """A row's images as the `chat_images` decoder reads them."""
-    head = [_MAGIC, struct.pack("<III", 1, tile, len(images))]
+    by = FILTERS[rule.filter]
+    head = [_MAGIC, struct.pack("<5I", 2, rule.tile, len(images), by, rule.merge)]
     for b, (w, h), ((w1, h1), (w2, h2), (r, c)) in images:
         head.append(struct.pack("<Q8I", len(b), w, h, w1, h1, w2, h2, r, c))
     return b"".join(head + [b for b, _, _ in images])
@@ -210,14 +324,23 @@ def tokenize_vision(
     if chat.max_length is not None and chat.max_length < 1:
         raise ValueError(f"forebay.ingest.Chat(max_length=): {chat.max_length} is not positive")
     proc = _processor(tokenizer)
-    rule = _Rule(proc.image_processor)
-    expand = _Expansion(proc, rule)
+    rule: _Rule | _QwenRule
+    expand: _Expansion | _QwenExpansion
+    if _QwenRule.reads(proc.image_processor):
+        rule = _QwenRule(proc.image_processor)
+        expand = _QwenExpansion(proc, rule)
+    else:
+        rule = _Rule(proc.image_processor)
+        expand = _Expansion(proc, rule)
+    qwen = isinstance(rule, _QwenRule)
     render = _ChatRenderer(
         proc.tokenizer,
         chat.template if chat.template is not None else getattr(proc, "chat_template", None),
     )
     cols: dict[str, list[Any]] = {c: [] for c in chat.COLUMNS}
     cols[chat.IMAGES] = []
+    if qwen:
+        cols |= {"image_grid_thw": [], "position_ids": []}
     blob = dest.path("images", ".bin")
     at = 0
     with open(blob, "wb") as out:
@@ -251,16 +374,13 @@ def tokenize_vision(
                         full_mask.append(int(m))
                 cut = len(full) if chat.max_length is None else min(len(full), chat.max_length)
                 # An image cut through is dropped whole: the cut moves to its start.
-                for (
-                    s,
-                    e_,
-                ) in spans:
+                for s, e_ in spans:
+                    s -= int(s > 0 and full[s - 1] in expand.around)
+                    e_ += int(e_ < len(full) and full[e_] in expand.around)
                     if s < cut < e_:
                         cut = s
                 kept = [i for i, (_, e_) in enumerate(spans) if e_ <= cut]
-                row = _container(
-                    rule.tile, [(data[i], sizes[i], rule.sizes(*sizes[i])) for i in kept]
-                )
+                row = _container(rule, [(data[i], sizes[i], rule.sizes(*sizes[i])) for i in kept])
                 out.write(row)
                 cols[chat.IMAGES].append((blob, at, len(row)))
                 at += len(row)
@@ -270,6 +390,12 @@ def tokenize_vision(
                 cols["image_starts"].append(np.asarray([spans[i][0] for i in kept], np.int64))
                 cols["image_patches"].append(np.asarray([r * c for r, c in grids], np.int64))
                 cols["image_index"].append(np.asarray(kept, np.int64))
+                if qwen:
+                    grid = np.asarray([(1, r, c) for r, c in grids], np.int64).reshape(-1, 3)
+                    cols["image_grid_thw"].append(grid)
+                    cols["position_ids"].append(
+                        _positions(cut, [spans[i] for i in kept], grids, rule.merge)
+                    )
     if not cols["input_ids"]:
         raise ValueError("forebay.ingest.tokenize: no conversations")
     kind = Kind(Codec.IMAGES, DType.UINT8, (None, 3, rule.tile, rule.tile))

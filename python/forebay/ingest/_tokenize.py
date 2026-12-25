@@ -77,8 +77,10 @@ class Chat:
     never supervised. The dataset written holds one row per conversation, so a conversation and its
     images are one example: its list columns `COLUMNS` (read with `Fields`) and its images in the
     blob column `IMAGES`, which `forebay.Image(forebay.ingest.Chat.IMAGES)` reads as the
-    processor's pixels. The processor must resize to
-    a longest edge and split into square tiles, as Idefics3's does (SmolVLM, Idefics3).
+    processor's pixels. The processor is an Idefics3's (SmolVLM, Idefics3) or a Qwen2-VL's
+    (Qwen2-VL, Qwen2.5-VL, Qwen3-VL). A Qwen's dataset has two more list columns, `image_grid_thw`
+    (per image, its frames, rows and columns of patches) and `position_ids` (per id, its time,
+    height and width).
 
     Args:
         column: The field holding each record's messages.
