@@ -763,7 +763,7 @@ def step_engine_bench():
 
 
 def step_hw_sweep(box_s=420):
-    """jpeg=fb.Jpeg.HARDWARE (the A100 JPEG engine + CPU threads) vs CPU decode, and decode_chunk at high thread counts."""
+    """jpeg=fb.On.HARDWARE (the A100 JPEG engine + CPU threads) vs CPU decode, and decode_chunk at high thread counts."""
     link()
     rc, dt, tail = sh([PY, "-u", "/home/psnape/git/forebay/bench/train/loader_sweep.py",
                        "--index", f"{S}/datasets/zoo/in500-index", "--primed", f"{S}/datasets/zoo/in500-cls-primed3",

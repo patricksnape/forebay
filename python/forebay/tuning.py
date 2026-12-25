@@ -36,7 +36,7 @@ from forebay._checks import (
 from forebay._paths import path_str
 from forebay import errors
 from forebay.host import available_ram_bytes, cores, rss_bytes as _rss_bytes  # noqa: F401
-from forebay.options import CacheStore, Decompress, Jpeg, Option, Placement, VideoDecode
+from forebay.options import CacheStore, On, Option, Placement, VideoDecode
 
 if TYPE_CHECKING:
     from forebay import Dataset, Pipeline
@@ -208,10 +208,10 @@ class Image:
         decode_chunk: The decode jobs a decode thread takes from the shared queue at a time (default
             1). Taking several with one lock reduces contention at high thread counts, at the cost
             of a few items of imbalance at the end of each batch.
-        hw_jpeg_batch: With `jpeg=forebay.Jpeg.HARDWARE`, the images per batched nvJPEG call
+        hw_jpeg_batch: With `jpeg=forebay.On.HARDWARE`, the images per batched nvJPEG call
             (default 64). Shorter chunks are padded to this size.
-        hw_jpeg_workers: With `jpeg=forebay.Jpeg.HARDWARE`, the batched nvJPEG workers (default 4).
-        gpu_huffman_px: With `jpeg=forebay.Jpeg.GPU`, images above this many pixels run nvJPEG's
+        hw_jpeg_workers: With `jpeg=forebay.On.HARDWARE`, the batched nvJPEG workers (default 4).
+        gpu_huffman_px: With `jpeg=forebay.On.GPU`, images above this many pixels run nvJPEG's
             Huffman decode on the GPU, and smaller ones on the decode threads (default 1,000,000).
             Lower it when the CPU is the bottleneck and the GPU has room.
         gpu_pool_mb: With a window plan, the GPU decoded pool in MiB of VRAM (default 0, off). A
@@ -325,7 +325,7 @@ class Pools:
             0, off). When it is full, it drops the data that the plan needs furthest ahead. The
             batches do not depend on it.
         gpu_pool_mb: The size of a pool in GPU memory, in MiB (default 0, off). For patches it keeps
-            the volume chunks decompressed there (`forebay.Decompress.GPU`), and later patches are
+            the volume chunks decompressed there (`decompress=forebay.On.GPU`), and later patches are
             cut from it with no read, upload or decompression; it works as `decoded_pool_mb` does,
             and a pipeline takes one of the two. For `forebay.Tensor` columns of raw items it keeps
             every row, when they all fit: they are loaded once, and each batch is gathered on the
@@ -790,7 +790,7 @@ def _pool_grid(pipe: "Pipeline", lanes: set[str]) -> dict[str, list[Any]]:
 
     set_already = pipe._tuning.pools if pipe._tuning is not None else Pools()
     if pipe._patches is not None and not set_already.decoded_pool_mb:
-        on_gpu = pipe._device is not None and pipe._patches.decompress is not Decompress.CPU
+        on_gpu = pipe._device is not None and pipe._patches.decompress is not On.CPU
         if on_gpu and _nvcomp_path() is not None:
             return {"pools.gpu_pool_mb": [1024, 4096]}
     if "tensor" in lanes and pipe._device is not None and pipe.plan._window is None:
@@ -836,10 +836,10 @@ def default_grid(pipe: "Pipeline") -> dict[str, list[Any]]:
         g["image.staging_buffers"] = [2, 3, 4, 6, 8]
         g["image.decode_chunk"] = [1, 4, 8, 16]
         assert pipe._image is not None
-        if pipe._image.jpeg == Jpeg.HARDWARE:
+        if pipe._image.jpeg == On.HARDWARE:
             g["image.hw_jpeg_batch"] = [16, 32, 64, 128]
             g["image.hw_jpeg_workers"] = [1, 2, 3, 4]
-        if pipe._image.jpeg == Jpeg.GPU:
+        if pipe._image.jpeg == On.GPU:
             g["image.gpu_huffman_px"] = [250_000, 1_000_000, 4_000_000]
     if "video" in lanes and pipe._video is not None:
         if pipe._video.decode != VideoDecode.CPU and pipe._device is not None:

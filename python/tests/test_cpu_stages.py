@@ -574,7 +574,7 @@ def test_cpu_pipeline_equals_gpu_pipeline(root):
     """The same pipeline on the CPU and on the GPU (resize=CPU: identical uint8 batches) gives the
     same augmented batches, to float rounding."""
     p = fb.Pipeline(
-        fb.Plan(fb.Dataset(root), global_batch_size=8, seed=3), fb.Image(resize_on=fb.ResizeOn.CPU)
+        fb.Plan(fb.Dataset(root), global_batch_size=8, seed=3), fb.Image(resize_on=fb.On.CPU)
     ).transform(fb.RandomResizedCrop(48), fb.HFlip(), *_PIPE_OPS)
     a = _first(p)["image"]
     b = _first(p.to_torch("cuda:0"))["image"].cpu().numpy()

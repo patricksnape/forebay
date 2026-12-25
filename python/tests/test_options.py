@@ -34,13 +34,13 @@ def test_strings_are_rejected_with_the_member_to_pass():
         lambda: fb.Pipeline(plan, fb.Image(jpeg="hardware")).transform(
             fb.RandomResizedCrop(224), fb.HFlip()
         ),
-        "forebay.Jpeg.HARDWARE",
+        "forebay.On.HARDWARE",
     )
     _rejects(
         lambda: fb.Pipeline(plan, fb.Image(resize_on="cpu")).transform(
             fb.RandomResizedCrop(224), fb.HFlip()
         ),
-        "forebay.ResizeOn.CPU",
+        "forebay.On.CPU",
     )
     _rejects(
         lambda: fb.Pipeline(plan, fb.Image(format="fbzc")).transform(
@@ -52,7 +52,7 @@ def test_strings_are_rejected_with_the_member_to_pass():
         lambda: fb.Pipeline(plan, fb.Image(decompress="gpu")).transform(
             fb.RandomResizedCrop(224), fb.HFlip()
         ),
-        "forebay.Decompress.GPU",
+        "forebay.On.GPU",
     )
     _rejects(
         lambda: fb.Pipeline(plan, fb.Image()).transform(
@@ -69,7 +69,7 @@ def test_strings_are_rejected_with_the_member_to_pass():
     )
     _rejects(lambda: fb.Python(lambda s: s, on_error="replace"), "forebay.OnError.REPLACE")
     _rejects(lambda: fb.Python(lambda s: s, blobs="bytes"), "forebay.Blobs.BYTES")
-    _rejects(lambda: fb.Tensor("image", decompress="cpu"), "forebay.Decompress.CPU")
+    _rejects(lambda: fb.Tensor("image", decompress="cpu"), "forebay.On.CPU")
     _rejects(lambda: fb.Tensor("x", dtype="float32"), "forebay.DType.FLOAT32")
     _rejects(lambda: fb.RandomErasing(mode="pixel"), "forebay.EraseMode.PIXEL")
     _rejects(lambda: fb.RandomNoise(dist="normal"), "forebay.Dist.NORMAL")
@@ -109,10 +109,10 @@ def test_subsets_are_checked():
         fb.writer.Image(fb.Codec.H264)
     with pytest.raises(ValueError, match="forebay.SourceKind.MANIFEST"):
         fb.Dataset("/d", kind=fb.SourceKind.PACK)
-    with pytest.raises(ValueError, match="needs resize_on=forebay.ResizeOn.GPU"):
-        fb.Pipeline(
-            fb.Plan(_UNREAD), fb.Image(jpeg=fb.Jpeg.GPU, resize_on=fb.ResizeOn.CPU)
-        ).transform(fb.RandomResizedCrop(224), fb.HFlip())
+    with pytest.raises(ValueError, match="needs resize_on=forebay.On.GPU"):
+        fb.Pipeline(fb.Plan(_UNREAD), fb.Image(jpeg=fb.On.GPU, resize_on=fb.On.CPU)).transform(
+            fb.RandomResizedCrop(224), fb.HFlip()
+        )
 
 
 def test_wire_names_round_trip():
@@ -252,3 +252,20 @@ def test_view_compares_a_window_with_other_orders(tmp_path):
     rows = plan.view(steps=8).samples["row"]
     other = blocks.view(steps=8, shuffle=fb.Shuffle.GLOBAL).samples["row"]
     np.testing.assert_array_equal(rows, other)
+
+
+def test_each_argument_takes_its_own_members_of_on():
+    for bad in (
+        lambda: fb.Image(jpeg=fb.On.AUTO),
+        lambda: fb.Image(jpeg2000=fb.On.HARDWARE),
+        lambda: fb.Image(tiff=fb.On.AUTO),
+        lambda: fb.Image(decompress=fb.On.HARDWARE),
+        lambda: fb.Image(resize_on=fb.On.HARDWARE),
+        lambda: fb.Tensor("x", decompress=fb.On.HARDWARE),
+    ):
+        with pytest.raises(ValueError, match="one of forebay.On.*got forebay.On"):
+            bad()
+    # A string's hint names a member that the argument takes.
+    _rejects(
+        lambda: fb.Image(jpeg="auto"), "one of forebay.On.CPU, forebay.On.GPU, forebay.On.HARDWARE"
+    )

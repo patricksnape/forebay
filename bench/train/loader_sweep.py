@@ -22,7 +22,7 @@ def make(index, primed, batch, res, threads, jpeg, num_classes=1000, reads="item
     import forebay as fb
     import torch
 
-    p = fb.Pipeline(fb.Plan(fb.Dataset(index), global_batch_size=batch, seed=0), fb.Image(jpeg=fb.Jpeg(jpeg), jpeg_share=share), fb.Fields("label")).transform(fb.RandomResizedCrop(res, scale=(0.08, 1.0)), fb.HFlip())
+    p = fb.Pipeline(fb.Plan(fb.Dataset(index), global_batch_size=batch, seed=0), fb.Image(jpeg=fb.On(jpeg), jpeg_share=share), fb.Fields("label")).transform(fb.RandomResizedCrop(res, scale=(0.08, 1.0)), fb.HFlip())
     if primed:
         from forebay.priming import primed_pipeline
 

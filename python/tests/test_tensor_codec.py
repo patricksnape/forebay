@@ -12,7 +12,7 @@ import pytest
 import forebay
 from forebay import writer
 from forebay.kinds import Kind, kinds
-from forebay.options import BlobFilter, Codec, Decompress, DType
+from forebay.options import BlobFilter, Codec, DType, On
 
 gpu = pytest.mark.skipif(
     os.environ.get("FOREBAY_GPU_TESTS") != "1", reason="needs FOREBAY_GPU_TESTS=1"
@@ -44,7 +44,7 @@ def _write(out: Path, codec: Codec) -> str:
     return str(out)
 
 
-def _pipe(uri: str, decompress: Decompress = Decompress.AUTO) -> forebay.Pipeline:
+def _pipe(uri: str, decompress: On = On.AUTO) -> forebay.Pipeline:
     plan = forebay.Plan(
         forebay.Dataset(uri), global_batch_size=10, seed=3, shuffle=forebay.Shuffle.NONE
     )
@@ -130,8 +130,8 @@ def test_compressed_tensors_round_trip_on_the_cpu(tmp_path: Path) -> None:
 
 
 @gpu
-@pytest.mark.parametrize("decompress", [Decompress.AUTO, Decompress.GPU, Decompress.CPU])
-def test_compressed_tensors_round_trip_on_the_gpu(tmp_path: Path, decompress: Decompress) -> None:
+@pytest.mark.parametrize("decompress", [On.AUTO, On.GPU, On.CPU])
+def test_compressed_tensors_round_trip_on_the_gpu(tmp_path: Path, decompress: On) -> None:
     torch = pytest.importorskip("torch")
     raw = _pipe(_write(tmp_path / "raw", Codec.RAW)).to_torch("cuda").steps()
     packed = _pipe(_write(tmp_path / "fbzc", Codec.FBZC), decompress).to_torch("cuda").steps()
@@ -147,8 +147,8 @@ def test_compressed_tensors_round_trip_on_the_gpu(tmp_path: Path, decompress: De
 def test_the_gpu_needs_a_cuda_pipeline(tmp_path: Path) -> None:
     uri = _write(tmp_path / "fbzc", Codec.FBZC)
     with pytest.raises(RuntimeError, match="CUDA"):
-        next(_pipe(uri, Decompress.GPU).to_numpy().steps())
-    _, b = next(_pipe(uri, Decompress.AUTO).to_numpy().steps())
+        next(_pipe(uri, On.GPU).to_numpy().steps())
+    _, b = next(_pipe(uri, On.AUTO).to_numpy().steps())
     _check(b)
 
 
@@ -167,10 +167,10 @@ def _big_ragged(i: int) -> np.ndarray:
 @gpu
 @pytest.mark.parametrize(
     ("decompress", "pinned_mb"),
-    [(Decompress.GPU, None), (Decompress.CPU, None), (Decompress.CPU, 0), (Decompress.CPU, 0.1)],
+    [(On.GPU, None), (On.CPU, None), (On.CPU, 0), (On.CPU, 0.1)],
 )
 def test_multi_chunk_and_ragged_items_decode_the_same_on_the_gpu(
-    tmp_path: Path, decompress: Decompress, pinned_mb: float | None
+    tmp_path: Path, decompress: On, pinned_mb: float | None
 ) -> None:
     # (CPU decode into pinned staging: all (default), none (0), or part, rest pageable (0.1 MiB))
     torch = pytest.importorskip("torch")
@@ -193,7 +193,7 @@ def test_multi_chunk_and_ragged_items_decode_the_same_on_the_gpu(
     writer.write(str(tmp_path / "raw"), schema_raw, [batch])
     writer.write(str(tmp_path / "z"), schema_z, [batch])
 
-    def pipe(name: str, dec: Decompress) -> forebay.Pipeline:
+    def pipe(name: str, dec: On) -> forebay.Pipeline:
         plan = forebay.Plan(forebay.Dataset(str(tmp_path / name)), global_batch_size=16, seed=5)
         tuning = forebay.Tuning(tensor=forebay.tuning.Tensor(pinned_mb=pinned_mb))
         return forebay.Pipeline(
@@ -203,7 +203,7 @@ def test_multi_chunk_and_ragged_items_decode_the_same_on_the_gpu(
             forebay.Tensor("u8", decompress=dec),
         ).to_torch("cuda", tuning=tuning)
 
-    raw, packed = pipe("raw", Decompress.AUTO).steps(), pipe("z", decompress).steps()
+    raw, packed = pipe("raw", On.AUTO).steps(), pipe("z", decompress).steps()
     for _ in range(6):
         _, a = next(raw)
         _, b = next(packed)
@@ -217,7 +217,7 @@ def test_compressed_tensors_round_trip_in_a_window_plan_on_the_gpu(tmp_path: Pat
     torch = pytest.importorskip("torch")
     uri = _write(tmp_path / "fbzc", Codec.FBZC)
 
-    def run(dec: Decompress) -> dict:
+    def run(dec: On) -> dict:
         plan = forebay.Plan(
             forebay.Dataset(uri),
             global_batch_size=10,
@@ -233,7 +233,7 @@ def test_compressed_tensors_round_trip_in_a_window_plan_on_the_gpu(tmp_path: Pat
         _, b = next(pipe.steps())
         return b
 
-    a, b = run(Decompress.CPU), run(Decompress.GPU)
+    a, b = run(On.CPU), run(On.GPU)
     for k in ("fixed", "rag", "rag_len", "bytes", "row"):
         assert torch.equal(torch.as_tensor(a[k]), torch.as_tensor(b[k])), k
     _check({k: (v.cpu().numpy() if hasattr(v, "cpu") else v) for k, v in b.items()})
@@ -333,7 +333,7 @@ def test_corrupt_and_wrong_size_blobs_are_failures_on_the_gpu(
     )
     cpu, gpu_ = (
         forebay.Pipeline(plan, forebay.Tensor("t", decompress=d)).to_torch("cuda", max_failures=10)
-        for d in (Decompress.CPU, Decompress.GPU)
+        for d in (On.CPU, On.GPU)
     )
     _, a = next(cpu.steps())
     _, b = next(gpu_.steps())
@@ -344,7 +344,7 @@ def test_corrupt_and_wrong_size_blobs_are_failures_on_the_gpu(
         assert np.array_equal(b["t"][slot].cpu().numpy(), good[row]), slot
     # a lane that met corrupt blobs keeps decoding the next batch
     _, c = next(
-        forebay.Pipeline(plan, forebay.Tensor("t", decompress=Decompress.GPU))
+        forebay.Pipeline(plan, forebay.Tensor("t", decompress=On.GPU))
         .to_torch("cuda", max_failures=10)
         .steps()
     )

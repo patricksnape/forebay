@@ -38,18 +38,17 @@ from dataclasses import KW_ONLY, dataclass, fields
 from typing import TYPE_CHECKING, Any, TypeAlias
 
 from forebay.options import (
+    AUTO_ON,
+    DECODE_ON,
+    JPEG_ON,
     Blobs,
-    Decompress,
+    On,
     Documents,
     DType,
     FIM,
     ImageFormat,
-    Jpeg,
-    Jpeg2000,
     OnError,
-    ResizeOn,
     Role,
-    Tiff,
     VideoDecode,
     check_option,
     dtype_of,
@@ -128,16 +127,16 @@ class Image:
             losslessly.
         decompress: Where FBZC images are decompressed. `AUTO` uses the GPU when nvCOMP is
             installed.
-        jpeg: The JPEG decoder. `Jpeg.CPU` uses the decode threads, `GPU` nvJPEG, and `HARDWARE`
+        jpeg: The JPEG decoder. `On.CPU` uses the decode threads, `GPU` nvJPEG, and `HARDWARE`
             sends a share of each batch to the GPU's JPEG engine. JPEGs nvJPEG cannot decode go to
             the CPU.
-        jpeg_share: With `Jpeg.HARDWARE`, the fraction of images sent to the JPEG engine.
-        resize_on: Where images are resized. `ResizeOn.AUTO` uses the output device.
+        jpeg_share: With `On.HARDWARE`, the fraction of images sent to the JPEG engine.
+        resize_on: Where images are resized. `On.AUTO` uses the output device.
         dct_scaling: Let the CPU JPEG decoder shrink large images while decoding, which is faster.
         pixels: Other channels or data types than 8-bit RGB ([`Pixels`][forebay.Pixels]). A mask
             whose classes are stored as colours needs `pixels=forebay.Pixels()`.
-        jpeg2000: The JPEG 2000 decoder. `Jpeg2000.GPU` uses nvJPEG2000 and needs a CUDA output.
-        tiff: The TIFF decoder. `Tiff.GPU` uses nvTIFF and needs a CUDA output.
+        jpeg2000: The JPEG 2000 decoder. `On.GPU` uses nvJPEG2000 and needs a CUDA output.
+        tiff: The TIFF decoder. `On.GPU` uses nvTIFF and needs a CUDA output.
         select: `forebay.Patches()` cuts each image of a conversation into the patches its
             vision-language model reads, delivered ragged over patches. `None` reads the images
             whole. See
@@ -159,38 +158,38 @@ class Image:
     role: Role = Role.IMAGE
     belongs_to: str | None = None
     format: ImageFormat = ImageFormat.AUTO
-    decompress: Decompress = Decompress.AUTO
-    jpeg: Jpeg = Jpeg.CPU
+    decompress: On = On.AUTO
+    jpeg: On = On.CPU
     jpeg_share: float = 0.25
-    resize_on: ResizeOn = ResizeOn.AUTO
+    resize_on: On = On.AUTO
     dct_scaling: bool = True
     pixels: Pixels | None = None
-    jpeg2000: Jpeg2000 = Jpeg2000.CPU
-    tiff: Tiff = Tiff.CPU
+    jpeg2000: On = On.CPU
+    tiff: On = On.CPU
     select: Patches | None = None
     random_group: str | None = None
 
     def __post_init__(self) -> None:
         s = object.__setattr__
         s(self, "format", ImageFormat.of(self.format, "Image(format=)"))
-        s(self, "decompress", Decompress.of(self.decompress, "Image(decompress=)"))
-        s(self, "jpeg", Jpeg.of(self.jpeg, "Image(jpeg=)"))
-        s(self, "resize_on", ResizeOn.of(self.resize_on, "Image(resize_on=)"))
-        s(self, "jpeg2000", Jpeg2000.of(self.jpeg2000, "Image(jpeg2000=)"))
-        s(self, "tiff", Tiff.of(self.tiff, "Image(tiff=)"))
+        s(self, "decompress", On.of_any(self.decompress, "Image(decompress=)", AUTO_ON))
+        s(self, "jpeg", On.of_any(self.jpeg, "Image(jpeg=)", JPEG_ON))
+        s(self, "resize_on", On.of_any(self.resize_on, "Image(resize_on=)", AUTO_ON))
+        s(self, "jpeg2000", On.of_any(self.jpeg2000, "Image(jpeg2000=)", DECODE_ON))
+        s(self, "tiff", On.of_any(self.tiff, "Image(tiff=)", DECODE_ON))
         if not 0.0 <= self.jpeg_share <= 1.0:
             raise ValueError(f"forebay.Image(jpeg_share={self.jpeg_share}): a fraction in [0, 1]")
         gpu = [
             w
             for on, w in (
-                (self.jpeg is not Jpeg.CPU, f"jpeg={self.jpeg!r}"),
-                (self.jpeg2000 is Jpeg2000.GPU, "jpeg2000=forebay.Jpeg2000.GPU"),
-                (self.tiff is Tiff.GPU, "tiff=forebay.Tiff.GPU"),
+                (self.jpeg is not On.CPU, f"jpeg={self.jpeg!r}"),
+                (self.jpeg2000 is On.GPU, "jpeg2000=forebay.On.GPU"),
+                (self.tiff is On.GPU, "tiff=forebay.On.GPU"),
             )
             if on
         ]
-        if gpu and self.resize_on is ResizeOn.CPU:
-            raise ValueError(f"forebay.Image({gpu[0]}) needs resize_on=forebay.ResizeOn.GPU")
+        if gpu and self.resize_on is On.CPU:
+            raise ValueError(f"forebay.Image({gpu[0]}) needs resize_on=forebay.On.GPU")
         _name(self.name, "Image")
         _role(self.role, self.belongs_to, "Image", self.key)
         if self.role not in (Role.IMAGE, *VALUES):
@@ -460,7 +459,7 @@ class Tensor:
     dtype: DType | None = None
     shape: tuple[int | None, ...] | None = None
     pad: int | None = None
-    decompress: Decompress = Decompress.AUTO
+    decompress: On = On.AUTO
     rate: float | None = None
     seconds: float | None = None
     intensity: tuple[float, ...] | None = None
@@ -478,7 +477,7 @@ class Tensor:
             s(self, "dtype", dtype_of(self.dtype, "Tensor(dtype=)"))
         if self.shape is not None:
             s(self, "shape", tuple(None if d is None else int(d) for d in self.shape))
-        s(self, "decompress", Decompress.of(self.decompress, "Tensor(decompress=)"))
+        s(self, "decompress", On.of_any(self.decompress, "Tensor(decompress=)", AUTO_ON))
         s(self, "sizes", tuple(self.sizes))
         if self.intensity is not None:
             s(self, "intensity", tuple(float(x) for x in self.intensity))

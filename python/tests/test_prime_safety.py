@@ -277,7 +277,7 @@ def test_primed_pipeline_measures_a_gpu_only_pipeline_on_the_gpu(tmp_path):
     # yet (as training code writes it) is timed on the GPU it needs, not on the CPU.
     ds, _ = _ds(tmp_path, n=64)
     pipe = forebay.Pipeline(
-        forebay.Plan(ds, global_batch_size=8, seed=0), forebay.Image(resize_on=forebay.ResizeOn.GPU)
+        forebay.Plan(ds, global_batch_size=8, seed=0), forebay.Image(resize_on=forebay.On.GPU)
     ).transform(forebay.RandomResizedCrop(32), forebay.HFlip())
     out = str(tmp_path / "primed")
     forebay.prime(ds, out, order=pipe)

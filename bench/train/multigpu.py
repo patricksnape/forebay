@@ -174,7 +174,7 @@ def _forebay_pipeline(a: argparse.Namespace, world_size: int, rank: int):
     import forebay
 
     return (forebay.Pipeline(forebay.Plan(forebay.Dataset(a.index), global_batch_size=a.batch, seed=0,
-                                          world_size=world_size, rank=rank), forebay.Image(jpeg=forebay.Jpeg(a.jpeg)), forebay.Fields("label")).transform(forebay.RandomResizedCrop(a.res, scale=(0.08, 1.0)),
+                                          world_size=world_size, rank=rank), forebay.Image(jpeg=forebay.On(a.jpeg)), forebay.Fields("label")).transform(forebay.RandomResizedCrop(a.res, scale=(0.08, 1.0)),
                                                        forebay.HFlip()))
 
 

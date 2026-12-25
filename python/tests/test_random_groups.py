@@ -75,10 +75,10 @@ def _batches(
 
 
 @pytest.mark.parametrize("device", DEVICES)
-@pytest.mark.parametrize("resize_on", [forebay.ResizeOn.AUTO, forebay.ResizeOn.CPU])
+@pytest.mark.parametrize("resize_on", [forebay.On.AUTO, forebay.On.CPU])
 @pytest.mark.parametrize("kind", ["png", "jpg"])
 def test_each_image_is_what_its_own_pipeline_makes(
-    data: dict[str, forebay.Dataset], kind: str, device: str, resize_on: forebay.ResizeOn
+    data: dict[str, forebay.Dataset], kind: str, device: str, resize_on: forebay.On
 ) -> None:
     plan = _plan(data[kind])
     images = [
@@ -269,7 +269,7 @@ def test_images_of_one_column_must_decode_alike(data: dict[str, forebay.Dataset]
         )
         with pytest.raises(ValueError, match=message):
             forebay.Pipeline(plan, a, other, fields)
-    jpeg = [forebay.Image(name=n, jpeg=forebay.Jpeg.GPU) for n in "ab"]
+    jpeg = [forebay.Image(name=n, jpeg=forebay.On.GPU) for n in "ab"]
     with pytest.raises(ValueError, match="read it with one Image"):
         forebay.Pipeline(plan, *jpeg)
     p = forebay.Pipeline(plan, a, forebay.Image(name="b"))

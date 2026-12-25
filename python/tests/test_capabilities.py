@@ -45,11 +45,7 @@ def test_gpu_reported():
         and g.memory_gb > 0
         and g.supported == (g.compute_capability >= (7, 5))
     )
-    assert (
-        fb.Jpeg.CPU in g.jpeg
-        and fb.Decompress.CPU in g.decompress
-        and fb.VideoDecode.CPU in g.video
-    )
+    assert fb.On.CPU in g.jpeg and fb.On.CPU in g.decompress and fb.VideoDecode.CPU in g.video
     assert "GPU 0:" in str(c) and set(c.optional) == {"torch", "jax", "pyarrow", "triton", "ffmpeg"}
 
 

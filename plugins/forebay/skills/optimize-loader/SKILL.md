@@ -128,11 +128,11 @@ One change at a time, re-measured, checked for its tier.
 
 ### Tier 1: same samples, correct pixels
 
-- **JPEG decode placement.** `jpeg=forebay.Jpeg.HARDWARE` uses a hardware JPEG engine: only when
+- **JPEG decode placement.** `jpeg=forebay.On.HARDWARE` uses a hardware JPEG engine: only when
   `forebay.capabilities()` lists `HARDWARE` for the GPU (A100, H100 and similar). On a GPU without one it cost 43%
-  and peaked at 7 GB of VRAM. `forebay.Jpeg.GPU` is nvJPEG on any GPU; on small GPUs it can be slower than the
+  and peaked at 7 GB of VRAM. `jpeg=forebay.On.GPU` is nvJPEG on any GPU; on small GPUs it can be slower than the
   CPU decode: measure. The default CPU path already decodes large crops at a reduced DCT scale (`dct_scaling`).
-- **Resize device.** `resize_on=forebay.ResizeOn.AUTO` (the default) already resizes on the GPU; `ResizeOn.CPU` moves it
+- **Resize device.** `resize_on=forebay.On.AUTO` (the default) already resizes on the GPU; `On.CPU` moves it
   to the decode threads, which costs throughput when they are busy (-20% on ImageNet-500). Measure it only when the
   GPU is the limit.
 - **Video.** `decode=forebay.VideoDecode.HYBRID` adds CPU decoders when NVDEC is busy and cores are idle;

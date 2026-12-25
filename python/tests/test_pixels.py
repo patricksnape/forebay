@@ -235,7 +235,7 @@ def test_other_transforms_and_decoders_are_refused(tmp_path):
             forebay.Resize((8, 8)), forebay.Normalize()
         )
     with pytest.raises(ValueError, match="8-bit RGB only"):
-        forebay.Pipeline(plan, forebay.Image(pixels=px, jpeg=forebay.Jpeg.GPU))
+        forebay.Pipeline(plan, forebay.Image(pixels=px, jpeg=forebay.On.GPU))
     with pytest.raises(ValueError, match="UINT8, UINT16 or FLOAT32"):
         forebay.Pixels(dtype=forebay.DType.INT32)
 
@@ -399,12 +399,12 @@ def test_gpu_jpeg2000_matches_the_cpu_decoder(tmp_path, kind):
         return b["image"].cpu().numpy().astype(np.int64), gpu
 
     whole = (forebay.Resize((60, 80)),)
-    a, _ = run(forebay.Jpeg2000.CPU, *whole)
-    b, gpu = run(forebay.Jpeg2000.GPU, *whole)
+    a, _ = run(forebay.On.CPU, *whole)
+    b, gpu = run(forebay.On.GPU, *whole)
     assert gpu >= 6 and np.array_equal(a, b)
     crops = (forebay.RandomResizedCrop(32), forebay.HFlip())
-    a, _ = run(forebay.Jpeg2000.CPU, *crops)
-    b, _ = run(forebay.Jpeg2000.GPU, *crops)
+    a, _ = run(forebay.On.CPU, *crops)
+    b, _ = run(forebay.On.GPU, *crops)
     assert np.abs(a - b).max() <= 1
 
 
@@ -420,7 +420,7 @@ def test_gpu_jpeg2000_gives_every_image_of_a_run_its_own_pixels(tmp_path):
     pipe = (
         forebay.Pipeline(
             forebay.Plan(forebay.Dataset(root), global_batch_size=6, seed=0),
-            forebay.Image(pixels=px, jpeg2000=forebay.Jpeg2000.GPU),
+            forebay.Image(pixels=px, jpeg2000=forebay.On.GPU),
         )
         .transform(forebay.Resize((60, 80)))
         .to_torch("cuda:0")
@@ -439,7 +439,7 @@ def test_gpu_jpeg2000_leaves_other_layouts_to_the_cpu(tmp_path):
     plan = forebay.Plan(forebay.Dataset(root), global_batch_size=4, shuffle=forebay.Shuffle.NONE)
     # An RGB lane: grey JPEG 2000 is repeated into RGB on the CPU.
     pipe = (
-        forebay.Pipeline(plan, forebay.Image(jpeg2000=forebay.Jpeg2000.GPU))
+        forebay.Pipeline(plan, forebay.Image(jpeg2000=forebay.On.GPU))
         .transform(forebay.Resize((40, 40)))
         .to_torch("cuda:0")
     )
@@ -471,18 +471,18 @@ def test_gpu_tiff_matches_the_cpu_decoder(tmp_path, bands):
         gpu = sum(lane.counters().get("gpu_jpeg", 0) for lane in pipe._state["stats"]["lanes"])
         return b["image"].cpu().numpy().astype(np.int64), gpu
 
-    a, _ = run(forebay.Tiff.CPU, forebay.Resize((50, 70)))
-    b, gpu = run(forebay.Tiff.GPU, forebay.Resize((50, 70)))
+    a, _ = run(forebay.On.CPU, forebay.Resize((50, 70)))
+    b, gpu = run(forebay.On.GPU, forebay.Resize((50, 70)))
     assert gpu >= 6 and np.array_equal(a, b)
-    a, _ = run(forebay.Tiff.CPU, forebay.RandomResizedCrop(32), forebay.HFlip())
-    b, _ = run(forebay.Tiff.GPU, forebay.RandomResizedCrop(32), forebay.HFlip())
+    a, _ = run(forebay.On.CPU, forebay.RandomResizedCrop(32), forebay.HFlip())
+    b, _ = run(forebay.On.GPU, forebay.RandomResizedCrop(32), forebay.HFlip())
     assert np.abs(a - b).max() <= 1
 
 
 @pytest.mark.parametrize("device", DEVICES)
-@pytest.mark.parametrize("tiff", [forebay.Tiff.CPU, forebay.Tiff.GPU])
+@pytest.mark.parametrize("tiff", [forebay.On.CPU, forebay.On.GPU])
 def test_planar_tiffs_read_as_interleaved_ones(tmp_path, device, tiff):
-    if device == "cpu" and tiff is forebay.Tiff.GPU:
+    if device == "cpu" and tiff is forebay.On.GPU:
         pytest.skip("nvTIFF needs a GPU")
     rng = np.random.default_rng(0)
     eight = [rng.integers(0, 256, (24, 32, 3), dtype=np.uint8) for _ in range(4)]

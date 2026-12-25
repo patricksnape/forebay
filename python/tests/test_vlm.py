@@ -272,7 +272,7 @@ def test_options_that_do_not_apply_to_conversations_images_are_refused(
     with pytest.raises(ValueError, match="same patches"):
         forebay.Pipeline(plan, patches, forebay.Image(images, name="q", select=forebay.Patches()))
     with pytest.raises(ValueError, match="does not apply"):
-        forebay.Pipeline(plan, forebay.Image(images, jpeg=forebay.Jpeg.GPU))
+        forebay.Pipeline(plan, forebay.Image(images, jpeg=forebay.On.GPU))
     with pytest.raises(ValueError, match="alone"):
         forebay.Image(images, select=forebay.Patches((14, 14)))
     with pytest.raises(ValueError, match="give the patches' size"):

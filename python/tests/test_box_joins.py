@@ -78,7 +78,7 @@ def _host(v: Any) -> np.ndarray:
 def _patches(
     ds: str,
     *sources: Any,
-    decompress: forebay.Decompress = forebay.Decompress.CPU,
+    decompress: forebay.On = forebay.On.CPU,
     batch: int = 4,
     **plan: Any,
 ) -> forebay.Pipeline:
@@ -126,15 +126,15 @@ def _check_rows(b: dict[str, Any]) -> None:
 
 
 CASES = [
-    ("cpu", forebay.Decompress.CPU),
-    pytest.param("cuda", forebay.Decompress.CPU, marks=gpu),
-    pytest.param("cuda", forebay.Decompress.GPU, marks=gpu),
+    ("cpu", forebay.On.CPU),
+    pytest.param("cuda", forebay.On.CPU, marks=gpu),
+    pytest.param("cuda", forebay.On.GPU, marks=gpu),
 ]
 
 
 @pytest.mark.parametrize(("device", "decompress"), CASES)
 def test_patches_join_their_rows_tensor_and_bytes(
-    vols: str, device: str, decompress: forebay.Decompress
+    vols: str, device: str, decompress: forebay.On
 ) -> None:
     """Patches beside their volume's tensor and raw byte columns join natively: the patches are the
     ones the box engine delivers alone (same boxes, same voxels), and every other output is the
@@ -174,7 +174,7 @@ def test_patches_join_their_rows_tensor_and_bytes(
 
 @pytest.mark.parametrize(("device", "decompress"), CASES)
 def test_a_failed_box_is_replaced_in_every_joined_source(
-    vols: str, device: str, decompress: forebay.Decompress
+    vols: str, device: str, decompress: forebay.On
 ) -> None:
     """A box whose chunks fail takes another box of its step in every source: the patches as the
     engine alone replaces them, and the tensor, bytes and fields of the substitute's row, counted
@@ -214,7 +214,7 @@ def test_a_box_join_on_the_gpu_delivers_the_host_joins_batches(vols: str) -> Non
     forebay._forebay.inject_failures(decode_rows=list(BAD))
     try:
 
-        def pipe(device: str, decompress: forebay.Decompress) -> list[tuple[int, dict[str, Any]]]:
+        def pipe(device: str, decompress: forebay.On) -> list[tuple[int, dict[str, Any]]]:
             return _steps(
                 _out(
                     _patches(
@@ -227,8 +227,8 @@ def test_a_box_join_on_the_gpu_delivers_the_host_joins_batches(vols: str) -> Non
                 )
             )
 
-        host = pipe("cpu", forebay.Decompress.CPU)
-        for dev in (pipe("cuda", forebay.Decompress.CPU), pipe("cuda", forebay.Decompress.GPU)):
+        host = pipe("cpu", forebay.On.CPU)
+        for dev in (pipe("cuda", forebay.On.CPU), pipe("cuda", forebay.On.GPU)):
             assert len(dev) == len(host)
             for (hs, h), (cs, c) in zip(host, dev):
                 assert hs == cs and h.keys() == c.keys()
@@ -333,9 +333,9 @@ def test_resources_of_a_grid_say_what_they_leave_out(grid: tuple[str, np.ndarray
 
 @gpu
 def test_chunks_kept_on_the_gpu_do_not_change_the_batches(vols: str) -> None:
-    plain = _steps(_out(_patches(vols, decompress=forebay.Decompress.GPU), "cuda"))
+    plain = _steps(_out(_patches(vols, decompress=forebay.On.GPU), "cuda"))
     tuning = forebay.Tuning(pools=forebay.tuning.Pools(gpu_pool_mb=1))
-    p = _patches(vols, decompress=forebay.Decompress.GPU).to_torch("cuda:0", tuning=tuning)
+    p = _patches(vols, decompress=forebay.On.GPU).to_torch("cuda:0", tuning=tuning)
     pooled = _steps(p)
     assert len(plain) == len(pooled) > 0
     for (s, a), (t, b) in zip(plain, pooled, strict=True):
@@ -350,7 +350,7 @@ def test_later_epochs_are_cut_from_the_gpu_pool(vols: str) -> None:
     p = _patches(vols).to_torch("cuda:0", tuning=tuning)
     with pytest.raises(ValueError, match="gpu_pool_mb"):
         next(p.steps())
-    p = _patches(vols, decompress=forebay.Decompress.GPU).to_torch("cuda:0", tuning=tuning)
+    p = _patches(vols, decompress=forebay.On.GPU).to_torch("cuda:0", tuning=tuning)
     it = p.steps()
     for _ in range(30):
         next(it)

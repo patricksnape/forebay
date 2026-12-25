@@ -190,12 +190,12 @@ def test_host_tensor_dlpack_and_buffer(root):
 
 def test_gpu_only_options_raise_on_cpu(root):
     cases = [
-        (dict(resize_on=fb.ResizeOn.GPU), "resize_on=forebay.ResizeOn.GPU"),
-        (dict(jpeg=fb.Jpeg.GPU), "jpeg="),
-        (dict(jpeg=fb.Jpeg.HARDWARE), "jpeg="),
+        (dict(resize_on=fb.On.GPU), "resize_on=forebay.On.GPU"),
+        (dict(jpeg=fb.On.GPU), "jpeg="),
+        (dict(jpeg=fb.On.HARDWARE), "jpeg="),
         (
-            dict(format=fb.ImageFormat.FBZC, decompress=fb.Decompress.GPU),
-            "decompress=forebay.Decompress.GPU",
+            dict(format=fb.ImageFormat.FBZC, decompress=fb.On.GPU),
+            "decompress=forebay.On.GPU",
         ),
     ]
     for kw, msg in cases:
@@ -348,7 +348,7 @@ def test_cpu_normalize_map(tmp_path):
 def test_cpu_lane_equals_gpu_lane_cpu_resize(root, ops):
     # Same CPU decode and resize on both lanes: bit-identical batches (the GPU lane only uploads).
     cpu = _take(_pipe(root, ops=ops), 4)
-    dev = _take(_pipe(root, ops=ops, resize_on=fb.ResizeOn.CPU).to_numpy(0), 4)
+    dev = _take(_pipe(root, ops=ops, resize_on=fb.On.CPU).to_numpy(0), 4)
     for a, b in zip(cpu, dev):
         assert np.array_equal(a["image"], b["image"])
         assert np.array_equal(a["label"], b["label"]) and list(a["row"]) == list(b["row"])
@@ -592,7 +592,7 @@ def test_image_modes_cpu_equals_gpu_cpu_resize_and_close_to_gpu(sized, mode):
     # Bit-identical to the GPU lane with resize=CPU; within the GPU kernel's resampling tolerance
     # (same crops / canvases / draws; bars and padding agree).
     cpu = _take(_sized(sized, mode), 6)
-    dev_cpu = _take(_sized(sized, mode, resize_on=fb.ResizeOn.CPU).to_numpy(0), 6)
+    dev_cpu = _take(_sized(sized, mode, resize_on=fb.On.CPU).to_numpy(0), 6)
     dev = _take(_sized(sized, mode).to_numpy(0), 6)
     d = []
     for a, b, c in zip(cpu, dev_cpu, dev):
@@ -618,7 +618,7 @@ def test_image_modes_cpu_equals_gpu_cpu_resize_and_close_to_gpu(sized, mode):
 def test_clips_cpu_equals_gpu_cpu_resize_and_close_to_gpu(clipds, fmt):
     x = "flow" if fmt == "raw" else "flowz"
     cpu = _take(_clips(clipds, x), 4)
-    dev_cpu = _take(_clips(clipds, x, resize_on=fb.ResizeOn.CPU).to_numpy(0), 4)
+    dev_cpu = _take(_clips(clipds, x, resize_on=fb.On.CPU).to_numpy(0), 4)
     dev = _take(_clips(clipds, x).to_numpy(0), 4)
     d = []
     for a, b, c in zip(cpu, dev_cpu, dev):
@@ -643,7 +643,7 @@ def test_explain_reports_the_cpu_path(root):
     f = [x for x in r.findings if x.title == "This pipeline runs on the CPU"]
     assert (
         len(f) == 1
-        and "resize_on=forebay.ResizeOn.GPU" in f[0].why
+        and "resize_on=forebay.On.GPU" in f[0].why
         and any(s.startswith("device: the CPU") for s in r.summary)
     )
 

@@ -90,7 +90,7 @@ def encode_case(
         level: The zstd level.
         frame_kb: The FBZC frame size of each chunk's blobs, in KiB. The frames are independent zstd
             frames: smaller ones give GPU decompression with nvCOMP more parallel work (see
-            `patches(decompress=forebay.Decompress.GPU)`), and larger ones compress slightly better.
+            `patches(decompress=forebay.On.GPU)`), and larger ones compress slightly better.
         image_threshold: If set, background patch centres are restricted to voxels with label 0 and
             some channel above this value, as MONAI's `RandCropByPosNegLabel` does with `image_key`
             and `image_threshold`, so that no patch is centred in air. The centres are stored as
@@ -308,7 +308,7 @@ def volumes(
         builder="forebay.ingest.volumes",
         kinds={"image": chunked, "label": chunked},
     )
-    # How the chunks were encoded, one row: `patches(decompress=forebay.Decompress.AUTO)` reads
+    # How the chunks were encoded, one row: `patches(decompress=forebay.On.AUTO)` reads
     # frame_kb, as GPU decompression needs small frames to pay.
     writer._extra["volumes.arrow"] = _table.encode(
         {k: np.asarray([int(v)], np.int64) for k, v in how.items()}

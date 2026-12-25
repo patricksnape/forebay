@@ -113,6 +113,8 @@ All notable changes to forebay are recorded here. The format follows
   an epoch. `Plan.view(shuffle=)` and `Pipeline.view(shuffle=)` take one too.
 - `Plan(batching=)` takes the batch rules `Distinct`, `Homogeneous` and `PerBatch`, and `Plan(rule=)` is removed. A rule
   with `Shuffle.NONE`, `Runs` or `Blocks` raises, because a rule composes its batches from a window.
+- `forebay.On` says where a step runs, and replaces the enums `Jpeg`, `Jpeg2000`, `Tiff`, `Decompress` and `ResizeOn`:
+  `Image(jpeg=forebay.On.GPU, resize_on=forebay.On.GPU)`. Each argument refuses the members it cannot use.
 - `forebay.Blocks(block, window=)` is now `Blocks(block, mix=)`.
 - `forebay.Image(select=forebay.Patches())` replaces `select=forebay.Tiles()` for conversations with images, and
   delivers the patches alone. The overview, each whole image resized to one patch, is a second `forebay.Image` of the

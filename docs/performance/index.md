@@ -148,7 +148,7 @@ sandbox's CPU accounting is approximate: clip_wds as-is shows 21 cores in a 16-c
 The A100's NVDEC figure is the engines' average: the video paths stop at about half, so their sessions (3 by
 default), not the five engines, set the pace, and `forebay.tuning.Video(sessions=)` is the lever. The CPU-bound
 group (image_cls, metric_learning, landmarks_rwsa, asr_lhotse, av2_cbgs, ava256 as-is) gains from more cores per
-GPU or, for JPEG, from the hardware engine (`jpeg=forebay.Jpeg.HARDWARE`), which these runs did not use. The
+GPU or, for JPEG, from the hardware engine (`jpeg=forebay.On.HARDWARE`), which these runs did not use. The
 primed image paths of clip_wds, flow_raft, medical_monai and ava256 reach the GPU itself.
 
 ## PCIe and object storage

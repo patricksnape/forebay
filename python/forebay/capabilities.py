@@ -13,7 +13,7 @@ import importlib.util
 import shutil
 from dataclasses import dataclass, field
 
-from forebay.options import Decompress, Jpeg, VideoDecode
+from forebay.options import On, VideoDecode
 
 #: Oldest supported compute capability: 7.5 (Turing).
 MIN_COMPUTE_CAPABILITY = (7, 5)
@@ -30,9 +30,9 @@ class Gpu:
         memory_gb: The device memory, in GB.
         supported: Whether the built-in kernels run on it, which needs compute capability 7.5 or
             newer.
-        jpeg: The `forebay.Jpeg` decoders available on it. `HARDWARE` needs a GPU with a JPEG
+        jpeg: Where it can decode JPEG, for `Image(jpeg=)`. `HARDWARE` needs a GPU with a JPEG
             engine.
-        decompress: The `forebay.Decompress` paths available on it. `GPU` needs nvCOMP to be
+        decompress: Where it can decompress, for `decompress=`. `GPU` needs nvCOMP to be
             installed.
         video: The `forebay.VideoDecode` paths available on it. `NVDEC` and `HYBRID` need the
             driver's decoder to load.
@@ -46,8 +46,8 @@ class Gpu:
     compute_capability: tuple[int, int]
     memory_gb: float
     supported: bool
-    jpeg: tuple[Jpeg, ...]
-    decompress: tuple[Decompress, ...]
+    jpeg: tuple[On, ...]
+    decompress: tuple[On, ...]
     video: tuple[VideoDecode, ...]
     problems: tuple[str, ...] = ()
     nvdec_engines: int = 1
@@ -150,16 +150,16 @@ def capabilities() -> Capabilities:
             d = _forebay.cuda_probe(i, jpeg_lib, nvcomp_lib)
             cc = d["compute_capability"]
             gp: list[str] = []
-            jpeg = [Jpeg.CPU]
+            jpeg = [On.CPU]
             if d["nvjpeg"] in ("gpu", "hardware"):
-                jpeg.append(Jpeg.GPU)
+                jpeg.append(On.GPU)
                 if d["nvjpeg"] == "hardware":
-                    jpeg.append(Jpeg.HARDWARE)
+                    jpeg.append(On.HARDWARE)
             else:
                 gp.append(f"nvJPEG: {d['nvjpeg']} (pip install 'forebay[cu12]' or 'forebay[cu13]')")
-            dec = [Decompress.CPU]
+            dec = [On.CPU]
             if d["nvcomp"] is True:
-                dec.append(Decompress.GPU)
+                dec.append(On.GPU)
             else:
                 gp.append(f"nvCOMP: {d['nvcomp']}")
             video = [VideoDecode.CPU]

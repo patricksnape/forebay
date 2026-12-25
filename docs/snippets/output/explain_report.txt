@@ -12,7 +12,7 @@ first batch after 0.1 s (planning, engine start-up; excluded above)
 
 1. Image decode is CPU-bound
    why: the 12 decode threads (12 hardware threads here) are 99% busy at 0.21 ms per image
-   do:  prime at the training size (forebay.priming.prime_for: fewer pixels to decode), jpeg=forebay.Jpeg.GPU (nvJPEG; the hardware JPEG engine on A100 / H100 frees the CPU), or more CPU per GPU
+   do:  prime at the training size (forebay.priming.prime_for: fewer pixels to decode), jpeg=forebay.On.GPU (nvJPEG; the hardware JPEG engine on A100 / H100 frees the CPU), or more CPU per GPU
 
 2. Measure this machine's IO knobs (forebay.tune)
    why: the loop waits for data and the IO knobs are at their defaults; their best values depend on the machine (cores, L3, DRAM / PCIe bandwidth, store latency): on the dev box the tensor engine went from 84% to 98% of PCIe by staging less

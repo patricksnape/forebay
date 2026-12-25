@@ -21,15 +21,12 @@ from forebay.options import (
     Align,
     Codec,
     Crop,
-    Decompress,
+    On,
     DType,
     Interpolation,
-    Jpeg,
-    Jpeg2000,
     Last,
     VALUES,
     Role,
-    Tiff,
     VideoCrop,
 )
 from forebay.sources import (
@@ -310,10 +307,10 @@ def _check_shared(plan: Plan, first: Image, s: Image) -> None:
     if first.role is not s.role:
         raise ValueError(f"{who}, as an image and as a mask: read the mask from its own column")
     for on, what in (
-        (s.jpeg is not Jpeg.CPU, f"jpeg={s.jpeg!r}"),
-        (s.jpeg2000 is Jpeg2000.GPU, "jpeg2000=forebay.Jpeg2000.GPU"),
-        (s.tiff is Tiff.GPU, "tiff=forebay.Tiff.GPU"),
-        (s.decompress is Decompress.GPU, "decompress=forebay.Decompress.GPU"),
+        (s.jpeg is not On.CPU, f"jpeg={s.jpeg!r}"),
+        (s.jpeg2000 is On.GPU, "jpeg2000=forebay.On.GPU"),
+        (s.tiff is On.GPU, "tiff=forebay.On.GPU"),
+        (s.decompress is On.GPU, "decompress=forebay.On.GPU"),
         (plan.units != Rows(), f"Plan(units={_unit_repr(plan.units)})"),
         (isinstance(plan.batching, Buckets), "Plan(batching=forebay.Buckets(...))"),
     ):

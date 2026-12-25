@@ -59,7 +59,7 @@ def forebay_train(seed=0):
 
 def forebay_eval():
     plan = forebay.Plan(ds, global_batch_size=64, shuffle=forebay.Shuffle.NONE, last=forebay.Last.PARTIAL)
-    return (forebay.Pipeline(plan, forebay.Image(dct_scaling=False, resize_on=forebay.ResizeOn.CPU), forebay.Fields("label"))
+    return (forebay.Pipeline(plan, forebay.Image(dct_scaling=False, resize_on=forebay.On.CPU), forebay.Fields("label"))
             .transform(forebay.Resize(RESIZE), forebay.CenterCrop(SIZE), forebay.Normalize(MEAN, STD)))
 
 

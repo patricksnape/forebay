@@ -5,7 +5,7 @@ are small frozen specs (`forebay.Runs(64)`, `forebay.Blocks(8, 64)`).
 
 ```python
 forebay.Pipeline(
-    forebay.Plan(ds, shuffle=forebay.Runs(64)), forebay.Image(jpeg=forebay.Jpeg.HARDWARE)
+    forebay.Plan(ds, shuffle=forebay.Runs(64)), forebay.Image(jpeg=forebay.On.HARDWARE)
 )
 ```
 
@@ -13,7 +13,7 @@ Strings are not accepted: `Plan(shuffle="global")` raises a `TypeError` naming
 `forebay.Shuffle.GLOBAL`. A member's `.value` is its wire name: what the Rust engines, manifests and
 saved JSON (Tuning, kinds.json) use.
 
-Convention: an enum option's automatic choice is its `AUTO` member (`forebay.Decompress.AUTO`); a
+Convention: an enum option's automatic choice is its `AUTO` member (`forebay.On.AUTO`); a
 numeric or other non-enum option's automatic choice is `None` (`prime_for(frames=None)`: measured).
 """
 
@@ -67,12 +67,12 @@ def public_name(t: type) -> str:
 class Option(Enum):
     """The base class of forebay's options.
 
-    Options are enum members, never strings: write `jpeg=forebay.Jpeg.GPU`, not `jpeg="gpu"`.
+    Options are enum members, never strings: write `jpeg=forebay.On.GPU`, not `jpeg="gpu"`.
     Passing a string raises a `TypeError` that names the member to use. To read an option from a
     configuration file, call the class with the member's value:
 
     ```python
-    jpeg = forebay.Jpeg(config["jpeg"])  # "gpu" becomes forebay.Jpeg.GPU
+    jpeg = forebay.On(config["jpeg"])  # "gpu" becomes forebay.On.GPU
     ```"""
 
     def __repr__(self) -> str:
@@ -96,13 +96,7 @@ class Option(Enum):
         Raises:
             TypeError: `v` is a string (the message names the matching member) or not a member.
         """
-        if isinstance(v, cls):
-            return v
-        if isinstance(v, str):
-            m = next((x for x in cls if x.value == v or x.name.lower() == v.lower()), None)
-            hint = repr(m) if m is not None else "one of " + ", ".join(repr(x) for x in cls)
-            raise TypeError(f"{where}: strings are not accepted, pass {hint} (got {v!r})")
-        raise TypeError(f"{where}: expected one of {', '.join(repr(x) for x in cls)} (got {v!r})")
+        return cls.of_any(v, where, cls)
 
     @classmethod
     def of_any(cls, v: object, where: str, allowed: Iterable[Self]) -> Self:
@@ -122,11 +116,17 @@ class Option(Enum):
             TypeError: As `of`.
             ValueError: `v` is a member but not one of `allowed`.
         """
-        m = cls.of(v, where)
         allowed = tuple(allowed)
-        if m not in allowed:
-            raise ValueError(f"{where}: one of {', '.join(repr(x) for x in allowed)} (got {m!r})")
-        return m
+        if isinstance(v, cls) and v in allowed:
+            return v
+        names = ", ".join(repr(x) for x in allowed)
+        if isinstance(v, str):
+            m = next((x for x in allowed if x.value == v or x.name.lower() == v.lower()), None)
+            hint = repr(m) if m is not None else f"one of {names}"
+            raise TypeError(f"{where}: strings are not accepted, pass {hint} (got {v!r})")
+        if not isinstance(v, cls):
+            raise TypeError(f"{where}: expected one of {names} (got {v!r})")
+        raise ValueError(f"{where}: one of {names} (got {v!r})")
 
 
 def check_option(v: _T, types: tuple[type, ...], where: str) -> _T:
@@ -506,15 +506,33 @@ class Crop(Option):
     padded batch canvas (detectron2 ResizeShortestEdge + ImageList)."""
 
 
-class ResizeOn(Option):
-    """Choose where images are resized, for `Image(resize_on=)`."""
+class On(Option):
+    """Choose where a step of loading runs, such as `Image(jpeg=forebay.On.GPU)`.
+
+    Each argument takes the members that apply to it, and refuses the others:
+
+    | Argument | Members | Default |
+    | --- | --- | --- |
+    | `jpeg=` | `CPU`, `GPU`, `HARDWARE` | `CPU` |
+    | `jpeg2000=`, `tiff=` | `CPU`, `GPU` | `CPU` |
+    | `decompress=`, `resize_on=` | `AUTO`, `CPU`, `GPU` | `AUTO` |"""
 
     AUTO = "auto"
-    """Resize on the output device: `GPU` for a CUDA output, otherwise `CPU`."""
-    GPU = "gpu"
-    """Resize on the GPU. The CPU threads only decode the crop."""
+    """Let Forebay choose: the GPU when the output is on one and the library the step needs is
+    installed, otherwise the CPU."""
     CPU = "cpu"
-    """Resize on the CPU threads, before the batch is copied to the GPU."""
+    """Run on the CPU threads."""
+    GPU = "gpu"
+    """Run on the GPU. It needs a CUDA output, and the NVIDIA library for the format."""
+    HARDWARE = "hardware"
+    """Use the GPU's JPEG engine, for a share of the images."""
+
+
+#: What `jpeg=` takes, what `jpeg2000=` and `tiff=` take, and what `decompress=` and `resize_on=`
+#: take.
+JPEG_ON = (On.CPU, On.GPU, On.HARDWARE)
+DECODE_ON = (On.CPU, On.GPU)
+AUTO_ON = (On.AUTO, On.CPU, On.GPU)
 
 
 class ImageFormat(Option):
@@ -525,56 +543,6 @@ class ImageFormat(Option):
     FBZC = "fbzc"
     """forebay's own lossless format, written by `forebay.writer`. Smaller than PNG, and decodable
     on the GPU."""
-
-
-class Decompress(Option):
-    """Choose where data forebay compressed is decompressed: FBZC images, volumes and tensors."""
-
-    AUTO = "auto"
-    """Use the GPU when nvCOMP is installed, otherwise the CPU."""
-    GPU = "gpu"
-    """Decompress on the GPU with nvCOMP. Only compressed bytes cross PCIe."""
-    CPU = "cpu"
-    """Decompress on the CPU threads."""
-
-
-class Jpeg(Option):
-    """Choose the JPEG decoder, for `Image(jpeg=)`."""
-
-    CPU = "cpu"
-    """Decode on the CPU threads, reading only the crop's region at close to the output
-    resolution."""
-    GPU = "gpu"
-    """Share each image between the two: CPU threads do the entropy decoding, and the GPU the rest,
-    with nvJPEG."""
-    HARDWARE = "hardware"
-    """Send a fraction `jpeg_share` of the images to the GPU's JPEG engine, through nvJPEG, and
-    decode the rest on the CPU."""
-
-
-class Jpeg2000(Option):
-    """Choose the JPEG 2000 decoder, for `Image(jpeg2000=)`.
-
-    `GPU` needs `pip install nvidia-nvjpeg2k-cu13`."""
-
-    CPU = "cpu"
-    """Decode whole images on the CPU threads."""
-    GPU = "gpu"
-    """Decode on the GPU with nvJPEG2000. For a random resized crop, only the crop's region is
-    decoded. Images it does not support are decoded on the CPU."""
-
-
-class Tiff(Option):
-    """Choose the TIFF decoder, for `Image(tiff=)`.
-
-    `GPU` needs `pip install nvidia-nvtiff-cu13 nvidia-libnvcomp-cu13`."""
-
-    CPU = "cpu"
-    """Decode whole images on the CPU threads."""
-    GPU = "gpu"
-    """Decode on the GPU with nvTIFF, for LZW, deflate, PackBits and uncompressed images. For a
-    random resized crop, only the crop's region is decoded. Images it does not support are decoded
-    on the CPU."""
 
 
 class Interpolation(Option):
@@ -1151,10 +1119,8 @@ __all__ = [
     "RulePolicy",
     "Multi",
     "SourceKind",
-    "ResizeOn",
+    "On",
     "ImageFormat",
-    "Decompress",
-    "Jpeg",
     "Interpolation",
     "Align",
     "Short",
@@ -1190,6 +1156,4 @@ __all__ = [
     "Placement",
     "CacheStore",
     "EpochLength",
-    "Jpeg2000",
-    "Tiff",
 ]

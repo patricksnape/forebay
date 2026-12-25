@@ -384,7 +384,7 @@ def sintel_pipeline(uri: str, batch: int, format=None, decompress=None, endpoint
     ds = fb.Dataset(uri, endpoint=endpoint) if endpoint else fb.Dataset(uri)
     plan = fb.Plan(ds, global_batch_size=batch,
                    units=fb.Clips(frames=2, group="label", tile=fb.Tile(frames=2, stride=1)))
-    image = fb.Image(format=format or fb.ImageFormat.AUTO, decompress=decompress or fb.Decompress.AUTO)
+    image = fb.Image(format=format or fb.ImageFormat.AUTO, decompress=decompress or fb.On.AUTO)
     return fb.Pipeline(plan, image, fb.Tensor("flow", rows=fb.RowAt("flow_row")))
 
 
@@ -411,7 +411,7 @@ def forebay_png(uri: str, batch: int = 6, crop=(368, 768), scale=(-0.2, 0.6), au
     import numpy as np
     import forebay as fb
 
-    pipe = (sintel_pipeline(uri, batch, fb.ImageFormat(format), fb.Decompress(decompress), endpoint)
+    pipe = (sintel_pipeline(uri, batch, fb.ImageFormat(format), fb.On(decompress), endpoint)
             .transform(fb.Resize((436, 1024)))
             .to_torch("cuda:0", tuning=fb.Tuning(loader=fb.tuning.Loader(threads=threads, lookahead=lookahead or None),
                                                  io=fb.tuning.IO(io_limit=io_limit or None),

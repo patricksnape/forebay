@@ -76,7 +76,7 @@ that is how the training job will run.
 | Busy decode threads and spare cores | Run [`forebay.tune(pipe)`](tuning.md) to compare thread counts and staging buffers. |
 | Busy cores decoding large images | [Prime at the training size](priming.md#what-prime_for-chooses). Check that the new copy still fits in memory. |
 | Most of the time goes into PNG decoding | Try `format=forebay.ImageFormat.FBZC` for lossless GPU decompression. For fixed transforms, storing output tensors with `forebay.options.PrimeStore.OUTPUT` trades space for less decoding. |
-| Spare GPU capacity during JPEG decoding | Compare [`forebay.Jpeg.GPU` and `forebay.Jpeg.HARDWARE`](../guides/images.md#decoding-and-resizing) with CPU decoding on your machine. |
+| Spare GPU capacity during JPEG decoding | Compare [`jpeg=forebay.On.GPU` and `jpeg=forebay.On.HARDWARE`](../guides/images.md#decoding-and-resizing) with CPU decoding on your machine. |
 | Frequent repeats of the same image | Try a [window plan](shuffle.md#window-plans) with `forebay.tuning.Image(gpu_pool_mb=...)`. Each repeat can take a fresh crop from the decoded image. |
 
 <details markdown="1">
@@ -474,5 +474,5 @@ at saturation.
 | More threads for the per-sample function | Increase `forebay.tuning.Python(threads=...)` if the function releases Python's global interpreter lock. |
 | Measure I/O settings or read more items at once | Run [`forebay.tune`](tuning.md) against the training store. For remote tensors, check `tensor.remote_window`. |
 | Issue fewer, larger reads or cache the dataset | [Compare request counts, storage layout and cache size](#object-store-s3). |
-| The PCIe link limits throughput | Try a smaller dtype if the model allows it. For compressed volumes, compare `forebay.Decompress.GPU` with CPU decompression. |
+| The PCIe link limits throughput | Try a smaller dtype if the model allows it. For compressed volumes, compare `decompress=forebay.On.GPU` with CPU decompression. |
 | Reading limits throughput while workers are idle | Compare the local and remote read rates. For small tensors, group several values into a row. |

@@ -434,7 +434,7 @@ and intensity windows belong in the preprocess function, which primes them in on
 The chunks' compression frame size, `frame_kb`, decides where they are best decoded. Small frames give the GPU
 decoder enough independent work. On the spleen task on a Ryzen 5 3600 with an RTX 2060 SUPER and 32 GB, 8 KiB frames decoded on the GPU
 delivered 1,106 to 1,721 boxes/s, against about 550 on the CPU, while using a third of the CPU time. With
-64 KiB frames, GPU decoding was slower at batch 2. `forebay.Tensor(decompress=forebay.Decompress.AUTO)` therefore picks the GPU
+64 KiB frames, GPU decoding was slower at batch 2. `forebay.Tensor(decompress=forebay.On.AUTO)` therefore picks the GPU
 only for frames of at most 16 KiB.
 
 ## Union of datasets

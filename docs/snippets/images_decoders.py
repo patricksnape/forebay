@@ -29,11 +29,9 @@ def first(
 
 ref = first()  # defaults: CPU decode, GPU resize
 variants = {
-    "jpeg=GPU (nvJPEG)": dict(jpeg=forebay.Jpeg.GPU),
-    "jpeg=HARDWARE, share 0.5": dict(
-        jpeg=forebay.Jpeg.HARDWARE, jpeg_share=0.5
-    ),
-    "resize_on=CPU": dict(resize_on=forebay.ResizeOn.CPU),
+    "jpeg=GPU (nvJPEG)": dict(jpeg=forebay.On.GPU),
+    "jpeg=HARDWARE, share 0.5": dict(jpeg=forebay.On.HARDWARE, jpeg_share=0.5),
+    "resize_on=CPU": dict(resize_on=forebay.On.CPU),
     "dct_scaling=False": dict(dct_scaling=False),
     "BICUBIC": dict(interpolation=forebay.Interpolation.BICUBIC),
     "AREA": dict(interpolation=forebay.Interpolation.AREA),

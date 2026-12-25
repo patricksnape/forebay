@@ -619,8 +619,8 @@ def test_patches_on_cpu_match_the_volumes(vols):
     # intensity= on NumPy (MONAI ScaleIntensityRange, clipped).
     x = _take(_patches(uri, intensity=(-500.0, 500.0, 0.0, 1.0)), 1)[0]["image"]
     assert x.dtype == np.float32 and x.min() >= 0.0 and x.max() <= 1.0 and 0.0 < x.mean() < 1.0
-    with pytest.raises(RuntimeError, match="decompress=forebay.Decompress.GPU"):
-        _take(_patches(uri, decompress=fb.Decompress.GPU), 1)
+    with pytest.raises(RuntimeError, match="decompress=forebay.On.GPU"):
+        _take(_patches(uri, decompress=fb.On.GPU), 1)
 
 
 def test_patches_no_cuda(vols):
@@ -648,7 +648,7 @@ def test_patches_no_cuda(vols):
 
 
 @gpu
-@pytest.mark.parametrize("decompress", [fb.Decompress.CPU, fb.Decompress.AUTO])
+@pytest.mark.parametrize("decompress", [fb.On.CPU, fb.On.AUTO])
 def test_patches_cpu_equals_gpu(vols, decompress):
     uri, _ = vols
     torch = pytest.importorskip("torch")
@@ -678,7 +678,7 @@ def test_patches_intensity_is_the_mapped_stored_batch(vols, where, clip):
         pytest.importorskip("torch")
     # A decreasing output range: clipped to [-1, 1].
     spec = (-500.0, 500.0, 1.0, -1.0, clip)
-    kw = {"decompress": fb.Decompress.GPU if where == "gpu-decompress" else fb.Decompress.CPU}
+    kw = {"decompress": fb.On.GPU if where == "gpu-decompress" else fb.On.CPU}
     if where == "gpu-decompress" and _forebay_nvcomp() is None:
         pytest.skip("nvCOMP")
 

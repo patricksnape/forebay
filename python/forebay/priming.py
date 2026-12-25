@@ -68,7 +68,7 @@ from forebay.options import (
     PrimeStore,
     Codec,
     Crop,
-    Decompress,
+    On,
     DType,
     Gop,
     ImageFormat,
@@ -2706,8 +2706,7 @@ def primed_pipeline(
     if store is PrimeStore.OUTPUT:
         ims = [x for x in (p2._image, *p2._more_images) if x is not None]
         tensors = tuple(
-            (m.column, DType.UINT8, list(lane[m.column]["tensor"]), False, Decompress.CPU)
-            for m in ims
+            (m.column, DType.UINT8, list(lane[m.column]["tensor"]), False, On.CPU) for m in ims
         )
         return replace(p2, _image=None, _more_images=(), _tensors=p2._tensors + tensors)
     if p2._image is not None and p2._image.column in lane:

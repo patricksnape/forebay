@@ -521,7 +521,7 @@ An intensity range, `forebay.Tensor("image", intensity=(a_min, a_max, b_min, b_m
 
 The zoo's `medical_monai` entry trains on MSD spleen with four `96^3` patches per volume and batch 8. As
 ingested, it runs at 1,227 patches/s on a Ryzen 5 3600 with an RTX 2060 SUPER and 32 GB, against
-33/s for MONAI's `CacheDataset` with 4 workers. With nvCOMP, `forebay.Tensor(decompress=forebay.Decompress.GPU)`
+33/s for MONAI's `CacheDataset` with 4 workers. With nvCOMP, `forebay.Tensor(decompress=forebay.On.GPU)`
 decompresses a batch's chunks in one call.
 
 There are **no 3D augmentation ops**. The ops above take 2D images and video clips (`[B, T, 3, H, W]`), not

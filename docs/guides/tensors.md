@@ -115,13 +115,13 @@ are lossless.
 
 Use `decompress=` on the source to choose where decompression runs.
 
-| `forebay.Decompress` | What happens |
+| [`forebay.On`][forebay.On] | What happens |
 |---|---|
 | `AUTO` (default) | A CUDA pipeline uses nvCOMP when available. Otherwise the CPU decompresses the data. |
 | `CPU` | The decode threads unpack the data before any transfer to the GPU. |
 | `GPU` | The compressed bytes travel to the GPU. This requires a CUDA pipeline and [nvCOMP](../getting-started/install.md#gpu-requirements). |
 
-**Use `forebay.Decompress.CPU` for untrusted data.** Forebay checks the
+**Use `decompress=forebay.On.CPU` for untrusted data.** Forebay checks the
 structure and size of compressed frames before sending them to nvCOMP.
 It can still miss damage inside a block, which may cause GPU decompression
 to fail. Frames that fail the initial checks go to the CPU decoder.

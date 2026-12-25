@@ -89,18 +89,18 @@ the random crop and flip, so [restarting a run](../concepts/model.md#exact-resum
 ## Decoding and resizing
 
 You choose where decoding and resizing happen. The choice costs or saves time, and it changes pixels by a
-small amount.
+small amount. `jpeg=`, `jpeg2000=`, `tiff=` and `resize_on=` take a member of [`forebay.On`][forebay.On].
 
 | Option | Values | Meaning |
 |---|---|---|
-| `jpeg=` ([`forebay.Jpeg`][forebay.Jpeg]) | `CPU` (default) | the decode threads decode only the crop's region with libjpeg-turbo, DCT-scaled toward the output size |
+| `jpeg=` | `CPU` (default) | the decode threads decode only the crop's region with libjpeg-turbo, DCT-scaled toward the output size |
 | | `GPU` | nvJPEG: the GPU runs the IDCT and colour conversion, of only the crop's region with `RandomResizedCrop` and of the whole image otherwise. The decode threads run the Huffman decode, and the GPU runs it too for images above `forebay.tuning.Image(gpu_huffman_px=)` (default 1,000,000 pixels). CMYK images, and images nvJPEG cannot decode, fall back to the CPU |
 | | `HARDWARE` | a fixed share of the items (`jpeg_share`, chosen by a hash of their stream position) goes to batched nvJPEG workers, which use the JPEG engine on A100, A30, H100 and L4-class GPUs and nvJPEG's GPU-hybrid decode elsewhere; the rest decode on the CPU as with `CPU`. Progressive, 4:1:0, 4:1:1 and 12-bit JPEGs go to the CPU |
-| `jpeg2000=` ([`forebay.Jpeg2000`][forebay.Jpeg2000]) | `CPU` (default) | the decode threads decode each JPEG 2000 image whole with openjp2 |
+| `jpeg2000=` | `CPU` (default) | the decode threads decode each JPEG 2000 image whole with openjp2 |
 | | `GPU` | nvJPEG2000 (in the `forebay[cu12]` and `forebay[cu13]` extras): the decode threads parse each image and the GPU decodes it, only a random resized crop's region, straight into the source's [pixels](#bit-depth-and-channels). Images it cannot write in those pixels (another channel count or depth, subsampled or signed components) are decoded on the CPU |
-| `tiff=` ([`forebay.Tiff`][forebay.Tiff]) | `CPU` (default) | the decode threads decode each TIFF image whole |
-| | `GPU` | nvTIFF (in the `forebay[cu12]` and `forebay[cu13]` extras) for LZW, deflate, PackBits and uncompressed images, with the same region decode and fallback as `jpeg2000=forebay.Jpeg2000.GPU` |
-| `resize_on=` ([`forebay.ResizeOn`][forebay.ResizeOn]) | `AUTO` (default) | `GPU` on a CUDA device, `CPU` when the pipeline runs on the CPU |
+| `tiff=` | `CPU` (default) | the decode threads decode each TIFF image whole |
+| | `GPU` | nvTIFF (in the `forebay[cu12]` and `forebay[cu13]` extras) for LZW, deflate, PackBits and uncompressed images, with the same region decode and fallback as `jpeg2000=forebay.On.GPU` |
+| `resize_on=` | `AUTO` (default) | `GPU` on a CUDA device, `CPU` when the pipeline runs on the CPU |
 | | `GPU` | the decode threads decode only the crop, and a kernel resizes it on the source's stream |
 | | `CPU` | the decode threads also resize, flip and lay out the image, and the GPU receives a copy (on the CPU path there is no copy). Every sizing chain works: letterbox bars and `ResizeShortestEdge` canvases are black where the box leaves the image, with its edge pixels weighted as the GPU kernel weighs them, and clip boxes past the frame repeat its edge |
 | `dct_scaling=` | `True` (default) | the CPU decode uses 1/2 to 1/8 IDCT scaling when the crop is much larger than the output |
@@ -109,7 +109,7 @@ small amount.
 | | `LANCZOS` | PIL's antialiased Lanczos, as SmolVLM and Idefics3 resize |
 | | `AREA` | OpenCV's `INTER_AREA`: each output pixel averages the source pixels under it, weighted by overlap. It is how `forebay.prime` downscales, and the downscale of albumentations and many OpenCV pipelines |
 
-The `GPU` and `HARDWARE` JPEG decoders need `resize_on=forebay.ResizeOn.GPU` and libnvjpeg, which comes with
+The `GPU` and `HARDWARE` JPEG decoders need `resize_on=forebay.On.GPU` and libnvjpeg, which comes with
 the CUDA toolkit or from `pip install nvidia-nvjpeg`. The hardware share is part of the data spec, not
 a tuned knob, because it decides which decoder an image always gets and so its pixels (within IDCT
 rounding). [`forebay.tune`][forebay.tune] sweeps the hardware decoder's batch size and worker count in
@@ -167,7 +167,7 @@ alpha is dropped and grey is repeated in each channel; [Bit depth and channels](
 them. `ImageFormat.FBZC` is for columns of FBZC blobs written with
 [`forebay.writer.encode_blob`][forebay.writer.encode_blob]. FBZC is lossless like PNG, and it is decompressed in chunks
 on the GPU with nvCOMP, so PCIe carries compressed bytes. The default decompression,
-`forebay.Decompress.AUTO`, uses nvCOMP when `nvidia-libnvcomp-cu13` or `-cu12` is installed, and the CPU
+`decompress=forebay.On.AUTO`, uses nvCOMP when `nvidia-libnvcomp-cu13` or `-cu12` is installed, and the CPU
 otherwise. FBZC is the only format you have to name.
 
 ```python

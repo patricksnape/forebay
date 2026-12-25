@@ -38,8 +38,8 @@ You can run the CPU examples with the base package alone.
 
 | Message | What to do |
 |---|---|
-| `nvJPEG not found` | Install the matching `cu12` or `cu13` extra for GPU JPEG decoding, or use the default `forebay.Jpeg.CPU`. |
-| `needs nvCOMP` | Install the matching extra for `forebay.Decompress.GPU`, or use `forebay.Decompress.AUTO` to allow CPU decompression. |
+| `nvJPEG not found` | Install the matching `cu12` or `cu13` extra for GPU JPEG decoding, or use the default `jpeg=forebay.On.CPU`. |
+| `needs nvCOMP` | Install the matching extra for `decompress=forebay.On.GPU`, or use `decompress=forebay.On.AUTO` to allow CPU decompression. |
 
 A CUDA build of PyTorch or JAX may already provide nvJPEG. Check the
 [GPU requirements](../getting-started/install.md#gpu-requirements) and run
@@ -75,7 +75,7 @@ directory where you wrote the index. A missing local directory raises
 ### An option says “strings are not accepted” { #typeerror-imageresize_on-strings-are-not-accepted-pass-forebayresizeoncpu-got-cpu }
 
 Use the value suggested in the message. For example, change
-`resize_on="cpu"` to `resize_on=forebay.ResizeOn.CPU`. The
+`resize_on="cpu"` to `resize_on=forebay.On.CPU`. The
 [options reference](../reference/options.md) lists the choices for each argument.
 
 ### A source needs a CUDA device { #runtimeerror-forebay-imageresize_onforebayresizeongpu-needs-a-cuda-device-and-this-pipeline-runs-on-the-cpu }
@@ -83,7 +83,7 @@ Use the value suggested in the message. For example, change
 Check the end of the pipeline. Both `.to_numpy()` and `.to_torch("cpu")`
 run on the CPU. This is also the default if you omit the output method.
 An explicit GPU option
-such as `resize_on=forebay.ResizeOn.GPU` then raises an error.
+such as `resize_on=forebay.On.GPU` then raises an error.
 
 Remove that option to use the default, or select an appropriate CPU
 setting. To run on a GPU, choose a CUDA output such as `.to_torch("cuda:0")`

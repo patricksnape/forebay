@@ -75,6 +75,9 @@ from forebay.keys import (
     offsets_of,
 )
 from forebay.options import (
+    AUTO_ON,
+    DECODE_ON,
+    JPEG_ON,
     frozen,
     Align,
     Blobs,
@@ -86,7 +89,7 @@ from forebay.options import (
     Codec,
     Coords,
     Crop as _Crop,
-    Decompress,
+    On,
     Dist,
     Draws,
     DType,
@@ -96,17 +99,13 @@ from forebay.options import (
     Fit,
     ImageFormat,
     Interpolation,
-    Jpeg,
-    Jpeg2000,
     Last,
-    Tiff,
     MixupMode,
     Multi,
     OnError,
     OnFailure,
     Reads,
     Spread,
-    ResizeOn,
     VALUES,
     Role,
     RulePolicy,
@@ -433,12 +432,8 @@ __all__ = [
     "RulePolicy",
     "Multi",
     "SourceKind",
-    "ResizeOn",
+    "On",
     "ImageFormat",
-    "Decompress",
-    "Jpeg",
-    "Jpeg2000",
-    "Tiff",
     "Draws",
     "EpochLength",
     "Interpolation",
@@ -1156,13 +1151,13 @@ def _decompress_args(im: _Image, cuda: bool = True) -> _LaneKw:
     """gpu_decompress / nvcomp_lib for an image engine from .image(decompress=); cuda=False: CPU."""
     x = im.clips.extra if im.clips else None
     uses = im.format is ImageFormat.FBZC or (x is not None and x.codec is Codec.FBZC)
-    if not uses or im.decompress is Decompress.CPU or not cuda:
+    if not uses or im.decompress is On.CPU or not cuda:
         return {"gpu_decompress": False, "nvcomp_lib": None}
     lib = _nvcomp_path()
     if lib is None:
-        if im.decompress is Decompress.GPU:
+        if im.decompress is On.GPU:
             raise ImportError(
-                "decompress=forebay.Decompress.GPU needs nvCOMP: pip install nvidia-libnvcomp-cu13 "
+                "decompress=forebay.On.GPU needs nvCOMP: pip install nvidia-libnvcomp-cu13 "
                 "(CUDA 13) or nvidia-libnvcomp-cu12"
             )
         return {"gpu_decompress": False, "nvcomp_lib": None}
@@ -1745,7 +1740,8 @@ class Plan:
             [`TokenWindows`][forebay.TokenWindows]. A unit inherits its row's attributes.
         batching: How samples are grouped into batches: [`Buckets`][forebay.Buckets] of similar
             shapes or lengths, a [`Budget`][forebay.Budget] of audio seconds, one size per
-            step ([`RandomSize`][forebay.RandomSize]), or a rule on the rows of a batch ([`Distinct`][forebay.Distinct], [`Homogeneous`][forebay.Homogeneous] or
+            step ([`RandomSize`][forebay.RandomSize]), or a rule on the rows of a batch
+            ([`Distinct`][forebay.Distinct], [`Homogeneous`][forebay.Homogeneous] or
             [`PerBatch`][forebay.PerBatch]). `None`: any `global_batch_size` samples per step.
         weights: How often each row is used per epoch: one number per row, or a term such as
             [`Balance`][forebay.Balance] or [`Mixture`][forebay.Mixture]. Multiply terms to combine
@@ -1806,7 +1802,7 @@ class Plan:
             self.shuffle is Shuffle.GLOBAL or isinstance(self.shuffle, StorageWindow)
         ):
             raise ValueError(
-                f"Plan(batching=forebay.{type(self._rule).__name__}(...)) composes its batches from "
+                f"Plan(batching=forebay.{type(self._rule).__name__}(...)) composes batches from "
                 f"a window of rows, so shuffle={self.shuffle!r} does not apply: pass "
                 "shuffle=forebay.StorageWindow(...) or leave shuffle= out"
             )
@@ -2363,19 +2359,19 @@ class _Image:
     ratio: tuple[float, float] = (3 / 4, 4 / 3)
     flip: bool = True
     dct_scaling: bool = True
-    resize: ResizeOn = ResizeOn.AUTO
+    resize: On = On.AUTO
     clips: FrameClips | None = None
     format: ImageFormat = ImageFormat.AUTO
-    decompress: Decompress = Decompress.AUTO
+    decompress: On = On.AUTO
     crop: _Crop = _Crop.RANDOM_RESIZED
     crop_resize: tuple[int, ...] | None = None
     letterbox: bool = False
     buckets: tuple[tuple[int, int], ...] | None = None
     bucket_of: Sequence[int] | NDArray | str | None = None
     column: str = "image"
-    jpeg: Jpeg = Jpeg.CPU
+    jpeg: On = On.CPU
     interpolation: Interpolation = Interpolation.BILINEAR
-    #: Jpeg.HARDWARE: share of items the JPEG engine decodes, by stream position.
+    #: On.HARDWARE: share of items the JPEG engine decodes, by stream position.
     jpeg_share: float = 0.25
     #: A transform chain sized the column (forebay.sizing.fuse); a second one may not.
     sized: bool = False
@@ -2387,8 +2383,8 @@ class _Image:
     pixels: Pixels | None = Pixels()
     #: Samples are values (`Role.MASK`, `DEPTH`): never scaled; a palette image gives its indices.
     mask: bool = False
-    jpeg2000: Jpeg2000 = Jpeg2000.CPU
-    tiff: Tiff = Tiff.CPU
+    jpeg2000: On = On.CPU
+    tiff: On = On.CPU
     #: Clips of one frame that are samples of `Rows(crop=)`: delivered as images `[B, 3, H, W]`.
     one_frame: bool = False
     #: Its source's key, when several images read the column ("": the only one).
@@ -2477,7 +2473,7 @@ class _Patches:
     pad_value: float = 0.0
     #: (a_min, a_max, b_min, b_max[, clip]).
     intensity: tuple[float, ...] | None = None
-    decompress: Decompress = Decompress.AUTO
+    decompress: On = On.AUTO
     #: Centres anywhere in the volume (`forebay.Anywhere`), not by label.
     uniform: bool = False
 
@@ -2572,7 +2568,7 @@ class Pipeline:
     _more_videos: tuple[_Video, ...] = ()
     _audio: _Audio | None = None
     #: .tensor() columns: (name, dtype, shape, ragged, decompress).
-    _tensors: tuple[tuple[str, DType, list[int], bool, Decompress], ...] = ()
+    _tensors: tuple[tuple[str, DType, list[int], bool, On], ...] = ()
     _patches: _Patches | None = None
     _python: _Python | None = None
     #: `Tensor(decoder=)` columns: one decode engine each, joined with the other engines.
@@ -2714,38 +2710,38 @@ class Pipeline:
         self,
         column: str = "image",
         format: ImageFormat = ImageFormat.AUTO,
-        decompress: Decompress = Decompress.AUTO,
-        jpeg: Jpeg = Jpeg.CPU,
+        decompress: On = On.AUTO,
+        jpeg: On = On.CPU,
         jpeg_share: float = 0.25,
-        resize_on: ResizeOn = ResizeOn.AUTO,
+        resize_on: On = On.AUTO,
         dct_scaling: bool = True,
         clips: FrameClips | None = None,
         buckets: Sequence[Sequence[int]] | None = None,
         bucket_of: Sequence[int] | NDArray | str | None = None,
         pixels: Pixels | None = None,
-        jpeg2000: Jpeg2000 = Jpeg2000.CPU,
-        tiff: Tiff = Tiff.CPU,
+        jpeg2000: On = On.CPU,
+        tiff: On = On.CPU,
         mask: bool = False,
         name: str = "",
         salt: int = 0,
     ) -> Pipeline:
         """Read a column of images (`forebay.Image`, bound by `forebay._bind`)."""
-        resize_on = ResizeOn.of(resize_on, "Image(resize_on=)")
+        resize_on = On.of_any(resize_on, "Image(resize_on=)", AUTO_ON)
         format = ImageFormat.of(format, "Image(format=)")
-        decompress = Decompress.of(decompress, "Image(decompress=)")
-        jpeg = Jpeg.of(jpeg, "Image(jpeg=)")
-        jpeg2000 = Jpeg2000.of(jpeg2000, "Image(jpeg2000=)")
-        tiff = Tiff.of(tiff, "Image(tiff=)")
+        decompress = On.of_any(decompress, "Image(decompress=)", AUTO_ON)
+        jpeg = On.of_any(jpeg, "Image(jpeg=)", JPEG_ON)
+        jpeg2000 = On.of_any(jpeg2000, "Image(jpeg2000=)", DECODE_ON)
+        tiff = On.of_any(tiff, "Image(tiff=)", DECODE_ON)
         for gpu, what in (
-            (jpeg2000 is Jpeg2000.GPU, "jpeg2000=forebay.Jpeg2000.GPU"),
-            (tiff is Tiff.GPU, "tiff=forebay.Tiff.GPU"),
+            (jpeg2000 is On.GPU, "jpeg2000=forebay.On.GPU"),
+            (tiff is On.GPU, "tiff=forebay.On.GPU"),
         ):
-            if gpu and resize_on is ResizeOn.CPU:
-                raise ValueError(f"{what} needs resize_on=forebay.ResizeOn.GPU")
+            if gpu and resize_on is On.CPU:
+                raise ValueError(f"{what} needs resize_on=forebay.On.GPU")
         if not 0.0 <= jpeg_share <= 1.0:
             raise ValueError("jpeg_share: a fraction in [0, 1]")
-        if jpeg is not Jpeg.CPU and resize_on is ResizeOn.CPU:
-            raise ValueError(f"jpeg={jpeg!r} needs resize_on=forebay.ResizeOn.GPU")
+        if jpeg is not On.CPU and resize_on is On.CPU:
+            raise ValueError(f"jpeg={jpeg!r} needs resize_on=forebay.On.GPU")
         if clips is not None:
             if not isinstance(clips, FrameClips):
                 raise TypeError(f"Image(clips=): expected FrameClips (got {type(clips).__name__})")
@@ -2763,7 +2759,7 @@ class Pipeline:
                 else f"pixels={pixels!r}"
             )
             for bad, why in (
-                (jpeg is not Jpeg.CPU, f"jpeg={jpeg!r}"),
+                (jpeg is not On.CPU, f"jpeg={jpeg!r}"),
                 (format is not ImageFormat.AUTO, "FBZC"),
                 (clips is not None, "clips"),
             ):
@@ -3600,11 +3596,11 @@ class Pipeline:
         ratios: Sequence[float] | None = None,
         pad_value: float = 0.0,
         intensity: Sequence[float] | None = None,
-        decompress: Decompress = Decompress.AUTO,
+        decompress: On = On.AUTO,
         uniform: bool = False,
     ) -> Pipeline:
         """Cut patches of a volume dataset's arrays (`forebay.Patches` with `forebay.Tensor`)."""
-        decompress = Decompress.of(decompress, "Tensor(decompress=)")
+        decompress = On.of_any(decompress, "Tensor(decompress=)", AUTO_ON)
         sz = (size,) * 3 if isinstance(size, int) else tuple(int(x) for x in size)
         if len(sz) != 3:
             raise ValueError("size: (D, H, W) or an int")
@@ -3687,26 +3683,26 @@ class Pipeline:
         pools = None if self._tuning is None else self._tuning.pools
         host_pool = pools is not None and bool(pools.decoded_pool_mb)
         gpu_pool = pools is not None and bool(pools.gpu_pool_mb)
-        if gpu_pool and (host_pool or self._device is None or pa.decompress is Decompress.CPU):
+        if gpu_pool and (host_pool or self._device is None or pa.decompress is On.CPU):
             raise ValueError(
                 "forebay.tuning.Pools(gpu_pool_mb=) keeps the chunks that the GPU decompresses: it "
-                "needs an output on a GPU, not decompress=forebay.Decompress.CPU, and no "
+                "needs an output on a GPU, not decompress=forebay.On.CPU, and no "
                 "decoded_pool_mb"
             )
-        if host_pool and pa.decompress is Decompress.GPU:
+        if host_pool and pa.decompress is On.GPU:
             raise ValueError(
                 "forebay.tuning.Pools(decoded_pool_mb=) keeps chunks in host memory, and "
-                "decompress=forebay.Decompress.GPU never has them there: set gpu_pool_mb instead"
+                "decompress=forebay.On.GPU never has them there: set gpu_pool_mb instead"
             )
         if self._device is None or host_pool:
             # CPU workers decompress.
             pass
-        elif pa.decompress is Decompress.AUTO and not gpu_pool and _volume_frame_kb(p.dataset) > 16:
+        elif pa.decompress is On.AUTO and not gpu_pool and _volume_frame_kb(p.dataset) > 16:
             # Large or unknown frames: CPU.
             pass
-        elif pa.decompress is not Decompress.CPU:
+        elif pa.decompress is not On.CPU:
             lib = _nvcomp_path()
-            if lib is None and (gpu_pool or pa.decompress is Decompress.GPU):
+            if lib is None and (gpu_pool or pa.decompress is On.GPU):
                 raise ImportError(
                     "decompressing patches on the GPU needs nvCOMP: pip install "
                     "nvidia-libnvcomp-cu13 or -cu12"
@@ -3945,11 +3941,11 @@ class Pipeline:
         ragged: bool = False,
         rate: float | None = None,
         seconds: float | None = None,
-        decompress: Decompress = Decompress.AUTO,
+        decompress: On = On.AUTO,
     ) -> Pipeline:
         """Read a tensor column, or a clip's tensor after `_add_video` (`forebay.Tensor`)."""
         dtype = dtype_of(dtype, "Tensor(dtype=)")
-        decompress = Decompress.of(decompress, "Tensor(decompress=)")
+        decompress = On.of_any(decompress, "Tensor(decompress=)", AUTO_ON)
         if self._video is not None:
             if any(f[0] == column for f in self._video.feats):
                 raise ValueError(f"Tensor after .video(): {column!r} is already delivered")
@@ -6810,11 +6806,11 @@ class Pipeline:
 
     def _check_cpu(self) -> None:
         """A CPU pipeline (device None) runs only CUDA-free parts; GPU-only parts raise (named)."""
-        if self._patches is not None and self._patches.decompress is Decompress.GPU:
+        if self._patches is not None and self._patches.decompress is On.GPU:
             raise RuntimeError(
-                "forebay: Tensor(decompress=forebay.Decompress.GPU) needs a CUDA device, and this "
+                "forebay: Tensor(decompress=forebay.On.GPU) needs a CUDA device, and this "
                 "pipeline runs on the CPU (to_numpy(), to_torch('cpu'), or no to_*() call): "
-                "decompress on the CPU (decompress=forebay.Decompress.CPU / AUTO) or pick a GPU "
+                "decompress on the CPU (decompress=forebay.On.CPU / AUTO) or pick a GPU "
                 "with to_torch('cuda')"
             )
         for vd in [self._video, *self._more_videos] if self._video is not None else []:
@@ -7939,22 +7935,22 @@ class Pipeline:
             ],
         ), kw
 
-    def _gpu_decompress(self, decompress: Decompress, what: str) -> bool:
+    def _gpu_decompress(self, decompress: On, what: str) -> bool:
         """Whether a compressed column decompresses on the GPU, from its `decompress` option."""
-        if decompress is Decompress.CPU:
+        if decompress is On.CPU:
             return False
         if self._device is None:
-            if decompress is Decompress.GPU:
+            if decompress is On.GPU:
                 raise RuntimeError(
                     f"forebay: {what} GPU needs a CUDA device, and this pipeline runs on the CPU "
-                    "(to_numpy(), to_torch('cpu'), or no to_*() call): use forebay.Decompress.CPU "
+                    "(to_numpy(), to_torch('cpu'), or no to_*() call): use On.CPU "
                     "/ AUTO or pick a GPU with to_torch('cuda')"
                 )
             return False
         if _nvcomp_path() is None:
-            if decompress is Decompress.GPU:
+            if decompress is On.GPU:
                 raise ImportError(
-                    f"{what} forebay.Decompress.GPU needs nvCOMP: pip install "
+                    f"{what[:-1]}forebay.On.GPU) needs nvCOMP: pip install "
                     "nvidia-libnvcomp-cu13 (CUDA 13) or nvidia-libnvcomp-cu12"
                 )
             return False
@@ -8362,17 +8358,17 @@ class Pipeline:
                     "jpeg_share": im.jpeg_share,
                     "nvjpeg_lib": _nvjpeg_path(),
                 }
-                if gpu and im.jpeg is not Jpeg.CPU
+                if gpu and im.jpeg is not On.CPU
                 else {}
             ),
             **(
                 {"jpeg2000": im.jpeg2000.value, "nvjpeg2k_lib": _nvidia_lib("nvjpeg2k")}
-                if gpu and im.jpeg2000 is not Jpeg2000.CPU
+                if gpu and im.jpeg2000 is not On.CPU
                 else {}
             ),
             **(
                 {"tiff": im.tiff.value, "nvtiff_lib": _nvidia_lib("nvtiff")}
-                if gpu and im.tiff is not Tiff.CPU
+                if gpu and im.tiff is not On.CPU
                 else {}
             ),
         )
@@ -8382,11 +8378,11 @@ class Pipeline:
         kw.update(spec)
         return (p.dataset._root, self._slots()), kw
 
-    def _resize(self, im: _Image) -> ResizeOn:
+    def _resize(self, im: _Image) -> On:
         """Where this pipeline's image engine resizes: `im.resize`, AUTO resolved for its device."""
-        if im.resize is not ResizeOn.AUTO:
+        if im.resize is not On.AUTO:
             return im.resize
-        return ResizeOn.CPU if self._device is None else ResizeOn.GPU
+        return On.CPU if self._device is None else On.GPU
 
     def _check_cpu_image(self, im: _Image) -> None:
         """A CPU image engine: the GPU-only options raise (named), never fall back."""
@@ -8398,9 +8394,9 @@ class Pipeline:
             else 0
         )
         gpu_only = [
-            (im.resize is ResizeOn.GPU, "resize_on=forebay.ResizeOn.GPU"),
-            (im.jpeg is not Jpeg.CPU, f"jpeg={im.jpeg!r}"),
-            (fbzc and im.decompress is Decompress.GPU, "decompress=forebay.Decompress.GPU"),
+            (im.resize is On.GPU, "resize_on=forebay.On.GPU"),
+            (im.jpeg is not On.CPU, f"jpeg={im.jpeg!r}"),
+            (fbzc and im.decompress is On.GPU, "decompress=forebay.On.GPU"),
             (mb > 0, f"a GPU decoded pool (gpu_pool_mb={mb})"),
         ]
         for on, what in gpu_only:

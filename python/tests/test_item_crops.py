@@ -54,15 +54,15 @@ def landed(img):
 @pytest.mark.parametrize(
     "mode,resize",
     [
-        (Crop.RANDOM_RESIZED, fb.ResizeOn.GPU),
-        (Crop.SHORT_EDGE, fb.ResizeOn.GPU),
-        (Crop.CENTER, fb.ResizeOn.GPU),
-        (Crop.RANDOM_RESIZED, fb.ResizeOn.CPU),
-        (Crop.CENTER, fb.ResizeOn.CPU),
+        (Crop.RANDOM_RESIZED, fb.On.GPU),
+        (Crop.SHORT_EDGE, fb.On.GPU),
+        (Crop.CENTER, fb.On.GPU),
+        (Crop.RANDOM_RESIZED, fb.On.CPU),
+        (Crop.CENTER, fb.On.CPU),
     ],
 )
 def test_square_lands_where_crop_points_says(ds, mode, resize):
-    """(PNG items: resize_on=fb.ResizeOn.CPU decodes lossless images whole on the decode threads.)
+    """(PNG items: resize_on=fb.On.CPU decodes lossless images whole on the decode threads.)
 
     (As the GPU path does.)"""
     uri, centres = ds
@@ -111,7 +111,7 @@ def test_square_lands_where_crop_points_says(ds, mode, resize):
         assert flips > 0
 
 
-@pytest.mark.parametrize("resize", [fb.ResizeOn.GPU, fb.ResizeOn.CPU])
+@pytest.mark.parametrize("resize", [fb.On.GPU, fb.On.CPU])
 def test_bicubic_matches_pil(tmp_path, resize):
     """interpolation=fb.Interpolation.BICUBIC: each item == PIL's antialiased bicubic resize.
 
@@ -156,7 +156,7 @@ def test_bicubic_matches_pil(tmp_path, resize):
 @pytest.mark.parametrize("size", [160, 48], ids=["mild", "strong"])
 @pytest.mark.parametrize("op", ["random", "centre"])
 @pytest.mark.parametrize("subsampling", [0, 2], ids=["444", "420"])
-@pytest.mark.parametrize("resize", [fb.ResizeOn.GPU, fb.ResizeOn.CPU])
+@pytest.mark.parametrize("resize", [fb.On.GPU, fb.On.CPU])
 def test_a_jpeg_crops_as_its_decoded_pixels_do(tmp_path, resize, subsampling, op, size, filt):
     """Only a region of a JPEG is decoded, yet its crops equal those of a PNG of the whole decoded
     image, in the outer two pixels as inside: the region holds the pixels the filter weighs."""
@@ -230,7 +230,7 @@ def test_resizes_are_pils(tmp_path, op, size, filt):
     else:
         sizing = fb.RandomResizedCrop(size, scale=(0.3, 1.0), interpolation=interp)
     got = {}
-    for resize in (fb.ResizeOn.CPU, fb.ResizeOn.GPU):
+    for resize in (fb.On.CPU, fb.On.GPU):
         plan = fb.Plan(fb.Dataset(str(tmp_path)), global_batch_size=6, seed=2)
         pipe = fb.Pipeline(plan, fb.Image(resize_on=resize)).transform(sizing)
         it = pipe.to_torch("cuda:0").steps()
@@ -244,7 +244,7 @@ def test_resizes_are_pils(tmp_path, op, size, filt):
         box = (x, y, x + cw, y + ch)
         want.append(np.asarray(ims[r].resize((size, size), PIL.Resampling[filt], box=box)))
     want = np.stack(want).astype(int)
-    cpu, gpu = got[fb.ResizeOn.CPU], got[fb.ResizeOn.GPU]
+    cpu, gpu = got[fb.On.CPU], got[fb.On.GPU]
     pairs = {"cpu": (cpu, want), "gpu": (gpu, want), "cpu against gpu": (cpu, gpu)}
     for name, (a, b) in pairs.items():
         # (2 levels: both passes rounded a sum near a half the other way, a few in a million)
@@ -284,7 +284,7 @@ def test_area_reference_is_opencv_inter_area():
         assert np.abs(np.rint(_area(img, (0, 0, 211, 157), size, False)) - ref).max() <= 1
 
 
-@pytest.mark.parametrize("resize", [fb.ResizeOn.GPU, fb.ResizeOn.CPU])
+@pytest.mark.parametrize("resize", [fb.On.GPU, fb.On.CPU])
 @pytest.mark.parametrize("crop", [Crop.RANDOM_RESIZED, Crop.NONE])
 def test_area_matches_the_reference(tmp_path, resize, crop):
     """interpolation=fb.Interpolation.AREA: each item == the area average of its reported crop.

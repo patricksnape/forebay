@@ -20,7 +20,7 @@ from forebay._typing import JSON
 from forebay.options import (
     Align,
     Blocks,
-    Decompress,
+    On,
     DType,
     FindingKind,
     Runs,
@@ -341,8 +341,8 @@ def _cpu_paths(pipe: Pipeline) -> list[str]:
     paths = []
     if pipe._image is not None:
         paths.append(
-            "images resized by the GPU kernel (resize_on=forebay.ResizeOn.GPU), optionally nvJPEG "
-            "/ the hardware JPEG engine (jpeg=forebay.Jpeg.HARDWARE), nvCOMP for FBZC and a GPU "
+            "images resized by the GPU kernel (resize_on=forebay.On.GPU), optionally nvJPEG "
+            "/ the hardware JPEG engine (jpeg=forebay.On.HARDWARE), nvCOMP for FBZC and a GPU "
             "decoded pool (forebay.tuning.Image(gpu_pool_mb=))"
         )
     if pipe._video is not None:
@@ -358,7 +358,7 @@ def _cpu_paths(pipe: Pipeline) -> list[str]:
     if pipe._patches is not None:
         paths.append(
             "volume chunks decompressed by nvCOMP and patches gathered by a GPU kernel "
-            "(decompress=forebay.Decompress.GPU)"
+            "(decompress=forebay.On.GPU)"
         )
     return paths
 
@@ -954,7 +954,7 @@ def _explain_image(pipe: Pipeline, st: _Stats, verdict: _Verdict) -> Report:
                     "per image",
                     (
                         "prime at the training size (forebay.priming.prime_for: fewer pixels to "
-                        "decode), jpeg=forebay.Jpeg.GPU (nvJPEG; the hardware JPEG engine on A100 "
+                        "decode), jpeg=forebay.On.GPU (nvJPEG; the hardware JPEG engine on A100 "
                         "/ H100 frees the CPU), or more CPU per GPU"
                     )
                     if jpeg
@@ -1296,7 +1296,7 @@ def _explain_patches(pipe: Pipeline, st: _Stats, verdict: _Verdict) -> Report:
                 f"the {workers} CPU workers are {100 * min(busy, 1):.0f}% busy decompressing "
                 "chunks and assembling patches",
                 'forebay.Tensor("image", role=forebay.Role.IMAGE, '
-                "decompress=forebay.Decompress.GPU) (nvCOMP zstd + a GPU gather; pip install "
+                "decompress=forebay.On.GPU) (nvCOMP zstd + a GPU gather; pip install "
                 "nvidia-libnvcomp-cu13), or "
                 f"forebay.Tuning(loader=forebay.tuning.Loader(threads={2 * workers}))",
                 gain=min(2.0, 1 / max(1 - busy, 0.5)),
@@ -1379,7 +1379,7 @@ def io_queue(io: str) -> IoQueue:
     )
 
 
-def tensor_item_bytes(tensors: Iterable[tuple[str, DType, Sequence[int], bool, Decompress]]) -> int:
+def tensor_item_bytes(tensors: Iterable[tuple[str, DType, Sequence[int], bool, On]]) -> int:
     """Return the bytes per sample of a pipeline's tensor columns.
 
     Args:

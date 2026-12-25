@@ -10,7 +10,7 @@ The rules let loading overlap with training. They guarantee two things:
 - no buffer is written while a reader may still use it.
 
 The image engine and the compressed tensor engine
-(`forebay.Tensor(column, decompress=forebay.Decompress.GPU)`) are the reference
+(`forebay.Tensor(column, decompress=forebay.On.GPU)`) are the reference
 implementations.
 
 ## Three states of GPU work

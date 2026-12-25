@@ -22,9 +22,9 @@ def pipe(name, fmt, codec, dec):
                 .to_torch("cuda:0", tuning=fb.Tuning(loader=fb.tuning.Loader(threads=10), image=fb.tuning.Image(staging_mb=96))).steps())
 
 
-ref = pipe("lance-png", fb.ImageFormat.AUTO, fb.Codec.SHUFFLE_ZSTD, fb.Decompress.CPU)
-gpu = pipe("lance-fbzc", fb.ImageFormat.FBZC, fb.Codec.FBZC, fb.Decompress.GPU)
-cpu = pipe("lance-fbzc", fb.ImageFormat.FBZC, fb.Codec.FBZC, fb.Decompress.CPU)
+ref = pipe("lance-png", fb.ImageFormat.AUTO, fb.Codec.SHUFFLE_ZSTD, fb.On.CPU)
+gpu = pipe("lance-fbzc", fb.ImageFormat.FBZC, fb.Codec.FBZC, fb.On.GPU)
+cpu = pipe("lance-fbzc", fb.ImageFormat.FBZC, fb.Codec.FBZC, fb.On.CPU)
 bad = 0
 for i in range(N):
     (_, r), (_, g), (_, c) = next(ref), next(gpu), next(cpu)

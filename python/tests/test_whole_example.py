@@ -696,7 +696,7 @@ def volumes(tmp_path_factory: pytest.TempPathFactory) -> str:
     return str(d / "vols")
 
 
-def _boxes(decompress: forebay.Decompress) -> tuple[dict[str, Any], tuple[Any, ...]]:
+def _boxes(decompress: forebay.On) -> tuple[dict[str, Any], tuple[Any, ...]]:
     units = forebay.Patches((8, 8, 8), per_row=2, at=forebay.Foreground("label", fraction=0.5))
     return {"units": units}, (
         forebay.Tensor("image", role=forebay.Role.IMAGE, decompress=decompress),
@@ -717,8 +717,8 @@ REPLACING: dict[str, tuple[dict[str, Any], tuple[Any, ...]]] = {
         },
         _AUDIO,
     ),
-    "patches": _boxes(forebay.Decompress.CPU),
-    "patches-gpu": _boxes(forebay.Decompress.GPU),
+    "patches": _boxes(forebay.On.CPU),
+    "patches-gpu": _boxes(forebay.On.GPU),
 }
 
 

@@ -1,7 +1,7 @@
 # Options
 
 Where a function takes one of a few named choices, you pass a member of an enum, as in
-`jpeg=forebay.Jpeg.GPU`. This page lists the enums by the part of Forebay they belong to.
+`jpeg=forebay.On.GPU`. This page lists the enums by the part of Forebay they belong to.
 All are in `forebay.options`. The ones you need most are also available directly under
 `forebay`.
 
@@ -58,28 +58,7 @@ All are in `forebay.options`. The ones you need most are also available directly
       show_attribute_values: false
       show_bases: false
 
-::: forebay.options.Jpeg
-    options:
-      heading_level: 3
-      show_labels: false
-      show_attribute_values: false
-      show_bases: false
-
-::: forebay.options.Jpeg2000
-    options:
-      heading_level: 3
-      show_labels: false
-      show_attribute_values: false
-      show_bases: false
-
-::: forebay.options.Tiff
-    options:
-      heading_level: 3
-      show_labels: false
-      show_attribute_values: false
-      show_bases: false
-
-::: forebay.options.ResizeOn
+::: forebay.options.On
     options:
       heading_level: 3
       show_labels: false
@@ -94,13 +73,6 @@ All are in `forebay.options`. The ones you need most are also available directly
       show_bases: false
 
 ::: forebay.options.Fit
-    options:
-      heading_level: 3
-      show_labels: false
-      show_attribute_values: false
-      show_bases: false
-
-::: forebay.options.Decompress
     options:
       heading_level: 3
       show_labels: false

@@ -53,7 +53,7 @@ def pipeline(
     return (
         forebay.Pipeline(
             plan,
-            forebay.Image(dct_scaling=False, resize_on=forebay.ResizeOn.CPU),
+            forebay.Image(dct_scaling=False, resize_on=forebay.On.CPU),
             forebay.Text(
                 "captions",
                 forebay.text.Longest(),

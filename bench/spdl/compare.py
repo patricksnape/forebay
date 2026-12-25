@@ -50,7 +50,7 @@ def source_pipe(case, data, decode=None):
     decode = fb.VideoDecode(decode or "hybrid")
 
     if case == "image":
-        return (fb.Pipeline(fb.Plan(fb.Dataset(f"{data}/in500/val/lance-sorted"), global_batch_size=32, shuffle=fb.Shuffle.NONE), fb.Image(resize_on=fb.ResizeOn.GPU)).transform(fb.Resize((224, 224), fit=fb.Fit.CONTAIN)).to_torch("cuda:0", tuning=fb.Tuning(loader=fb.tuning.Loader(threads=16))))
+        return (fb.Pipeline(fb.Plan(fb.Dataset(f"{data}/in500/val/lance-sorted"), global_batch_size=32, shuffle=fb.Shuffle.NONE), fb.Image(resize_on=fb.On.GPU)).transform(fb.Resize((224, 224), fit=fb.Fit.CONTAIN)).to_torch("cuda:0", tuning=fb.Tuning(loader=fb.tuning.Loader(threads=16))))
     if case == "video":
         import numpy as np
 

@@ -28,7 +28,7 @@ copied. [Lance datasets written elsewhere](../guides/ingest.md#lance-datasets) d
 which layouts work.
 
 **To match the pixels**, [`forebay.Image`][forebay.Image] uses two options.
-`dct_scaling=False` decodes each image at full size. `resize_on=forebay.ResizeOn.CPU`
+`dct_scaling=False` decodes each image at full size. `resize_on=forebay.On.CPU`
 resizes it on the CPU threads. The filter is torchvision's antialiased bilinear, there and on the GPU.
 
 **To match the tokens**, [`forebay.Text`][forebay.Text] reads the list of captions and

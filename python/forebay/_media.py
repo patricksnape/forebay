@@ -39,7 +39,7 @@ from forebay import Dataset, Plan, _forebay
 from forebay.units import Buckets, Clips
 from forebay._working import selection
 from forebay.annotations import attributes
-from forebay.options import Decompress, DType, dtype_of, shuffle_of
+from forebay.options import AUTO_ON, On, DType, dtype_of, shuffle_of
 from forebay.spec import Term, compile_weights
 
 if TYPE_CHECKING:
@@ -97,12 +97,12 @@ class Tensor:
     shape: tuple[int | None, ...]
     sizes: tuple[str, ...] = ()
     ragged: bool = False
-    decompress: Decompress = Decompress.AUTO
+    decompress: On = On.AUTO
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "dtype", dtype_of(self.dtype, "_media.Tensor(dtype=)"))
         object.__setattr__(
-            self, "decompress", Decompress.of(self.decompress, "_media.Tensor(decompress=)")
+            self, "decompress", On.of_any(self.decompress, "_media.Tensor(decompress=)", AUTO_ON)
         )
         shape = tuple(None if d is None else int(d) for d in self.shape)
         object.__setattr__(self, "shape", shape)

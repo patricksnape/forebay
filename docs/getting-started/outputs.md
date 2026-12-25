@@ -93,8 +93,7 @@ GPU. Floating-point results can differ slightly due to rounding.
 [`forebay.Text`][forebay.Text] and [`Fields(rows=)`][forebay.Fields] read text
 and neighbouring rows on the CPU even in a GPU pipeline.
 
-By default, [`forebay.VideoDecode`][forebay.options.VideoDecode] and
-[`forebay.ResizeOn`][forebay.options.ResizeOn] use `AUTO`. This lets Forebay
+By default, `forebay.Video(decode=)` and `forebay.Image(resize_on=)` are `AUTO`. This lets Forebay
 choose how to decode video and resize images for the device you select.
 [`pipe.explain()`][forebay.Pipeline.explain] reports which device the pipeline
 used and which options are available on a GPU.
@@ -112,8 +111,8 @@ If you explicitly request any of these options on the CPU, Forebay raises a
 `RuntimeError` that names the option.
 
 - Your own Triton kernels ([`Pipeline.kernel`][forebay.Pipeline.kernel]).
-- GPU resizing ([`forebay.ResizeOn`][forebay.options.ResizeOn]), nvJPEG ([`forebay.Jpeg`][forebay.options.Jpeg])
-  and GPU decompression ([`forebay.Decompress`][forebay.options.Decompress]).
+- GPU resizing (`resize_on=`), nvJPEG (`jpeg=`) and GPU decompression (`decompress=`), each with
+  [`forebay.On.GPU`][forebay.options.On].
 - NVDEC video decode, on its own or in hybrid mode ([`forebay.VideoDecode`][forebay.options.VideoDecode]).
 - GPU memory pools for decoded samples ([`forebay.tuning.Image`][forebay.tuning.Image],
   [`forebay.tuning.Video`][forebay.tuning.Video]).
