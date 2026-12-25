@@ -73,6 +73,10 @@ These also move masks, boxes, points and flow with the image.
     options:
       heading_level: 3
 
+::: forebay.RandomSolarize
+    options:
+      heading_level: 3
+
 ::: forebay.RandomNoise
     options:
       heading_level: 3

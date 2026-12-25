@@ -5,7 +5,7 @@ pass (augment_main; MODE 0: the contrast means' partial sums, MODE 1: the output
 (augment_blur, separable, one axis per launch) and post-blur Normalize / RandomErasing
 (augment_post). The op switches are runtime FLAGS (bits: 1 geometric, 2 affine, 4 ColorJitter,
 8 grayscale, 16 gamma, 32 Normalize, 64 RandomErasing, 128 pixel-noise erasing, 256 RandomNoise,
-512 BGR output, 1024 Grayscale: one output channel), so each kernel
+512 BGR output, 1024 Grayscale: one output channel, 2048 RandomSolarize), so each kernel
 compiles to a few variants (MODE, output dtype) that can be prebuilt and launched from Rust."""
 
 import triton
@@ -26,6 +26,7 @@ F_EPIX = tl.constexpr(int(AugFlag.Epix))
 F_NOISE = tl.constexpr(int(AugFlag.Noise))
 F_BGR = tl.constexpr(int(AugFlag.Bgr))
 F_MONO = tl.constexpr(int(AugFlag.Mono))
+F_SOLARIZE = tl.constexpr(int(AugFlag.Solarize))
 
 
 @triton.jit
@@ -129,6 +130,16 @@ def _noise(r, g, b, s, img, T, offs, P, na_ptr, nk_ptr, NDIST):
 
 
 @triton.jit
+def _solarize(r, g, b, s, sol_ptr):
+    """RandomSolarize: values from the sample's threshold up are inverted (above 1: none)."""
+    t = tl.load(sol_ptr + s)
+    r = tl.where(r >= t, 1.0 - r, r)
+    g = tl.where(g >= t, 1.0 - g, g)
+    b = tl.where(b >= t, 1.0 - b, b)
+    return r, g, b
+
+
+@triton.jit
 def _erase(r, g, b, s, img, T, oy, ox, offs, CH, CW, box_ptr, ev_ptr, key_ptr, EPIX):
     bi = tl.load(box_ptr + s * 4 + 0)
     bj = tl.load(box_ptr + s * 4 + 1)
@@ -195,6 +206,7 @@ def augment_main(
     key_ptr,
     na_ptr,
     nk_ptr,
+    sol_ptr,
     H,
     W,
     CH,
@@ -218,6 +230,7 @@ def augment_main(
     NOISE = (FLAGS & F_NOISE) != 0
     BGR = (FLAGS & F_BGR) != 0
     MONO = (FLAGS & F_MONO) != 0
+    SOLARIZE = (FLAGS & F_SOLARIZE) != 0
     img = tl.program_id(0).to(tl.int64)
     blk = tl.program_id(1)
     s = img // T
@@ -291,6 +304,8 @@ def augment_main(
                 r = tl.exp2(gm * tl.log2(r))
                 g = tl.exp2(gm * tl.log2(g))
                 b = tl.exp2(gm * tl.log2(b))
+        if SOLARIZE:
+            r, g, b = _solarize(r, g, b, s, sol_ptr)
         if NOISE:
             r, g, b = _noise(r, g, b, s, img, T, offs, CH * CW, na_ptr, nk_ptr, NDIST)
         if MONO:
@@ -364,6 +379,7 @@ def augment_post(
     key_ptr,
     na_ptr,
     nk_ptr,
+    sol_ptr,
     CH,
     CW,
     T,
@@ -377,6 +393,7 @@ def augment_post(
     NOISE = (FLAGS & F_NOISE) != 0
     BGR = (FLAGS & F_BGR) != 0
     MONO = (FLAGS & F_MONO) != 0
+    SOLARIZE = (FLAGS & F_SOLARIZE) != 0
     img = tl.program_id(0).to(tl.int64)
     blk = tl.program_id(1)
     s = img // T
@@ -388,6 +405,8 @@ def augment_post(
     r = tl.load(ib + offs, mask=m, other=0.0)
     g = tl.load(ib + CH * CW + offs, mask=m, other=0.0)
     b = tl.load(ib + 2 * CH * CW + offs, mask=m, other=0.0)
+    if SOLARIZE:
+        r, g, b = _solarize(r, g, b, s, sol_ptr)
     if NOISE:
         r, g, b = _noise(r, g, b, s, img, T, offs, CH * CW, na_ptr, nk_ptr, NDIST)
     if MONO:

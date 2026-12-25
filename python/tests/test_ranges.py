@@ -22,6 +22,7 @@ PROBABILITIES = [
     (forebay.GaussianBlur, "p"),
     (forebay.BoxBlur, "p"),
     (forebay.RandomNoise, "p"),
+    (forebay.RandomSolarize, "p"),
     (forebay.RandomErasing, "p"),
     (forebay.Occlude, "p"),
     (forebay.RandAugment, "p"),

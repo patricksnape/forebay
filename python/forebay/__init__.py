@@ -266,6 +266,7 @@ from forebay.augment import (
     RandomGamma,
     RandomGrayscale,
     RandomNoise,
+    RandomSolarize,
 )
 from forebay.randaugment import RandAugment
 from forebay.heatmap import Heatmaps
@@ -279,7 +280,7 @@ from forebay.mixup import Mixup
 from forebay.mosaic import Mosaic
 
 #: Ops run in this order: geometric, RandAugment, ColorJitter, RandomGrayscale, RandomGamma,
-#: GaussianBlur / BoxBlur, RandomNoise, Grayscale, Normalize, RandomErasing, Occlude.
+#: GaussianBlur / BoxBlur, RandomSolarize, RandomNoise, Grayscale, Normalize, RandomErasing, Occlude.
 _GeometricOp: TypeAlias = RandomScaleCrop | HFlip | VFlip | RandomAffine
 _AugmentOp: TypeAlias = (
     RandomScaleCrop
@@ -292,6 +293,7 @@ _AugmentOp: TypeAlias = (
     | RandomGamma
     | GaussianBlur
     | BoxBlur
+    | RandomSolarize
     | RandomNoise
     | Grayscale
     | Normalize
@@ -353,6 +355,7 @@ __all__ = [
     "GaussianBlur",
     "BoxBlur",
     "RandomNoise",
+    "RandomSolarize",
     "Grayscale",
     "Normalize",
     "RandomErasing",
@@ -4351,7 +4354,7 @@ class Pipeline:
         | sizing | `Resize`, `CenterCrop`, `RandomResizedCrop`, `ResizeShortestEdge` |
         | geometric | `RandomScaleCrop`, `HFlip`, `VFlip`, `RandomAffine`; or `RandAugment` alone |
         | colour | `ColorJitter`, `RandomGrayscale`, `RandomGamma` |
-        | blur and noise | `GaussianBlur` or `BoxBlur`, then `RandomNoise` |
+        | blur and noise | `GaussianBlur` or `BoxBlur`, `RandomSolarize`, `RandomNoise` |
         | one grey channel | `Grayscale` |
         | normalisation | `Normalize` |
         | erasing | `RandomErasing`, `Occlude` |

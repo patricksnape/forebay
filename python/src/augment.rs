@@ -112,6 +112,7 @@ fn augment_draws<'py>(
         out.set_item("blur_on", bools(py, &a.blur_on))?;
         out.set_item("sigma", f64s(py, a.sigma.iter().copied(), vec![n]))?;
         out.set_item("ksize", i32s(py, a.ksize.iter().copied(), vec![n]))?;
+        out.set_item("solarize", f64s(py, a.solarize.iter().copied(), vec![n]))?;
         out.set_item(
             "noise_alpha",
             f64s(py, a.noise_alpha.iter().copied(), vec![n]),
@@ -309,6 +310,7 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     }
     m.add_class::<plan::BoxBlur>()?;
     m.add_class::<plan::Noise>()?;
+    m.add_class::<plan::Solarize>()?;
     m.add_class::<plan::NoiseDist>()?;
     m.add_class::<plan::MosaicSpec>()?;
     m.add_function(wrap_pyfunction!(mixup_draws, m)?)?;

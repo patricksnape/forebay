@@ -343,6 +343,7 @@ class DrawOp:
     Occlude: ClassVar[DrawOp]
     BoxBlur: ClassVar[DrawOp]
     Noise: ClassVar[DrawOp]
+    Solarize: ClassVar[DrawOp]
     RandAugment: ClassVar[DrawOp]
     Mixup: ClassVar[DrawOp]
     MixupBeta: ClassVar[DrawOp]
@@ -376,6 +377,7 @@ class AugFlag:
     Noise: ClassVar[AugFlag]
     Bgr: ClassVar[AugFlag]
     Mono: ClassVar[AugFlag]
+    Solarize: ClassVar[AugFlag]
     __hash__: ClassVar[None]  # type: ignore[assignment]
     def __eq__(self, other: object, /) -> bool: ...
     def __ne__(self, other: object, /) -> bool: ...
@@ -660,6 +662,14 @@ class Noise:
     def dist(self) -> NoiseDist: ...
 
 @final
+class Solarize:
+    def __new__(cls, *, threshold: float, p: float) -> Self: ...
+    @property
+    def threshold(self) -> float: ...
+    @property
+    def p(self) -> float: ...
+
+@final
 class Blur:
     def __new__(cls, *, sigma: tuple[float, float], p: float, kernel_size: int) -> Self: ...
     @property
@@ -739,6 +749,7 @@ class AugSpec:
         gamma: Gamma | None = ...,
         blur: Blur | None = ...,
         box_blur: BoxBlur | None = ...,
+        solarize: Solarize | None = ...,
         noise: Noise | None = ...,
         erase: Erase | None = ...,
         occlude: Occlude | None = ...,
@@ -755,6 +766,8 @@ class AugSpec:
     def blur(self) -> Blur | None: ...
     @property
     def box_blur(self) -> BoxBlur | None: ...
+    @property
+    def solarize(self) -> Solarize | None: ...
     @property
     def noise(self) -> Noise | None: ...
     @property

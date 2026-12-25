@@ -38,6 +38,7 @@ pub enum DrawOp {
     Occlude = 21,
     BoxBlur = 22,
     Noise = 23,
+    Solarize = 24,
     RandAugment = 32,
     /// Mixup's decision, switch, box and Beta's X gamma.
     Mixup = 48,
@@ -150,6 +151,8 @@ pub enum AugFlag {
     Bgr = 512,
     /// Grayscale: one output channel (after RandomNoise, before Normalize).
     Mono = 1024,
+    /// RandomSolarize (after the blur, before RandomNoise).
+    Solarize = 2048,
 }
 
 /// geometric_warp's switches (Python: forebay._forebay.WarpFlag, read by forebay.kernels.geometric).
@@ -777,6 +780,14 @@ spec! {
 }
 
 spec! {
+    /// RandomSolarize: with probability p, values v of at least `threshold` (in [0, 1]) become 1 - v.
+    Solarize {
+        threshold: f64,
+        p: f64,
+    }
+}
+
+spec! {
     /// GaussianBlur: sigma ~ U(sigma) with probability p, a kernel_size x kernel_size kernel.
     Blur {
         sigma: (f64, f64),
@@ -845,6 +856,7 @@ pub struct AugSpec {
     pub gamma: Option<Gamma>,
     pub blur: Option<Blur>,
     pub box_blur: Option<BoxBlur>,
+    pub solarize: Option<Solarize>,
     pub noise: Option<Noise>,
     pub erase: Option<Erase>,
     pub occlude: Option<Occlude>,
@@ -871,7 +883,7 @@ impl AugSpec {
 #[pyo3::pymethods]
 impl AugSpec {
     #[new]
-    #[pyo3(signature = (*, jitter=None, gray_p=None, gamma=None, blur=None, box_blur=None, noise=None, erase=None, occlude=None, normalize=None, mono=false))]
+    #[pyo3(signature = (*, jitter=None, gray_p=None, gamma=None, blur=None, box_blur=None, solarize=None, noise=None, erase=None, occlude=None, normalize=None, mono=false))]
     #[allow(clippy::too_many_arguments)]
     fn py_new(
         jitter: Option<Jitter>,
@@ -879,6 +891,7 @@ impl AugSpec {
         gamma: Option<Gamma>,
         blur: Option<Blur>,
         box_blur: Option<BoxBlur>,
+        solarize: Option<Solarize>,
         noise: Option<Noise>,
         erase: Option<Erase>,
         occlude: Option<Occlude>,
@@ -891,6 +904,7 @@ impl AugSpec {
             gamma,
             blur,
             box_blur,
+            solarize,
             noise,
             erase,
             occlude,
@@ -908,6 +922,9 @@ const OP_ERASE: u32 = DrawOp::Erase as u32;
 const OP_OCCLUDE: u32 = DrawOp::Occlude as u32;
 const OP_BOX: u32 = DrawOp::BoxBlur as u32;
 const OP_NOISE: u32 = DrawOp::Noise as u32;
+const OP_SOLARIZE: u32 = DrawOp::Solarize as u32;
+/// The threshold of a sample that is not solarized: above every value.
+const SOLARIZE_NONE: f64 = 2.0;
 const COLUMN_SALT: u32 = 1000;
 const CJ_NONE: i32 = 4;
 
@@ -922,6 +939,8 @@ pub struct AugParams {
     pub sigma: Vec<f64>,
     /// The blur's kernel size per sample (GaussianBlur: its kernel_size; BoxBlur: the drawn k).
     pub ksize: Vec<i32>,
+    /// RandomSolarize's threshold per sample (2, above every value: none).
+    pub solarize: Vec<f64>,
     /// RandomNoise's alpha (0: none) and noise key per sample.
     pub noise_alpha: Vec<f64>,
     pub noise_key: Vec<i64>,
@@ -1009,6 +1028,12 @@ pub fn augment_params(spec: &AugSpec, draws: &[u64], ch: u32, cw: u32, column: u
             a.ksize[i] = if a.blur_on[i] { k } else { 1 };
         }
     }
+    a.solarize = (0..n)
+        .map(|i| match &spec.solarize {
+            Some(z) if u(i, OP_SOLARIZE, 0) < z.p => z.threshold,
+            _ => SOLARIZE_NONE,
+        })
+        .collect();
     a.noise_alpha = vec![0.0; n];
     a.noise_key = vec![0; n];
     if let Some(nz) = &spec.noise {

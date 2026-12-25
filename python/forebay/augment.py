@@ -34,7 +34,7 @@ batches are the same for any rank layout, thread count or resume. `reference()` 
 draws through torchvision op by op (the correctness oracle: allclose to the fused path).
 
 Ops apply in this order (pass them in it): geometric ops, ColorJitter, RandomGrayscale,
-RandomGamma, GaussianBlur, Grayscale, Normalize, RandomErasing. Other spatial targets of the
+RandomGamma, GaussianBlur, RandomSolarize, Grayscale, Normalize, RandomErasing. Other spatial targets of the
 batch (masks, depth, flow, points, boxes by forebay.kinds) get the geometric ops through
 forebay.geometric with the same draws; photometric ops touch only the augmented columns.
 """
@@ -233,6 +233,33 @@ class BoxBlur:
     def __post_init__(self) -> None:
         fields(fraction, self, "p")
         fields(span_from_zero, self, "size")
+
+
+@dataclass(frozen=True)
+class RandomSolarize:
+    """Invert the bright values of an image with probability `p`, as torchvision's `RandomSolarize`.
+
+    Each channel value of at least `threshold` becomes its inverse, `255 - v` on the 0 to 255 scale.
+    It runs after any blur and before `RandomNoise` and `Normalize`. The transforms before it do not
+    round to whole levels, so a value they leave next to the threshold may fall on the other side of
+    it than in a chain of `uint8` images.
+
+    Args:
+        threshold: The lowest value to invert, from 0 to 255. `0` inverts every value.
+        p: The probability of solarizing a sample.
+
+    Raises:
+        ValueError: `threshold` is not from 0 to 255, or `p` not from 0 to 1.
+    """
+
+    threshold: float = 128
+    _: KW_ONLY
+    p: float = 0.5
+
+    def __post_init__(self) -> None:
+        fields(fraction, self, "p")
+        if not 0 <= self.threshold <= 255:
+            raise ValueError(f"RandomSolarize(threshold={self.threshold}): a level from 0 to 255")
 
 
 @dataclass(frozen=True)
@@ -452,6 +479,7 @@ AugOp: TypeAlias = (
     | RandomGamma
     | GaussianBlur
     | BoxBlur
+    | RandomSolarize
     | RandomNoise
     | Grayscale
     | Normalize
@@ -467,6 +495,7 @@ _ORDER: tuple[tuple[type, ...], ...] = (
     (RandomGrayscale,),
     (RandomGamma,),
     (GaussianBlur, BoxBlur),
+    (RandomSolarize,),
     (RandomNoise,),
     (Grayscale,),
     (Normalize,),
@@ -484,7 +513,7 @@ _OP_CJ, _OP_GRAY, _OP_GAMMA, _OP_BLUR, _OP_ERASE, _OP_OCCLUDE = (
     int(_D.Erase),
     int(_D.Occlude),
 )
-_OP_BOX, _OP_NOISE = int(_D.BoxBlur), int(_D.Noise)
+_OP_BOX, _OP_NOISE, _OP_SOLARIZE = int(_D.BoxBlur), int(_D.Noise), int(_D.Solarize)
 #: Draw-op offset of column k's own ColorJitter draws (asymmetric).
 _COLUMN_SALT = 1000
 #: ColorJitter op codes in the order table (4: not applied).
@@ -514,8 +543,8 @@ def _check(ops: Sequence[AugOp]) -> None:
     if rank != sorted(rank):
         raise ValueError(
             "augment: ops apply in the order geometric, RandAugment, ColorJitter, RandomGrayscale, "
-            "RandomGamma, GaussianBlur / BoxBlur, RandomNoise, Grayscale, Normalize, "
-            "RandomErasing, Occlude; pass them in that order"
+            "RandomGamma, GaussianBlur / BoxBlur, RandomSolarize, RandomNoise, Grayscale, "
+            "Normalize, RandomErasing, Occlude; pass them in that order"
         )
     for ts in _ORDER[1:]:
         if sum(isinstance(o, ts) for o in ops) > 1:
@@ -578,7 +607,7 @@ def _native_aug(ops: Sequence[AugOp]) -> _forebay.AugSpec:
         _one(ops, Occlude),
         _one(ops, Normalize),
     )
-    bb, nz = _one(ops, BoxBlur), _one(ops, RandomNoise)
+    bb, nz, so = _one(ops, BoxBlur), _one(ops, RandomNoise), _one(ops, RandomSolarize)
     return F.AugSpec(
         jitter=None
         if cj is None
@@ -597,6 +626,9 @@ def _native_aug(ops: Sequence[AugOp]) -> _forebay.AugSpec:
         if bl is None
         else F.Blur(sigma=f2(bl.sigma), p=float(bl.p), kernel_size=int(bl.kernel_size)),
         box_blur=None if bb is None else F.BoxBlur(size=f2(bb.size), p=float(bb.p)),
+        solarize=None
+        if so is None
+        else F.Solarize(threshold=so.threshold / 255, p=float(so.p)),
         noise=None
         if nz is None
         else F.Noise(
@@ -698,7 +730,7 @@ def params_reference(
 
     Returns `geometric` ([`forebay.geometric.params_reference`][forebay.geometric.params_reference],
     or `None`), ColorJitter factors `[n, 4]` and order codes `[n, 4]`, grayscale `[n]`, gamma
-    `[n]`, blur on / sigma `[n]`, erase box `[n, 4]` (i, j, h, w; h = 0: none), occlusion boxes,
+    `[n]`, blur on / sigma `[n]`, solarize threshold `[n]` (2: none), erase box `[n, 4]` (i, j, h, w; h = 0: none), occlusion boxes,
     output size `(ch, cw)`.
 
     Args:
@@ -774,6 +806,11 @@ def params_reference(
         bk = np.floor(bb.size[0] + (bb.size[1] - bb.size[0]) * u(_OP_BOX, 1)).astype(np.int32)
         out["blur_on"] = (u(_OP_BOX, 0) < bb.p) & (bk > 1)
         out["ksize"] = np.where(out["blur_on"], bk, 1).astype(np.int32)
+    so = _one(ops, RandomSolarize)
+    # (above every value: not solarized)
+    out["solarize"] = np.full(n, 2.0)
+    if so is not None:
+        out["solarize"][u(_OP_SOLARIZE, 0) < so.p] = so.threshold / 255
     nz = _one(ops, RandomNoise)
     out["noise_alpha"], out["noise_key"] = np.zeros(n), np.zeros(n, np.int64)
     if nz is not None:
@@ -1019,6 +1056,8 @@ def reference(
             img = TF.gaussian_blur(img, [bl.kernel_size, bl.kernel_size], [sg, sg])
         if bb is not None and pr["blur_on"][s]:
             img = _box_blur_reference(img, int(pr["ksize"][s]))
+        if pr["solarize"][s] <= 1:
+            img = TF.solarize(img, float(pr["solarize"][s]))
         if nz is not None and pr["noise_alpha"][s] > 0:
             a, key, P = (
                 float(pr["noise_alpha"][s]),

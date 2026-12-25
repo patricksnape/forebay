@@ -188,6 +188,7 @@ comparable op in that library that was not compared parameter by parameter.
 | [`forebay.RandomGamma`][forebay.RandomGamma] | computes `x ** gamma`, with gamma drawn from one or several ranges | torchvision `adjust_gamma` with a drawn gamma; albumentations `RandomGamma` (closest) |
 | [`forebay.GaussianBlur`][forebay.GaussianBlur] | applies a separable Gaussian with reflect padding | torchvision `GaussianBlur` (same); albumentations `GaussianBlur` (closest) |
 | [`forebay.BoxBlur`][forebay.BoxBlur] | applies a `k x k` mean filter, with `k = floor(U[lo, hi])` | OpenCV `cv2.blur` (same, reflect-101); albumentations `Blur` (closest) |
+| [`forebay.RandomSolarize`][forebay.RandomSolarize] | inverts the values from a threshold up, with probability `p` | torchvision `RandomSolarize` (same, without rounding to `uint8` before it); albumentations `Solarize` (closest) |
 | [`forebay.RandomNoise`][forebay.RandomNoise] | blends in uniform noise or adds normal noise, clamped to `[0, 1]` | STAR / RwSa "noise fusion"; albumentations `GaussNoise` (closest, for `Dist.NORMAL`) |
 | [`forebay.Grayscale`][forebay.Grayscale] | converts to one grey channel, after the colour and noise ops | torchvision `Grayscale` (same) |
 | [`forebay.Normalize`][forebay.Normalize] | computes `(x - mean) / std` per channel, and can write BGR | torchvision `Normalize` (same) |
@@ -210,7 +211,7 @@ Correctness is checked against torchvision itself. `forebay.augment.reference` r
 
 ```text
 max |fused - torchvision| = 5.042552947998047e-05 on values up to 2.327763319015503
-ValueError: augment: ops apply in the order geometric, RandAugment, ColorJitter, RandomGrayscale, RandomGamma, GaussianBlur / BoxBlur, RandomNoise, Grayscale, Normalize, RandomErasing, Occlude; pass them in that order
+ValueError: augment: ops apply in the order geometric, RandAugment, ColorJitter, RandomGrayscale, RandomGamma, GaussianBlur / BoxBlur, RandomSolarize, RandomNoise, Grayscale, Normalize, RandomErasing, Occlude; pass them in that order
 ```
 
 ## RandAugment
@@ -369,7 +370,7 @@ kind may appear once:
 2. `RandAugment` (alone, never with geometric ops)
 3. `ColorJitter`, `RandomGrayscale`, `RandomGamma`
 4. `GaussianBlur` or `BoxBlur` (one of them)
-5. `RandomNoise`, `Grayscale`, `Normalize`, `RandomErasing`
+5. `RandomSolarize`, `RandomNoise`, `Grayscale`, `Normalize`, `RandomErasing`
 6. `Occlude`
 
 The fixed order lets the geometric resample, the colour ops, `Normalize` and `RandomErasing` run as **one

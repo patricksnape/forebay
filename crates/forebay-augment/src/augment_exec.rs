@@ -224,11 +224,15 @@ impl AugmentExec {
             flags |= bit(AugFlag::Gamma);
         }
         let blur = a.blur_on.iter().any(|&v| v);
+        let solarize = a.solarize.iter().any(|&v| v <= 1.0);
         let noise = a.noise_alpha.iter().any(|&v| v > 0.0);
         let bgr = sp.aug.normalize.as_ref().is_some_and(|n| n.bgr);
         let ndist = sp.aug.noise.as_ref().map_or(0, |n| n.dist as i64);
         // The ops after the blur: in the main pass without one, in augment_post with one.
         let mut late = 0i32;
+        if solarize {
+            late |= bit(AugFlag::Solarize);
+        }
         if noise {
             late |= bit(AugFlag::Noise);
         }
@@ -320,6 +324,7 @@ impl AugmentExec {
         let t_sig = tb.put(&a.sigma.iter().map(|&v| v as f32).collect::<Vec<_>>());
         let t_na = tb.put(&a.noise_alpha.iter().map(|&v| v as f32).collect::<Vec<_>>());
         let t_nk = tb.put(&a.noise_key);
+        let t_sol = tb.put(&a.solarize.iter().map(|&v| v as f32).collect::<Vec<_>>());
         let t_ks = tb.put(&a.ksize);
         let mut ks = KernelSpec::default();
         let out = ks.output(OutputSpec::new(self.spec.out.name(), shape, false, true));
@@ -457,6 +462,7 @@ impl AugmentExec {
                 tab(t_key),
                 tab(t_na),
                 tab(t_nk),
+                tab(t_sol),
                 i32c(h as i64),
                 i32c(w as i64),
                 i32c(ch as i64),
@@ -555,6 +561,7 @@ impl AugmentExec {
                     tab(t_key),
                     tab(t_na),
                     tab(t_nk),
+                    tab(t_sol),
                     i32c(ch as i64),
                     i32c(cw as i64),
                     i32c(t_img),

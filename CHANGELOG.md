@@ -9,6 +9,7 @@ All notable changes to forebay are recorded here. The format follows
 
 ### Added
 
+- `forebay.RandomSolarize(threshold, p=)` inverts the bright values of an image, as torchvision's `RandomSolarize`.
 - `forebay.Grayscale()` converts images to one grey channel after the colour transforms, as torchvision's `Grayscale`.
   `Normalize` then takes one mean and one standard deviation.
 - A pipeline whose source names a column that the dataset does not have raises when it is built, and suggests the

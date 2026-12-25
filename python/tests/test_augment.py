@@ -60,6 +60,8 @@ CASES = {
     ],
     "gamma": [fb.RandomGamma((0.5, 2.0), p=0.7)],
     "blur": [fb.GaussianBlur(9, sigma=(0.1, 2.0), p=0.6)],
+    "solarize": [fb.RandomSolarize(128, p=0.6)],
+    "solarize_every_value": [fb.RandomSolarize(0, p=0.6)],
     "normalize": [fb.Normalize()],
     "erasing": [fb.RandomErasing(0.9, value=(0.1, 0.2, 0.3))],
     "geometric": [fb.RandomScaleCrop((48, 64), scale=(-0.2, 0.4)), fb.HFlip(0.5), fb.VFlip(0.3)],

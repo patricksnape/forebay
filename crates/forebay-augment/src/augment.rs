@@ -4,7 +4,7 @@
 //!
 //! Per image, rows go through the ops in the kernels' order: the geometric resample (bilinear over
 //! uint8 / 255, zero padding, the affine fill), ColorJitter in the sample's order, RandomGrayscale,
-//! RandomGamma, then (after a blur) RandomNoise, Grayscale, Normalize, BGR, RandomErasing and the store in
+//! RandomGamma, then (after a blur) RandomSolarize, RandomNoise, Grayscale, Normalize, BGR, RandomErasing and the store in
 //! the output dtype; Occlude fills its boxes last. A contrast op needs the image's mean grey after
 //! the ops before it, and a blur its neighbours: those split the rows' pass into passes over float
 //! planes, as the kernels' launches do.
@@ -159,6 +159,8 @@ struct Batch {
     sigma: Vec<f32>,
     ksize: Vec<i32>,
     boxed: bool,
+    /// RandomSolarize's threshold (above 1: not solarized).
+    solarize: Vec<f32>,
     noise_alpha: Vec<f32>,
     noise_key: Vec<u64>,
     noise_normal: bool,
@@ -191,6 +193,7 @@ impl Batch {
             && !self.gray[s]
             && self.gamma[s] == 1.0
             && !self.blur_on[s]
+            && self.solarize[s] > 1.0
             && self.noise_alpha[s] <= 0.0
             && !(self.erase && self.erase_box[s][2] > 0)
     }
@@ -253,6 +256,7 @@ impl Batch {
             sigma: f32s(&a.sigma),
             ksize: a.ksize.clone(),
             boxed: sp.aug.box_blur.is_some(),
+            solarize: f32s(&a.solarize),
             noise_alpha: f32s(&a.noise_alpha),
             noise_key: a.noise_key.iter().map(|&k| k as u64).collect(),
             noise_normal: sp
@@ -696,7 +700,7 @@ fn gray_gamma(b: &Batch, s: usize, r: &mut [f32], g: &mut [f32], bl: &mut [f32])
     }
 }
 
-/// RandomNoise, Grayscale, Normalize, BGR and RandomErasing on output row `oy` of image `img`, stored into
+/// RandomSolarize, RandomNoise, Grayscale, Normalize, BGR and RandomErasing on output row `oy` of image `img`, stored into
 /// `out` ([3, ch, cw], one channel with Grayscale).
 #[inline(always)]
 fn finish_row<O: FloatElem>(
@@ -711,6 +715,10 @@ fn finish_row<O: FloatElem>(
     let (s, fr) = (img / b.t, img % b.t);
     let (cw, p) = (b.cw, b.ch * b.cw);
     let row0 = (oy * cw) as u64;
+    let threshold = b.solarize[s];
+    if threshold <= 1.0 {
+        each!(r, g, bl, |v| if *v >= threshold { 1.0 - *v } else { *v });
+    }
     let alpha = b.noise_alpha[s];
     if alpha > 0.0 {
         let key = b.noise_key[s];
