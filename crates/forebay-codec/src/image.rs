@@ -25,6 +25,9 @@ pub enum Error {
     Tj(String),
     #[error("unsupported JPEG: {0}")]
     Unsupported(&'static str),
+    /// Bytes of no format forebay reads: what they look like.
+    #[error("{0}, not a JPEG, PNG, AVIF, WebP, TIFF, JPEG 2000 or FBZC image")]
+    Unknown(&'static str),
     #[error("png: {0}")]
     Png(String),
     #[error("fbzc: {0}")]
@@ -581,10 +584,26 @@ pub fn is_lossless(b: &[u8], format: Format) -> bool {
         || formats::jp2::is_jp2(b)
 }
 
+/// The error for `b`, whose first bytes are of no format forebay reads.
+fn unknown(b: &[u8]) -> Error {
+    let names: [(&[u8], &str); 4] = [
+        (b"BM", "a BMP image"),
+        (b"GIF8", "a GIF image"),
+        (b"8BPS", "a PSD image"),
+        (b"\0\0\x01\0", "an ICO image"),
+    ];
+    let known = names.iter().find(|(magic, _)| b.starts_with(magic));
+    Error::Unknown(match known {
+        Some((_, name)) => name,
+        None if b.is_empty() => "no bytes",
+        None => "unknown bytes",
+    })
+}
+
 /// (width, height) of a baseline / progressive JPEG from its SOF marker (no decoder needed).
 pub fn jpeg_size(b: &[u8]) -> Result<(u32, u32)> {
     if b.len() < 4 || b[0] != 0xFF || b[1] != 0xD8 {
-        return Err(Error::Unsupported("not a JPEG"));
+        return Err(unknown(b));
     }
     let mut i = 2;
     while i + 4 <= b.len() {

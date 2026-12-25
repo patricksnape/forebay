@@ -138,6 +138,20 @@ def test_a_column_that_is_not_stored_is_named(ds: str) -> None:
             next(iter(pipe.to_numpy().steps()))
 
 
+@pytest.mark.parametrize("suffix, what", [("bmp", "a BMP image"), ("gif", "a GIF image")])
+def test_an_image_of_an_unknown_format_is_named(tmp_path: Path, suffix: str, what: str) -> None:
+    files = [str(tmp_path / f"{i}.{suffix}") for i in range(2)]
+    for f in files:
+        Image.new("RGB", (8, 8)).save(f)
+    forebay.index.table(
+        str(tmp_path / "ds"), {"image": files}, file_columns={"image": forebay.index.File()}
+    )
+    plan = forebay.Plan(forebay.Dataset(str(tmp_path / "ds")), global_batch_size=2)
+    pipe = forebay.Pipeline(plan, forebay.Image()).transform(forebay.Resize((4, 4)))
+    with pytest.raises(StepFailed, match=f"{what}, not a JPEG, PNG"):
+        next(pipe.to_numpy().steps())
+
+
 def test_normalize_takes_one_number_per_channel() -> None:
     with pytest.raises(TypeError, match=r"Normalize\(mean=\): one number per channel"):
         forebay.Normalize(0.5, 0.5)  # type: ignore[arg-type]

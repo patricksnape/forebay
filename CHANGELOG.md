@@ -327,6 +327,8 @@ All notable changes to forebay are recorded here. The format follows
   stretched the image to the crop, without a warning.
 - A column name that the dataset does not store, a kernel input that the batch does not hold and `Normalize(0.5, 0.5)`
   raise errors that say what is wrong and which columns there are.
+- The error for an image of a format that Forebay does not read names the format, such as BMP. It said "unsupported
+  JPEG".
 - Boxes, masks, points and an image's other targets follow `RandAugment`'s rotations, shears and translations. They
   stayed where they were while the image moved.
 - Padded rows of a box column stay zero when the image is flipped or moved.

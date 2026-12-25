@@ -54,9 +54,7 @@ pub fn size(data: &[u8]) -> Result<(u32, u32)> {
     } else if crate::image::is_lossless(data, crate::image::Format::Auto) {
         crate::image::lossless_size(data, crate::image::Format::Auto)
     } else {
-        Err(Error::Png(
-            "not a JPEG, PNG, AVIF, WebP, TIFF, JPEG 2000 or FBZC image".into(),
-        ))
+        Err(crate::image::unknown(data))
     }
 }
 
