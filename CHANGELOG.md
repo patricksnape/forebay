@@ -88,6 +88,7 @@ All notable changes to forebay are recorded here. The format follows
   on the CPU are 1.2 times faster. A 16-bit sample resized on the CPU may differ from before by 1 level of 65535.
 - `.heatmap` on a GPU computes only the parts of each map near its point: 2.4 times faster for 98 points on 256 x 256
   images.
+- `.mosaic` on the CPU is 1.2 times faster, and 1.5 times without HSV.
 - `.mosaic` and `.mixup` raise an error for an image whose mask, points or other targets they would leave behind. They
   changed the image alone, so the targets no longer fitted it.
 - A label outside `Mixup(num_classes=)` is an error. It gave targets that did not add up to 1.
