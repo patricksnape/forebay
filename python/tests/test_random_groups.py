@@ -8,11 +8,12 @@ from typing import Any
 
 import numpy as np
 import pytest
-import torch
 from PIL import Image
 
 import forebay
 from forebay.keys import ImageKey, meta_of
+
+torch = pytest.importorskip("torch")
 
 GPU = os.environ.get("FOREBAY_GPU_TESTS") == "1"
 DEVICES = ["cpu", *(["cuda:0"] if GPU else [])]

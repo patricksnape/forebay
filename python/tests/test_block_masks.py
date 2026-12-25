@@ -93,6 +93,7 @@ def ds(tmp_path_factory: pytest.TempPathFactory) -> forebay.Dataset:
 
 
 def _run(p: forebay.Pipeline, device: str) -> list[dict[str, Any]]:
+    pytest.importorskip("torch")
     return [b for _, b in p.to_torch(device).epoch(0)]
 
 
