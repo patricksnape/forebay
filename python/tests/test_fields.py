@@ -364,7 +364,13 @@ def _no_blobs(tmp_path: Path) -> forebay.Dataset:
 @pytest.mark.parametrize("window", [None, forebay.StorageWindow()])
 def test_fields_alone_read_no_blob(tmp_path: Path, window: forebay.StorageWindow | None) -> None:
     d = _no_blobs(tmp_path)
-    plan = forebay.Plan(d, global_batch_size=4, seed=2, last=forebay.Last.PARTIAL, window=window)
+    plan = forebay.Plan(
+        d,
+        global_batch_size=4,
+        seed=2,
+        last=forebay.Last.PARTIAL,
+        shuffle=window or forebay.Shuffle.GLOBAL,
+    )
     pipe = forebay.Pipeline(plan, forebay.Fields("near53", "small")).to_numpy()
     # Nothing is read: no read buffers.
     assert not [u for u in pipe.resources().uses if "arena" in u.what]

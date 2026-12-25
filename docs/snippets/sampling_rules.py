@@ -20,8 +20,8 @@ def batches(
         ds,
         global_batch_size=batch,
         seed=0,
-        rule=rule,
-        window=window,
+        batching=rule,
+        shuffle=window,
         **options,
     )
     v = plan.view(steps=steps, columns=["kind", "group", "origin"])

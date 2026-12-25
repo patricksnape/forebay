@@ -129,7 +129,7 @@ block and a 256 MiB pool.
 plan = forebay.Plan(
     ds,
     global_batch_size=256,
-    window=forebay.StorageWindow(reuse=1, pool_mb=256, block_mb=8),
+    shuffle=forebay.StorageWindow(reuse=1, pool_mb=256, block_mb=8),
 )
 ```
 

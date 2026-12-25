@@ -41,8 +41,8 @@ plan = forebay.Plan(
     global_batch_size=16,
     seed=0,
     weights=forebay.RepeatFactor("cats", thresh=0.001),
-    rule=forebay.Homogeneous("orient"),
-    window=forebay.StorageWindow(reuse=8, pool_mb=128, block_mb=8),
+    batching=forebay.Homogeneous("orient"),
+    shuffle=forebay.StorageWindow(reuse=8, pool_mb=128, block_mb=8),
 )
 ```
 

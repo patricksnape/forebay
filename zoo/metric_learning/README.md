@@ -10,7 +10,7 @@ long enough to cover the largest class. [Source](https://github.com/KevinMusgrav
 
 ## Forebay pipeline
 
-`Plan(weights=Balance("label"), rule=PerBatch("label", k=m), epoch_size=..., window=StorageWindow(...))`.
+`Plan(weights=Balance("label"), batching=PerBatch("label", k=m), epoch_size=..., shuffle=StorageWindow(...))`.
 
 ## Check
 

@@ -161,7 +161,7 @@ def test_short_edge_canvases(
     sizes_dir: str, then: Any, last: forebay.Last, window: forebay.StorageWindow | None
 ) -> None:
     ops = (SHORT, forebay.HFlip(), *then, forebay.ColorJitter(0.4, 0.4, 0.4), NORM)
-    plan = {"last": last, "global_batch_size": 3, "window": window}
+    plan = {"last": last, "global_batch_size": 3, "shuffle": window or forebay.Shuffle.GLOBAL}
     joined = pipe(sizes_dir, POINTS, ops=ops, **plan)
     got = both(joined, stages=len(joined._maps))
     if then == (CROP,):
@@ -177,7 +177,7 @@ def test_short_edge_canvases(
 def test_mixup_and_heatmaps_of_short_edge_canvases(
     sizes_dir: str, window: forebay.StorageWindow | None
 ) -> None:
-    plan = {"global_batch_size": 2, "window": window}
+    plan = {"global_batch_size": 2, "shuffle": window or forebay.Shuffle.GLOBAL}
     mixed = pipe(sizes_dir, ops=(SHORT, NORM), **plan)
     both(mixed.mixup(forebay.Mixup(num_classes=4, cutmix_alpha=1.0)), stages=2)
     p = pipe(sizes_dir, POINTS, ops=(SHORT, NORM), **plan).heatmaps(forebay.Heatmaps(stride=4))

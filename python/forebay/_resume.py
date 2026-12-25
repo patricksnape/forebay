@@ -176,7 +176,7 @@ def _sampled_by(plan: Plan) -> tuple[set[str], set[str]]:
                     walk(x)
 
     walk(plan.weights)
-    walk(plan.rule)
+    walk(plan._rule)
     walk(plan.units)
     return names, sets
 

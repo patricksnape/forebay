@@ -113,7 +113,7 @@ def test_weights_and_window_plans_vary_by_epoch(images: str) -> None:
         seed=2,
         weights=w,
         last=forebay.Last.PARTIAL,
-        window=forebay.StorageWindow(reuse=2, pool_mb=1, block_mb=1),
+        shuffle=forebay.StorageWindow(reuse=2, pool_mb=1, block_mb=1),
     )
     pipe = forebay.Pipeline(plan, forebay.Image()).transform(forebay.Resize((8, 8))).to_numpy()
     for e in range(3):

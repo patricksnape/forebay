@@ -1773,7 +1773,7 @@ def _group_rows_for(pipe: "Pipeline") -> int:
     from forebay.options import Blocks, Runs, Shuffle
 
     sh = pipe.plan.shuffle
-    if pipe.plan.window is not None:
+    if pipe.plan._window is not None:
         return 64
     if isinstance(sh, Blocks):
         return max(1, sh.block)
@@ -2182,8 +2182,6 @@ def _check_loader(
             seed=0,
             shuffle=Shuffle.NONE,
             rows=list(rows),
-            window=None,
-            rule=None,
             weights=None,
             where=None,
             epoch_size=None,
@@ -2568,7 +2566,7 @@ def block_plan(
     from forebay._sets import drawn
     from forebay.tradeoffs import tradeoffs
 
-    if pipe.plan.window is not None or pipe.plan.rule is not None or drawn(pipe.plan):
+    if pipe.plan._window is not None or pipe.plan._rule is not None or drawn(pipe.plan):
         return None
     if (
         any(getattr(pipe, a, None) is not None for a in ("_video", "_patches", "_audio", "_python"))
@@ -2579,7 +2577,7 @@ def block_plan(
     avail_mb = _mem_available_mb()
     pools = [pool for pool in (32, 64, 128, 256, 512, 1024) if 4 * pool <= max(avail_mb // 4, 256)]
     cands = [
-        {"window": forebay.StorageWindow(reuse=1, pool_mb=pool, block_mb=block)}
+        {"shuffle": forebay.StorageWindow(reuse=1, pool_mb=pool, block_mb=block)}
         for pool in pools
         for block in (2, 8, 16)
     ]
@@ -2598,12 +2596,12 @@ def block_plan(
         w8 = [
             r
             for r in ok
-            if r["overrides"]["window"].pool_mb >= 8 * r["overrides"]["window"].block_mb
+            if r["overrides"]["shuffle"].pool_mb >= 8 * r["overrides"]["shuffle"].block_mb
         ] or ok
-        best = min(w8, key=lambda r: (r["overrides"]["window"].pool_mb, r["gets_per_sample"]))
+        best = min(w8, key=lambda r: (r["overrides"]["shuffle"].pool_mb, r["gets_per_sample"]))
     else:
         best = min(ok, key=lambda r: (r["gets_per_sample"], -(r["diversity_min"] or 0)))
-    return best["overrides"]["window"], best
+    return best["overrides"]["shuffle"], best
 
 
 def describe_prime_plan(bp: "tuple[StorageWindow | None, TradeoffRow, Mapping[str, float]]") -> str:
@@ -2721,7 +2719,7 @@ def primed_pipeline(
     if reads is not Reads.ITEMS and p2.plan.shuffle is not Shuffle.NONE:
         bp = block_plan(p2)
         if bp is not None:
-            blocked = replace(p2, plan=replace(p2.plan, window=bp[0]))
+            blocked = replace(p2, plan=replace(p2.plan, shuffle=bp[0]))
             remote = "://" in dataset_dir and not dataset_dir.startswith("file://")
             if reads is Reads.AUTO and not remote:
                 from forebay.tuning import measure

@@ -43,7 +43,7 @@ def ds(tmp_path_factory: pytest.TempPathFactory) -> str:
 
 
 def _plan(ds: str, window: forebay.StorageWindow, **kw: Any) -> forebay.Plan:
-    return forebay.Plan(forebay.Dataset(ds), global_batch_size=BATCH, seed=0, window=window, **kw)
+    return forebay.Plan(forebay.Dataset(ds), global_batch_size=BATCH, seed=0, shuffle=window, **kw)
 
 
 def _window(**kw: Any) -> forebay.StorageWindow:
@@ -187,7 +187,7 @@ def test_the_sizing_columns_default_to_every_stored_column(ds: str, tmp_path: Pa
         file_columns={"image": forebay.index.File()},
     )
     one = _pipe(str(tmp_path / "one"), False, _window())
-    assert one.plan.window is not None and one.plan.window._columns_of(one.plan.dataset) == (
+    assert one.plan._window is not None and one.plan._window._columns_of(one.plan.dataset) == (
         "image",
     )
     assert sorted(r for _, b in one.epoch(0) for r in _host(b["row"]).tolist()) == list(range(8))

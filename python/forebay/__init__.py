@@ -1720,7 +1720,7 @@ class Plan:
     ```
 
     See [Dataset, Plan, Pipeline](../concepts/model.md) for resuming and epochs,
-    [Shuffling and IO cost](../concepts/shuffle.md) for `shuffle` and `window`, and
+    [Shuffling and IO cost](../concepts/shuffle.md) for `shuffle`, and
     [Sampling and balance](../concepts/sampling.md) for weights, rules and filters.
 
     Args:
@@ -1732,7 +1732,8 @@ class Plan:
         shuffle: How each epoch is ordered. `Shuffle.GLOBAL` draws a new permutation every epoch,
             and `Shuffle.NONE` keeps the storage order. [`Runs`][forebay.Runs] and
             [`Blocks`][forebay.Blocks] keep neighbouring rows together, which makes reads fewer and
-            larger.
+            larger. [`StorageWindow`][forebay.StorageWindow] reads blocks into a pool and composes
+            batches from it.
         world_size: The number of data-parallel ranks, 1 by default.
             [`data_parallel`][forebay.data_parallel] reads it from a torch `DeviceMesh`. A loop
             started without it in a `torch.distributed` group of several processes warns that every
@@ -1743,15 +1744,12 @@ class Plan:
             [`Patches`][forebay.Patches] or
             [`TokenWindows`][forebay.TokenWindows]. A unit inherits its row's attributes.
         batching: How samples are grouped into batches: [`Buckets`][forebay.Buckets] of similar
-            shapes or lengths, or a [`Budget`][forebay.Budget] of audio seconds. `None`:
-            `global_batch_size` samples per step.
+            shapes or lengths, a [`Budget`][forebay.Budget] of audio seconds, one size per
+            step ([`RandomSize`][forebay.RandomSize]), or a rule on the rows of a batch ([`Distinct`][forebay.Distinct], [`Homogeneous`][forebay.Homogeneous] or
+            [`PerBatch`][forebay.PerBatch]). `None`: any `global_batch_size` samples per step.
         weights: How often each row is used per epoch: one number per row, or a term such as
             [`Balance`][forebay.Balance] or [`Mixture`][forebay.Mixture]. Multiply terms to combine
             them. Fractions are allowed. Each unit of a video has its video's weight.
-        window: Read blocks of neighbouring rows into a pool and compose batches from the pool. See
-            [`StorageWindow`][forebay.StorageWindow].
-        rule: A constraint on each batch of a window plan, such as [`Distinct`][forebay.Distinct]
-            subjects or a [`Homogeneous`][forebay.Homogeneous] shape.
         where: A filter over the dataset's columns and annotations, such as
             `"split == 'train' and quality > 0.3"`.
         rows: The rows to sample from, as row numbers or an Arrow table with a `_row` column. The
@@ -1764,7 +1762,7 @@ class Plan:
             `PARTIAL` with `shuffle=forebay.Shuffle.NONE`, so that an evaluation counts every sample
             once, and `WRAP` otherwise. Bucketed batches always wrap.
         order: Each epoch's exact sequence, as an [`Order`][forebay.Order]. It replaces `shuffle`,
-            `weights`, `where`, `rows`, `epoch_size`, `window` and `rule`.
+            `weights`, `where`, `rows` and `epoch_size`, and does not combine with a rule.
         draws: Which uses of a row are augmented alike. `Draws.PER_USE` augments every use
             differently. `PER_EPOCH` repeats the same crop and augmentation for a row's uses within
             an epoch, and `PER_ROW` repeats them in every epoch.
@@ -1779,14 +1777,12 @@ class Plan:
     _: KW_ONLY
     global_batch_size: int = 256
     seed: int = 0
-    shuffle: "Shuffle | Runs | Blocks" = Shuffle.GLOBAL
+    shuffle: "Shuffle | Runs | Blocks | StorageWindow" = Shuffle.GLOBAL
     world_size: int = _ONE_RANK
     rank: int = 0
     units: "Rows | Clips | Spans | Patches | TokenWindows" = field(default_factory=lambda: Rows())
-    batching: "Buckets | Budget | RandomSize | None" = None
+    batching: "Buckets | Budget | RandomSize | Rule | None" = None
     weights: "Sequence[float] | Term | None" = None
-    window: "StorageWindow | None" = None
-    rule: "Rule | None" = None
     where: str | None = None
     rows: Any = None
     epoch_size: float | None = None
@@ -1798,12 +1794,22 @@ class Plan:
 
         _check_source(self.dataset)
         shuffle_of(self.shuffle)
-        check_option(self.rule, (Distinct, Homogeneous, PerBatch, type(None)), "Plan(rule=)")
         check_option(self.last, (Last, type(None)), "Plan(last=)")
         check_option(self.draws, (Draws,), "Plan(draws=)")
         check_option(self.units, _units_mod.UNITS, "Plan(units=)")
-        check_option(self.batching, (Buckets, Budget, RandomSize, type(None)), "Plan(batching=)")
-        check_option(self.window, (StorageWindow, type(None)), "Plan(window=)")
+        check_option(
+            self.batching,
+            (Buckets, Budget, RandomSize, Distinct, Homogeneous, PerBatch, type(None)),
+            "Plan(batching=)",
+        )
+        if self._rule is not None and not (
+            self.shuffle is Shuffle.GLOBAL or isinstance(self.shuffle, StorageWindow)
+        ):
+            raise ValueError(
+                f"Plan(batching=forebay.{type(self._rule).__name__}(...)) composes its batches from "
+                f"a window of rows, so shuffle={self.shuffle!r} does not apply: pass "
+                "shuffle=forebay.StorageWindow(...) or leave shuffle= out"
+            )
         for name in ("global_batch_size", "seed", "world_size", "rank"):
             whole(getattr(self, name), f"Plan({name}=)")
         if self.global_batch_size < 1:
@@ -1836,8 +1842,7 @@ class Plan:
                     ("where", self.where),
                     ("rows", self.rows),
                     ("epoch_size", self.epoch_size),
-                    ("window", self.window),
-                    ("rule", self.rule),
+                    ("batching", self._rule),
                 )
                 if v is not None
             ]
@@ -1868,8 +1873,7 @@ class Plan:
             way = [
                 name
                 for name, v in (
-                    ("window", self.window),
-                    ("rule", self.rule),
+                    ("shuffle", self._window),
                     ("batching", self.batching),
                 )
                 if v is not None
@@ -1881,7 +1885,7 @@ class Plan:
                 )
 
     def __getstate__(self) -> dict[str, Any]:
-        """Pickle a plan (format version 2): its fields, the dataset by location (no credentials).
+        """Pickle a plan (format version 4): its fields, the dataset by location (no credentials).
 
         Raises:
             TypeError: The plan's `Order` is a Python function: forebay does not serialize Python
@@ -1893,7 +1897,7 @@ class Plan:
                 "plan again with the function instead of pickling it"
             )
         return {
-            "version": 3,
+            "version": 4,
             "fields": {f.name: getattr(self, f.name) for f in dataclasses.fields(self)},
         }
 
@@ -1902,13 +1906,25 @@ class Plan:
 
         Raises:
             ValueError: The pickle is from an unknown format version."""
-        if state.get("version") != 3:
+        if state.get("version") != 4:
             raise ValueError(
                 f"forebay.Plan: pickle format version {state.get('version')!r}; this forebay reads "
-                "version 3 (re-create the plan)"
+                "version 4 (re-create the plan)"
             )
         for name, value in state["fields"].items():
             object.__setattr__(self, name, value)
+
+    @property
+    def _window(self) -> "StorageWindow | None":
+        """The window plan, if `shuffle` is one."""
+        return self.shuffle if isinstance(self.shuffle, StorageWindow) else None
+
+    @property
+    def _rule(self) -> "Rule | None":
+        """The rule on each batch, if `batching` is one."""
+        from forebay.spec import Rule
+
+        return self.batching if isinstance(self.batching, Rule) else None
 
     @property
     def local_batch_size(self) -> int:
@@ -2209,7 +2225,7 @@ def _valid_mask(n: int, zeroed: Sequence[int] | None) -> NDArray:
 
 @dataclass(frozen=True)
 class StorageWindow:
-    """Read large blocks of neighbouring rows into memory, and compose batches from them.
+    """Read blocks of neighbouring rows into memory and compose batches, for `Plan(shuffle=)`.
 
     Use a window plan when many small reads limit training, as on an object store or a hard disk.
     Each window holds about `pool_mb` of data, read in blocks of about `block_mb`. Batches mix the
@@ -2220,7 +2236,7 @@ class StorageWindow:
         ds,
         global_batch_size=256,
         seed=0,
-        window=forebay.StorageWindow(reuse=1, pool_mb=256, block_mb=8),
+        shuffle=forebay.StorageWindow(reuse=1, pool_mb=256, block_mb=8),
     )
     ```
 
@@ -2243,6 +2259,11 @@ class StorageWindow:
     pool_mb: int = 256
     block_mb: int = 16
     columns: tuple[str, ...] | None = None
+
+    @property
+    def value(self) -> str:
+        """The wire name of the order of its blocks."""
+        return Shuffle.GLOBAL.value
 
     def __post_init__(self) -> None:
         if self.columns is not None:
@@ -3406,8 +3427,8 @@ class Pipeline:
                 for n, v in (
                     ("Buckets(seconds=)", au.buckets),
                     ("Budget", au.budget),
-                    ("Plan(window=)", p.window),
-                    ("Plan(rule=)", p.rule),
+                    ("shuffle=StorageWindow", p._window),
+                    (f"batching={type(p._rule).__name__}", p._rule),
                 )
                 if v is not None
             ]
@@ -4284,8 +4305,8 @@ class Pipeline:
             by
             if by is not None
             else (
-                self.plan.rule.attr
-                if self.plan.rule is not None and self.plan.rule.attr is not None
+                self.plan._rule.attr
+                if self.plan._rule is not None and self.plan._rule.attr is not None
                 else "label"
             )
         )
@@ -4306,7 +4327,7 @@ class Pipeline:
         try:
             codes_or_none, tags, _ = _groups(a, attr)
         except ValueError as e:
-            if by is None and self.plan.rule is None:
+            if by is None and self.plan._rule is None:
                 # The default attribute of a regression dataset groups nothing.
                 return None
             raise ValueError(f"by={attr!r}: {e}") from e
@@ -4342,10 +4363,6 @@ class Pipeline:
         p = self.plan
         if self._image is not None and self._image.buckets:
             # Variable-size batches: every batch one bucket (strict: never mixed shapes).
-            if p.rule is not None:
-                raise ValueError(
-                    "image buckets set the batch rule (one bucket per batch): drop rule="
-                )
             bucket_groups = np.ascontiguousarray(self._image_buckets(), np.uint32)
             bucket_w: NDArray | None = None
             if (
@@ -4369,9 +4386,9 @@ class Pipeline:
             elif p.weights is not None:
                 bucket_w = np.asarray(p.weights, np.float64)
             return bucket_w, Homogeneous().spec(), RulePolicy.STRICT.value, bucket_groups
-        rule = None if p.rule is None else p.rule.spec()
-        policy = RulePolicy.CARRY.value if p.rule is None else p.rule.policy.value
-        on_attr = p.rule is not None and p.rule.attr is not None
+        rule = None if p._rule is None else p._rule.spec()
+        policy = RulePolicy.CARRY.value if p._rule is None else p._rule.policy.value
+        on_attr = p._rule is not None and p._rule.attr is not None
         uses_attrs = (
             p.where is not None
             or p.rows is not None
@@ -4393,7 +4410,7 @@ class Pipeline:
         cached = None if wkey is None else _working.load(wkey)
         if cached is not None:
             w = cached
-            if p.rule is not None:
+            if p._rule is not None:
                 self._check_label_rule(w)
             return np.ascontiguousarray(w, np.float64), rule, policy, None
         units = self._unit_attributes()
@@ -4412,10 +4429,12 @@ class Pipeline:
             w = w * (p.epoch_size / w.sum())
         if wkey is not None:
             _working.save(wkey, w)
-        groups = rule_groups(attrs, p.rule) if on_attr and p.rule is not None else None
-        if groups is not None and p.rule is not None:
-            _check_rule_feasible(p.rule, np.asarray(groups)[np.asarray(w) > 0], p.global_batch_size)
-        elif p.rule is not None and not isinstance(self._units, _UnitTable) and units is None:
+        groups = rule_groups(attrs, p._rule) if on_attr and p._rule is not None else None
+        if groups is not None and p._rule is not None:
+            _check_rule_feasible(
+                p._rule, np.asarray(groups)[np.asarray(w) > 0], p.global_batch_size
+            )
+        elif p._rule is not None and not isinstance(self._units, _UnitTable) and units is None:
             self._check_label_rule(np.asarray(w))
         if isinstance(self._units, _UnitTable):
             # Row-level spec over a unit table: one value per unit (the lane weights per unit).
@@ -4431,7 +4450,7 @@ class Pipeline:
 
     def _check_label_rule(self, w: NDArray | None) -> None:
         """Check a rule over the labels (`attr=None`) against the kept rows' labels (`w > 0`)."""
-        rule = self.plan.rule
+        rule = self.plan._rule
         if rule is None or rule.attr is not None or not isinstance(rule, (Distinct, PerBatch)):
             return
         try:
@@ -6341,7 +6360,7 @@ class Pipeline:
         p = self.plan
         if (
             p._last is Last.DROP
-            and p.window is None
+            and p._window is None
             and p.weights is None
             and p.where is None
             and p.epoch_size is None
@@ -7040,7 +7059,7 @@ class Pipeline:
         The plan's (`StorageWindow(columns=)`, else every stored column) for engines of rows; audio
         and video size their own by their column. `None` leaves each engine its own column's
         bytes."""
-        w = self.plan.window
+        w = self.plan._window
         if w is None:
             return self._window_columns
         # Audio and video plan their own windows.
@@ -7062,7 +7081,7 @@ class Pipeline:
         from a step then all compose the same batches from this one plan."""
         if self._window_plan is not None:
             return self._window_plan
-        if (self.plan.window is None and self.plan.rule is None) or not self._joinable_rows():
+        if (self.plan._window is None and self.plan._rule is None) or not self._joinable_rows():
             return None
         if "_window_plan" not in self._state:
             if "_planner" not in self._state:
@@ -7132,7 +7151,7 @@ class Pipeline:
         p = self.plan
         route = self._route()
         cols = tuple(c for b in route.branches for src in b.sources for c in src.columns)
-        wc = cols if (p.window is not None or p.rule is not None) else None
+        wc = cols if (p._window is not None or p._rule is not None) else None
         shared = self._known_window_plan()
         lists = _list_fields(self)
         own = tuple(n for n in self._fields if n not in lists)
@@ -7507,8 +7526,8 @@ class Pipeline:
         off = [
             n
             for n, on in (
-                ("window", p.window is not None),
-                ("rule", p.rule is not None),
+                ("shuffle=StorageWindow", p._window is not None),
+                ("batching", p._rule is not None),
                 ("where", p.where is not None),
                 ("order", p.order is not None),
                 ("epoch_size", p.epoch_size is not None),
@@ -7641,7 +7660,7 @@ class Pipeline:
         # A pool of every chunk.
         whole_epoch = (1 << 64) - 1
         if isinstance(sh, Blocks):
-            chunk, pool, ordered = int(sh.block), int(sh.window or 64), False
+            chunk, pool, ordered = int(sh.block), int(sh.mix or 64), False
         elif tk.packing is not None:
             # GLOBAL and NONE pack the whole epoch, a document per read.
             chunk, pool, ordered = 1, whole_epoch, sh is Shuffle.NONE
@@ -8135,7 +8154,7 @@ class Pipeline:
         without them)."""
         im = self._image
         # (the pool holds 8-bit RGB: a mask is decoded every time)
-        if self.plan.window is None or (im is not None and im.mask and im.pixels != Pixels()):
+        if self.plan._window is None or (im is not None and im.mask and im.pixels != Pixels()):
             return {}
         mb = (self._tuning.image.gpu_pool_mb or 0) if self._tuning is not None else 0
         if not mb:
@@ -8375,7 +8394,7 @@ class Pipeline:
         fbzc = im.format is ImageFormat.FBZC or (x is not None and x.codec is Codec.FBZC)
         mb = (
             (self._tuning.image.gpu_pool_mb or 0)
-            if self._tuning is not None and self.plan.window is not None
+            if self._tuning is not None and self.plan._window is not None
             else 0
         )
         gpu_only = [
@@ -8441,7 +8460,7 @@ class Pipeline:
         parts = mixture_parts(p.weights)
         if (
             parts is None
-            or p.window is not None
+            or p._window is not None
             or rule is not None
             or p.batching is not None
             or p.order is not None
@@ -8519,9 +8538,9 @@ class Pipeline:
             kw["draws"] = p.draws.value
         if p.order is not None:
             kw["order"] = self._order_source()
-        if p.window is not None or rule is not None:
+        if p._window is not None or rule is not None:
             # Rule / bucket plans without a window: StorageWindow()'s pool (the arena keeps four).
-            w = p.window or StorageWindow()
+            w = p._window or StorageWindow()
             # Cap the pool at the data plus a block (a 1 GiB pool over 150 MB held 4.5 GiB).
             total = self._data_bytes()
             pool_mb = (
@@ -8653,7 +8672,7 @@ class Pipeline:
                 f"Plan(last={p._last}) does not apply to bucketed batches (a bucket's items wait "
                 "for the bucket to fill, across epochs)"
             )
-        if p._last is Last.DROP and p.window is None:
+        if p._last is Last.DROP and p._window is None:
             uses = float(np.sum(weights)) if weights is not None else None
             if uses is not None and uses < p.global_batch_size:
                 raise ValueError(
@@ -8699,7 +8718,7 @@ class Pipeline:
             self._lane_subs()[0][1]._planner() if self._several_lanes() else self._one_planner()
         )
         if (
-            self.plan.window is not None or self.plan.rule is not None
+            self.plan._window is not None or self.plan._rule is not None
         ) and "_window_plan" not in self._state:
             self._state["_window_plan"] = getattr(planner, "window_plan", None)
         return planner
@@ -8759,7 +8778,7 @@ class Pipeline:
         plans set the epoch's size (absolute repeats such as RepeatFactor make it larger)."""
         p = self.plan
         if (
-            p.window is None
+            p._window is None
             and p.weights is None
             and p.where is None
             and p.epoch_size is None
@@ -9099,6 +9118,11 @@ class Pipeline:
           rest."""
         from forebay.plan_view import PlanView
 
+        if shuffle is not None:
+            shuf = shuffle_of(shuffle, "plan_view(shuffle=)")
+            if self.plan._window is not None or isinstance(shuf, StorageWindow):
+                other = replace(self, plan=replace(self.plan, shuffle=shuf))
+                return other._plan_view(steps, start, None, resolve, media_sample)
         # The preview shares the lanes' window plan.
         self._shared_window_plan()
         wire = None if shuffle is None else shuffle_of(shuffle, "plan_view(shuffle=)").value
@@ -9377,7 +9401,7 @@ class Pipeline:
         def images_of(m: _Image, part: int, name: str | None) -> _Column:
             dtype = "uint8" if m.pixels is None or m.pixels.rgb8 else m.pixels.dtype.value
             # (a window plan sizes each batch of ResizeShortestEdge by its largest image)
-            varies = m.crop is _Crop.SHORT_EDGE and self.plan.window is not None
+            varies = m.crop is _Crop.SHORT_EDGE and self.plan._window is not None
             return _Column((part, name), dtype, None if varies else m.size, image=True)
 
         def of_column(column: str, part: int) -> dict[str, _Column]:

@@ -25,7 +25,7 @@ def test_strings_are_rejected_with_the_member_to_pass():
     _rejects(lambda: fb.Plan(_UNREAD, shuffle="global"), "forebay.Shuffle.GLOBAL")
     _rejects(lambda: fb.Plan(_UNREAD, shuffle="runs:64"), "forebay.Runs(64)")
     _rejects(lambda: fb.Plan(_UNREAD, shuffle="block:8,64"), "forebay.Blocks(8, 64)")
-    _rejects(lambda: fb.Plan(_UNREAD, rule="distinct"), "forebay.Distinct")
+    _rejects(lambda: fb.Plan(_UNREAD, batching="distinct"), "forebay.Distinct")
     _rejects(
         lambda: fb.Pipeline(plan, fb.Image()).transform(fb.Resize((224, 224), fit="contain")),
         "forebay.Fit.CONTAIN",
@@ -230,3 +230,25 @@ def test_plan_source_must_be_a_forebay_dataset(tmp_path):
         "fields_from_path=forebay.index.IMAGE_FOLDER)",
     )
     _rejects(lambda: fb.Plan(object()), "expected a forebay.Dataset or forebay.Pack, got object")
+
+
+def test_plan_windows_and_rules_have_one_place(tmp_path):
+    ds = fb.Pack(str(tmp_path))
+    window = fb.StorageWindow(reuse=2)
+    plan = fb.Plan(ds, shuffle=window, batching=fb.Distinct())
+    assert plan.shuffle is window and plan.batching == fb.Distinct()
+    for name in ("window", "rule"):
+        with pytest.raises(TypeError, match=name):
+            fb.Plan(ds, **{name: None})
+    for order in (fb.Shuffle.NONE, fb.Runs(4), fb.Blocks(4, mix=2)):
+        with pytest.raises(ValueError, match="does not apply"):
+            fb.Plan(ds, batching=fb.PerBatch(k=2), shuffle=order)
+
+
+def test_view_compares_a_window_with_other_orders(tmp_path):
+    fb.index.table(str(tmp_path), {"x": np.arange(64, dtype=np.float32), "label": [0, 1] * 32})
+    plan = fb.Plan(fb.Dataset(str(tmp_path)), global_batch_size=8, seed=1)
+    blocks = fb.Plan(fb.Dataset(str(tmp_path)), global_batch_size=8, seed=1, shuffle=fb.Blocks(8))
+    rows = plan.view(steps=8).samples["row"]
+    other = blocks.view(steps=8, shuffle=fb.Shuffle.GLOBAL).samples["row"]
+    np.testing.assert_array_equal(rows, other)

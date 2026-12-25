@@ -176,7 +176,7 @@ def test_audio_beside_other_sources_refuses_buckets_budgets_and_windows(
     ds = media[0]
     for plan in (
         {"batching": forebay.Buckets(seconds=(0.3,))},
-        {"window": forebay.StorageWindow(reuse=1)},
+        {"shuffle": forebay.StorageWindow(reuse=1)},
     ):
         with pytest.raises(ValueError, match="fixed number of clips per step"):
             next(_audio(ds, RAW, **plan).to_numpy().steps())

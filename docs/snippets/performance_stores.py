@@ -15,7 +15,7 @@ plans = {
     "Runs(8)": dict(shuffle=forebay.Runs(8)),
     "Blocks(16, 4)": dict(shuffle=forebay.Blocks(16, 4)),
     "StorageWindow(reuse=1)": dict(
-        window=forebay.StorageWindow(reuse=1, pool_mb=4, block_mb=1)
+        shuffle=forebay.StorageWindow(reuse=1, pool_mb=4, block_mb=1)
     ),
 }
 

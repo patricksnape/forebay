@@ -10,7 +10,7 @@ orders = {
     "forebay.Blocks(16, 4)": dict(shuffle=forebay.Blocks(16, 4)),
     "forebay.Shuffle.NONE": dict(shuffle=forebay.Shuffle.NONE),
     "forebay.StorageWindow(reuse=2)": dict(
-        window=forebay.StorageWindow(reuse=2, pool_mb=4, block_mb=1)
+        shuffle=forebay.StorageWindow(reuse=2, pool_mb=4, block_mb=1)
     ),
 }
 print(f"{'plan':20} {'reads':>6} {'MB read':>8}")

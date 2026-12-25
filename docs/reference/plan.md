@@ -7,9 +7,9 @@ they are grouped into batches. Each of its arguments takes one of the types on t
 |---|---|---|
 | What is one sample? | `units=` | [Units](#forebay.units) |
 | Which samples share a batch because of their shape or length? | `batching=` | [Batching](#batching) |
-| In what order do they come? | `shuffle=`, `window=` | [Order and shuffling](#order-and-shuffling) |
+| In what order do they come? | `shuffle=` | [Order and shuffling](#order-and-shuffling) |
 | Which rows come more often? | `weights=` | [Weights](#weights) |
-| Which rows may share a batch? | `rule=` | [Batch rules](#batch-rules) |
+| Which rows may share a batch? | `batching=` | [Batch rules](#batch-rules) |
 
 [Shuffling and IO cost](../concepts/shuffle.md) and [Sampling and
 balance](../concepts/sampling.md) explain the ideas.
@@ -117,7 +117,7 @@ batches.
 
 ## Order and shuffling
 
-`Plan(shuffle=)` takes `Runs`, `Blocks` or a member of
+`Plan(shuffle=)` takes `Runs`, `Blocks`, `StorageWindow` or a member of
 [`Shuffle`][forebay.options.Shuffle]. Use a `StorageWindow` when reads are slow or batches
 must follow a rule. Use an `Order` to list the samples yourself.
 
@@ -175,8 +175,8 @@ several, multiply them.
 
 ## Batch rules
 
-Pass one of these as `Plan(rule=)` to control which rows may share a batch. Rules need a
-`Plan(window=)`.
+Pass one of these as `Plan(batching=)` to control which rows may share a batch. Batches are composed from a pool of rows,
+which `shuffle=forebay.StorageWindow(...)` sizes.
 
 ::: forebay.Distinct
     options:

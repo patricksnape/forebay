@@ -112,7 +112,7 @@ def test_a_schedule_is_checked_when_the_plan_is_built(rows: forebay.Dataset) -> 
         S({0: forebay.Balance("dataset")})  # type: ignore[dict-item]
     sched = S({0: M("dataset", proportion={"b": 0.5}), 5: M("dataset", proportion={"b": 0.2})})
     with pytest.raises(ValueError, match="composes batches its own way"):
-        forebay.Plan(rows, global_batch_size=64, weights=sched, window=forebay.StorageWindow())
+        forebay.Plan(rows, global_batch_size=64, weights=sched, shuffle=forebay.StorageWindow())
     with pytest.raises(ValueError, match="one Mixture or Schedule"):
         forebay.Plan(
             rows,
@@ -124,7 +124,7 @@ def test_a_schedule_is_checked_when_the_plan_is_built(rows: forebay.Dataset) -> 
 
 
 def test_a_window_plan_keeps_a_mixtures_shares_per_epoch(rows: forebay.Dataset) -> None:
-    pipe = _pipe(rows, M("dataset", proportion={"b": 0.5}), window=forebay.StorageWindow())
+    pipe = _pipe(rows, M("dataset", proportion={"b": 0.5}), shuffle=forebay.StorageWindow())
     got = np.concatenate(_rows(pipe, (A + B) // 64))
     assert abs(np.mean(got >= A) - 0.5) < 0.05
 

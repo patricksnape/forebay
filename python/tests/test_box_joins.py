@@ -263,10 +263,10 @@ def test_a_window_plan_joins_boxes_with_their_rows(vols: str) -> None:
     """On a window plan (each volume read whole once for its boxes) the joined sources share the
     plan's one window plan and deliver the boxes the engine delivers alone."""
     window = forebay.StorageWindow(reuse=2, pool_mb=1, block_mb=1)
-    alone = _steps(_out(_patches(vols, window=window), "cpu"))
+    alone = _steps(_out(_patches(vols, shuffle=window), "cpu"))
     joined = _steps(
         _out(
-            _patches(vols, forebay.Tensor("meta"), forebay.Fields("label_max"), window=window),
+            _patches(vols, forebay.Tensor("meta"), forebay.Fields("label_max"), shuffle=window),
             "cpu",
         )
     )

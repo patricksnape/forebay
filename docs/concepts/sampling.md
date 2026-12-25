@@ -11,7 +11,7 @@ balancing the epoch guarantee that every batch contains an owl?
 |---|---|---|
 | Which rows are eligible? | `where=` | `"split == 'train' and quality > 0.3"` |
 | How often should each row appear? | `weights=`, `epoch_size=` | `forebay.Balance("label")` |
-| What must each batch contain? | `rule=` | `forebay.PerBatch("label", k=4)` |
+| What must each batch contain? | `batching=` | `forebay.PerBatch("label", k=4)` |
 | What if I already know the order? | `order=` | [`forebay.Order(curriculum)`](#an-explicit-order-order) |
 
 Balancing the epoch changes how often each class appears overall. To control
@@ -46,7 +46,7 @@ one video, so which *clips* are drawn is a second question. The plan's `units` a
 Audio windows ([`forebay.Spans`][forebay.Spans]), patches of images, volumes and arrays ([`forebay.Patches`][forebay.Patches]) and
 token windows ([`forebay.TokenWindows`][forebay.TokenWindows]) are units in the same way.
 
-With units, `where`, `weights` and `rule` apply to *units*. A unit has its video's attributes, its
+With units, `where`, `weights` and batch rules apply to *units*. A unit has its video's attributes, its
 span's columns, `seconds` (its length) and `row` (its video, as a category). For example,
 `Distinct("row")` puts at most one unit of a video in a batch. The [video guide](../guides/video.md)
 covers the video side. Everything below applies to images, audio and units alike, and "row" means "item".
@@ -280,7 +280,7 @@ random spread:  9 13 13 10 16 10
 
 A checkpoint loads into a plan whose schedule has the same phases up to the checkpoint's step, so phases after it can
 be added or changed during a run. Every phase is a `Mixture(attr, proportion=)` of the same attribute and spread, so
-the epoch keeps its length. A plan with a `window`, a `rule` or `batching=` composes its batches from what it reads,
+the epoch keeps its length. A plan with a `StorageWindow` or `batching=` composes its batches from what it reads,
 and keeps a mixture's shares over each epoch; a schedule does not apply to it.
 
 ## What a batch may hold: rules
@@ -349,7 +349,7 @@ The zoo has real examples. [metric_learning](../examples/metric_learning.md) com
 Sometimes the order itself is the point: a curriculum, an order computed by another tool, or a recorded
 order to replay. Give it directly as a [`forebay.Order`][forebay.Order], which holds each epoch's sequence
 of rows in delivery order, with repeats and omissions allowed. An order replaces `shuffle`, `where`,
-`rows`, `weights`, `epoch_size`, `window` and `rule`, and setting any of them with it is an error, so filter,
+`rows`, `weights`, `epoch_size` and a batch rule, and setting any of them with it is an error, so filter,
 weight and shuffle inside it. Everything else about the plan stays
 the same: steps of `batch` rows, rank slices, [the end of an epoch](model.md#epochs), resume and the plan
 view.

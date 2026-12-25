@@ -22,7 +22,10 @@ from __future__ import annotations
 from collections.abc import Iterable
 from dataclasses import dataclass
 from enum import Enum
-from typing import Any, Self, TypeAlias, TypeVar
+from typing import TYPE_CHECKING, Any, Self, TypeAlias, TypeVar, cast
+
+if TYPE_CHECKING:
+    from forebay import StorageWindow
 
 _T = TypeVar("_T")
 
@@ -232,43 +235,39 @@ class Runs:
 class Blocks:
     """Read blocks of neighbouring rows, and mix the rows of several blocks, for `Plan(shuffle=)`.
 
-    Blocks are visited in random order. The rows of `window` blocks are shuffled together, so each
+    Blocks are visited in random order. The rows of `mix` blocks are shuffled together, so each
     batch holds rows from many blocks, while each block still takes few reads.
 
     ```python
     # Blocks of 64 rows; batches mix rows from 16 blocks at a time.
     plan = forebay.Plan(
-        ds, global_batch_size=256, shuffle=forebay.Blocks(64, window=16)
+        ds, global_batch_size=256, shuffle=forebay.Blocks(64, mix=16)
     )
     ```
 
-    Larger blocks need fewer reads. More blocks per window mix better and use more memory.
+    Larger blocks need fewer reads. Mixing more blocks shuffles better and uses more memory.
 
     Args:
         block: The number of rows in a block.
-        window: The number of blocks to mix. `None` uses the engine's default.
+        mix: The number of blocks to mix. `None` uses the engine's default.
 
     Raises:
-        ValueError: `block` or `window` is below 1."""
+        ValueError: `block` or `mix` is below 1."""
 
     block: int
-    window: int | None = None
+    mix: int | None = None
 
     def __repr__(self) -> str:
-        return (
-            f"forebay.Blocks({self.block}"
-            + ("" if self.window is None else f", {self.window}")
-            + ")"
-        )
+        return f"forebay.Blocks({self.block}" + ("" if self.mix is None else f", {self.mix}") + ")"
 
     def __post_init__(self) -> None:
-        if int(self.block) < 1 or (self.window is not None and int(self.window) < 1):
-            raise ValueError("Blocks(block, window): positive sizes")
+        if int(self.block) < 1 or (self.mix is not None and int(self.mix) < 1):
+            raise ValueError("Blocks(block, mix): positive sizes")
 
     @property
     def value(self) -> str:
-        """The wire name, `"block:<block>"` or `"block:<block>,<window>"`."""
-        return f"block:{int(self.block)}" + ("" if self.window is None else f",{int(self.window)}")
+        """The wire name, `"block:<block>"` or `"block:<block>,<mix>"`."""
+        return f"block:{int(self.block)}" + ("" if self.mix is None else f",{int(self.mix)}")
 
 
 @dataclass(frozen=True)
@@ -378,7 +377,7 @@ class DocumentPacking:
     [`Pipeline.check`][forebay.Pipeline.check] counts these.
 
     The plan's shuffle decides which documents can share a sample. `Shuffle.GLOBAL` packs the whole
-    epoch together and reads each document separately. `Blocks(block, window)` packs `window` blocks
+    epoch together and reads each document separately. `Blocks(block, mix)` packs `mix` blocks
     at a time and reads each block at once, which is faster on slow storage. The dataset needs a
     document index, which [`forebay.ingest.tokenize`][forebay.ingest.tokenize] writes.
 
@@ -388,8 +387,7 @@ class DocumentPacking:
     pad_id: int = 0
 
 
-SHUFFLES = (Shuffle, Runs, Blocks)
-ShuffleSpec: TypeAlias = "Shuffle | Runs | Blocks"
+ShuffleSpec: TypeAlias = "Shuffle | Runs | Blocks | StorageWindow"
 """A `Plan.shuffle` value."""
 
 
@@ -401,8 +399,8 @@ def shuffle_of(v: object, where: str = "Plan(shuffle=)") -> ShuffleSpec:
         where: The parameter, for the message.
 
     Returns:
-        `v`: a [`Shuffle`][forebay.Shuffle] member, [`Runs`][forebay.Runs] or
-        [`Blocks`][forebay.Blocks].
+        `v`: a [`Shuffle`][forebay.Shuffle] member, [`Runs`][forebay.Runs],
+        [`Blocks`][forebay.Blocks] or [`StorageWindow`][forebay.StorageWindow].
 
     Raises:
         TypeError: `v` is a string (the message names the spec to pass) or another type.
@@ -416,17 +414,18 @@ def shuffle_of(v: object, where: str = "Plan(shuffle=)") -> ShuffleSpec:
             raise TypeError(f"{where}: strings are not accepted, pass {hint!r} (got {v!r})")
     if isinstance(v, bool):
         raise TypeError(f"{where}: pass forebay.Shuffle.GLOBAL or forebay.Shuffle.NONE, not {v!r}")
-    v = check_option(v, SHUFFLES, where)
+    from forebay import StorageWindow
+
+    v = check_option(v, (Shuffle, Runs, Blocks, StorageWindow), where)
     # check_option raised otherwise.
-    assert isinstance(v, (Shuffle, Runs, Blocks))
-    return v
+    return cast("ShuffleSpec", v)
 
 
 def shuffle_from_wire(s: str) -> ShuffleSpec:
     """Turn a saved or reported wire name back into its option (plan views, saved candidates).
 
     Args:
-        s: A wire name: a `Shuffle` value, `"runs:<k>"` or `"block:<block>[,<window>]"`.
+        s: A wire name: a `Shuffle` value, `"runs:<k>"` or `"block:<block>[,<mix>]"`.
 
     Returns:
         The matching `Shuffle` member, `Runs` or `Blocks`.

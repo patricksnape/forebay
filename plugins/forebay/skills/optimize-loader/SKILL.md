@@ -176,7 +176,7 @@ with `pipe.tradeoffs()` first.
   shuffled order, or a smaller `k` / `b`. A block shuffle merges reads only up to a quarter of the read arena:
   keep `b x w x` the mean item size under `read_arena_mb / 4` (256 MiB by default) or raise
   `forebay.tuning.IO(read_arena_mb=)`. Past it, `Blocks(256, 16)` on ImageNet fell from 4.9k to 2.8k/s.
-- **Window plans** (`Plan(window=forebay.StorageWindow(reuse=, pool_mb=, block_mb=))`) read blocks into a resident pool
+- **Window plans** (`Plan(shuffle=forebay.StorageWindow(reuse=, pool_mb=, block_mb=))`) read blocks into a resident pool
   and serve several uses from one read, for oversampled data and rules over remote data. On data stored in a
   random order they read the fewest requests of any in-place plan: `StorageWindow(reuse=1, pool_mb=256, block_mb=8)`
   ran ImageNet from S3 at 4x a global shuffle with the same batch mix. Every stored blob column sizes the

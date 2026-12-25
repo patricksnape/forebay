@@ -34,7 +34,7 @@ def test_a_block_plan_that_clusters_classes_is_not_chosen(clustered, monkeypatch
     # Candidates with fewer requests mix too few classes per batch (large blocks, small pools).
     rows = forebay.tradeoffs.tradeoffs(
         pipe,
-        [{"window": forebay.StorageWindow(reuse=1, pool_mb=64, block_mb=16)}],
+        [{"shuffle": forebay.StorageWindow(reuse=1, pool_mb=64, block_mb=16)}],
         steps=200,
     )
     assert rows[0]["gets_per_sample"] < row["gets_per_sample"] and rows[0]["diversity_min"] < 0.8

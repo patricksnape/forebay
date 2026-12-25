@@ -104,7 +104,10 @@ OUT = {"image": "image", "tensor": "t", "audio": "audio", "python": "n"}
 
 def _epochs(uri, tuning, n=3, lane="image", window=None):
     plan = forebay.Plan(
-        forebay.Dataset(uri, endpoint=EP), global_batch_size=20, seed=0, window=window
+        forebay.Dataset(uri, endpoint=EP),
+        global_batch_size=20,
+        seed=0,
+        shuffle=window or forebay.Shuffle.GLOBAL,
     )
     pipe = LANES[lane](plan).tuned(tuning)
     out, fetched = [], []

@@ -277,7 +277,7 @@ def _window(joined: bool) -> Build:
 
         d = _made(p.fixtures / "probe-window", _window_data)
         plan = forebay.Plan(forebay.Dataset(str(d / "ds")), global_batch_size=4 * world, seed=0, world_size=world,
-                            rank=rank, window=forebay.StorageWindow(reuse=1, pool_mb=2, block_mb=1))
+                            rank=rank, shuffle=forebay.StorageWindow(reuse=1, pool_mb=2, block_mb=1))
         sources: list[Any] = [forebay.Image()]
         if joined:
             sources.append(forebay.Tensor("mask", dtype=forebay.DType.UINT8, shape=(256 * 1024,)))
@@ -456,8 +456,8 @@ def _metric_learning(uri: str) -> Any:
 
     mean, std = (0.485, 0.456, 0.406), (0.229, 0.224, 0.225)
     plan = forebay.Plan(forebay.Dataset(uri), global_batch_size=256, seed=0, weights=forebay.Balance("label"),
-                        rule=forebay.PerBatch("label", k=4), epoch_size=10**7,
-                        window=forebay.StorageWindow(reuse=8, pool_mb=256, block_mb=16))
+                        batching=forebay.PerBatch("label", k=4), epoch_size=10**7,
+                        shuffle=forebay.StorageWindow(reuse=8, pool_mb=256, block_mb=16))
     return (forebay.Pipeline(plan, forebay.Image())
             .transform(forebay.RandomResizedCrop(224), forebay.HFlip(), forebay.Normalize(mean, std)))
 

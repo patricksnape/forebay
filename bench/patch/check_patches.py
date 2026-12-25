@@ -79,5 +79,5 @@ only = sys.argv[3:]  # e.g. "window": run only these checks
 if not only or "classic" in only:
     check("classic")
 if not only or "window" in only:
-    check("window reuse 4", window=fb.StorageWindow(reuse=S, pool_mb=256, block_mb=64))
+    check("window reuse 4", shuffle=fb.StorageWindow(reuse=S, pool_mb=256, block_mb=64))
 

@@ -208,7 +208,7 @@ images each need `global_batch_size=128`.
 | `dataset` | Pass a [`Dataset`][forebay.Dataset] or [`Pack`][forebay.Pack] to `Plan`. |
 | `batch_size` | Set `global_batch_size` to a multiple of `world_size`. |
 | `shuffle` | Use `forebay.Shuffle.GLOBAL` (the default) or `forebay.Shuffle.NONE` for storage order. See [Shuffling and IO cost](../concepts/shuffle.md). |
-| `sampler`, `batch_sampler` | Set [sampling options](../concepts/sampling.md) such as `where`, `weights`, `rule`, `window`, `units` and `epoch_size`. |
+| `sampler`, `batch_sampler` | Set [sampling options](../concepts/sampling.md) such as `where`, `weights`, `batching`, `shuffle`, `units` and `epoch_size`. |
 | `drop_last` | Use `forebay.Last.DROP` for `True` or `forebay.Last.PARTIAL` for `False`. The default of a shuffled plan, `forebay.Last.WRAP`, fills the [last batch](#samplers-shuffling-epochs) from the next epoch. |
 | `collate_fn` | Choose the [batch layout](#batches-and-collate) with the sources, pass `collate=` to `forebay.Python` or use `.map` on the batch. |
 | `generator` | Set `seed` on the plan. |

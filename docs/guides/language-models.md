@@ -128,7 +128,7 @@ share a sample:
 | `Plan(shuffle=)` | packed together | reads |
 |---|---|---|
 | `forebay.Shuffle.GLOBAL` | the whole epoch | one per document |
-| `forebay.Blocks(block, window)` | `window` blocks of `block` neighbouring documents | one per block |
+| `forebay.Blocks(block, mix)` | `mix` blocks of `block` neighbouring documents | one per block |
 | `forebay.Shuffle.NONE` | the whole epoch, in stored order | one per document |
 
 `Blocks` is faster on a slow disk or an object store, because its reads are larger.
@@ -443,14 +443,14 @@ The plan's `shuffle` sets the order of every source's windows, afresh each epoch
 | `Plan(shuffle=)` | Order | Reads |
 |---|---|---|
 | `forebay.Shuffle.GLOBAL` (the default) | every window of the source, permuted | one read per window |
-| `forebay.Blocks(block, window)` | `block` consecutive windows per read; the windows of `window` blocks permuted together | one read per block |
+| `forebay.Blocks(block, mix)` | `block` consecutive windows per read; the windows of `mix` blocks permuted together | one read per block |
 | `forebay.Shuffle.NONE` | the source front to back | about 1 MiB per read |
 
 `Blocks` makes the reads large. Disks and object stores deliver far more bytes in reads of 1 MiB and more than
 in the few KB of one window. A block of about 1 MiB of tokens is a good default: `block = 2**20 // ((seq_len +
 1) * bytes_per_token)`, 128 for 2048-token windows of `uint32` ids. The windows of a step come from at most
-`window` blocks, which the source reads once and keeps until the stream has passed them, so memory is
-`window` blocks per source. `pipe.explain()` recommends a block when small reads hold training back.
+`mix` blocks, which the source reads once and keeps until the stream has passed them, so memory is
+`mix` blocks per source. `pipe.explain()` recommends a block when small reads hold training back.
 
 The order is a function of the seed and the position. Any position's window is computed on its own, so
 `pipe.item_at`, `pipe.batch_at`, `plan.view` and resuming from a checkpoint read no other window.
@@ -496,8 +496,8 @@ says how many tokens are missing in its `shortfall`.
 
 A token plan's units are [`forebay.TokenWindows`][forebay.TokenWindows]: the window length, packing, document order
 and the column of ids. It also takes `seed`, `global_batch_size`, `world_size`, `rank`, `shuffle`, `weights`, `rows`
-and `last`. It raises for `window`, `rule`, `where`, `order`, `epoch_size`, `draws`, `shuffle=forebay.Runs(...)`,
-and weights other than a `Mixture` with `proportion` or a `Schedule` of them.
+and `last`. It raises for `where`, `order`, `epoch_size`, `draws`, `shuffle=forebay.Runs(...)`
+or `forebay.StorageWindow(...)`, and weights other than a `Mixture` with `proportion` or a `Schedule` of them.
 
 `Plan(rows=)` keeps only the rows it names. The streams are built from those rows alone, so no window holds a
 token of a row left out: a window that reaches the end of a kept row runs on into the next kept row of its

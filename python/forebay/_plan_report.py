@@ -46,14 +46,20 @@ YOURS = "your plan"
 
 #: Plan field overrides per strategy name.
 DEFAULT_STRATEGIES: dict[str, dict[str, Any]] = {
-    "global shuffle": {"shuffle": Shuffle.GLOBAL, "window": None},
+    "global shuffle": {"shuffle": Shuffle.GLOBAL},
     "runs:16": {"shuffle": Runs(16)},
     "runs:64": {"shuffle": Runs(64)},
     "block:64,16": {"shuffle": Blocks(64, 16)},
-    "window, 16 MB blocks": {"window": StorageWindow(reuse=1, block_mb=16)},
-    "window, 2 MB blocks": {"window": StorageWindow(reuse=1, block_mb=2)},
-    "window + distinct, 16 MB": {"window": StorageWindow(reuse=1, block_mb=16), "rule": Distinct()},
-    "window + distinct, 2 MB": {"window": StorageWindow(reuse=1, block_mb=2), "rule": Distinct()},
+    "window, 16 MB blocks": {"shuffle": StorageWindow(reuse=1, block_mb=16)},
+    "window, 2 MB blocks": {"shuffle": StorageWindow(reuse=1, block_mb=2)},
+    "window + distinct, 16 MB": {
+        "shuffle": StorageWindow(reuse=1, block_mb=16),
+        "batching": Distinct(),
+    },
+    "window + distinct, 2 MB": {
+        "shuffle": StorageWindow(reuse=1, block_mb=2),
+        "batching": Distinct(),
+    },
 }
 
 # Palette: one series hue, a de-emphasis gray and the blue ramp.
@@ -549,7 +555,7 @@ def write_report(
         strategies = {
             k: v
             for k, v in DEFAULT_STRATEGIES.items()
-            if pipe.plan.rule is None or v.get("window") is not None
+            if pipe.plan._rule is None or isinstance(v.get("shuffle"), StorageWindow)
         }
     strategies = {YOURS: {}, **{k: v for k, v in strategies.items() if k != YOURS}}
     storage = storage or {}

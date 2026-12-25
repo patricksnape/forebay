@@ -91,7 +91,7 @@ def _units_and_groups(pipe: Pipeline) -> tuple[F64 | None, Rule | None, I64 | No
     p = pipe.plan
     w = None if weights is None else np.asarray(weights, float)
     g = None if groups is None else np.asarray(groups, np.int64)
-    return w, (p.rule if isinstance(p.rule, Rule) else None), g
+    return w, (p._rule if isinstance(p._rule, Rule) else None), g
 
 
 def _tuning_issues(pipe: Pipeline) -> list[Issue]:
@@ -370,7 +370,7 @@ def _order_issues(pipe: Pipeline) -> list[Issue]:
     m = mixing(pipe)
     if m is None or m.verdict is not Verdict.POOR:
         return out
-    stored = plan.shuffle is Shuffle.NONE and plan.window is None
+    stored = plan.shuffle is Shuffle.NONE and plan._window is None
     detail = f"{m.detail}: plan.quality() has the details"
     if stored:
         detail += "; the plan reads in storage order, which suits evaluation but not training"
@@ -385,7 +385,7 @@ def _spec_checks(pipe: Pipeline) -> list[Issue]:
     out += _rank_issues(p)
     out += _file_issues(p)
     w, rule, groups = _units_and_groups(pipe)
-    win = p.window
+    win = p._window
     if w is not None:
         kept = (w > 0).mean()
         if kept < 0.01 and p.where is not None:
@@ -406,7 +406,7 @@ def _spec_checks(pipe: Pipeline) -> list[Issue]:
                     "oversampling costs reads",
                     f"some units are used up to {mx:.1f}x per epoch; without a window plan each "
                     "use is another read",
-                    f"Plan(window=forebay.StorageWindow(reuse={min(16, math.ceil(mx))})): a read "
+                    f"Plan(shuffle=forebay.StorageWindow(reuse={min(16, math.ceil(mx))})): a read "
                     f"serves up to `reuse` uses",
                 )
             )
@@ -550,8 +550,8 @@ def _spec_checks(pipe: Pipeline) -> list[Issue]:
                 Severity.INFO,
                 "patches re-read their image",
                 f"up to {most} patches per image, each reading and decoding its file",
-                f"Plan(window=forebay.StorageWindow(reuse={min(most, 8)})) reads an image once for "
-                "several of them",
+                f"Plan(shuffle=forebay.StorageWindow(reuse={min(most, 8)})) reads an image once "
+                "for several of them",
             )
         )
     if pipe._patches is not None and pipe._patches.samples > 1 and win is None:
@@ -560,8 +560,8 @@ def _spec_checks(pipe: Pipeline) -> list[Issue]:
                 Severity.INFO,
                 "patches re-read their volume",
                 f"{pipe._patches.samples} patches per volume, each reading its chunks",
-                f"Plan(window=forebay.StorageWindow(reuse={pipe._patches.samples})) reads a volume "
-                "once for all of them",
+                f"Plan(shuffle=forebay.StorageWindow(reuse={pipe._patches.samples})) reads a "
+                "volume once for all of them",
             )
         )
     return out
@@ -620,7 +620,7 @@ def _plan_checks(pipe: Pipeline, steps: int) -> list[Issue]:
                 "many requests per sample",
                 f"{gps:.2f} GETs per sample on {pipe.plan.dataset._root} (each ~20-50 ms on object "
                 "storage)",
-                "Plan(window=forebay.StorageWindow(...)) or shuffle=forebay.Runs(k) merges reads; "
+                "Plan(shuffle=forebay.StorageWindow(...)) or shuffle=forebay.Runs(k) merges reads; "
                 "pipe.tradeoffs() compares them",
             )
         )

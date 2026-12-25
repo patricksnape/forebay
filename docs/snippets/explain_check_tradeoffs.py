@@ -7,8 +7,8 @@ bad = forebay.Pipeline(
         forebay.Dataset("data/ds"),
         global_batch_size=64,
         seed=0,
-        window=forebay.StorageWindow(reuse=1, pool_mb=8, block_mb=1),
-        rule=forebay.Distinct(),
+        shuffle=forebay.StorageWindow(reuse=1, pool_mb=8, block_mb=1),
+        batching=forebay.Distinct(),
     ),
     forebay.Image(),
 ).transform(forebay.RandomResizedCrop(64), forebay.HFlip())

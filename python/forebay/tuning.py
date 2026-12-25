@@ -793,7 +793,7 @@ def _pool_grid(pipe: "Pipeline", lanes: set[str]) -> dict[str, list[Any]]:
         on_gpu = pipe._device is not None and pipe._patches.decompress is not Decompress.CPU
         if on_gpu and _nvcomp_path() is not None:
             return {"pools.gpu_pool_mb": [1024, 4096]}
-    if "tensor" in lanes and pipe._device is not None and pipe.plan.window is None:
+    if "tensor" in lanes and pipe._device is not None and pipe.plan._window is None:
         need = _raw_tensor_bytes(pipe)
         # (the least that holds them: a smaller pool is left off)
         if need is not None and need <= 4096 * _MB:

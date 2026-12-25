@@ -12,7 +12,7 @@ estimated with PlanView.estimate (the pipelined throughput model), giving per ca
 - pool_hits: the share of decode work the decoded pool serves (audio: clips; patches: chunks),
   when a candidate's (or the pipeline's) Tuning sets decoded_pool_mb.
 A candidate may carry `tuning` (a Tuning) besides Plan overrides, e.g. to compare pool sizes:
-{"window": StorageWindow(reuse=4),
+{"shuffle": StorageWindow(reuse=4),
 "tuning": Tuning(pools=forebay.tuning.Pools(decoded_pool_mb=2048))}.
 Candidates no other candidate beats on samples/s, GETs and diversity at once are marked `pareto`.
 Every number is a pure function of the spec (deterministic), so the curve can be computed before
@@ -37,7 +37,7 @@ USD_PER_1000_GET = 0.0004
 
 
 Candidate: TypeAlias = dict[str, Any]
-"""A candidate: `Plan` field overrides (shuffle, window, rule, ...).
+"""A candidate: `Plan` field overrides (shuffle, batching, ...).
 
 It optionally carries `tuning` (a `Tuning` for the pipeline)."""
 
@@ -99,27 +99,29 @@ def default_candidates(pipe: Pipeline) -> list[Candidate]:
 
     cands: list[Candidate] = []
     # A rule needs a window plan: no classic candidates then.
-    if pipe.plan.rule is None:
-        cands.append({"shuffle": Shuffle.GLOBAL, "window": None})
+    if pipe.plan._rule is None:
+        cands.append({"shuffle": Shuffle.GLOBAL})
         if pipe._video is None and pipe._patches is None:
-            cands.append({"shuffle": Runs(min(64, pipe.plan.local_batch_size)), "window": None})
+            cands.append({"shuffle": Runs(min(64, pipe.plan.local_batch_size))})
     for block in (2, 8, 32):
         for reuse in (1, 4):
-            cands.append({"window": StorageWindow(reuse=reuse, pool_mb=256, block_mb=block)})
+            cands.append({"shuffle": StorageWindow(reuse=reuse, pool_mb=256, block_mb=block)})
     return cands
 
 
 def _label(c: Candidate) -> str:
-    w = c.get("window")
-    parts = [f"shuffle={c['shuffle']}"] if "shuffle" in c else []
-    if w is not None:
+    from forebay import StorageWindow
+
+    w = c.get("shuffle")
+    parts = []
+    if isinstance(w, StorageWindow):
         parts.append(f"window(reuse={w.reuse}, pool={w.pool_mb}MB, block={w.block_mb}MB)")
-    elif "window" in c:
-        parts.append("no window")
+    elif w is not None:
+        parts.append(f"shuffle={w}")
     t = c.get("tuning")
     if t is not None and t.pools.decoded_pool_mb:
         parts.append(f"pool={t.pools.decoded_pool_mb}MB")
-    parts += [f"{k}={v}" for k, v in c.items() if k not in ("shuffle", "window", "tuning")]
+    parts += [f"{k}={v}" for k, v in c.items() if k not in ("shuffle", "tuning")]
     return ", ".join(parts)
 
 
@@ -203,7 +205,7 @@ def tradeoffs(
 
     ```python
     {
-        "window": forebay.StorageWindow(reuse=4),
+        "shuffle": forebay.StorageWindow(reuse=4),
         "tuning": forebay.Tuning(pools=forebay.tuning.Pools(decoded_pool_mb=2048)),
     }
     ```

@@ -95,9 +95,9 @@ def main(argv: list[str]) -> int:
         "Runs(256)": dict(shuffle=forebay.Runs(256)),
         "Blocks(64,16)": dict(shuffle=forebay.Blocks(64, 16)),
         "Blocks(256,16)": dict(shuffle=forebay.Blocks(256, 16)),
-        "StorageWindow(2MB)": dict(window=forebay.StorageWindow(reuse=1, pool_mb=256, block_mb=2)),
-        "StorageWindow(8MB)": dict(window=forebay.StorageWindow(reuse=1, pool_mb=256, block_mb=8)),
-        "StorageWindow(32MB)": dict(window=forebay.StorageWindow(reuse=1, pool_mb=256, block_mb=32)),
+        "StorageWindow(2MB)": dict(shuffle=forebay.StorageWindow(reuse=1, pool_mb=256, block_mb=2)),
+        "StorageWindow(8MB)": dict(shuffle=forebay.StorageWindow(reuse=1, pool_mb=256, block_mb=8)),
+        "StorageWindow(32MB)": dict(shuffle=forebay.StorageWindow(reuse=1, pool_mb=256, block_mb=32)),
     }
     makers = {name: (lambda kw=kw: pipeline(ds, **kw)) for name, kw in configs.items()}
     # A block shuffle merges the reads of up to a quarter of the read arena (256 MiB by default): Blocks(256, 16)
@@ -106,7 +106,7 @@ def main(argv: list[str]) -> int:
     makers["Blocks(256,16) arena 1GB"] = makers["Blocks(256,16)"]
     predicted = {}
     try:
-        cands = [dict(kw, **({"window": None} if "window" not in kw else {})) for kw in configs.values()]
+        cands = [dict(kw) for kw in configs.values()]
         t = pipeline(ds).tradeoffs(candidates=cands)
         for name, row in zip(configs, t, strict=True):  # (rows in the candidates' order)
             predicted[name] = (row["samples_per_s"], row["gets_per_sample"])

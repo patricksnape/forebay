@@ -11,7 +11,7 @@ plan = forebay.Plan(
     where="split == 'train' and quality > 0.3",
     weights=forebay.Balance("subject")
     * forebay.Mixture("source", repeat={"internal": 3}),
-    rule=forebay.Distinct("video"),
+    batching=forebay.Distinct("video"),
 )
 ```
 
@@ -607,7 +607,7 @@ class Mixture(Term):
         count: How many samples to draw from each group per epoch, in total.
         spread: Where each group's samples fall: [`Spread.EVEN`][forebay.Spread] gives every
             batch its share, and `Spread.RANDOM` places them at random within each block of 4,096
-            samples. A plan with a `window` composes its batches from the pool, and keeps the
+            samples. A window plan composes its batches from the pool, and keeps the
             shares over each epoch.
 
     Raises:
@@ -901,11 +901,11 @@ def compile_weights(
 
 @dataclass
 class Rule:
-    """The base class of batch rules, for `Plan(rule=)`.
+    """The base class of batch rules, for `Plan(batching=)`.
 
     Use [`Distinct`][forebay.Distinct], [`Homogeneous`][forebay.Homogeneous] or
-    [`PerBatch`][forebay.PerBatch]. Rules need a window plan (`Plan(window=)`), which composes each
-    batch from a pool of rows.
+    [`PerBatch`][forebay.PerBatch]. A rule composes each batch from a pool of rows, which
+    [`StorageWindow`][forebay.StorageWindow] sizes.
 
     Args:
         attr: The column that the rule looks at. `None` uses the label.
@@ -950,8 +950,8 @@ class Distinct(Rule):
     plan = forebay.Plan(
         ds,
         global_batch_size=64,
-        rule=forebay.Distinct("subject"),
-        window=forebay.StorageWindow(),
+        batching=forebay.Distinct("subject"),
+        shuffle=forebay.StorageWindow(),
     )
     ```
 
@@ -974,8 +974,8 @@ class Homogeneous(Rule):
     plan = forebay.Plan(
         ds,
         global_batch_size=16,
-        rule=forebay.Homogeneous("orientation"),
-        window=forebay.StorageWindow(),
+        batching=forebay.Homogeneous("orientation"),
+        shuffle=forebay.StorageWindow(),
     )
     ```
 
@@ -997,8 +997,8 @@ class PerBatch(Rule):
     plan = forebay.Plan(
         ds,
         global_batch_size=64,
-        rule=forebay.PerBatch("identity", k=4),
-        window=forebay.StorageWindow(),
+        batching=forebay.PerBatch("identity", k=4),
+        shuffle=forebay.StorageWindow(),
     )
     ```
 

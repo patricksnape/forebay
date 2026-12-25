@@ -29,10 +29,10 @@ more_owls = forebay.Mixture("class", repeat={"owl": 3})
 plans = {
     "global shuffle": dict(shuffle=forebay.Shuffle.GLOBAL),
     "window, reuse=1": dict(
-        window=forebay.StorageWindow(reuse=1, pool_mb=2, block_mb=1)
+        shuffle=forebay.StorageWindow(reuse=1, pool_mb=2, block_mb=1)
     ),
     "window, reuse=3": dict(
-        window=forebay.StorageWindow(reuse=3, pool_mb=2, block_mb=1)
+        shuffle=forebay.StorageWindow(reuse=3, pool_mb=2, block_mb=1)
     ),
 }
 print(f"{'plan':16} {'uses':>5} {'rows':>5} {'reads':>6} {'MB read':>8}")

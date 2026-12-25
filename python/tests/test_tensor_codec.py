@@ -222,7 +222,7 @@ def test_compressed_tensors_round_trip_in_a_window_plan_on_the_gpu(tmp_path: Pat
             forebay.Dataset(uri),
             global_batch_size=10,
             seed=3,
-            window=forebay.StorageWindow(reuse=1, block_mb=1),
+            shuffle=forebay.StorageWindow(reuse=1, block_mb=1),
         )
         pipe = forebay.Pipeline(
             plan,
@@ -245,7 +245,7 @@ def test_compressed_tensors_round_trip_in_a_window_plan(tmp_path: Path) -> None:
         forebay.Dataset(uri),
         global_batch_size=10,
         seed=3,
-        window=forebay.StorageWindow(reuse=1, block_mb=1),
+        shuffle=forebay.StorageWindow(reuse=1, block_mb=1),
     )
     pipe = forebay.Pipeline(
         plan, forebay.Tensor("fixed"), forebay.Tensor("rag", pad=5), forebay.Tensor("bytes")

@@ -185,7 +185,7 @@ def test_points_and_boxes_follow_the_patch(tmp_path: Path, device: str, window: 
             forebay.Image(),
             forebay.Tensor("points", role=forebay.Role.POINTS, belongs_to="image", pad=2),
             forebay.Fields("number"),
-            window=window,
+            shuffle=window or forebay.Shuffle.GLOBAL,
         )
         for b in _batches(pipe, device, 4):
             for k, row in enumerate(b["number"]):
@@ -208,7 +208,7 @@ def test_ranks_share_a_grid(tmp_path: Path, window: Any) -> None:
             units=units,
             world_size=2,
             rank=rank,
-            window=window,
+            shuffle=window or forebay.Shuffle.GLOBAL,
             last=forebay.Last.DROP,
         )
         n = plan.samples(epoch=0)

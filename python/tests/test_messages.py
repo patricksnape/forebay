@@ -81,7 +81,7 @@ def test_item_at_of_tuple_batches(tmp_path: Path) -> None:
         ("global_batch_size", 32.0, TypeError, "a whole number, not float"),
         ("seed", "0", TypeError, "a whole number, not str"),
         ("seed", -1, ValueError, r"from 0 to 2\*\*64 - 1"),
-        ("window", 64, TypeError, "expected forebay.StorageWindow or None"),
+        ("shuffle", 64, TypeError, "forebay.StorageWindow"),
     ],
 )
 def test_plan_arguments(

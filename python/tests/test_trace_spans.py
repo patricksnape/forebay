@@ -48,7 +48,7 @@ def test_a_windowed_join_traces_its_plan_its_shared_feed_and_its_join(tmp_path: 
         forebay.Dataset(str(tmp_path / "ds")),
         global_batch_size=4,
         seed=0,
-        window=forebay.StorageWindow(reuse=2, pool_mb=1, block_mb=1),
+        shuffle=forebay.StorageWindow(reuse=2, pool_mb=1, block_mb=1),
     )
     pipe = forebay.Pipeline(
         plan, forebay.Image(), forebay.Tensor("mask", dtype=forebay.DType.UINT8, shape=(4096,))

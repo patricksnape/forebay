@@ -48,7 +48,7 @@ def pipeline(window):
     if not window:
         return L.pipeline(os.path.join(vols, "spleen8-thr"), batch=B)
     plan = forebay.Plan(forebay.Dataset(os.path.join(vols, "spleen8-thr")), global_batch_size=B, seed=0,
-                        window=forebay.StorageWindow(reuse=4, pool_mb=1024, block_mb=64), units=L.BOXES)
+                        shuffle=forebay.StorageWindow(reuse=4, pool_mb=1024, block_mb=64), units=L.BOXES)
     return forebay.Pipeline(plan, *L.SOURCES)
 
 

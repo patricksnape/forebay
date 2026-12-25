@@ -42,10 +42,12 @@ def check_plan(plan: Plan) -> None:
         what = "batching=forebay.RandomSize(...)"
         if u != Rows():
             raise ValueError(f"Plan({what}) takes units=forebay.Rows() or forebay.RandomRows(...)")
-    others = ("weights", "epoch_size", "order", "window", "rule")
+    others = ("weights", "epoch_size", "order")
     clash = [n for n in others if getattr(plan, n) is not None]
     if plan.batching is not None and not isinstance(plan.batching, RandomSize):
         clash.append("batching")
+    if plan._window is not None:
+        clash.append("a StorageWindow as shuffle")
     if clash:
         raise ValueError(
             f"Plan({what}) does not take {', '.join(f'{n}=' for n in clash)} (choose the rows with "

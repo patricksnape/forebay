@@ -109,6 +109,11 @@ All notable changes to forebay are recorded here. The format follows
 
 ### Changed
 
+- `Plan(shuffle=)` takes `forebay.StorageWindow`, and `Plan(window=)` is removed: a window plan is one more way to order
+  an epoch. `Plan.view(shuffle=)` and `Pipeline.view(shuffle=)` take one too.
+- `Plan(batching=)` takes the batch rules `Distinct`, `Homogeneous` and `PerBatch`, and `Plan(rule=)` is removed. A rule
+  with `Shuffle.NONE`, `Runs` or `Blocks` raises, because a rule composes its batches from a window.
+- `forebay.Blocks(block, window=)` is now `Blocks(block, mix=)`.
 - `forebay.Image(select=forebay.Patches())` replaces `select=forebay.Tiles()` for conversations with images, and
   delivers the patches alone. The overview, each whole image resized to one patch, is a second `forebay.Image` of the
   column with a `forebay.Resize((512, 512), interpolation=forebay.Interpolation.LANCZOS)`; both come from one decode. The

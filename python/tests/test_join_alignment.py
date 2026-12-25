@@ -340,7 +340,7 @@ def _window_join(
         forebay.Dataset(ds),
         global_batch_size=4,
         seed=0,
-        window=forebay.StorageWindow(reuse=1, pool_mb=2, block_mb=1),
+        shuffle=forebay.StorageWindow(reuse=1, pool_mb=2, block_mb=1),
         **plan,
     )
     sources = ([forebay.Image()] if image else []) + (

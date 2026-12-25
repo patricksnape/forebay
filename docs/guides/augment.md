@@ -517,7 +517,7 @@ class [0, 1, 1, 0]  foreground share 0.00 0.13 0.25 0.04
 
 An intensity range, `forebay.Tensor("image", intensity=(a_min, a_max, b_min, b_max))`, applies MONAI's
 `ScaleIntensityRange` and makes the image `float32`. Without it, the stored dtype is kept.
-`Plan(window=forebay.StorageWindow(reuse=n))` reads a volume whole once and serves all its `n` patches from it.
+`Plan(shuffle=forebay.StorageWindow(reuse=n))` reads a volume whole once and serves all its `n` patches from it.
 
 The zoo's `medical_monai` entry trains on MSD spleen with four `96^3` patches per volume and batch 8. As
 ingested, it runs at 1,227 patches/s on a Ryzen 5 3600 with an RTX 2060 SUPER and 32 GB, against

@@ -28,8 +28,8 @@ Four arguments of the plan replace the sampler.
 | Argument | What it does |
 |---|---|
 | [`weights=forebay.Balance("label")`][forebay.Balance] | Makes every class equally frequent. |
-| [`rule=forebay.PerBatch("label", k=m)`][forebay.PerBatch] | Fills each batch with `batch / m` classes and `m` different images of each. |
-| [`window=forebay.StorageWindow(...)`][forebay.StorageWindow] | Keeps a pool of images in memory to build the batches from. A rule needs one. |
+| [`batching=forebay.PerBatch("label", k=m)`][forebay.PerBatch] | Fills each batch with `batch / m` classes and `m` different images of each. |
+| [`shuffle=forebay.StorageWindow(...)`][forebay.StorageWindow] | Keeps a pool of images in memory to build the batches from. A rule needs one. |
 | `epoch_size=epoch_batches * batch` | Sets the length of an epoch. Pass enough batches to cover the largest class, as `MPerClassSampler` does. |
 
 [`forebay.Image`][forebay.Image] then decodes the images, crops them at random and flips

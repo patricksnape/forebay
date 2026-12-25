@@ -220,8 +220,8 @@ def diversity_across(
         by
         if by is not None
         else (
-            pipe.plan.rule.attr
-            if pipe.plan.rule is not None and pipe.plan.rule.attr is not None
+            pipe.plan._rule.attr
+            if pipe.plan._rule is not None and pipe.plan._rule.attr is not None
             else "label"
         )
     )

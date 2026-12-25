@@ -386,13 +386,13 @@ def _mixing(pipe: Pipeline, row: I64, step: I64, by: str | None) -> Measure | No
         return None
     plan = pipe.plan
     codes, intended = dist
-    name = by or (plan.rule.attr if plan.rule is not None and plan.rule.attr else "label")
+    name = by or (plan._rule.attr if plan._rule is not None and plan._rule.attr else "label")
     ratio, err = spread(codes[row], step, intended)
     groups = int(np.count_nonzero(np.asarray(intended) > 0))
     if math.isnan(ratio):
         return None
     sd = math.sqrt(max(ratio, 0))
-    if plan.rule is not None:
+    if plan._rule is not None:
         detail = (
             f"the batch rule sets how {groups:,} {name} values mix: counts per batch vary "
             f"{sd:.2f}x a true shuffle's"
@@ -407,7 +407,7 @@ def _mixing(pipe: Pipeline, row: I64, step: I64, by: str | None) -> Measure | No
             f"counts per batch of the {groups:,} {name} values vary {sd:.1f}x a true shuffle's",
             "forebay.StorageWindow with a larger pool_mb or a smaller block_mb, or prime "
             "the dataset (a primed copy is stored in random order)"
-            if plan.window is not None
+            if plan._window is not None
             else "forebay.Shuffle.GLOBAL, wider forebay.Blocks(b, w), or prime the dataset "
             "(a primed copy is stored in random order)",
         )
@@ -490,7 +490,7 @@ def quality(pipe: Pipeline, epochs: int = 2, by: str | None = None) -> PlanQuali
                 if mixed is None:
                     fix = "name a column that should mix, such as quality(by='source')"
             out.append(Measure("neighbors", verdict, near, 1.0, detail, fix))
-    if plan.shuffle is Shuffle.NONE and plan.window is None:
+    if plan.shuffle is Shuffle.NONE and plan._window is None:
         title += " (storage order: for evaluation)"
     return PlanQuality(out, title)
 
@@ -517,7 +517,7 @@ def compare(
         pipe: The pipeline. Its own plan is the strategy named "your plan".
         strategies: Each other strategy's name mapped to its `Plan` overrides, such as
             `{"shuffle": forebay.Runs(64)}` or
-            `{"window": forebay.StorageWindow(reuse=4), "rule": forebay.Distinct()}`. `None`
+            `{"shuffle": forebay.StorageWindow(reuse=4), "batching": forebay.Distinct()}`. `None`
             compares a global shuffle, `Runs`, `Blocks` and storage windows of several sizes,
             without those that cannot hold the plan's batch rule.
         epochs: The epochs to plan.

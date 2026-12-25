@@ -422,7 +422,7 @@ The plan places patches by the images' sizes, so the dataset needs `width` and `
 must be at least as large as the patch. Leave smaller images out with `Plan(where="width >= 64 and height >= 64")`.
 Points and boxes with a role follow the patch, and those outside it keep their coordinates.
 
-Each patch reads and decodes its image again. `Plan(window=forebay.StorageWindow(reuse=n))` reads an image once for `n` of
+Each patch reads and decodes its image again. `Plan(shuffle=forebay.StorageWindow(reuse=n))` reads an image once for `n` of
 its patches, and [priming](../concepts/priming.md) keeps the images at their own size. Patches of [volumes](augment.md#patches-of-volumes-3d) and
 [arrays](arrays.md) use the same unit.
 

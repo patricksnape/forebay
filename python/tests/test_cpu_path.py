@@ -201,7 +201,7 @@ def test_gpu_only_options_raise_on_cpu(root):
     for kw, msg in cases:
         with pytest.raises(RuntimeError, match=msg):
             _take(_pipe(root, **kw), 1)
-    plan = fb.Plan(fb.Dataset(root), global_batch_size=8, seed=3, window=fb.StorageWindow())
+    plan = fb.Plan(fb.Dataset(root), global_batch_size=8, seed=3, shuffle=fb.StorageWindow())
     with pytest.raises(RuntimeError, match="gpu_pool_mb"):
         _take(
             fb.Pipeline(plan, fb.Image())
@@ -448,7 +448,11 @@ def _sized(sized, mode, batch=8, **kw):
     window = fb.StorageWindow(reuse=2, block_mb=1) if plan_kw.get("window") else None
     batching = fb.Buckets(sizes=plan_kw["buckets"]) if "buckets" in plan_kw else None
     plan = fb.Plan(
-        fb.Dataset(sized), global_batch_size=batch, seed=4, window=window, batching=batching
+        fb.Dataset(sized),
+        global_batch_size=batch,
+        seed=4,
+        shuffle=window or fb.Shuffle.GLOBAL,
+        batching=batching,
     )
     return fb.Pipeline(plan, fb.Image(**kw), fb.Fields("label")).transform(*ops)
 

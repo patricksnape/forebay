@@ -183,7 +183,7 @@ def test_partial_python_lane(root):
 
 def test_window_plan_partial_and_drop(root):
     for last, steps, tail in ((fb.Last.PARTIAL, 8, 5), (fb.Last.DROP, 7, 8)):
-        p = _pipe(root, last, window=fb.StorageWindow(reuse=1, pool_mb=8, block_mb=1))
+        p = _pipe(root, last, shuffle=fb.StorageWindow(reuse=1, pool_mb=8, block_mb=1))
         assert p.plan.steps(0) == steps
         got = _epoch(p, 1)
         assert len(got) == steps and got[-1][3][0] == tail

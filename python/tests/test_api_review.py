@@ -421,7 +421,7 @@ def test_a_dataset_without_keys_is_identified_by_its_data(tmp_path):
 
 
 def test_a_window_pool_is_capped_at_the_datasets_size(ds):
-    p = fb.Pipeline(_plan(ds, window=fb.StorageWindow(pool_mb=1024, block_mb=1)), fb.Image())
+    p = fb.Pipeline(_plan(ds, shuffle=fb.StorageWindow(pool_mb=1024, block_mb=1)), fb.Image())
     assert 0 < p._data_bytes() < 1 << 20
     assert p._spec_kw()["window_pool_mb"] == 2
 

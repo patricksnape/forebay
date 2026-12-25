@@ -15,7 +15,7 @@ Sources: detectron2 data/samplers/distributed_sampler.py, data/common.py, data/d
 
 ## Forebay pipeline
 
-`Plan(weights=RepeatFactor("cats"), rule=Homogeneous("orient"), window=StorageWindow(...))`.
+`Plan(weights=RepeatFactor("cats"), batching=Homogeneous("orient"), shuffle=StorageWindow(...))`.
 
 ## Data
 

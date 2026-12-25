@@ -20,7 +20,7 @@ Use the table to see what each cache saves, or go to
 | | what a repeated use skips | how to get it | what shows it |
 |---|---|---|---|
 | [the plan](#in-the-plan-oversampling) | nothing yet: it decides how often each row is used | `weights=`, `Balance`, `Mixture`, `RepeatFactor` | `plan.view()`: uses per row |
-| [a resident window](#a-resident-window-one-read-several-uses) | the read | `Plan(window=forebay.StorageWindow(reuse=k))` | `plan.view()`: reads and bytes per step |
+| [a resident window](#a-resident-window-one-read-several-uses) | the read | `Plan(shuffle=forebay.StorageWindow(reuse=k))` | `plan.view()`: reads and bytes per step |
 | [decoded pools](#decoded-pools-one-decode-several-uses) | the read and the decode | `gpu_pool_mb=` for images and video, `decoded_pool_mb=` for audio and boxes | `pipe.view()`: pool hits (`resolve=True` for images and video) |
 | [the page cache](#the-page-cache-warm-epochs) | the read from storage | local datasets that fit in RAM | `fincore`; `prime_for` says whether the data fits |
 | [the cache](#the-cache-remote-data-kept-locally) | the read from the object store | `forebay.tuning.IO(cache_mb=)` for remote datasets | `pipe.stats()["io"]`: cache hits and bytes fetched |

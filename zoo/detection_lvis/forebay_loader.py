@@ -18,8 +18,8 @@ def pipeline(
         global_batch_size=batch,
         seed=seed,
         weights=forebay.RepeatFactor("cats", thresh=thresh),
-        rule=forebay.Homogeneous("orient"),
-        window=forebay.StorageWindow(reuse=8, pool_mb=128, block_mb=8),
+        batching=forebay.Homogeneous("orient"),
+        shuffle=forebay.StorageWindow(reuse=8, pool_mb=128, block_mb=8),
     )
     return forebay.Pipeline(plan, forebay.Image()).transform(
         forebay.Resize((512, 512))
@@ -41,8 +41,8 @@ def train_pipeline(
         global_batch_size=batch,
         seed=seed,
         weights=forebay.RepeatFactor("cats", thresh=thresh),
-        rule=forebay.Homogeneous("orient"),
-        window=forebay.StorageWindow(reuse=8, pool_mb=128, block_mb=8),
+        batching=forebay.Homogeneous("orient"),
+        shuffle=forebay.StorageWindow(reuse=8, pool_mb=128, block_mb=8),
     )
     return forebay.Pipeline(plan, forebay.Image()).transform(
         forebay.ResizeShortestEdge(

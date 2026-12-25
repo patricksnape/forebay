@@ -38,7 +38,7 @@ images each need `global_batch_size=128`.
 | `dataset` | Pass a `Dataset` or `Pack` to `Plan`. |
 | `batch_size` | Set `global_batch_size` to a multiple of `world_size`. |
 | `shuffle` | Use `forebay.Shuffle.GLOBAL` (the default) or `forebay.Shuffle.NONE` for storage order. See [Shuffling and IO cost](https://forebay.readthedocs.io/en/latest/concepts/shuffle/). |
-| `sampler`, `batch_sampler` | Set [sampling options](https://forebay.readthedocs.io/en/latest/concepts/sampling/) such as `where`, `weights`, `rule`, `window`, `units` and `epoch_size`. |
+| `sampler`, `batch_sampler` | Set [sampling options](https://forebay.readthedocs.io/en/latest/concepts/sampling/) such as `where`, `weights`, `batching`, `shuffle`, `units` and `epoch_size`. |
 | `drop_last` | Use `forebay.Last.DROP` for `True` or `forebay.Last.PARTIAL` for `False`. The default of a shuffled plan, `forebay.Last.WRAP`, fills the [last batch](https://forebay.readthedocs.io/en/latest/guides/migrate-pytorch/#samplers-shuffling-epochs) from the next epoch. |
 | `collate_fn` | Choose the [batch layout](https://forebay.readthedocs.io/en/latest/guides/migrate-pytorch/#batches-and-collate) with the sources, pass `collate=` to `forebay.Python` or use `.map` on the batch. |
 | `generator` | Set `seed` on the plan. |

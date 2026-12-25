@@ -1272,7 +1272,7 @@ def _explain_patches(pipe: Pipeline, st: _Stats, verdict: _Verdict) -> Report:
     out_bytes = vox * (4 if pa.intensity is not None else 2) + vox
     gbps = rate * out_bytes / 1e9
     h2d = _h2d_gbps()
-    window = plan.window is not None
+    window = plan._window is not None
     io = st["lanes"][0].io_stats() if st["lanes"] else ""
     r = Report()
     r.summary += [
@@ -1312,7 +1312,7 @@ def _explain_patches(pipe: Pipeline, st: _Stats, verdict: _Verdict) -> Report:
                 f"the workers are {100 * busy:.0f}% busy while the loop waits: the chunk reads are "
                 f"the limit ({per_chunks:.1f} chunks per patch)",
                 (
-                    "Plan(window=forebay.StorageWindow(reuse=samples, pool_mb=..., block_mb=...)) "
+                    "Plan(shuffle=forebay.StorageWindow(reuse=samples, pool_mb=..., block_mb=...)) "
                     "so a volume is read whole once and serves all its patches"
                     if not window
                     else "forebay.Tuning(io=forebay.tuning.IO(io_limit=128)) / forebay.tune(pipe)"
@@ -1414,7 +1414,7 @@ def _explain_tokens(pipe: Pipeline, st: _Stats, verdict: _Verdict) -> Report:
     if loader_bound and s["mb_per_get"] < SMALL_GET_MB:
         block = max(1, int((1 << 20) // max(window_bytes, 1.0)))
         sh = pipe.plan.shuffle
-        pool = sh.window or 64 if isinstance(sh, Blocks) else 64
+        pool = sh.mix or 64 if isinstance(sh, Blocks) else 64
         r.findings.append(
             Finding(
                 f"Reads are small ({s['mb_per_get'] * 1e3:.0f} KB each)",
@@ -1626,7 +1626,7 @@ def _explain_python(pipe: Pipeline, st: _Stats, verdict: _Verdict) -> Report:
             Finding(
                 "Reads bind",
                 f"the reader spent {t['read_s']:.1f} s of {wall:.1f} s reading",
-                "Plan(window=forebay.StorageWindow(...)) or shuffle=forebay.Runs(k) merges reads "
+                "Plan(shuffle=forebay.StorageWindow(...)) or shuffle=forebay.Runs(k) merges reads "
                 "(pipe.tradeoffs())",
                 gain=1.5,
             )

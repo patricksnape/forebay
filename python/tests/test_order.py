@@ -122,7 +122,7 @@ def test_order_errors(root):
         {"where": "label == 0"},
         {"shuffle": fb.Shuffle.NONE},
         {"epoch_size": 8},
-        {"window": fb.StorageWindow()},
+        {"shuffle": fb.StorageWindow()},
     ):
         with pytest.raises(ValueError, match="do not apply"):
             fb.Plan(ds, order=fb.Order([0]), **kw)

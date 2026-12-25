@@ -476,7 +476,7 @@ def _check_tensors(b):
 
 @pytest.mark.parametrize("window", [None, fb.StorageWindow(reuse=2, block_mb=1)])
 def test_tensor_lane_on_cpu(tds, window):
-    bs = _take(_tensors(tds, window=window), 6)
+    bs = _take(_tensors(tds, shuffle=window or fb.Shuffle.GLOBAL), 6)
     for b in bs:
         assert b["failures"] == 0
         _check_tensors(b)

@@ -21,8 +21,8 @@ class _Plan:
     global_batch_size: int = 8
     world_size: int = 1
     rank: int = 0
-    window: object = None
-    rule: object = "none"
+    _window: object = None
+    _rule: object = "none"
     dataset: object = None
     where: str | None = None
     source: _Src = field(default_factory=_Src)
@@ -37,7 +37,7 @@ class _Pipe:
         self.plan, self.w, self.g = plan, weights, groups
 
     def _spec(self):
-        r = self.plan.rule
+        r = self.plan._rule
         return self.w, getattr(r, "kind", "none"), getattr(r, "policy", "carry"), self.g
 
 
@@ -48,33 +48,33 @@ def titles(issues):
 def test_spec_checks():
     n = 400
     groups = (np.arange(n) % 50).tolist()
-    ok = _Pipe(_Plan(rule=Distinct("g")), [1.0] * n, groups)
+    ok = _Pipe(_Plan(_rule=Distinct("g")), [1.0] * n, groups)
     assert not [i for i in _spec_checks(ok) if i.severity != "info"]
     # Distinct with a dominant value: more uses than steps.
     g2 = [0] * 200 + groups[200:]
     assert "Distinct cannot hold" in titles(
-        _spec_checks(_Pipe(_Plan(rule=Distinct("g")), [1.0] * n, g2))
+        _spec_checks(_Pipe(_Plan(_rule=Distinct("g")), [1.0] * n, g2))
     )
     # Homogeneous groups smaller than a batch; PerBatch groups below k.
     small = [i // 4 for i in range(n)]
     assert "Homogeneous leftovers" in titles(
-        _spec_checks(_Pipe(_Plan(rule=Homogeneous("g")), [1.0] * n, small))
+        _spec_checks(_Pipe(_Plan(_rule=Homogeneous("g")), [1.0] * n, small))
     )
     one = list(range(n))
     assert "PerBatch groups below k" in titles(
-        _spec_checks(_Pipe(_Plan(rule=PerBatch("g", k=4)), [1.0] * n, one))
+        _spec_checks(_Pipe(_Plan(_rule=PerBatch("g", k=4)), [1.0] * n, one))
     )
     assert "PerBatch k does not divide the batch" in titles(
-        _spec_checks(_Pipe(_Plan(global_batch_size=6, rule=PerBatch("g", k=4)), [1.0] * n, groups))
+        _spec_checks(_Pipe(_Plan(global_batch_size=6, _rule=PerBatch("g", k=4)), [1.0] * n, groups))
     )
     # Oversampling without a window; weights above the reuse budget with one.
     w = [1.0] * (n - 1) + [8.0]
     assert "oversampling costs reads" in titles(_spec_checks(_Pipe(_Plan(), w)))
     assert "weights above the reuse budget" in titles(
-        _spec_checks(_Pipe(_Plan(window=StorageWindow(reuse=4)), w))
+        _spec_checks(_Pipe(_Plan(_window=StorageWindow(reuse=4)), w))
     )
     assert "window holds few blocks" in titles(
-        _spec_checks(_Pipe(_Plan(window=StorageWindow(pool_mb=32, block_mb=32))))
+        _spec_checks(_Pipe(_Plan(_window=StorageWindow(pool_mb=32, block_mb=32))))
     )
 
 
@@ -121,7 +121,7 @@ def test_check_raises_on_errors_unless_told_not_to():
     from forebay.options import Severity
 
     # A batch that k does not divide: an error.
-    bad = _Pipe(_Plan(global_batch_size=6, rule=PerBatch("g", k=4)), [1.0] * 400, [0, 1] * 200)
+    bad = _Pipe(_Plan(global_batch_size=6, _rule=PerBatch("g", k=4)), [1.0] * 400, [0, 1] * 200)
     with pytest.raises(CheckFailed) as e:
         check(bad, plan=False)
     assert "PerBatch k does not divide" in str(e.value) and e.value.report.errors
@@ -161,8 +161,8 @@ def test_rule_min_share(tmp_path):
             forebay.Dataset(str(tmp_path / "ds")),
             global_batch_size=8,
             seed=0,
-            rule=rule,
-            window=forebay.StorageWindow(reuse=1, pool_mb=8, block_mb=1),
+            batching=rule,
+            shuffle=forebay.StorageWindow(reuse=1, pool_mb=8, block_mb=1),
         )
         return forebay.Pipeline(plan, forebay.Image()).transform(
             forebay.RandomResizedCrop(8), forebay.HFlip()

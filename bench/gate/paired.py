@@ -640,10 +640,10 @@ def _image_window(name: str, data: Path, tokens: Path, tokens_small: Path) -> An
     # into a 256 MiB GPU pool; image-rule: the labelled table, every batch 8 classes of 16 images)
     window = forebay.StorageWindow(reuse=4, pool_mb=256, block_mb=16)
     if name == "image-window":
-        plan = forebay.Plan(forebay.Dataset(str(data / "image")), global_batch_size=128, seed=0, window=window)
+        plan = forebay.Plan(forebay.Dataset(str(data / "image")), global_batch_size=128, seed=0, shuffle=window)
     else:
         plan = forebay.Plan(forebay.Dataset(str(data / "image-labelled")), global_batch_size=128, seed=0,
-                            window=window, rule=forebay.PerBatch("label", k=16))
+                            shuffle=window, batching=forebay.PerBatch("label", k=16))
     return (forebay.Pipeline(plan, forebay.Image())
             .transform(forebay.RandomResizedCrop(224), forebay.HFlip(), forebay.Normalize(MEAN, STD))
             .to_torch("cuda:0", tuning=forebay.Tuning(image=forebay.tuning.Image(gpu_pool_mb=256))))

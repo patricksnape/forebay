@@ -387,7 +387,7 @@ def test_a_window_plan_rejects_an_arena_below_its_working_set(
         f"""
         import forebay
         plan = forebay.Plan(forebay.Dataset({blocks!r}), global_batch_size=4, seed=0,
-                            window=forebay.StorageWindow(pool_mb=8, block_mb=4))
+                            shuffle=forebay.StorageWindow(pool_mb=8, block_mb=4))
         tuning = forebay.Tuning(io=forebay.tuning.IO(read_arena_mb={arena_mb}))
         pipe = forebay.Pipeline(plan, forebay.Tensor("t")).to_numpy(tuning=tuning)
         try:
