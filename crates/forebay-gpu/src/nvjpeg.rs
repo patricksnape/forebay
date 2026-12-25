@@ -316,7 +316,7 @@ impl Drop for Nvjpeg {
 
 /// How many decode states a [`JpegDecoder`] rotates through: a state's pinned buffer feeds its image's transfer, so
 /// reusing it waits for that transfer (more states: the wait is for an older image, and rarely blocks).
-const SLOTS: usize = 2;
+const SLOTS: usize = 4;
 
 /// One decode state with its buffers and parsed stream, and the event after its last device work.
 struct Slot {
@@ -434,7 +434,7 @@ impl JpegDecoder {
         let s = &mut self.slots[i];
         if let Some(ev) = &s.done {
             // The state's pinned buffer feeds its previous image's transfer: wait for it.
-            ev.synchronize().map_err(|e| e.to_string())?;
+            crate::wait::wait(ev).map_err(|e| e.to_string())?;
         }
         let mut img = Image {
             channel: [

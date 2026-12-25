@@ -19,6 +19,7 @@ pub mod pinned;
 #[allow(unsafe_op_in_unsafe_fn, clippy::undocumented_unsafe_blocks)]
 pub mod sys;
 pub mod triton;
+pub mod wait;
 
 pub use color::{ColorParams, Matrix};
 pub use decoder::{

@@ -4,11 +4,11 @@ Which loader should feed an image classifier? This page gives seven loaders the 
 flip ImageNet photos at random, and deliver batches of 256 images at 224 px to the GPU.
 
 - **Forebay and NVIDIA DALI are close.** Forebay delivered 4% more images per second than DALI on this machine
-  with each one's default JPEG decoder, and 10% more when both decoded on the GPU. The other five delivered between
+  with each one's default JPEG decoder, and 7% more when both decoded on the GPU. The other five delivered between
   a sixth and a third as many.
 - **Every loader keeps a ResNet-18 on this GPU busy.** The model takes at most 1,452 images/s, and all seven can supply
   more. A faster loader shortens training only when the model waits for data. What remains is how much
-  of the CPU each one needs: 2.5 cores for Forebay's default, 2.7 to 6.2 for the others.
+  of the CPU each one needs: 2.5 cores for Forebay's default, 2.7 to 6.2 for the other loaders.
 - **The loaders differ most in what they ask of you**: whether to convert the dataset first, whether a run can resume
   in the middle of an epoch, and which kinds of data they read. The [features table](#features) compares those.
 
@@ -22,7 +22,7 @@ parentheses.
 
 | loader | images/s, loader alone | images/s, training ResNet-18 | first epoch from a cold disk |
 |---|---|---|---|
-| Forebay, JPEGs decoded on the GPU | 17,399 (17,264 to 17,439) | 1,393 (1,392 to 1,398) | 2.2 s (2.1 to 2.2) |
+| Forebay, JPEGs decoded on the GPU | 16,934 (16,927 to 17,153) | 1,401 (1,400 to 1,402) | 2.2 s (2.2 to 2.2) |
 | Forebay (default: CPU decode) | 16,473 (16,431 to 16,502) | 1,440 (1,436 to 1,442) | 2.5 s (2.5 to 2.7) |
 | DALI (default: GPU decode) | 15,777 (14,523 to 15,793) | 1,415 (1,414 to 1,416) | 2.4 s (2.4 to 2.5) |
 | DALI, JPEGs decoded on the CPU | 10,635 (10,568 to 10,679) | 1,423 (1,421 to 1,424) | 2.4 s (2.4 to 2.4) |
@@ -50,7 +50,7 @@ so its CPU use shows what it costs at the same speed as the others. The training
 
 | loader | CPU cores, alone | CPU cores, training | RAM | GPU memory | first batch | preparing the data | extra disk |
 |---|---|---|---|---|---|---|---|
-| Forebay, JPEGs decoded on the GPU | 11.2 | 11.1 | 0.9 GB | 0.5 GB | 0.5 s | 2 s | 0.4 MB |
+| Forebay, JPEGs decoded on the GPU | 11.1 | 2.6 | 0.9 GB | 0.5 GB | 0.5 s | 2 s | 0.4 MB |
 | Forebay (default: CPU decode) | 11.4 | 2.5 | 1.1 GB | 0.4 GB | 0.5 s | 2 s | 0.4 MB |
 | DALI (default: GPU decode) | 9.8 | 6.2 | 1.0 GB | 0.7 GB | 0.8 s | none | none |
 | DALI, JPEGs decoded on the CPU | 9.9 | 2.7 | 1.0 GB | 0.5 GB | 0.7 s | none | none |

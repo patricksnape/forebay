@@ -239,7 +239,7 @@ impl J2kDecoder {
         let lib = self.lib.clone();
         let s = &mut self.states[self.next];
         if let Some(ev) = s.done.take() {
-            ev.synchronize().map_err(|e| e.to_string())?;
+            crate::wait::wait(&ev).map_err(|e| e.to_string())?;
         }
         let mut ii = ImageInfo::default();
         // SAFETY: the stream object and params are live; `data` outlives the decode call below (parsed without

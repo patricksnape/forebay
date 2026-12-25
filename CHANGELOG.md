@@ -344,6 +344,9 @@ All notable changes to forebay are recorded here. The format follows
 
 ### Fixed
 
+- Decoding JPEGs on the GPU (`Jpeg.GPU`) no longer keeps the decode threads busy while they wait for a GPU that also trains
+  a model: 11 CPU cores became 2.6 for a ResNet-18 on a desktop, at the same speed. JPEG 2000 and both video decoders wait
+  the same way.
 - The edge pixels of a cropped JPEG weigh the source pixels just past the crop, as they do for every other format and
   for nvJPEG. The CPU's JPEG decode left those pixels out, so the outer two pixels of a crop could be off by up to 30
   levels. Decoding them makes pipelines that are limited by JPEG decoding a few per cent slower.

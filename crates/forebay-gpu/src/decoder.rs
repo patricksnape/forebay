@@ -677,7 +677,7 @@ impl Inner {
     fn unmap_until(&mut self, keep: usize) -> Result<(), String> {
         while self.mapped.len() > keep {
             let (src, ev) = self.mapped.pop_front().unwrap();
-            let sync = ev.synchronize().map_err(|e| e.to_string());
+            let sync = crate::wait::wait(&ev).map_err(|e| e.to_string());
             // SAFETY: `src` was mapped from this decoder and the work reading it has completed.
             let r = unsafe { (self.api.unmap_video_frame)(self.decoder, src) };
             sync?;

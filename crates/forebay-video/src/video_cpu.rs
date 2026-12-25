@@ -129,7 +129,7 @@ impl WorkerCuda {
         // create + destroy each (cuEventDestroy waits on the context lock NVDEC holds: 7.5 s of a
         // 10 s hybrid run on 112p clips).
         if let Some(ev) = &self.ring[i].2 {
-            ev.synchronize().map_err(|e| e.to_string())?;
+            forebay_gpu::wait::wait(ev).map_err(|e| e.to_string())?;
         }
         if self.ring[i].0.len() < bytes || self.ring[i].1.len() < bytes {
             self.ring[i].0 = PinnedRegion::alloc(&self.ctx, bytes).map_err(|e| e.to_string())?;
