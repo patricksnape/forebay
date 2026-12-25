@@ -148,6 +148,8 @@ __all__ = [
     "image_info",
     "CpuPixelNormalize",
     "transcode_image",
+    "prime_chat_images",
+    "chat_image_differences",
     "encode_image",
     "decode_image",
     "register_triton_kernel",
@@ -3141,6 +3143,14 @@ def transcode_image(
     """Transcode one image for priming: decode, resize to (width, height), encode.
 
     Returns (bytes, width, height)."""
+
+def prime_chat_images(data: bytes, codec: str, quality: int) -> bytes:
+    """A row of `Codec.IMAGES` with its images stored at the size they are used.
+
+    `codec`: "jpeg" (4:4:4, at `quality`) or "png"."""
+
+def chat_image_differences(a: bytes, b: bytes) -> list[float]:
+    """The mean squared difference of each image's pixels between two rows of `Codec.IMAGES`."""
 
 def decode_image(data: bytes, mask: bool) -> tuple[bytes, int, int, int, int]:
     """Decode an image: (samples, width, height, components, bytes per sample)."""

@@ -13,6 +13,8 @@ All notable changes to forebay are recorded here. The format follows
   Qwen3-VL, and writes `image_grid_thw` and `position_ids` beside the other columns.
   `forebay.Image(forebay.ingest.Chat.IMAGES, select=forebay.Patches())` delivers their patches, which equal the
   processor's.
+- `forebay.priming.prime_for` stores the images of conversations at the size their processor gives them, as JPEG (quality
+  95, full colour) or, for lossless sources, PNG.
 - `forebay.Interpolation.LANCZOS` resizes images with PIL's antialiased Lanczos filter, on the CPU and the GPU.
 - `Plan(units=forebay.Patches((height, width)))` cuts patches of 2D images at their own resolution, at random
   (`per_row=` of each image) or on a grid (`at=forebay.Grid(stride=)`). Masks, one-channel images,

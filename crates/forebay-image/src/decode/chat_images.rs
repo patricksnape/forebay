@@ -125,6 +125,8 @@ pub struct ChatImages {
 /// A container's images, and how they are resized and cut.
 struct Images<'a> {
     entries: Vec<Entry<'a>>,
+    /// The side of the patches the container was written for (None: an empty value, which says none).
+    tile: Option<u32>,
     filter: FilterType,
     /// Patches per side of the blocks that order an image's patches.
     merge: usize,
@@ -143,6 +145,20 @@ impl Entry<'_> {
     fn patches(&self) -> usize {
         (self.grid.0 * self.grid.1) as usize
     }
+
+    /// The image decoded and resized to its second size, packed RGB. `i`: its place, for the errors.
+    fn pixels(&self, i: usize, filter: FilterType) -> Result<Vec<u8>, DecodeError> {
+        let (rgb, w, h) = forebay_codec::image::transcode::decode_rgb(self.bytes)
+            .map_err(|err| corrupt(format!("image {i}: {err}")))?;
+        if (w, h) != self.stored {
+            return Err(corrupt(format!(
+                "image {i}: decoded {w}x{h}, indexed as {}x{}",
+                self.stored.0, self.stored.1
+            )));
+        }
+        let first = resize(rgb, self.stored, self.first, filter)?;
+        resize(first, self.first, self.second, filter)
+    }
 }
 
 fn corrupt(m: impl Into<String>) -> DecodeError {
@@ -154,98 +170,107 @@ fn u32_at(b: &[u8], at: usize) -> u32 {
 }
 
 impl ChatImages {
-    /// The images of a container, checked: sizes in bounds, grids that match the second size, bytes present.
+    /// [`parse`], for patches of this decoder's side.
     fn parse<'a>(&self, b: &'a [u8]) -> Result<Images<'a>, DecodeError> {
-        if b.is_empty() {
-            return Ok(Images {
-                entries: Vec::new(),
-                filter: FilterType::Bilinear,
-                merge: 1,
-            });
-        }
-        if b.len() < HEADER || &b[..4] != MAGIC {
-            return Err(corrupt("not a chat_images container"));
-        }
-        if u32_at(b, 4) != 2 {
-            return Err(corrupt(format!(
-                "chat_images container version {}",
-                u32_at(b, 4)
-            )));
-        }
-        let tile = u32_at(b, 8);
-        if tile as usize != self.side {
+        let images = parse(b)?;
+        if images.tile.is_some_and(|t| t as usize != self.side) {
             return Err(DecodeError::Fatal(format!(
-                "chat_images: the rows were written for patches of {tile}, and the column's kind says {}",
+                "chat_images: the rows were written for patches of {}, and the column's kind says {}",
+                images.tile.unwrap_or_default(),
                 self.side
             )));
         }
-        let n = u32_at(b, 12) as usize;
-        let filter = filter_of(u32_at(b, 16) as i64)
-            .ok_or_else(|| corrupt(format!("resize filter {}", u32_at(b, 16))))?;
-        let merge = u32_at(b, 20);
-        if merge == 0 {
-            return Err(corrupt("blocks of 0 patches"));
-        }
-        let mut at = HEADER
-            .checked_add(n.checked_mul(ENTRY).ok_or_else(|| corrupt("image count"))?)
-            .ok_or_else(|| corrupt("image count"))?;
-        if at > b.len() {
-            return Err(corrupt("chat_images container is cut short"));
-        }
-        let mut out = Vec::with_capacity(n);
-        for i in 0..n {
-            let e = &b[HEADER + i * ENTRY..HEADER + (i + 1) * ENTRY];
-            let len = u64::from_le_bytes(e[..8].try_into().unwrap()) as usize;
-            let size = |k: usize| (u32_at(e, 8 + 8 * k), u32_at(e, 12 + 8 * k));
-            let (stored, first, second) = (size(0), size(1), size(2));
-            let grid = (u32_at(e, 32), u32_at(e, 36));
-            for (w, h) in [stored, first, second] {
-                if w == 0 || h == 0 || w > 1 << 16 || h > 1 << 16 {
-                    return Err(corrupt(format!("image {i}: size {w}x{h}")));
-                }
+        Ok(images)
+    }
+}
+
+/// The images of a container, checked: sizes in bounds, grids that match the second size, bytes present.
+fn parse(b: &[u8]) -> Result<Images<'_>, DecodeError> {
+    if b.is_empty() {
+        return Ok(Images {
+            entries: Vec::new(),
+            tile: None,
+            filter: FilterType::Bilinear,
+            merge: 1,
+        });
+    }
+    if b.len() < HEADER || &b[..4] != MAGIC {
+        return Err(corrupt("not a chat_images container"));
+    }
+    if u32_at(b, 4) != 2 {
+        return Err(corrupt(format!(
+            "chat_images container version {}",
+            u32_at(b, 4)
+        )));
+    }
+    let tile = u32_at(b, 8);
+    let n = u32_at(b, 12) as usize;
+    let filter = filter_of(u32_at(b, 16) as i64)
+        .ok_or_else(|| corrupt(format!("resize filter {}", u32_at(b, 16))))?;
+    let merge = u32_at(b, 20);
+    if merge == 0 {
+        return Err(corrupt("blocks of 0 patches"));
+    }
+    let mut at = HEADER
+        .checked_add(n.checked_mul(ENTRY).ok_or_else(|| corrupt("image count"))?)
+        .ok_or_else(|| corrupt("image count"))?;
+    if at > b.len() {
+        return Err(corrupt("chat_images container is cut short"));
+    }
+    let mut out = Vec::with_capacity(n);
+    for i in 0..n {
+        let e = &b[HEADER + i * ENTRY..HEADER + (i + 1) * ENTRY];
+        let len = u64::from_le_bytes(e[..8].try_into().unwrap()) as usize;
+        let size = |k: usize| (u32_at(e, 8 + 8 * k), u32_at(e, 12 + 8 * k));
+        let (stored, first, second) = (size(0), size(1), size(2));
+        let grid = (u32_at(e, 32), u32_at(e, 36));
+        for (w, h) in [stored, first, second] {
+            if w == 0 || h == 0 || w > 1 << 16 || h > 1 << 16 {
+                return Err(corrupt(format!("image {i}: size {w}x{h}")));
             }
-            for (w, h) in [first, second] {
-                if w as u64 * h as u64 > MAX_PIXELS {
-                    return Err(corrupt(format!(
-                        "image {i}: resized to {w}x{h}, past {MAX_PIXELS} pixels"
-                    )));
-                }
-            }
-            let fits = match grid {
-                (0, 0) => second == (tile, tile),
-                (r, c) => {
-                    let covers = |n: u32, side: u32| n > 0 && n.checked_mul(tile) == Some(side);
-                    covers(r, second.1)
-                        && covers(c, second.0)
-                        && r.is_multiple_of(merge)
-                        && c.is_multiple_of(merge)
-                }
-            };
-            if !fits {
+        }
+        for (w, h) in [first, second] {
+            if w as u64 * h as u64 > MAX_PIXELS {
                 return Err(corrupt(format!(
-                    "image {i}: a {}x{} grid of {tile}-pixel patches does not cover {}x{}",
-                    grid.0, grid.1, second.0, second.1
+                    "image {i}: resized to {w}x{h}, past {MAX_PIXELS} pixels"
                 )));
             }
-            let end = at
-                .checked_add(len)
-                .filter(|&e| e <= b.len())
-                .ok_or_else(|| corrupt(format!("image {i}: its bytes are cut short")))?;
-            out.push(Entry {
-                bytes: &b[at..end],
-                stored,
-                first,
-                second,
-                grid,
-            });
-            at = end;
         }
-        Ok(Images {
-            entries: out,
-            filter,
-            merge: merge as usize,
-        })
+        let fits = match grid {
+            (0, 0) => second == (tile, tile),
+            (r, c) => {
+                let covers = |n: u32, side: u32| n > 0 && n.checked_mul(tile) == Some(side);
+                covers(r, second.1)
+                    && covers(c, second.0)
+                    && r.is_multiple_of(merge)
+                    && c.is_multiple_of(merge)
+            }
+        };
+        if !fits {
+            return Err(corrupt(format!(
+                "image {i}: a {}x{} grid of {tile}-pixel patches does not cover {}x{}",
+                grid.0, grid.1, second.0, second.1
+            )));
+        }
+        let end = at
+            .checked_add(len)
+            .filter(|&e| e <= b.len())
+            .ok_or_else(|| corrupt(format!("image {i}: its bytes are cut short")))?;
+        out.push(Entry {
+            bytes: &b[at..end],
+            stored,
+            first,
+            second,
+            grid,
+        });
+        at = end;
     }
+    Ok(Images {
+        entries: out,
+        tile: Some(tile),
+        filter,
+        merge: merge as usize,
+    })
 }
 
 /// `rgb` (packed, `from`) resized to `to` with `filter`; the same pixels when the sizes match. Rows first, then
@@ -263,6 +288,79 @@ fn resize(
     };
     let rows = (to.0, from.1);
     pass(pass(rgb, from, rows)?, rows, to)
+}
+
+/// How [`prime`] encodes the images it resizes.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Store {
+    /// Colour at full resolution (4:4:4): the image is at the size it is used, so halving its colour would show.
+    Jpeg {
+        quality: i32,
+    },
+    Png,
+}
+
+/// A container with its images stored at their second size, which the decoder then only decodes and cuts: the same
+/// patches, up to the codec's loss. An image already at that size keeps its bytes (unless a lossless one is to become
+/// a JPEG), and so does one the resizes enlarge by more than a quarter, since its resized copy would take longer to
+/// decode.
+pub fn prime(container: &[u8], store: Store) -> Result<Vec<u8>, DecodeError> {
+    use forebay_codec::image::transcode::{encode_jpeg_444, encode_pixels, is_jpeg};
+    let images = parse(container)?;
+    if images.entries.is_empty() {
+        return Ok(container.to_vec());
+    }
+    let area = |(w, h): (u32, u32)| w as u64 * h as u64;
+    let mut head = container[..HEADER].to_vec();
+    let mut bytes = Vec::new();
+    for (i, e) in images.entries.iter().enumerate() {
+        let sized = e.stored == e.first && e.first == e.second;
+        let keep = area(e.second) * 4 > area(e.stored) * 5
+            || sized && (store == Store::Png || is_jpeg(e.bytes));
+        let (w, h) = e.second;
+        let (data, stored, first) = if keep {
+            (e.bytes.to_vec(), e.stored, e.first)
+        } else {
+            let rgb = e.pixels(i, images.filter)?;
+            let data = match store {
+                Store::Jpeg { quality } => encode_jpeg_444(&rgb, w, h, quality),
+                Store::Png => encode_pixels(&rgb, w, h, 3, 8, false, 0),
+            };
+            let data = data.map_err(|err| DecodeError::Fatal(format!("image {i}: {err}")))?;
+            (data, e.second, e.second)
+        };
+        head.extend((data.len() as u64).to_le_bytes());
+        for v in [
+            stored.0, stored.1, first.0, first.1, w, h, e.grid.0, e.grid.1,
+        ] {
+            head.extend(v.to_le_bytes());
+        }
+        bytes.extend(data);
+    }
+    head.extend(bytes);
+    Ok(head)
+}
+
+/// The mean squared difference of each image's pixels, at its second size, between two containers of the same images.
+pub fn differences(a: &[u8], b: &[u8]) -> Result<Vec<f64>, DecodeError> {
+    let (a, b) = (parse(a)?, parse(b)?);
+    let sizes = |x: &Images| -> Vec<_> { x.entries.iter().map(|e| (e.second, e.grid)).collect() };
+    if (a.tile, a.merge, sizes(&a)) != (b.tile, b.merge, sizes(&b)) {
+        return Err(corrupt("the containers hold images of different sizes"));
+    }
+    let pairs = a.entries.iter().zip(&b.entries).enumerate();
+    pairs
+        .map(|(i, (x, y))| {
+            let (x, y) = (x.pixels(i, a.filter)?, y.pixels(i, b.filter)?);
+            let sum: u64 = x
+                .iter()
+                .zip(&y)
+                .map(|(p, q)| p.abs_diff(*q) as u64)
+                .map(|d| d * d)
+                .sum();
+            Ok(sum as f64 / x.len().max(1) as f64)
+        })
+        .collect()
 }
 
 /// The (row, column) of each patch of a grid, a block of `m x m` after another.
@@ -296,16 +394,7 @@ impl CpuDecoder for ChatImages {
         let mut at = 0;
         let images = self.parse(item.bytes)?;
         for (i, e) in images.entries.iter().enumerate() {
-            let (rgb, w, h) = forebay_codec::image::transcode::decode_rgb(e.bytes)
-                .map_err(|err| corrupt(format!("image {i}: {err}")))?;
-            if (w, h) != e.stored {
-                return Err(corrupt(format!(
-                    "image {i}: decoded {w}x{h}, indexed as {}x{}",
-                    e.stored.0, e.stored.1
-                )));
-            }
-            let first = resize(rgb, e.stored, e.first, images.filter)?;
-            let mut image = resize(first, e.first, e.second, images.filter)?;
+            let mut image = e.pixels(i, images.filter)?;
             if self.patches {
                 let slot = out.get::<u8>(0)?;
                 let (rows, cols) = (e.grid.0 as usize, e.grid.1 as usize);
@@ -449,6 +538,58 @@ mod tests {
             dec.measure(&Item::new(&cut, 0, 0), &mut rows),
             Err(DecodeError::Corrupt(_))
         ));
+    }
+
+    /// A smooth image: JPEG keeps it within a few levels.
+    fn smooth(w: u32, h: u32) -> Vec<u8> {
+        let at = |i: u32| ((i / 3 % w) * 90 / w + (i / 3 / w) * 90 / h + 30 * (i % 3)) as u8;
+        (0..w * h * 3).map(at).collect()
+    }
+
+    #[test]
+    fn primed_images_are_stored_at_their_last_size_unless_that_enlarges_them() {
+        let png = |w, h| {
+            forebay_codec::image::transcode::encode_pixels(&smooth(w, h), w, h, 3, 8, false, 0)
+                .unwrap()
+        };
+        let from = container(
+            4,
+            &[
+                (png(64, 40), (64, 40), (30, 20), (24, 16), (4, 6)),
+                (png(8, 8), (8, 8), (16, 16), (16, 16), (4, 4)),
+                (png(8, 4), (8, 4), (8, 4), (8, 4), (1, 2)),
+            ],
+        );
+        let sizes = |b: &[u8]| -> Vec<_> {
+            let images = parse(b).unwrap();
+            let of = |e: &Entry| (e.stored, e.first, e.second, e.grid);
+            images.entries.iter().map(of).collect()
+        };
+        let want = [
+            ((24, 16), (24, 16), (24, 16), (4, 6)),
+            ((8, 8), (16, 16), (16, 16), (4, 4)),
+            ((8, 4), (8, 4), (8, 4), (1, 2)),
+        ];
+        let lossless = prime(&from, Store::Png).unwrap();
+        assert_eq!(sizes(&lossless), want);
+        assert_eq!(differences(&from, &lossless).unwrap(), [0.0; 3]);
+        // (the two that need no resize keep their bytes)
+        let bytes = |b: &[u8], i: usize| parse(b).unwrap().entries[i].bytes.to_vec();
+        assert_eq!(bytes(&lossless, 1), bytes(&from, 1));
+        assert_eq!(bytes(&lossless, 2), bytes(&from, 2));
+        assert_eq!(prime(&lossless, Store::Png).unwrap(), lossless);
+        let jpeg = prime(&from, Store::Jpeg { quality: 95 }).unwrap();
+        assert_eq!(sizes(&jpeg), want);
+        assert!(bytes(&jpeg, 0).starts_with(b"\xff\xd8\xff"));
+        assert_eq!(bytes(&jpeg, 1), bytes(&from, 1));
+        assert!(bytes(&jpeg, 2).starts_with(b"\xff\xd8\xff"));
+        let off = differences(&from, &jpeg).unwrap();
+        assert!(off[0] > 0.0 && off.iter().all(|d| *d < 9.0), "{off:?}");
+        // (primed again: the same bytes)
+        assert_eq!(prime(&jpeg, Store::Jpeg { quality: 95 }).unwrap(), jpeg);
+        let none = container(4, &[]);
+        assert_eq!(prime(&none, Store::Png).unwrap(), none);
+        assert!(differences(&from, &none).is_err());
     }
 
     #[test]

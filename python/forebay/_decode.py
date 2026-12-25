@@ -31,6 +31,8 @@ OptionValue: TypeAlias = bool | int | float | str | Sequence[int]
 #: options: "patches", the batch key of the patches, and `whole_option(key)`, `[height, width,
 #: filter]`, for each batch key of whole images.
 CHAT_IMAGES = "chat_images"
+#: What each row of its column starts with.
+CHAT_MAGIC = b"FBTL"
 #: The numbers its options and containers give the filters it resizes with (`resample::Filter`).
 FILTERS = {Interpolation.BILINEAR: 0, Interpolation.BICUBIC: 1, Interpolation.LANCZOS: 4}
 #: The whole images no `transform` has sized.

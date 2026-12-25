@@ -214,6 +214,46 @@ def test_whole_images_of_several_sizes_and_filters_come_beside_the_patches(
         assert np.abs(got - want).max() <= 1, (name, np.abs(got - want).max())
 
 
+def test_primed_conversations_give_the_same_patches_and_overview(
+    tmp_path: Path, processor: Any
+) -> None:
+    """A photo above the processor's size is stored at it. One the processor enlarges is copied."""
+    import torch
+    from PIL import Image
+
+    from forebay.priming import prime_for
+
+    src = Path(_data(tmp_path, [RECORDS[1]]))
+    with Image.open(tmp_path / "cat.jpg") as im:
+        im.resize((2600, 2000)).save(tmp_path / "large.jpg", quality=90)
+    (name,) = RECORDS[1]["images"]
+    line = src.read_text()
+    src.write_text(line + line.replace(name, "large.jpg"))
+    images = forebay.ingest.Chat.IMAGES
+    column = forebay.ingest.Chat(images="images")
+    forebay.ingest.tokenize(tmp_path / "ds", src, processor, column=column)
+    ds = forebay.Dataset(tmp_path / "ds")
+    pipe = forebay.Pipeline(
+        forebay.Plan(ds, global_batch_size=2, shuffle=forebay.Shuffle.NONE),
+        forebay.Image(images, name="patches", select=forebay.Patches()),
+        forebay.Image(images, name="overview"),
+    ).transform(OVERVIEW, columns=["overview"])
+    want = _first(pipe)
+    split = int(want[forebay.keys.offsets_of("patches")][1])
+    for out, codec in (("png", forebay.Codec.PNG), ("jpeg", None)):
+        report = prime_for(pipe, tmp_path / out, codec=codec)
+        assert report.pipeline is not None
+        got = _first(report.pipeline)
+        for key, at in (("patches", split), ("overview", 1)):
+            assert got[key].shape == want[key].shape
+            assert torch.equal(got[key][:at], want[key][:at])
+            off = (got[key][at:].int() - want[key][at:].int()).abs()
+            if codec is None:
+                assert 0 < int(off.max()) and float(off.float().mean()) < 2
+            else:
+                assert int(off.max()) == 0
+
+
 def test_options_that_do_not_apply_to_conversations_images_are_refused(
     tmp_path: Path, processor: Any
 ) -> None:

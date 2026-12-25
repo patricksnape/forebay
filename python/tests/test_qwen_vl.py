@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import inspect
 import json
+from dataclasses import replace
 import sys
 from pathlib import Path
 from typing import Any
@@ -238,6 +239,79 @@ def test_whole_images_come_from_the_processors_size(tmp_path: Path, processor: A
     )
     want = np.asarray(im.resize((96, 64), Image.Resampling.BICUBIC)).astype(int)
     assert np.abs(got.astype(int) - want).max() <= 2
+
+
+def _rows(pipe: Any) -> dict[int, dict[str, Any]]:
+    """Each source row's patches and ids over an epoch."""
+    keys = ("patches", "input_ids", "image_grid_thw", "position_ids")
+    rows = forebay.source_rows(pipe)
+    out: dict[int, dict[str, Any]] = {}
+    for _, b in pipe.to_torch("cpu").epoch(0):
+        ends = {k: b[forebay.keys.offsets_of(k)].tolist() for k in keys}
+        for i, row in enumerate(b["row"].tolist()):
+            out[int(rows[row])] = {k: b[k][ends[k][i] : ends[k][i + 1]].clone() for k in keys}
+    return out
+
+
+def test_primed_conversations_hold_their_images_at_the_processors_size(
+    tmp_path: Path, processor: Any
+) -> None:
+    """A lossless copy delivers the same batch, and a JPEG copy the same but for the codec's
+    loss."""
+    import torch
+    from PIL import Image
+
+    from forebay.priming import plan_prime, prime_for
+
+    ds = _dataset(tmp_path, processor, RECORDS)
+    plan = forebay.Plan(ds, global_batch_size=2, seed=0)
+    pipe = forebay.Pipeline(
+        plan,
+        forebay.Image(CHAT.IMAGES, name="patches", select=forebay.Patches()),
+        forebay.Fields(*CHAT.COLUMNS, "image_grid_thw", "position_ids"),
+    )
+    want = _rows(pipe)
+    assert sorted(want) == list(range(len(RECORDS)))
+    # The PNGs stay lossless unless JPEG is asked for.
+    specs, _, notes = plan_prime(pipe)
+    assert specs[CHAT.IMAGES] == forebay.writer.Image(forebay.Codec.PNG, quality=95)
+    assert any("lossless source" in n for n in notes)
+    for name, codec in (("png", None), ("jpeg", forebay.Codec.JPEG)):
+        report = prime_for(pipe, tmp_path / name, codec=codec, verify=len(RECORDS))
+        assert report.verify is not None and report.verify[CHAT.IMAGES]["ok"]
+        assert report.pipeline is not None
+        got = _rows(report.pipeline)
+        assert sorted(got) == sorted(want)
+        for row, a in want.items():
+            b = got[row]
+            for k in ("input_ids", "image_grid_thw", "position_ids"):
+                assert torch.equal(a[k], b[k])
+            assert a["patches"].shape == b["patches"].shape
+            if codec is None:
+                assert torch.equal(a["patches"], b["patches"])
+            elif len(a["patches"]):
+                off = (a["patches"].int() - b["patches"].int()).abs().float().mean()
+                assert float(off) < 6
+    # Photos are lossy already: they become JPEG.
+    with Image.open(tmp_path / "big.png") as im:
+        im.save(tmp_path / "big.jpg", quality=95)
+    photos = [RECORDS[0], _record("And this?", "A big one.", "big.jpg")]
+    src = tmp_path / "photos.jsonl"
+    src.write_text("".join(json.dumps(r) + "\n" for r in photos))
+    forebay.ingest.tokenize(tmp_path / "photos", src, processor, column=CHAT(images="images"))
+    lossy = replace(pipe, plan=replace(plan, dataset=forebay.Dataset(tmp_path / "photos")))
+    specs, _, _ = plan_prime(lossy)
+    assert specs[CHAT.IMAGES] == forebay.writer.Image(forebay.Codec.JPEG, quality=95)
+
+
+def test_conversations_images_take_no_other_transcode(tmp_path: Path, processor: Any) -> None:
+    ds = _dataset(tmp_path, processor, RECORDS)
+    for spec in (
+        forebay.writer.Image(forebay.Codec.FBZC),
+        forebay.writer.Image(forebay.Codec.JPEG, short_side=64),
+    ):
+        with pytest.raises(ValueError, match="stored as JPEG or PNG"):
+            forebay.prime(ds, tmp_path / "out", transcode={CHAT.IMAGES: spec})
 
 
 def test_a_processor_with_another_rule_is_refused(tmp_path: Path, processor: Any) -> None:

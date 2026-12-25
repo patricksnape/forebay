@@ -4949,6 +4949,8 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(size_columns, m)?)?;
     m.add_function(wrap_pyfunction!(image_info, m)?)?;
     m.add_function(wrap_pyfunction!(transcode_image, m)?)?;
+    m.add_function(wrap_pyfunction!(prime_chat_images, m)?)?;
+    m.add_function(wrap_pyfunction!(chat_image_differences, m)?)?;
     m.add_function(wrap_pyfunction!(encode_image, m)?)?;
     m.add_function(wrap_pyfunction!(decode_image, m)?)?;
     m.add_function(wrap_pyfunction!(nvtx_enabled, m)?)?;
@@ -5382,6 +5384,33 @@ fn encode_image<'py>(
         })
         .map_err(err)?;
     Ok(pyo3::types::PyBytes::new(py, &out))
+}
+
+/// A row of `Codec.IMAGES` with its images stored at the size they are used, as "jpeg" (4:4:4) or "png".
+#[pyfunction]
+fn prime_chat_images<'py>(
+    py: Python<'py>,
+    data: &[u8],
+    codec: &str,
+    quality: i32,
+) -> PyResult<Bound<'py, pyo3::types::PyBytes>> {
+    use forebay_image::decode::{Store, prime};
+    let store = match codec {
+        "jpeg" => Store::Jpeg { quality },
+        "png" => Store::Png,
+        c => return Err(PyValueError::new_err(format!("codec {c}: jpeg or png"))),
+    };
+    let out = py
+        .detach(|| prime(data, store))
+        .map_err(|e| PyValueError::new_err(format!("images of a conversation: {e}")))?;
+    Ok(pyo3::types::PyBytes::new(py, &out))
+}
+
+/// The mean squared difference of each image's pixels between two rows of `Codec.IMAGES` with the same images.
+#[pyfunction]
+fn chat_image_differences(py: Python<'_>, a: &[u8], b: &[u8]) -> PyResult<Vec<f64>> {
+    py.detach(|| forebay_image::decode::differences(a, b))
+        .map_err(|e| PyValueError::new_err(format!("images of a conversation: {e}")))
 }
 
 #[pyfunction]

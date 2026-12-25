@@ -1429,7 +1429,8 @@ def commit_spec(
             # Checked in Image.__post_init__.
             assert how.geometry is not None
             out_kinds[c] = Kind(Codec.RAW, DType.UINT8, (3, *how.geometry.out))
-        else:
+        elif kd.codec is not Codec.IMAGES:
+            # (a conversation's images keep their kind: each row says how its images are stored)
             out_kinds[c] = Kind(how.codec, kd.dtype, kd.shape)
     # The frame resized images' followers map back to: the image's size in the first source (a
     # primed source keeps its own, reordered), recorded once for the dataset.

@@ -23,7 +23,7 @@ from typing import TYPE_CHECKING, Any
 import numpy as np
 from numpy.typing import NDArray
 
-from forebay._decode import FILTERS
+from forebay._decode import CHAT_MAGIC, FILTERS
 from forebay._indexed import Indexed
 from forebay._output import Output
 from forebay.kinds import Kind
@@ -35,7 +35,6 @@ if TYPE_CHECKING:
 
 #: The processors' bound on a resized image's side.
 _MAX_SIDE = 4096
-_MAGIC = b"FBTL"
 #: What a rule makes of a `(width, height)` image: its size after the first resize, after the
 #: second, and its `(rows, columns)` of patches, 0 0 for an image with none.
 _Sizes = tuple[tuple[int, int], tuple[int, int], tuple[int, int]]
@@ -306,10 +305,21 @@ def _container(
 ) -> bytes:
     """A row's images as the `chat_images` decoder reads them."""
     by = FILTERS[rule.filter]
-    head = [_MAGIC, struct.pack("<5I", 2, rule.tile, len(images), by, rule.merge)]
+    head = [CHAT_MAGIC, struct.pack("<5I", 2, rule.tile, len(images), by, rule.merge)]
     for b, (w, h), ((w1, h1), (w2, h2), (r, c)) in images:
         head.append(struct.pack("<Q8I", len(b), w, h, w1, h1, w2, h2, r, c))
     return b"".join(head + [b for b, _, _ in images])
+
+
+def image_heads(row: bytes) -> list[bytes]:
+    """The first 16 bytes of each image of a row that `_container` made."""
+    n = struct.unpack_from("<I", row, 12)[0] if row else 0
+    at = 24 + 40 * n
+    heads = []
+    for i in range(n):
+        heads.append(row[at : at + 16])
+        at += struct.unpack_from("<Q", row, 24 + 40 * i)[0]
+    return heads
 
 
 def tokenize_vision(

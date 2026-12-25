@@ -334,6 +334,21 @@ cache. With one, each conversation also attends to those before it, and nothing 
 (1, 1098) (3864, 1176)
 ```
 
+### Priming the images
+
+Every epoch decodes each photo and resizes it. [Priming](../concepts/priming.md) resizes it once:
+
+```python
+primed = forebay.priming.prime_for(pipe, "data/qwen-vl-primed").pipeline
+```
+
+The copy holds each image at the size its processor gives it, so it saves the most where the photos are much larger than
+that. Photos are stored as JPEG at quality 95: the patches are then close to the processor's, not equal to them. For equal
+pixels, pass `codec=forebay.Codec.PNG`, which takes several times the space. The IDs and grids do not change.
+For a smaller copy, call [`forebay.prime`][forebay.prime] with
+`transcode={Chat.IMAGES: forebay.writer.Image(forebay.Codec.JPEG, quality=85)}`, and read it with
+[`primed_pipeline`][forebay.priming.primed_pipeline]. Prime again after you tokenize with other pixel limits.
+
 ## Windows
 
 For consecutive windows in the same source, the last target of one window becomes the

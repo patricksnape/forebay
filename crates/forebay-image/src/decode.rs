@@ -1,7 +1,7 @@
 //! The decoders built into forebay-image, on the CPU decoder extension point ([`forebay_source::decoder`]); the
 //! runner that runs them is [`forebay_runtime::decode`].
 mod chat_images;
-pub use chat_images::CHAT_IMAGES;
+pub use chat_images::{CHAT_IMAGES, Store, differences, prime};
 
 #[cfg(test)]
 mod tests {

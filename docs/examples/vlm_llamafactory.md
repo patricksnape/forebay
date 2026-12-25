@@ -54,7 +54,7 @@ images.
 
 The workload is batches of 8 conversations with 10 photos on average, padded, normalised and delivered to the GPU. Rates
 count conversations. The machine had a Ryzen 5 3600 (6 cores) and an RTX 2060 SUPER, and the data was in the page cache.
-To reproduce, run `python zoo/vlm_llamafactory/bench.py DATA MODEL_DIR LLAMAFACTORY_DIR`.
+To reproduce, run `python zoo/vlm_llamafactory/bench.py DATA PRIMED_DIR MODEL_DIR LLAMAFACTORY_DIR`.
 
 | loader | rate | vs original | RAM added | first batch |
 |---|---|---|---|---|

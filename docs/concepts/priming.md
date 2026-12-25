@@ -125,6 +125,7 @@ transcode for each column, the source settings that change when reading the prim
 | Random crops (`RandomResizedCrop`) | the image at short side `max(256, 1.43 x output)`, rounded to 32, so crops still have pixels to choose from |
 | Deterministic resize (`Resize`, then `CenterCrop` or not) | the image at exactly the size the decoder would resize it to, resized by area averaging, so the primed pipeline copies pixels 1:1 (a geometry, below) |
 | Short-edge resizes (`ResizeShortestEdge`, for detection) | the largest short side the decoder can ask for, with the long side capped |
+| The images of conversations | each image at the size its processor resizes it to, so that it is only decoded and cut into patches |
 | Video | H.264 with the short side each video's region needs at its output size (its crop box, else the whole frame; x1.43 with crop jitter or unit boxes), never above the source, and a keyframe interval measured for the clips |
 
 The codec never makes a lossless source lossy unless you ask:
@@ -133,6 +134,9 @@ The codec never makes a lossless source lossy unless you ask:
   nvCOMP. `codec=forebay.Codec.JPEG` accepts lossy pixels.
 - For a lossy source, `prime_for` primes a sample as JPEG and as FBZC and runs the pipeline on each. Without
   nvCOMP it uses JPEG.
+
+- The images of conversations become JPEG if all of a sample are lossy, and PNG otherwise. The JPEGs have quality 95 and
+  keep their colour at full resolution. An image that its processor enlarges by more than a quarter is copied as it is.
 
 Which is faster depends on the GPU, the cores and the image sizes. On the 8 GB RTX 2060 SUPER with 12 cores,
 ImageNet random crops ran at 11.9k/s from JPEG and 6.3k/s from FBZC. On the toy set above, FBZC was 58 KB per

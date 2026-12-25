@@ -35,7 +35,7 @@ pub struct Transcoded {
     pub height: u32,
 }
 
-fn is_jpeg(b: &[u8]) -> bool {
+pub fn is_jpeg(b: &[u8]) -> bool {
     b.starts_with(&[0xFF, 0xD8])
 }
 
@@ -209,6 +209,11 @@ pub fn convolve_rgb(
 /// Encode packed 8-bit RGB as a baseline 4:2:0 JPEG at `quality`.
 pub fn encode_jpeg(rgb: &[u8], width: u32, height: u32, quality: i32) -> Result<Vec<u8>> {
     encode_jpeg_as(rgb, width, height, quality, tj::TJSAMP_TJSAMP_420)
+}
+
+/// Encode packed 8-bit RGB as a baseline JPEG at `quality` with its colour at full resolution (4:4:4).
+pub fn encode_jpeg_444(rgb: &[u8], width: u32, height: u32, quality: i32) -> Result<Vec<u8>> {
+    encode_jpeg_as(rgb, width, height, quality, tj::TJSAMP_TJSAMP_444)
 }
 
 /// The chroma subsampling to encode a transcode of `data` with: a JPEG source's own (a 4:4:4 source keeps its

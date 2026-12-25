@@ -79,6 +79,7 @@ from forebay.options import (
     check_option,
 )
 from forebay import _shards, _table, errors, writer
+from forebay._decode import CHAT_IMAGES, CHAT_MAGIC
 from forebay.keys import Meta
 from forebay._offsets import Offsets
 from forebay import _manifest as M
@@ -407,6 +408,8 @@ def _resizes(spec: "writer.Image | Video") -> bool:
     )
 
 
+#: The image codecs that lose detail: priming their images as JPEG makes no lossless source lossy.
+_LOSSY = (Codec.JPEG, Codec.AVIF, Codec.WEBP)
 #: Coordinate followers priming resizes: float32 values per point or box.
 _COORDS = {Role.POINTS: 2, Role.POINTS_INDEX: 2, Role.BOXES: 4}
 
@@ -547,6 +550,8 @@ def _image_job(data: bytes, spec: writer.Image, role: Role) -> tuple[bytes, dict
     Runs `forebay_codec::image::transcode` in Rust with the GIL released."""
     from forebay import _forebay
 
+    if data.startswith(CHAT_MAGIC):
+        return _forebay.prime_chat_images(data, spec.codec.value, spec.quality), {}
     mask = role is Role.MASK
     w, h = _forebay.image_size(data)
     nh, nw = _target_size(h, w, spec)
@@ -710,6 +715,16 @@ def prime(
             raise ValueError(
                 f"transcode {c}: forebay.writer.Image on a {k.codec} column "
                 "(images and masks only; forebay.kinds.set_kinds if the kind is wrong)"
+            )
+        if (
+            isinstance(v, writer.Image)
+            and k is not None
+            and k.codec is Codec.IMAGES
+            and (v.codec not in (Codec.JPEG, Codec.PNG) or _resizes(v))
+        ):
+            raise ValueError(
+                f"transcode {c}: a conversation's images are stored as JPEG or PNG, at the size "
+                "their processor gives them: forebay.writer.Image(forebay.Codec.JPEG, quality=)"
             )
     perm = (
         _plan_order(order, n_src) if isinstance(order, Pipeline) else _order(rows_tbl, order, n_src)
@@ -1167,6 +1182,11 @@ def _verify_image(
     """(the primed image matches the source transcoded again, PSNRs of a lossy codec)."""
     from forebay import _forebay
 
+    if src.startswith(CHAT_MAGIC):
+        off = _forebay.chat_image_differences(src, primed)
+        if t.lossless:
+            return not any(off), []
+        return True, [float(10 * np.log10(255.0**2 / max(d, 1e-12))) for d in off]
     mask = role is Role.MASK
     w, h = _forebay.image_size(src)
     nh, nw = _target_size(h, w, t)
@@ -1507,6 +1527,25 @@ def plan_prime(
         specs[im.column] = spec
         lane[im.column] = {"format": ImageFormat.FBZC} if col_codec is Codec.FBZC else {}
         notes.append(f"{im.column}: {spec.label()}{why}")
+    chats = [d.decoder.column for d in built._decoders if d.decoder.name == CHAT_IMAGES]
+    for column in dict.fromkeys(chats):
+        if store is PrimeStore.OUTPUT:
+            raise ValueError(
+                f"store=forebay.options.PrimeStore.OUTPUT: {column} holds each conversation's own "
+                "number of images; use store=forebay.options.PrimeStore.COMPACT"
+            )
+        # They are decoded on the CPU, so a lossless copy is a PNG.
+        jpeg = codec is Codec.JPEG or (codec is None and _lossy_chat(pipe.plan.dataset, column))
+        spec = writer.Image(Codec.JPEG if jpeg else Codec.PNG, quality=95)
+        specs[column] = spec
+        notes.append(
+            f"{column}: {spec.label()} at the processor's size"
+            + (
+                ""
+                if jpeg or codec is not None
+                else " (lossless source; codec=forebay.Codec.JPEG accepts lossy pixels)"
+            )
+        )
     for vd in ((built._video,) if built._video is not None else ()) + built._more_videos:
         vside = _video_short_side(pipe, vd)
         whole = vd.whole
@@ -1529,15 +1568,52 @@ def _lossy_columns(pipe: "Pipeline") -> set[str]:
     if not cols:
         return set()
     ks = _kinds_of(pipe.plan.dataset)
-    lossy = (Codec.JPEG, Codec.AVIF, Codec.WEBP)
     known = {c for c in cols if c in ks and ks[c].codec not in (Codec.OPAQUE, Codec.AUTO)}
-    out = {c for c in known if ks[c].codec in lossy}
+    out = {c for c in known if ks[c].codec in _LOSSY}
     unknown = [c for c in cols if c not in known]
     # Packed sources often record no codec: sniff the bytes.
     if unknown:
         sniffed = _sniff_codecs(pipe.plan.dataset, unknown)
-        out |= {c for c in unknown if sniffed.get(c) in lossy}
+        out |= {c for c in unknown if sniffed.get(c) in _LOSSY}
     return out
+
+
+def _codec_of(head: bytes) -> Codec | None:
+    """The codec of the image that starts with `head` (16 bytes), or None."""
+    if head[:3] == b"\xff\xd8\xff":
+        return Codec.JPEG
+    if head[:8] == b"\x89PNG\r\n\x1a\n":
+        return Codec.PNG
+    if head[:4] == b"RIFF" and head[8:12] == b"WEBP":
+        return Codec.WEBP
+    if head[4:8] == b"ftyp" and head[8:12] in (b"avif", b"avis"):
+        return Codec.AVIF
+    if head[:4] in (b"II*\0", b"MM\0*", b"II+\0", b"MM\0+"):
+        return Codec.TIFF
+    if head[:12] == b"\0\0\0\x0cjP  \r\n\x87\n" or head[:4] == b"\xff\x4f\xff\x51":
+        return Codec.JPEG2000
+    return None
+
+
+def _lossy_chat(src: "Dataset | Pack", column: str, samples: int = 32) -> bool:
+    """Whether the images of a sample of `column`'s conversations are all lossy (or there are none).
+
+    A row of `Codec.IMAGES` names its images' lengths before their bytes."""
+    from forebay._manifest import objects_at, read_manifest
+    from forebay.ingest._vision import image_heads
+
+    uri, endpoint = src._root, getattr(src, "endpoint", None)
+    rows_tbl, objs, meta = read_manifest(uri, endpoint)
+    objs = objects_at(objs, meta["dataset_uri"], uri)
+    o, off, ln = (np.asarray(rows_tbl[f"{column}_{k}"]) for k in ("object", "offset", "len"))
+    # The largest rows of evenly spaced runs: a row without images is only a header.
+    runs = np.array_split(np.arange(len(ln)), min(samples, len(ln))) if len(ln) else []
+    for run in runs:
+        r = int(run[np.argmax(ln[run])])
+        row = _read(_obj_uri(uri, objs[int(o[r])]), int(off[r]), int(ln[r]), endpoint)
+        if any(_codec_of(h) not in _LOSSY for h in image_heads(row)):
+            return False
+    return True
 
 
 def _sniff_codecs(src: "Dataset | Pack", cols: Sequence[str], samples: int = 8) -> dict[str, Codec]:
@@ -1546,21 +1622,6 @@ def _sniff_codecs(src: "Dataset | Pack", cols: Sequence[str], samples: int = 8) 
     JPEG, PNG, WebP, AVIF, TIFF or JPEG 2000 when every sample agrees; absent otherwise (mixed,
     unknown, or unreadable)."""
     from forebay._manifest import objects_at, read_manifest
-
-    def codec_of(head: bytes) -> Codec | None:
-        if head[:3] == b"\xff\xd8\xff":
-            return Codec.JPEG
-        if head[:8] == b"\x89PNG\r\n\x1a\n":
-            return Codec.PNG
-        if head[:4] == b"RIFF" and head[8:12] == b"WEBP":
-            return Codec.WEBP
-        if head[4:8] == b"ftyp" and head[8:12] in (b"avif", b"avis"):
-            return Codec.AVIF
-        if head[:4] in (b"II*\0", b"MM\0*", b"II+\0", b"MM\0+"):
-            return Codec.TIFF
-        if head[:12] == b"\0\0\0\x0cjP  \r\n\x87\n" or head[:4] == b"\xff\x4f\xff\x51":
-            return Codec.JPEG2000
-        return None
 
     uri, endpoint = src._root, getattr(src, "endpoint", None)
     try:
@@ -1582,7 +1643,7 @@ def _sniff_codecs(src: "Dataset | Pack", cols: Sequence[str], samples: int = 8) 
         o, off = np.asarray(rows_tbl[f"{c}_object"]), np.asarray(rows_tbl[f"{c}_offset"])
         try:
             found = {
-                codec_of(_read(_obj_uri(uri, objs[int(o[r])]), int(off[r]), 16, endpoint))
+                _codec_of(_read(_obj_uri(uri, objs[int(o[r])]), int(off[r]), 16, endpoint))
                 for r in picks
             }
         except Exception:  # noqa: BLE001
@@ -1881,7 +1942,8 @@ def prime_for(
         pipe: The pipeline to prime for.
         dataset_dir: The directory, or `s3://` prefix, to write to.
         codec: The image format. `None` uses FBZC if the source is lossless, and otherwise the
-            faster of JPEG and FBZC.
+            faster of JPEG and FBZC. The images of conversations are stored as JPEG if the source is
+            lossy, and otherwise as PNG.
         verify: How many rows to compare with the source, as for [`forebay.prime`][forebay.prime].
             If the pipeline has no random crops, its output is also compared before and after. A
             failure withdraws the new version. 0 skips this.
