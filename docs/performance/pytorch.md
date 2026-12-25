@@ -2,7 +2,7 @@
 
 How much does a faster loader shorten a training run? On a Ryzen 5 3600 with an RTX 2060 SUPER,
 Forebay delivered 12 times as many images per second as the fastest PyTorch loader in isolation.
-With ResNet-18 training on those images, throughput rose by 12%. For MNIST, tuning the PyTorch
+With ResNet-18 training on those images, throughput rose by 8%. For MNIST, tuning the PyTorch
 worker count left too little time to recover the cost of conversion in 14 epochs.
 
 The runs compare whole pipelines. The decoder and the device that runs the transforms change along
@@ -21,10 +21,12 @@ Crucial MX500 SATA SSD. The data was in the page cache. Both workloads come from
 | torch loader | [image_cls_timm](../examples/image_cls_timm.md)'s timm transform in an `ImageFolder`: bicubic `RandomResizedCrop(224)`, flip, RandAugment m9, `Normalize` and `RandomErasing(0.25)`, in batches of 256 float32 images (154 MB) | [mnist_from_loader](../examples/mnist_from_loader.md)'s PyTorch example: torchvision's `MNIST` with `ToTensor` and `Normalize`, in batches of 64 |
 | `DataLoader` settings | shuffled, `pin_memory=True`, `drop_last=True`; with workers, `persistent_workers=True` and `prefetch_factor=4`, as the zoo's benchmark sets them | shuffled, `pin_memory=True`; with workers, `persistent_workers=True` and `prefetch_factor=2` |
 | Forebay | the zoo pipeline without Mixup, on the folder indexed in place | the zoo pipeline, on the dataset `from_loader` wrote |
-| training step | ResNet-18, channels-last, fp16 autocast, SGD: 1,320 samples/s on a batch already on the GPU | the example's network with Adadelta: 28,829 samples/s on a batch already on the GPU |
+| training step | ResNet-18, channels-last, fp16 autocast, SGD: 1,317 samples/s on a batch already on the GPU | the example's network with Adadelta: 28,829 samples/s on a batch already on the GPU |
 
 **Epoch boundaries.** These runs used Forebay's default `Last.WRAP`, which fills the last batch from the
-next epoch. The torch image loader drops 111 images per epoch. The torch MNIST loader ends with 32 images.
+next epoch. The torch image loader drops 111 images per epoch. A `DataLoader`'s queue also drains when an epoch ends,
+which 58 batches would count far more often than a full-size dataset does, so its training runs have epochs of 50 passes
+over the images. The torch MNIST loader ends with 32 images.
 The rates below measure samples per second over continuous iteration. For matching epoch coverage in a
 new comparison, set `last=forebay.Last.DROP` on the image plan and `last=forebay.Last.PARTIAL` on the MNIST
 plan. Check the [last batch](../guides/migrate-pytorch.md#samplers-shuffling-epochs) before comparing losses.
@@ -54,27 +56,29 @@ used eight workers when the loader ran alone and six when it trained ResNet-18.
 
 | loader | alone | first batch | with ResNet-18 | trainer waits | host wait (p99) |
 |---|---|---|---|---|---|
-| torch, 0 workers | 280 (279 to 296) | 2.3 s | 226 (223 to 227) | 81% of the time | 964 ms |
-| torch, 1 worker | 268 (267 to 272) | 2.5 s | 266 (265 to 276) | 78% | 810 ms |
-| torch, 2 workers | 526 (516 to 530) | 2.7 s | 523 (520 to 524) | 57% | 663 ms |
-| torch, 4 workers | 943 (928 to 946) | 3.0 s | 1,016 (995 to 1,023) | 16% | 508 ms |
-| torch, 6 workers | 1,258 (1,248 to 1,276) | 3.5 s | 1,116 (1,113 to 1,128) | 6% | 174 ms |
-| torch, 8 workers | 1,363 (1,353 to 1,374) | 4.5 s | 1,087 (1,072 to 1,104) | 9% | 302 ms |
+| torch, 0 workers | 280 (279 to 296) | 2.3 s | 225 (222 to 241) | 81% of the time | 981 ms |
+| torch, 1 worker | 268 (267 to 272) | 2.5 s | 264 (264 to 266) | 78% | 808 ms |
+| torch, 2 workers | 526 (516 to 530) | 2.7 s | 524 (520 to 526) | 57% | 618 ms |
+| torch, 4 workers | 943 (928 to 946) | 3.0 s | 1,052 (1,043 to 1,098) | 13% | 242 ms |
+| torch, 6 workers | 1,258 (1,248 to 1,276) | 3.5 s | 1,179 (1,174 to 1,187) | 0.3% | 3.5 ms |
+| torch, 8 workers | 1,363 (1,353 to 1,374) | 4.5 s | 1,166 (1,152 to 1,200) | 0.2% | 2.9 ms |
 | Forebay, 1 thread | 2,215 (2,213 to 2,218) | 0.6 s | | | |
 | Forebay, 2 threads | 4,326 (4,325 to 4,372) | 0.6 s | | | |
 | Forebay, 4 threads | 8,417 (8,348 to 8,474) | 0.5 s | | | |
 | Forebay, 6 threads | 12,026 (11,907 to 12,156) | 0.5 s | | | |
 | Forebay, 8 threads | 13,928 (13,880 to 14,097) | 0.6 s | | | |
-| Forebay, default (12 threads) | 16,664 (16,648 to 16,751) | 0.5 s | 1,252 (1,251 to 1,254) | 0% | 2.6 ms |
+| Forebay, default (12 threads) | 16,664 (16,648 to 16,751) | 0.5 s | 1,273 (1,271 to 1,273) | 0.2% | 2.4 ms |
 
 Forebay decodes JPEG crops at reduced resolution on native threads and runs RandAugment,
 normalisation and erasing on the GPU. The PyTorch pipeline applies Pillow and torchvision
 transforms to each image in Python. The difference in loader throughput includes all of
 these changes.
 
-On a batch already on the GPU, ResNet-18 processes 1,320 images/s. The six-worker PyTorch
-loader reaches 1,116 images/s during training and Forebay reaches 1,252. A model that takes
-longer per step can leave even less room for the loader to improve training speed.
+On a batch already on the GPU, ResNet-18 processes 1,317 images/s. With six workers, the PyTorch
+loader keeps up: the trainer waits 0.3% of the time and reaches 1,179 images/s. Forebay reaches 1,273
+with the same short waits. The likely reason is the CPU: the worker processes share its six cores with
+the training loop, and Forebay [needs less of them](loaders.md#cost). A model that takes longer per step can leave even less room for the loader to
+improve training speed.
 
 The worker processes deliver batches in bursts. In the loader-only run with six workers,
 the median wait was 0.2 ms, but one wait in twenty lasted over a second. Each worker prepares
@@ -111,12 +115,12 @@ processes and the trainer counts their shared pages once.
 
 | loader | peak PSS of the process tree | of which pinned host memory | shared memory, rise | GPU memory |
 |---|---|---|---|---|
-| torch, 0 workers | 2.3 GB | 0.5 GB | 0.5 GB | 4.3 GB |
-| torch, 2 workers | 3.0 GB | 1.0 GB | 1.3 GB | 4.3 GB |
-| torch, 4 workers | 5.6 GB | 3.3 GB | 3.7 GB | 4.3 GB |
-| torch, 6 workers | 7.9 GB | 5.4 GB | 5.7 GB | 4.3 GB |
-| torch, 8 workers | 10.0 GB | 7.4 GB | 7.7 GB | 4.3 GB |
-| Forebay, default | 2.2 GB | 0.2 GB | 0.4 GB | 5.3 GB |
+| torch, 0 workers | 2.4 GB | 0.5 GB | 0.5 GB | 4.3 GB |
+| torch, 2 workers | 2.9 GB | 1.0 GB | 1.2 GB | 4.3 GB |
+| torch, 4 workers | 5.5 GB | 3.0 GB | 3.5 GB | 4.3 GB |
+| torch, 6 workers | 8.3 GB | 5.8 GB | 6.1 GB | 4.3 GB |
+| torch, 8 workers | 10.2 GB | 7.5 GB | 7.7 GB | 4.3 GB |
+| Forebay, default | 2.2 GB | 0.2 GB | 0.4 GB | 5.2 GB |
 
 The categories overlap and do not add up. CUDA allocates pinned host memory as shared memory, so the rise in the
 machine's shared memory (`Shmem` in `/proc/meminfo`) counts the pinned buffers as well as the workers' batches. The
@@ -203,7 +207,7 @@ In the image comparison, three choices explain why Forebay takes a different rou
   the request count.
 - **Choose where the batch becomes float32.** The image reference collates float32 tensors in shared
   memory and copies them into pinned memory. Forebay transfers 8-bit crops and forms the float batch
-  on the GPU. At the fastest training settings the process trees used 7.9 GB and 2.2 GB of host memory
+  on the GPU. At the fastest training settings the process trees used 8.3 GB and 2.2 GB of host memory
   respectively. Forebay used more [GPU memory](#memory).
 - **Make draws reproducible across workers.** The reference reproduced pixels after replay with the same
   workers. A sample key also lets it reproduce them across worker counts. Forebay supplies a draw key

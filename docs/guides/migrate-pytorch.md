@@ -180,7 +180,7 @@ comparison, count supervised targets per second through the model and include pr
 <a id="memory"></a>
 
 On a Ryzen 5 3600 with an RTX 2060 SUPER, the fastest PyTorch configuration trained ResNet-18
-at 1,116 images/s. Forebay trained at 1,252 images/s. The [worker comparison](../performance/pytorch.md)
+at 1,179 images/s. Forebay trained at 1,273 images/s. The [worker comparison](../performance/pytorch.md)
 shows how the time spent waiting for batches and [memory use](../performance/pytorch.md#memory)
 varied with the number of workers.
 

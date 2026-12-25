@@ -13,7 +13,7 @@ import platform
 import sys
 import time
 
-from .measure import consume
+from .measure import consume, first_epoch, resnet18_step
 
 
 def evict(root: str):
@@ -34,6 +34,12 @@ def main():
     ap.add_argument("--batches", type=int, default=200)
     ap.add_argument("--warmup", type=int, default=20)
     ap.add_argument("--step-ms", type=float, default=0.0)
+    ap.add_argument("--warmup-s", type=float, default=0.0, help="warm up for at least this long")
+    ap.add_argument("--seconds", type=float, default=0.0, help="measure for at least this long")
+    ap.add_argument("--train", type=int, default=0, metavar="CLASSES",
+                    help="train a ResNet-18 with this many classes on the batches")
+    ap.add_argument("--first-epoch", type=int, default=0, metavar="BATCHES",
+                    help="time the first BATCHES batches from building the loader, and nothing else")
     ap.add_argument("--tag", default="")
     ap.add_argument("--trace", help="write a forebay trace (Chrome trace JSON, ui.perfetto.dev) here")
     ap.add_argument("--evict", nargs="*", default=[],
@@ -53,8 +59,15 @@ def main():
         tracing = forebay.trace(a.trace)
     else:
         tracing = contextlib.nullcontext()
+    import torch
+
+    torch.zeros(1, device="cuda")  # (the CUDA context is not the loader's)
     with tracing:
-        res = consume(lambda: make(**cfg), warmup=a.warmup, batches=a.batches, step_ms=a.step_ms)
+        if a.first_epoch:
+            res = first_epoch(lambda: make(**cfg), a.first_epoch)
+        else:
+            res = consume(lambda: make(**cfg), warmup=a.warmup, batches=a.batches, step_ms=a.step_ms,
+                          warmup_s=a.warmup_s, seconds=a.seconds, step=resnet18_step(a.train) if a.train else None)
     rec = {"loader": a.loader, "cfg": cfg, "tag": a.tag, "time": time.strftime("%Y-%m-%dT%H:%M:%S"),
            "python": sys.version.split()[0], "host": platform.node(), **res}
     if hasattr(module, "after"):
@@ -63,7 +76,8 @@ def main():
     with open(a.out, "a") as f:
         f.write(json.dumps(rec) + "\n")
     keys = ["samples_per_s", "cpu_cores", "cpu_ms_per_sample", "pss_peak_gb", "wait_ms_p50", "wait_ms_p99",
-            "first_batch_s", "gpu_util_mean", "dec_util_mean"]
+            "first_batch_s", "gpu_util_mean", "dec_util_mean", "own_peak_gb", "vram_added_gb", "wait_share", "epoch_s"]
+    keys = [k for k in keys if k in rec]
     print(a.loader, a.tag, " ".join(f"{k}={rec[k]:.3g}" if isinstance(rec[k], float) else f"{k}={rec[k]}"
                                     for k in keys))
     sys.stdout.flush()

@@ -19,6 +19,8 @@ times as fast as the ones measured here.
 
 For a comparison with the model running, see [Comparing Forebay with a PyTorch DataLoader](pytorch.md).
 It follows two workloads from the first batch through training and a mid-epoch restart.
+[Comparing Forebay with other data loaders](loaders.md) runs DALI, FFCV, WebDataset, Mosaic Streaming, SPDL and
+PyTorch on the same images.
 
 ## Method
 

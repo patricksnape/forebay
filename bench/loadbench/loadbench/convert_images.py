@@ -1,6 +1,6 @@
 """Convert an ImageFolder tree to MDS and WebDataset shards holding the original JPEG bytes.
 
-    python -m loadbench.convert_images <imagefolder root> <out dir> [--shard-mb 64]
+    python -m loadbench.convert_images <imagefolder root> <out dir> [--shard-mb 64] [--only mds|wds]
 """
 from __future__ import annotations
 
@@ -24,14 +24,18 @@ def main():
     ap.add_argument("root")
     ap.add_argument("out")
     ap.add_argument("--shard-mb", type=int, default=64)
+    ap.add_argument("--only", choices=("mds", "wds"))
     a = ap.parse_args()
     s = samples(a.root)
-    from streaming import MDSWriter
+    if a.only != "wds":
+        from streaming import MDSWriter
 
-    with MDSWriter(out=os.path.join(a.out, "mds"), columns={"jpeg": "bytes", "label": "int"},
-                   size_limit=a.shard_mb << 20) as w:
-        for p, y in s:
-            w.write({"jpeg": open(p, "rb").read(), "label": y})
+        with MDSWriter(out=os.path.join(a.out, "mds"), columns={"jpeg": "bytes", "label": "int"},
+                       size_limit=a.shard_mb << 20) as w:
+            for p, y in s:
+                w.write({"jpeg": open(p, "rb").read(), "label": y})
+    if a.only == "mds":
+        return
     os.makedirs(os.path.join(a.out, "wds"), exist_ok=True)
     shard, size, tf = 0, 0, None
     for i, (p, y) in enumerate(s):

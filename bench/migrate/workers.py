@@ -22,7 +22,9 @@ Modes, one configuration per process (`run`), all measured with the data in the 
           (/proc/meminfo Shmem) over its value before the loader started, pinned host memory, VRAM, and each
           process's private pages at the first batch and after one epoch (the run lasts at least one epoch).
   train   the same, with a training step on every batch (loss.item() each step, as a loop that logs the loss):
-          samples/s end to end, and the wait in next() as the step sees it.
+          samples/s end to end, and the wait in next() as the step sees it. image's torch loader has epochs of 50 passes
+          over the images: a DataLoader's queue drains at the end of an epoch, which 58 batches would count far more
+          often than a full-size dataset does.
   model   the training step alone on one batch already on the GPU: the ceiling.
   order   the first 3 batches: each sample's index and a digest of its tensor; `--keyed` seeds Python's, NumPy's
           and torch's generators in __getitem__ from (seed, index), the reference with draws keyed by sample.
@@ -81,12 +83,14 @@ class Workload:
             self.index = os.path.join(ROOT, "datasets/zoo/in500-index")
             self.batch, self.prefetch, self.drop_last, self.n = 256, 4, True, 14959
             self.interrupt = 20
+            self.train_repeat = 50
             self.data_dirs = [self.folder]
         else:
             self.root = os.path.join(ROOT, "datasets/zoo/mnist")
             self.index = os.path.join(ROOT, "datasets/zoo/mnist-forebay")
             self.batch, self.prefetch, self.drop_last, self.n = 64, 2, False, 60000
             self.interrupt = 300
+            self.train_repeat = 1
             self.data_dirs = [self.root, self.index]
 
     @property
@@ -99,15 +103,17 @@ class Workload:
 
 class Indexed:
     """A map-style dataset that also returns each sample's index; `keyed` seeds the global generators from
-    (seed, index) before the sample is made, so its random draws do not depend on the worker that makes it."""
+    (seed, index) before the sample is made, so its random draws do not depend on the worker that makes it. An epoch
+    is `repeat` passes over the samples."""
 
-    def __init__(self, ds, keyed: bool):
-        self.ds, self.keyed = ds, keyed
+    def __init__(self, ds, keyed: bool, repeat: int = 1):
+        self.ds, self.keyed, self.repeat = ds, keyed, repeat
 
     def __len__(self):
-        return len(self.ds)
+        return len(self.ds) * self.repeat
 
     def __getitem__(self, i):
+        i %= len(self.ds)
         if self.keyed:
             import torch
 
@@ -119,20 +125,20 @@ class Indexed:
         return x, y, i
 
 
-def torch_dataset(w: Workload, keyed: bool = False):
+def torch_dataset(w: Workload, keyed: bool = False, repeat: int = 1):
     if w.name == "image":
         sys.path.insert(0, os.path.join(ZOO, "image_cls_timm"))
         import reference
         from torchvision.datasets import ImageFolder
 
-        return Indexed(ImageFolder(w.folder, reference.transform()), keyed)
+        return Indexed(ImageFolder(w.folder, reference.transform()), keyed, repeat)
     sys.path.insert(0, os.path.join(ZOO, "mnist_from_loader"))
     import reference
 
-    return Indexed(reference.dataset(w.root), keyed)
+    return Indexed(reference.dataset(w.root), keyed, repeat)
 
 
-def torch_loader(w: Workload, workers: int, keyed: bool = False, stateful: bool = False):
+def torch_loader(w: Workload, workers: int, keyed: bool = False, stateful: bool = False, repeat: int = 1):
     """The reference DataLoader, with the global generators seeded as a training script seeds them at start."""
     import torch
 
@@ -148,7 +154,7 @@ def torch_loader(w: Workload, workers: int, keyed: bool = False, stateful: bool 
         from torchdata.stateful_dataloader import StatefulDataLoader
 
         return StatefulDataLoader(torch_dataset(w, keyed), **kw)
-    return torch.utils.data.DataLoader(torch_dataset(w, keyed), **kw)
+    return torch.utils.data.DataLoader(torch_dataset(w, keyed, repeat), **kw)
 
 
 def torch_batches(dl, epochs: bool = True):
@@ -190,12 +196,12 @@ def forebay_batches(pipe):
         it.close()
 
 
-def make(w: Workload, loader: str, n: int, keyed: bool = False):
+def make(w: Workload, loader: str, n: int, keyed: bool = False, repeat: int = 1):
     """(iterator of (x, y, indices), pinned host bytes callable)."""
     import torch
 
     if loader == "torch":
-        dl = torch_loader(w, n, keyed)
+        dl = torch_loader(w, n, keyed, repeat=repeat)
 
         def pinned():
             return int(torch.cuda.host_memory_stats().get("allocated_bytes.peak", 0))
@@ -365,7 +371,7 @@ def run_timed(w: Workload, loader: str, n: int, train: bool) -> dict:
     gc.collect()
     sampler = Sampler()
     t_make = time.perf_counter()
-    it, pinned = make(w, loader, n)
+    it, pinned = make(w, loader, n, repeat=w.train_repeat if train else 1)
     x, y, _ = next(it)
     ttfb = time.perf_counter() - t_make
     first_private = private_pages()

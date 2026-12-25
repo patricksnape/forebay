@@ -30,11 +30,24 @@ def _dl(ds, batch, workers, shuffle=True, prefetch=2):
                       prefetch_factor=prefetch if workers > 0 else None)
 
 
-def torch_folder(root: str, batch: int = 256, workers: int = 6):
-    """torchvision ImageFolder (PIL decode) + DataLoader: the common baseline."""
+def one_batch(batch: int = 256):
+    """One random batch on the GPU, forever: a training step's rate without a loader."""
+    import torch
+
+    x = torch.randint(0, 256, (batch, 3, 224, 224), dtype=torch.uint8, device="cuda")
+    y = torch.randint(0, 100, (batch,), device="cuda")
+    while True:
+        yield x, y
+
+
+def torch_folder(root: str, batch: int = 256, workers: int = 6, repeat: int = 1):
+    """torchvision ImageFolder (PIL decode) + DataLoader: the common baseline. An epoch is `repeat` passes over the
+    images: a DataLoader's queue drains at the end of each epoch, which a small dataset pays more often."""
     from torchvision.datasets import ImageFolder
 
-    dl = _dl(ImageFolder(root, transform=_tf()), batch, workers)
+    ds = ImageFolder(root, transform=_tf())
+    ds.samples = ds.samples * repeat
+    dl = _dl(ds, batch, workers)
     return _forever(lambda e: dl)
 
 
@@ -60,9 +73,10 @@ class _JpegBytes:
         return self.tf(Image.open(io.BytesIO(jpeg)).convert("RGB")), label
 
 
-def mds(local: str, batch: int = 256, workers: int = 6, shuffle_algo: str = "py1e", remote: str | None = None):
+def mds(local: str, batch: int = 256, workers: int = 6, shuffle_algo: str = "py1e", remote: str | None = None,
+        repeat: int = 1):
     """MosaicML Streaming (MDS shards of the original JPEG bytes) + DataLoader. With `remote`
-    (s3://...), shards are downloaded into `local` (a cache dir) as they are needed."""
+    (s3://...), shards are downloaded into `local` (a cache dir) as they are needed. An epoch is `repeat` passes over the samples."""
     from streaming import StreamingDataset
 
     dec = _JpegBytes()
@@ -73,6 +87,9 @@ def mds(local: str, batch: int = 256, workers: int = 6, shuffle_algo: str = "py1
             return dec(s["jpeg"], s["label"])
 
     ds = DS(local=local, remote=remote, shuffle=True, shuffle_algo=shuffle_algo, batch_size=batch)
+    if repeat > 1:
+        ds = DS(local=local, remote=remote, shuffle=True, shuffle_algo=shuffle_algo, batch_size=batch,
+                epoch_size=repeat * ds.num_samples)
     dl = _dl(ds, batch, workers, shuffle=False)
     return _forever(lambda e: dl)
 

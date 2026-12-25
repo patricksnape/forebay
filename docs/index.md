@@ -107,11 +107,10 @@ for data. Compare these two measurements of ResNet-18 training.
 | Machine | PyTorch `DataLoader` | Forebay |
 |---|---:|---:|
 | [4 A100s, 32 cores](concepts/performance.md#measured-on-4-a100s) | 14,403 images/s | 39,154 images/s |
-| [RTX 2060 SUPER, Ryzen 5 3600](performance/pytorch.md#throughput-and-the-trainers-wait) | 1,116 images/s | 1,252 images/s |
+| [RTX 2060 SUPER, Ryzen 5 3600](performance/pytorch.md#throughput-and-the-trainers-wait) | 1,179 images/s | 1,273 images/s |
 
 On the RTX 2060 SUPER, Forebay could supply augmented images 12 times as fast as
-the `DataLoader`. Training sped up by only 12% because the GPU was already busy
-for most of each step.
+the `DataLoader`. Training sped up by only 8% because the `DataLoader` already kept the GPU supplied.
 
 After a few hundred training steps, use [`train.explain()`](concepts/explain.md)
 to see how long your model waited for data. `train.ceiling(train_step)` estimates

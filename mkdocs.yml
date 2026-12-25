@@ -160,6 +160,7 @@ nav:
   - Performance:
       - performance/index.md
       - PyTorch DataLoader comparison: performance/pytorch.md
+      - Comparison with other loaders: performance/loaders.md
   - Help:
       - FAQ and troubleshooting: help/faq.md
       - Changelog: help/changelog.md
