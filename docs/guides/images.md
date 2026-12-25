@@ -200,8 +200,9 @@ raw: (16, 1, 64, 64) uint16
 normalised: (16, 1, 64, 64) float32 mean -0.00, std 0.58
 ```
 
-Each image is decoded whole on the decode threads at the requested layout, then cropped and resized on the GPU
-or the CPU with the same filters as RGB images, so CPU and GPU batches agree. The conversions:
+The decode threads decode each image at the requested layout, and it is cropped and resized on the GPU or the CPU
+with the same filters as RGB images, so CPU and GPU batches agree. A JPEG read as one 8-bit channel is decoded
+like an RGB one, only the crop and with DCT scaling; every other image is decoded whole. The conversions:
 
 - 16-bit samples keep their values as `UINT16` and their high byte as `UINT8`; 8-bit samples become `UINT16`
   multiplied by 257. `FLOAT32` keeps the stored values, and float images convert to the integer dtypes rounded

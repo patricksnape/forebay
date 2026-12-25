@@ -165,3 +165,38 @@ fn a_crop_keeps_the_pixels_its_filter_weighs() {
     // The part inside the image of a box twice as large: the filter is as wide as the box's downscale.
     assert_eq!(rows(Filter::Bilinear, (400.0, 400.0)), (5, 5));
 }
+
+#[test]
+fn a_grey_crop_is_the_luma_of_the_whole_image() {
+    let mut dec = Decoder::new().unwrap();
+    let (mut whole, mut part) = (vec![], vec![]);
+    for j in [
+        sample().unwrap(),
+        include_bytes!("data/cmyk_32x16.jpg").to_vec(),
+    ] {
+        let hd = dec.header(&j).unwrap();
+        let (w, h) = (hd.width as usize, hd.height as usize);
+        dec.decode_full_grey(&j, &mut whole).unwrap();
+        assert_eq!(whole.len(), w * h);
+        let crop = Rect {
+            x: (w / 2) as f64,
+            y: (h / 4) as f64,
+            w: (w / 3) as f64,
+            h: (h / 2) as f64,
+        };
+        dec.header(&j).unwrap();
+        let p = plan(hd, crop, (8, 8), false).grey();
+        dec.decode_crop(&j, &p, &mut part).unwrap();
+        let pw = p.width as usize;
+        assert_eq!(part.len(), pw * p.height as usize);
+        for (y, row) in part.chunks_exact(pw).enumerate() {
+            let at = (p.y as usize + y) * w + p.x as usize;
+            assert_eq!(row, &whole[at..at + pw], "row {y}");
+        }
+        // Scaled: an eighth or more of the size, one byte per pixel.
+        dec.header(&j).unwrap();
+        let p = plan(hd, crop, (2, 2), true).grey();
+        let d = dec.decode_crop(&j, &p, &mut part).unwrap();
+        assert!(d.eighths < 8 && part.len() == (d.width * d.height) as usize);
+    }
+}

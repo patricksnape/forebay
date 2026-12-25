@@ -438,7 +438,8 @@ fn decode_native(b: &[u8], jpeg: &mut Option<crate::image::Decoder>, grey: bool)
         depth: Depth::U8,
     };
     let mut v = Vec::new();
-    if (grey || hd.is_gray()) && dec.decode_grey(b, &mut v)? {
+    if grey || hd.is_gray() {
+        dec.decode_full_grey(b, &mut v)?;
         return Ok(Native {
             info: Info {
                 channels: 1,
@@ -448,7 +449,6 @@ fn decode_native(b: &[u8], jpeg: &mut Option<crate::image::Decoder>, grey: bool)
         });
     }
     dec.decode_full(b, &mut v)?;
-    v.truncate(hd.width as usize * hd.height as usize * 3);
     Ok(Native {
         info,
         samples: Samples::U8(v),
@@ -463,10 +463,7 @@ fn to_grey(n: Native) -> Native {
     let samples = match n.samples {
         Samples::U8(v) => Samples::U8(
             v.chunks_exact(c)
-                .map(|p| {
-                    let [r, g, b] = [p[0], p[1], p[2]].map(u32::from);
-                    ((r * 19595 + g * 38470 + b * 7471 + 0x8000) >> 16) as u8
-                })
+                .map(|p| crate::image::grey8([p[0], p[1], p[2]]))
                 .collect(),
         ),
         Samples::U16(v) => Samples::U16(

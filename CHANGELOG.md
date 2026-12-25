@@ -84,7 +84,8 @@ All notable changes to forebay are recorded here. The format follows
 
 ### Changed
 
-- `forebay.Pixels(channels=1)` converts colour images to grey. They failed to decode.
+- `forebay.Pixels(channels=1)` converts colour images to grey. They failed to decode. JPEGs read as one 8-bit channel
+  decode only their brightness, and only the crop, with DCT scaling as RGB ones do.
 - `batch["start"]` of `forebay.Audio` is in seconds, as it is for video. `batch["start_sample"]` is the same position in
   samples, which `start` was.
 - `Resize`, `CenterCrop`, `RandomResizedCrop` and `ResizeShortestEdge` check their sizes, and `.map` and

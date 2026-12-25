@@ -65,7 +65,7 @@ pub struct Rect {
     pub h: f64,
 }
 
-/// Decoded pixels (packed RGB, `width * height * 3` bytes at the start of the buffer) and where the
+/// Decoded pixels (packed, `width * height * channels` bytes at the start of the buffer) and where the
 /// requested crop lies inside them, in decoded pixels.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Decoded {
@@ -155,53 +155,14 @@ impl Decoder {
 
     /// Decodes the whole image at full resolution into `out` (resized as needed).
     pub fn decode_full(&mut self, jpeg: &[u8], out: &mut Vec<u8>) -> Result<Decoded> {
-        let hd = self.header(jpeg)?;
-        let full = Rect {
-            x: 0.0,
-            y: 0.0,
-            w: hd.width as f64,
-            h: hd.height as f64,
-        };
-        let p = CropPlan::new(hd, full, 8, None);
-        out.resize(p.bytes(), 0);
-        self.decode_into(jpeg, &p, out)
+        let p = CropPlan::full(self.header(jpeg)?);
+        self.decode_crop(jpeg, &p, out)
     }
 
-    /// Decodes the brightness of the whole image into `out` (resized: a byte per pixel), without its colours: the
-    /// stored luma, or the weighted sum of a JPEG stored as RGB. False, with nothing decoded, for CMYK and YCCK.
-    pub fn decode_grey(&mut self, jpeg: &[u8], out: &mut Vec<u8>) -> Result<bool> {
-        let hd = self.header(jpeg)?;
-        // SAFETY: a plain getter on a valid handle.
-        let space = unsafe { tj::tj3Get(self.h, tj::TJPARAM_TJPARAM_COLORSPACE as i32) };
-        if space == tj::TJCS_TJCS_CMYK as i32 || space == tj::TJCS_TJCS_YCCK as i32 {
-            return Ok(false);
-        }
-        // SAFETY: valid handle; the header of this jpeg was read on it above.
-        self.check(unsafe {
-            tj::tj3SetScalingFactor(self.h, tj::tjscalingfactor { num: 1, denom: 1 })
-        })?;
-        let whole = tj::tjregion {
-            x: 0,
-            y: 0,
-            w: 0,
-            h: 0,
-        };
-        // SAFETY: valid handle; an empty region is the whole image.
-        self.check(unsafe { tj::tj3SetCroppingRegion(self.h, whole) })?;
-        out.resize(hd.width as usize * hd.height as usize, 0);
-        // SAFETY: `out` holds width * height bytes = pitch * height at one byte per pixel.
-        let rc = unsafe {
-            tj::tj3Decompress8(
-                self.h,
-                jpeg.as_ptr(),
-                jpeg.len() as _,
-                out.as_mut_ptr(),
-                hd.width as i32,
-                tj::TJPF_TJPF_GRAY,
-            )
-        };
-        self.check(rc)?;
-        Ok(true)
+    /// The brightness alone of [`Decoder::decode_full`]'s image ([`CropPlan::grey`]).
+    pub fn decode_full_grey(&mut self, jpeg: &[u8], out: &mut Vec<u8>) -> Result<Decoded> {
+        let p = CropPlan::full(self.header(jpeg)?).grey();
+        self.decode_crop(jpeg, &p, out)
     }
 
     /// Decodes per `plan` ([`CropPlan::for_output`]). Resizes `out` to fit.
@@ -215,7 +176,7 @@ impl Decoder {
         self.decode_into(jpeg, plan, out)
     }
 
-    /// Decodes per `plan` into `out` (at least `plan.bytes()` long; packed RGB, pitch width * 3).
+    /// Decodes per `plan` into `out` (at least `plan.bytes()` long; packed, pitch width * channels).
     /// The header of this `jpeg` must be the last one read on this decoder ([`Decoder::header`]).
     pub fn decode_into(&mut self, jpeg: &[u8], plan: &CropPlan, out: &mut [u8]) -> Result<Decoded> {
         assert!(out.len() >= plan.bytes(), "output buffer too small");
@@ -255,15 +216,19 @@ impl Decoder {
                 eighths: plan.eighths,
             });
         }
-        // SAFETY: `out` holds >= width * height * 3 bytes = pitch * destination height (packed RGB).
+        let format = match plan.channels {
+            1 => tj::TJPF_TJPF_GRAY,
+            _ => tj::TJPF_TJPF_RGB,
+        };
+        // SAFETY: `out` holds >= width * height * channels bytes = pitch * destination height (packed `format`).
         let rc = unsafe {
             tj::tj3Decompress8(
                 self.h,
                 jpeg.as_ptr(),
                 jpeg.len() as _,
                 out.as_mut_ptr(),
-                (plan.width * 3) as i32,
-                tj::TJPF_TJPF_RGB,
+                (plan.width * plan.channels) as i32,
+                format,
             )
         };
         self.check(rc)?;
@@ -275,7 +240,7 @@ impl Decoder {
         })
     }
 
-    /// The pixels of a CMYK or YCCK JPEG as RGB in `out`, at the scale and region set on the handle.
+    /// The pixels of a CMYK or YCCK JPEG as RGB, or their brightness, in `out`, at the scale and region set on the handle.
     ///
     /// Such files hold inverted ink (255 is none), as Adobe's programs write them, so a channel is its ink times
     /// the black: what Pillow's conversion to RGB gives.
@@ -293,19 +258,26 @@ impl Decoder {
             )
         };
         self.check(rc)?;
-        for (rgb, cmyk) in out
-            .as_chunks_mut::<3>()
-            .0
-            .iter_mut()
-            .zip(ink.as_chunks::<4>().0)
-        {
-            let k = u32::from(cmyk[3]);
-            for (to, &c) in rgb.iter_mut().zip(cmyk) {
-                *to = ((u32::from(c) * k + 127) / 255) as u8;
+        let rgb = ink.as_chunks::<4>().0.iter().map(|&[c, m, y, k]| {
+            [c, m, y].map(|v| ((u32::from(v) * u32::from(k) + 127) / 255) as u8)
+        });
+        if plan.channels == 1 {
+            for (to, p) in out.iter_mut().zip(rgb) {
+                *to = grey8(p);
+            }
+        } else {
+            for (to, p) in out.as_chunks_mut::<3>().0.iter_mut().zip(rgb) {
+                *to = p;
             }
         }
         Ok(())
     }
+}
+
+/// The brightness of an 8-bit RGB pixel, 0.299 R + 0.587 G + 0.114 B rounded, as Pillow's conversion to `L`.
+pub(crate) fn grey8(rgb: [u8; 3]) -> u8 {
+    let [r, g, b] = rgb.map(u32::from);
+    ((r * 19595 + g * 38470 + b * 7471 + 0x8000) >> 16) as u8
 }
 
 /// What [`Decoder::decode_into`] will produce for a crop: computed from the header alone, so a
@@ -321,10 +293,32 @@ pub struct CropPlan {
     pub height: u32,
     /// The crop inside the decoded region, in decoded pixels.
     pub crop: Rect,
+    /// Channels per decoded pixel: 3 (RGB), or 1 ([`CropPlan::grey`]).
+    channels: u32,
     whole: bool,
 }
 
 impl CropPlan {
+    /// The whole image at full resolution.
+    fn full(hd: Header) -> Self {
+        let whole = Rect {
+            x: 0.0,
+            y: 0.0,
+            w: hd.width as f64,
+            h: hd.height as f64,
+        };
+        Self::new(hd, whole, 8, None)
+    }
+
+    /// This plan for one channel of brightness: the luma as stored, without decoding the colours of a YCbCr image,
+    /// or the weighted sum of one stored in RGB or CMYK.
+    pub fn grey(self) -> Self {
+        CropPlan {
+            channels: 1,
+            ..self
+        }
+    }
+
     /// The smallest power-of-two DCT scale n/8 at which `crop` still covers `min` (w, h)
     /// (`scale = false` keeps full resolution), cropped to the crop and the pixels past its edges that `filter` weighs
     /// (in whole iMCU columns). `size` (w, h) is the box resized to `min`: the crop's, or a larger one's that leaves
@@ -388,13 +382,14 @@ impl CropPlan {
                 w: crop.w * s,
                 h: crop.h * s,
             },
+            channels: 3,
             whole: rx == 0 && ry == 0 && rw == sw && rh == sh,
         }
     }
 
-    /// Output bytes (packed RGB).
+    /// Output bytes.
     pub fn bytes(&self) -> usize {
-        self.width as usize * self.height as usize * 3
+        self.width as usize * self.height as usize * self.channels as usize
     }
 }
 

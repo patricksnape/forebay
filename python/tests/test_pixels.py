@@ -276,6 +276,47 @@ def test_a_jpeg_becomes_grey(tmp_path, device, mode):
     assert got.shape == (4, 1, 48, 64) and off <= (2 if mode == "CMYK" else 0)
 
 
+@pytest.mark.parametrize("device", DEVICES)
+@pytest.mark.parametrize("dct", [True, False])
+@pytest.mark.parametrize(
+    "interp",
+    [
+        forebay.Interpolation.BILINEAR,
+        forebay.Interpolation.BICUBIC,
+        forebay.Interpolation.AREA,
+        forebay.Interpolation.NEAREST,
+    ],
+)
+def test_a_grey_jpeg_crops_as_its_rgb_batch(tmp_path, device, dct, interp):
+    y, x = np.mgrid[:240, :320]
+    images = [(127 + 120 * np.sin(x / (5 + i) + y / 9)).astype(np.uint8) for i in range(8)]
+
+    def write(path, a):
+        PIL.fromarray(a).save(path, quality=95)
+
+    root = _dataset(tmp_path, images, "jpg", write)
+    plan = forebay.Plan(
+        forebay.Dataset(root), global_batch_size=8, shuffle=forebay.Shuffle.NONE, seed=3
+    )
+    chains = [
+        (forebay.RandomResizedCrop(32, interpolation=interp), forebay.HFlip()),
+        (forebay.Resize((48, 48), fit=forebay.Fit.CONTAIN, interpolation=interp),),
+    ]
+    for ops in chains:
+        got = []
+        for pixels in (forebay.Pixels(channels=1), forebay.Pixels()):
+            image = forebay.Image(pixels=pixels, dct_scaling=dct)
+            pipe = forebay.Pipeline(plan, image).transform(*ops)
+            out = pipe.to_torch(device) if device != "cpu" else pipe.to_numpy()
+            batch = next(out.steps())[1]["image"]
+            got.append(batch.cpu().numpy() if hasattr(batch, "cpu") else np.asarray(batch))
+        one, rgb = got
+        off = np.abs(one[:, 0].astype(int) - rgb[:, 1].astype(int))
+        # (the CPU places area footprints in float64 for 8-bit RGB, in float32 for one channel)
+        rounding = interp is forebay.Interpolation.AREA and device == "cpu"
+        assert one.shape[1] == 1 and off.max() <= rounding and (off > 0).mean() < 0.01
+
+
 def _luma(path):
     im = PIL.open(path)
     im.draft("L", im.size)

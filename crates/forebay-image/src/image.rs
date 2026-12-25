@@ -1290,6 +1290,29 @@ struct Aug {
     px: Pixels,
 }
 
+/// Whether the decode threads decode `img` for the layout `px` as they do for 8-bit RGB: a JPEG read as one 8-bit
+/// channel, its crop alone and DCT-scaled. Every other image of such a layout is decoded whole.
+fn grey_jpeg(img: &[u8], px: Pixels) -> bool {
+    px.channels == 1 && px.depth == Depth::U8 && !px.values && img.starts_with(b"\xff\xd8")
+}
+
+/// A JPEG's decode plan for the layout `px`: RGB, or one channel ([`grey_jpeg`]).
+fn plan_for(plan: CropPlan, px: Pixels) -> CropPlan {
+    if px.channels == 1 { plan.grey() } else { plan }
+}
+
+/// The CPU resize's result, `out` (height, width): packed 8-bit RGB, or one channel.
+fn cpu_dst(out: (u32, u32), px: Pixels) -> fast_image_resize::images::Image<'static> {
+    fast_image_resize::images::Image::new(out.1, out.0, pixel_type(px))
+}
+
+fn pixel_type(px: Pixels) -> fast_image_resize::PixelType {
+    match px.channels {
+        1 => fast_image_resize::PixelType::U8,
+        _ => fast_image_resize::PixelType::U8x3,
+    }
+}
+
 /// The crop kernel for a sample layout: image_crop_resize for 8-bit RGB, image_crop_resize_px's variant by depth
 /// otherwise.
 fn crop_kernel(px: Pixels) -> String {
@@ -1455,6 +1478,7 @@ fn decode_one(
             false,
             aug.interp,
         );
+        let plan = plan_for(plan, aug.px);
         let mut res = reserve(b, plan.bytes())?;
         let d = dec
             .decode_into(jpeg, &plan, res.buf(b, plan.bytes()))
@@ -1488,6 +1512,7 @@ fn decode_one(
     };
     let size = want.map_or((crop.w, crop.h), |r| (r[2] as f64, r[3] as f64));
     let plan = CropPlan::for_output(hd, crop, size, (aug.out.1, aug.out.0), aug.dct, aug.interp);
+    let plan = plan_for(plan, aug.px);
     let mut res = reserve(b, plan.bytes())?;
     let d = dec
         .decode_into(jpeg, &plan, res.buf(b, plan.bytes()))
@@ -2231,7 +2256,7 @@ struct CpuResize {
     lossless: Vec<u8>,
     rs: fast_image_resize::Resizer,
     dst: fast_image_resize::images::Image<'static>,
-    /// The source rows used, resized along x (packed RGB).
+    /// The source rows used, resized along x (packed).
     mid: Vec<u8>,
     /// Every resize but the bilinear and bicubic ones of 8-bit RGB inside the image.
     exact: Resampler,
@@ -2254,7 +2279,7 @@ fn decode_one_cpu(
     aug: Aug,
 ) -> Option<()> {
     use fast_image_resize::images::{Image, ImageRef};
-    use fast_image_resize::{FilterType, PixelType, ResizeAlg, ResizeOptions};
+    use fast_image_resize::{FilterType, ResizeAlg, ResizeOptions};
     let mut rng = Rng::new(aug.seed, position);
     let rect = |r: [f32; 4]| forebay_codec::image::Rect {
         x: r[0] as f64,
@@ -2324,6 +2349,7 @@ fn decode_one_cpu(
             aug.dct,
             aug.interp,
         );
+        let plan = plan_for(plan, aug.px);
         grow(&mut cr.scratch, plan.bytes());
         let d = dec
             .decode_into(jpeg, &plan, &mut cr.scratch[..plan.bytes()])
@@ -2341,14 +2367,12 @@ fn decode_one_cpu(
     };
     let (flip, pad) = (flags & 1 != 0, flags & 2 != 0);
     let (h, w) = (aug.out.0 as usize, aug.out.1 as usize);
-    let plane = h * w;
-    // SAFETY: slot `slot` owns [CPU_OUT + slot * 3 * plane, + 3 * plane) of the staging region (sized
+    let (channels, kind) = (aug.px.channels as usize, pixel_type(aug.px));
+    let item = channels * h * w;
+    // SAFETY: slot `slot` owns [CPU_OUT + slot * item, + item) of the staging region (sized
     // for the batch in CPU mode); no other item writes there.
     let out = unsafe {
-        std::slice::from_raw_parts_mut(
-            b.staging.as_ptr().add(CPU_OUT + slot * 3 * plane),
-            3 * plane,
-        )
+        std::slice::from_raw_parts_mut(b.staging.as_ptr().add(CPU_OUT + slot * item), item)
     };
     let inside = crop.x >= 0.0
         && crop.y >= 0.0
@@ -2366,9 +2390,9 @@ fn decode_one_cpu(
         let y0 = (crop.y - reach).floor().max(0.0);
         let y1 = (crop.y + crop.h + reach).ceil().min(dh as f64);
         let mut mid = std::mem::take(&mut cr.mid);
-        mid.resize(w * (y1 - y0) as usize * 3, 0);
-        let mut mid = Image::from_vec_u8(w as u32, (y1 - y0) as u32, mid, PixelType::U8x3).ok()?;
-        let src = ImageRef::new(dw, dh, &cr.scratch[..n], PixelType::U8x3).ok()?;
+        mid.resize(w * (y1 - y0) as usize * channels, 0);
+        let mut mid = Image::from_vec_u8(w as u32, (y1 - y0) as u32, mid, kind).ok()?;
+        let src = ImageRef::new(dw, dh, &cr.scratch[..n], kind).ok()?;
         let opt = ResizeOptions::new().resize_alg(ResizeAlg::Convolution(filter));
         let rows = opt.crop(crop.x, y0, crop.w, y1 - y0);
         // (the shift by y0 rounds: a box that ends on the image's last row must not end past it)
@@ -2377,13 +2401,20 @@ fn decode_one_cpu(
         let ok = cr.rs.resize(&src, &mut mid, &rows).is_ok()
             && cr.rs.resize(&mid, &mut cr.dst, &columns).is_ok();
         cr.mid = mid.into_vec();
-        to_planar(cr.dst.buffer(), w, out, (w, h), flip);
+        if channels == 1 {
+            out.copy_from_slice(&cr.dst.buffer()[..item]);
+            if flip {
+                out.chunks_exact_mut(w).for_each(<[u8]>::reverse);
+            }
+        } else {
+            to_planar(cr.dst.buffer(), w, out, (w, h), flip);
+        }
         return ok.then_some(());
     }
     cr.exact.run(
         &cr.scratch[..n],
         (dw as usize, dh as usize),
-        Pixels::RGB8,
+        aug.px,
         crop,
         aug.interp,
         (pad, flip),
@@ -2423,11 +2454,7 @@ fn decode_worker(
         scratch: Vec::new(),
         lossless: Vec::new(),
         rs: fast_image_resize::Resizer::new(),
-        dst: fast_image_resize::images::Image::new(
-            aug.out.1,
-            aug.out.0,
-            fast_image_resize::PixelType::U8x3,
-        ),
+        dst: cpu_dst(aug.out, aug.px),
         mid: Vec::new(),
         exact: Resampler::default(),
     };
@@ -2455,11 +2482,7 @@ fn decode_worker(
         // This batch's output shape (variable-size batches).
         let aug = Aug { out: b.out, ..aug };
         if aug.cpu_resize && (cr.dst.width(), cr.dst.height()) != (b.out.1, b.out.0) {
-            cr.dst = fast_image_resize::images::Image::new(
-                b.out.1,
-                b.out.0,
-                fast_image_resize::PixelType::U8x3,
-            );
+            cr.dst = cpu_dst(b.out, aug.px);
         }
         let t0 = std::time::Instant::now();
         let _item = forebay_core::trace::span(c"image.item").arg("step", b.step);
@@ -2473,7 +2496,7 @@ fn decode_worker(
         }
         if aug.cpu_resize {
             let ok = decoded(&job, |j| {
-                if aug.px != Pixels::RGB8 {
+                if aug.px != Pixels::RGB8 && !grey_jpeg(j, aug.px) {
                     let (n, cr) = (&mut native, &mut cr);
                     return decode_px_cpu(n, cr, b, job.slot, j, job.draw, job.crop, aug);
                 }
@@ -2497,6 +2520,11 @@ fn decode_worker(
                 {
                     stats.gpu_jpeg.fetch_add(1, Relaxed);
                     return Some(d);
+                }
+                if grey_jpeg(j, aug.px) {
+                    let _s = forebay_core::trace::span(c"image.decode.jpeg")
+                        .arg("bytes", j.len() as u64);
+                    return decode_one(&mut dec, b, j, job.draw, job.crop, aug);
                 }
                 let _s =
                     forebay_core::trace::span(c"image.decode.native").arg("bytes", j.len() as u64);
