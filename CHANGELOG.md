@@ -86,6 +86,8 @@ All notable changes to forebay are recorded here. The format follows
 - Images of layouts other than 8-bit RGB (masks, 16-bit and floating-point images) load much faster: on a 6-core CPU, 3 to
   17 times where the CPU resizes them, and 1.2 to 5.8 times where the GPU does. `AREA` and `NEAREST` resizes of 8-bit RGB
   on the CPU are 1.2 times faster. A 16-bit sample resized on the CPU may differ from before by 1 level of 65535.
+- `.heatmap` on a GPU computes only the parts of each map near its point: 2.4 times faster for 98 points on 256 x 256
+  images.
 - `.mosaic` and `.mixup` raise an error for an image whose mask, points or other targets they would leave behind. They
   changed the image alone, so the targets no longer fitted it.
 - A label outside `Mixup(num_classes=)` is an error. It gave targets that did not add up to 1.

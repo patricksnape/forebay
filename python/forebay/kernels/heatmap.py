@@ -105,11 +105,15 @@ def heatmap_gaussian(
     y1 = tl.minimum(y0 + 1.0, Hf - 1.0)
     lx = sx - x0
     ly = sy - y0
-    v00 = _full_res(x0, y0, gx, gy, a, b, c, wx0, wy0, wx1, wy1, Wf, Hf, live)
-    v01 = _full_res(x1, y0, gx, gy, a, b, c, wx0, wy0, wx1, wy1, Wf, Hf, live)
-    v10 = _full_res(x0, y1, gx, gy, a, b, c, wx0, wy0, wx1, wy1, Wf, Hf, live)
-    v11 = _full_res(x1, y1, gx, gy, a, b, c, wx0, wy0, wx1, wy1, Wf, Hf, live)
-    top = libdevice.add_rn(libdevice.mul_rn(1.0 - lx, v00), libdevice.mul_rn(lx, v01))
-    bot = libdevice.add_rn(libdevice.mul_rn(1.0 - lx, v10), libdevice.mul_rn(lx, v11))
-    r = libdevice.add_rn(libdevice.mul_rn(1.0 - ly, top), libdevice.mul_rn(ly, bot))
+    # (0 but in the window, which few blocks of a map touch.)
+    near = live & (x1 >= wx0) & (x0 < wx1) & (y1 >= wy0) & (y0 < wy1)
+    r = tl.zeros([BLOCK], tl.float32)
+    if tl.max(near.to(tl.int32), axis=0) != 0:
+        v00 = _full_res(x0, y0, gx, gy, a, b, c, wx0, wy0, wx1, wy1, Wf, Hf, live)
+        v01 = _full_res(x1, y0, gx, gy, a, b, c, wx0, wy0, wx1, wy1, Wf, Hf, live)
+        v10 = _full_res(x0, y1, gx, gy, a, b, c, wx0, wy0, wx1, wy1, Wf, Hf, live)
+        v11 = _full_res(x1, y1, gx, gy, a, b, c, wx0, wy0, wx1, wy1, Wf, Hf, live)
+        top = libdevice.add_rn(libdevice.mul_rn(1.0 - lx, v00), libdevice.mul_rn(lx, v01))
+        bot = libdevice.add_rn(libdevice.mul_rn(1.0 - lx, v10), libdevice.mul_rn(lx, v11))
+        r = libdevice.add_rn(libdevice.mul_rn(1.0 - ly, top), libdevice.mul_rn(ly, bot))
     tl.store(out + bk * OH * OW + offs, r, mask=live)
