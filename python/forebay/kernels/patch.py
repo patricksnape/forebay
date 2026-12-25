@@ -66,15 +66,15 @@ def patch_gather(
         & (g2 < d2)
     )
     # (outside voxels may divide negative coordinates: masked below)
-    gs0 = tl.where(inside, g0, 0)
-    gs1 = tl.where(inside, g1, 0)
-    gs2 = tl.where(inside, g2, 0)
-    c0 = (gs0 // k0).to(tl.int32)
-    c1 = (gs1 // k1).to(tl.int32)
-    c2 = (gs2 // k2).to(tl.int32)
-    l0 = (gs0 - c0.to(tl.int64) * k0).to(tl.int32)
-    l1 = (gs1 - c1.to(tl.int64) * k1).to(tl.int32)
-    l2 = (gs2 - c2.to(tl.int64) * k2).to(tl.int32)
+    gs0 = tl.where(inside, g0, 0).to(tl.int32)
+    gs1 = tl.where(inside, g1, 0).to(tl.int32)
+    gs2 = tl.where(inside, g2, 0).to(tl.int32)
+    c0 = gs0 // k0
+    c1 = gs1 // k1
+    c2 = gs2 // k2
+    l0 = gs0 - c0 * k0
+    l1 = gs1 - c1 * k1
+    l2 = gs2 - c2 * k2
     ti = ((c0 - tl.load(sb + 12)) * tn1 + (c1 - tl.load(sb + 13))) * tn2 + (c2 - tl.load(sb + 14))
     ci = (table + ti).to(tl.int64)
     cb = c32 + ci * 10
