@@ -48,6 +48,7 @@ def trainer(parquet: str, gpt2: str, out: str, max_length: int = 1024, batch: in
     args = SFTConfig(output_dir=out, max_length=max_length, packing=True, packing_strategy="bfd",
                      padding_free=True, completion_only_loss=True, per_device_train_batch_size=batch,
                      dataloader_num_workers=workers, dataloader_pin_memory=True, report_to=[],
-                     dataloader_prefetch_factor=prefetch, dataloader_persistent_workers=workers > 0,
+                     dataloader_prefetch_factor=prefetch if workers else None,
+                     dataloader_persistent_workers=workers > 0,
                      dataset_num_proc=os.cpu_count() // 2)
     return SFTTrainer(model=model, args=args, train_dataset=ds, processing_class=tokenizer(gpt2))
