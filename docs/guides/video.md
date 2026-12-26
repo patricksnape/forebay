@@ -131,7 +131,7 @@ mode, so the batches are byte-identical whichever decoder made a clip.
 |---|---|---|
 | `AUTO` (default) | `HYBRID` on a CUDA device, `CPU` when the pipeline runs on the CPU or the driver's NVDEC library is missing (with a warning) | |
 | `NVDEC` | the GPU's NVDEC engine, with one decoder session per engine and at least 3 (`forebay.tuning.Video(sessions=)`) | the CPU cores are needed elsewhere (CPU-heavy `.map` stages or a `forebay.Python` source), NVDEC is not the limit, and NVDEC decodes every video's codec |
-| `CPU` | libavcodec on CPU threads (`forebay.tuning.Video(cpu_decoders=)`): by default half the cores on a CUDA device, and the loader's threads on a CPU pipeline | no NVDEC, a busy GPU, or only codecs NVDEC lacks on your GPU |
+| `CPU` | libavcodec on CPU threads (`forebay.tuning.Video(cpu_decoders=)`): by default the loader's threads, several cameras sharing the cores | no NVDEC, a busy GPU, or only codecs NVDEC lacks on your GPU |
 | `HYBRID` | both, taking clips from one queue (`cpu_decoders` defaults to half the cores); clips of a codec NVDEC lacks go to the CPU threads | the default on a GPU: NVDEC and the idle cores both decode |
 
 NVDEC is a fixed-function engine with its own throughput. A GPU has one or a few of them, and their

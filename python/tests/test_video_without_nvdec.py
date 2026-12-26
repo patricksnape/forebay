@@ -72,6 +72,21 @@ def test_the_default_decodes_on_the_cpu_and_warns(
 
 
 @gpu
+def test_decoding_on_the_cpu_alone_uses_the_loaders_threads(dataset: str) -> None:
+    def threads(decode: forebay.VideoDecode, n: int | None = None) -> int:
+        tuning = forebay.Tuning(loader=forebay.tuning.Loader(threads=n))
+        pipe = pipeline(dataset, decode).tuned(tuning).to_torch("cuda:0")
+        assert pipe._video is not None
+        return pipe._video_decode(pipe._video)[2]
+
+    cores = forebay.host.cores()
+    assert threads(forebay.VideoDecode.CPU) == cores
+    assert threads(forebay.VideoDecode.CPU, 3) == 3
+    assert threads(forebay.VideoDecode.HYBRID) == max(1, cores // 2)
+    assert threads(forebay.VideoDecode.NVDEC) == 0
+
+
+@gpu
 def test_a_chosen_decoder_does_not_warn(dataset: str, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(capabilities, "nvdec_load_error", lambda: MISSING)
     pipe = pipeline(dataset, forebay.VideoDecode.HYBRID).to_torch("cuda:0")

@@ -13,7 +13,7 @@ import os
 
 import math
 from collections.abc import Iterable, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any, TypedDict
 
 from forebay._typing import JSON
@@ -400,7 +400,8 @@ def _cpu_note(pipe: Pipeline, r: Report) -> None:
     )
     threads = f"{pipe._worker_threads()} per engine: forebay.tuning.Loader(threads=)"
     if pipe._video is not None:
-        n = pipe._video_decode(pipe._video)[2]
+        share = pipe._lane_threads(1 + len(pipe._more_videos))
+        n = replace(pipe, _threads=share)._video_decode(pipe._video)[2]
         threads = (
             f"video: {n} decoders"
             if pipe._image is None

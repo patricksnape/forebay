@@ -33,8 +33,9 @@ unsafe impl Send for CpuDecoder {}
 impl CpuDecoder {
     /// A decoder for `codec`; `extradata`: the stream's codec configuration (AV1: the av1C box
     /// with its sequence header; H.264 / HEVC parameter sets and MPEG-4 Part 2's VOL headers ride in the packets
-    /// instead, and VP8 / VP9 need none).
-    pub fn new(codec: Codec, extradata: &[u8]) -> Result<Self, String> {
+    /// instead, and VP8 / VP9 need none). On more than one of `threads`, the pictures of a run decode side by side
+    /// and come out later, but the same.
+    pub fn new(codec: Codec, extradata: &[u8], threads: usize) -> Result<Self, String> {
         // SAFETY: plain libavcodec allocation calls; results are checked.
         unsafe {
             let dec = match codec {
@@ -55,7 +56,7 @@ impl CpuDecoder {
             if ctx.is_null() {
                 return Err("avcodec_alloc_context3".into());
             }
-            (*ctx).thread_count = 1;
+            (*ctx).thread_count = threads.max(1) as i32;
             if codec == Codec::Av1 && !extradata.is_empty() {
                 let pad = ff::AV_INPUT_BUFFER_PADDING_SIZE as usize;
                 let buf = ff::av_mallocz(extradata.len() + pad) as *mut u8;
@@ -182,7 +183,7 @@ pub fn decode_avif_rgb(b: &[u8], out: &mut [u8]) -> Result<(u32, u32), String> {
     DEC.with(|d| {
         let mut d = d.borrow_mut();
         if d.is_none() {
-            *d = Some(CpuDecoder::new(Codec::Av1, &[])?);
+            *d = Some(CpuDecoder::new(Codec::Av1, &[], 1)?);
         }
         let dec = d.as_mut().unwrap();
         let mut got = None;

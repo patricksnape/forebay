@@ -1594,6 +1594,7 @@ fn cpu_thread(
     jobs: Arc<JobQueue>,
     hybrid: bool,
     nice: i32,
+    threads: usize,
     pad: Option<[u8; 3]>,
     done: SyncSender<Arc<Batch>>,
     audio: Option<(u32, u32, usize)>,
@@ -1606,7 +1607,7 @@ fn cpu_thread(
     if hybrid && nice != 0 {
         lower_priority(nice);
     }
-    let mut w = crate::video_cpu::CpuWorker::new(ctx, pad)?;
+    let mut w = crate::video_cpu::CpuWorker::new(ctx, pad, threads)?;
     loop {
         let job = if hybrid {
             jobs.pop_for_cpu()
@@ -2402,6 +2403,34 @@ fn host_outputs(cfg: &VideoConfig) -> usize {
     2 * cfg.max_batches_out.max(1)
 }
 
+/// The output batches that exist at once: those decoding, and those the consumer holds.
+fn in_flight(cfg: &VideoConfig, hybrid_extra: usize) -> usize {
+    if cfg.device == Device::Cpu {
+        host_outputs(cfg)
+    } else {
+        cfg.max_batches_out + hybrid_extra
+    }
+}
+
+/// The CPU decode workers and the threads of each one's decoder. Only the clips of the batches in flight can decode at
+/// once, and the consumer holds one of those batches: with fewer clips than `cpu_decoders` (small batches of long
+/// clips), each clip decodes on several threads. Hybrid decode keeps one thread a clip: its look-ahead has extra batches.
+fn cpu_split(cfg: &VideoConfig, hybrid_extra: usize) -> (usize, usize) {
+    let n = cfg.cpu_decoders;
+    if n == 0 || cfg.sessions > 0 {
+        return (n, 1);
+    }
+    let batches = in_flight(cfg, hybrid_extra);
+    // (per-bucket batch sizes: enough workers for the largest, enough threads for the smallest)
+    let sizes = || cfg.bucket_batch.iter().copied().filter(|&b| b > 0);
+    let (large, small) = (
+        sizes().max().unwrap_or(cfg.batch).max(1),
+        sizes().min().unwrap_or(cfg.batch).max(1),
+    );
+    let decoding = batches.saturating_sub(1).max(1) * small;
+    (n.min(batches.max(1) * large), n.div_ceil(decoding))
+}
+
 /// The video lane's host and device sizes, from its configuration and its batch shapes.
 struct Sizes {
     /// A batch's output bytes (the largest shape's).
@@ -2443,7 +2472,7 @@ impl Sizes {
         } else {
             0
         };
-        // Audio: window length, pinned [B, C, S] host buffers (3), device pool.
+        // Audio: window length, pinned [B, C, S] host buffers, device pool.
         let audio_secs = match (cfg.audio, &cfg.spacing) {
             (None, _) => None,
             (Some(a), _) if a.seconds.is_some() => a.seconds,
@@ -2462,12 +2491,8 @@ impl Sizes {
             )
         });
         let audio_bytes = audio_shape.map_or(0, |(c, n)| cfg.batch * c as usize * n * 4);
-        // (On the CPU the consumer holds up to max_batches_out of them as its HostTensors.)
-        let n_audio = 3 + if cfg.device == Device::Cpu {
-            cfg.max_batches_out
-        } else {
-            0
-        };
+        // (One per batch in flight, which holds it from its creation: fewer would bound the batches decoding.)
+        let n_audio = in_flight(cfg, hybrid_extra).max(3);
         Ok(Sizes {
             out_bytes,
             hybrid_extra,
@@ -3488,7 +3513,7 @@ impl VideoLane {
             BufferPool::new(
                 c.clone(),
                 out_bytes,
-                cfg.max_batches_out + hybrid_extra,
+                in_flight(&cfg, hybrid_extra),
                 &waiting,
             )
         });
@@ -3581,7 +3606,8 @@ impl VideoLane {
         };
         let nice = cfg.tuning.cpu_decode_nice.unwrap_or(5);
         let pad = cfg.pad;
-        for _ in 0..cfg.cpu_decoders {
+        let (workers, threads) = cpu_split(&cfg, hybrid_extra);
+        for _ in 0..workers {
             let (c, j, d, st) = (ctx.clone(), jobs.clone(), done_tx.clone(), stats.clone());
             let aout = cfg.audio.zip(audio_shape).map(|(a, (c, n))| (a.rate, c, n));
             std::thread::Builder::new()
@@ -3589,7 +3615,7 @@ impl VideoLane {
                 .spawn(guard(
                     panicked.clone(),
                     "CPU decode",
-                    Box::new(move || cpu_thread(c, j, hybrid, nice, pad, d, aout, st)),
+                    Box::new(move || cpu_thread(c, j, hybrid, nice, threads, pad, d, aout, st)),
                 ))?;
         }
         for _ in 0..cfg.sessions {
@@ -4901,6 +4927,7 @@ fn lower_priority(nice: i32) {
 
 #[cfg(test)]
 mod tests {
+    use super::{Device, Sizes, VideoConfig, cpu_split, in_flight};
     use forebay_codec::audio::resample_into;
 
     fn tone(rate: u32, hz: f64, secs: f64) -> forebay_codec::audio::Audio {
@@ -4916,6 +4943,38 @@ mod tests {
 
     fn rms(x: &[f32]) -> f64 {
         (x.iter().map(|v| (*v as f64).powi(2)).sum::<f64>() / x.len() as f64).sqrt()
+    }
+
+    /// A batch holds its audio and feature staging while its video decodes, so there is one for each.
+    #[test]
+    fn every_batch_in_flight_has_its_staging() {
+        for (sessions, cpu, device) in [
+            (0, 8, Device::Cpu),
+            (0, 8, Device::Cuda(0)),
+            (3, 6, Device::Cuda(0)),
+        ] {
+            let mut cfg = VideoConfig::new("ds", 2, 8);
+            (cfg.sessions, cfg.cpu_decoders, cfg.device) = (sessions, cpu, device);
+            cfg.max_batches_out = 6;
+            let s = Sizes::of(&cfg, &[(8, 64, 64)], false).unwrap();
+            assert!(s.n_audio >= in_flight(&cfg, s.hybrid_extra));
+        }
+    }
+
+    #[test]
+    fn long_clips_in_small_batches_decode_on_several_threads() {
+        let split = |batch: usize, sessions: usize, device: Device| {
+            let mut cfg = VideoConfig::new("ds", batch, 8);
+            (cfg.cpu_decoders, cfg.sessions, cfg.device) = (16, sessions, device);
+            cfg.max_batches_out = 4;
+            cpu_split(&cfg, 0)
+        };
+        let gpu = Device::Cuda(0);
+        assert_eq!(split(30, 0, gpu), (16, 1));
+        assert_eq!(split(6, 0, gpu), (16, 1));
+        assert_eq!(split(1, 0, gpu), (4, 6));
+        assert_eq!(split(1, 0, Device::Cpu), (8, 3));
+        assert_eq!(split(1, 3, gpu), (16, 1));
     }
 
     #[test]

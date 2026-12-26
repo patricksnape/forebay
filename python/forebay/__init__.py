@@ -7319,6 +7319,7 @@ class Pipeline:
         E = _routing.Engine
         route = self._route()
         th = self._lane_threads(sum(b.engine is E.IMAGE for b in route.branches))
+        video_th = self._lane_threads(1 + len(self._more_videos))
         feed = _forebay.JoinFeed(len(route.branches))
         members: list[Any] = []
         batch_ofs: list[Callable[[Any], Batch]] = []
@@ -7328,7 +7329,7 @@ class Pipeline:
             if b.engine is E.IMAGE:
                 lane, of = _checked(replace(sub, _threads=th))._image_lane(lanes, feed=feed)
             elif b.engine is E.VIDEO:
-                lane, of = _checked(sub)._video_lane(lanes, feed=feed)
+                lane, of = _checked(replace(sub, _threads=video_th))._video_lane(lanes, feed=feed)
             elif b.engine is E.AUDIO:
                 lane, of = _checked(sub)._audio_lane(lanes, feed=feed)
             elif b.engine is E.TENSOR:
@@ -8142,10 +8143,10 @@ class Pipeline:
         `vd.decode` with AUTO resolved for the pipeline's device (HYBRID on a CUDA device, CPU on
         the CPU and where NVDEC's library does not load); the sessions and CPU decoders from
         `Tuning.video` (`sessions`, default one per NVDEC engine and at least 3; `cpu_decoders`),
-        the decoders defaulting to 0 with NVDEC, on the CPU to the pipeline's worker threads (the
-        decode threads also convert and resize there: K400 320p -> 16 x 224^2 on 12 threads, 6 / 12
-        decoders = 325 / 495 clips/s), else half the cores (on a GPU device the CPU decoders share
-        the cores with the GPU engines' work)."""
+        the decoders defaulting to 0 with NVDEC, with CPU decoding to the pipeline's worker threads
+        (K400 320p -> 16 x 224^2, 12 threads, 6 / 12 decoders: 325 / 495 clips/s delivered to the
+        CPU, 540 / 775 to the GPU), and in hybrid decode to half the cores (the NVDEC sessions'
+        parsing and feeding needs some of them)."""
         decode = vd.decode
         if decode is VideoDecode.AUTO:
             from forebay.capabilities import nvdec_load_error
@@ -8163,7 +8164,7 @@ class Pipeline:
         else:
             threads = (
                 self._worker_threads()
-                if self._device is None
+                if decode is VideoDecode.CPU
                 else max(1, self._process_cores() // 2)
             )
         return decode, 0 if decode is VideoDecode.CPU else sessions, threads
@@ -8330,7 +8331,7 @@ class Pipeline:
         return self._process_cores() if self._threads is None else self._threads
 
     def _lane_threads(self, lanes: int) -> int:
-        """Decode threads per image engine when `engines` run at once.
+        """Decode threads per image or video engine when `lanes` of them run at once.
 
         The pipeline's threads, at most
         the cores shared among the engines, at least 2 (7 AV2 cameras x 6 threads = 42 on 12 cores

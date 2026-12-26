@@ -252,7 +252,8 @@ class Video:
             Each session holds its decoder's frames in device memory, so high-resolution videos may
             need fewer sessions on a small GPU.
         cpu_decoders: The CPU decode workers with `decode=forebay.VideoDecode.CPU` or `HYBRID`. The
-            default is the loader's threads on a CPU pipeline and half the cores on a GPU.
+            default is the loader's threads with `CPU`, several cameras sharing the cores, and half
+            the cores with `HYBRID`.
         cpu_decode_nice: In hybrid decode, the nice value of the CPU decode workers relative to the
             NVDEC sessions (default 5; 0 means the same priority). The sessions need a little CPU
             time for parsing and feeding to keep the decoder busy, and a full set of CPU decoders
@@ -853,9 +854,9 @@ def default_grid(pipe: "Pipeline") -> dict[str, list[Any]]:
                 8,
             ]
         if decode is not VideoDecode.NVDEC:
-            g["video.cpu_decoders"] = sorted(
-                {max(1, c // 4), max(1, c // 2), max(1, 2 * c // 3), max(1, 5 * c // 6)}
-            )
+            counts = {max(1, c // 4), max(1, c // 2), max(1, 2 * c // 3), max(1, 5 * c // 6)}
+            # Hybrid decode leaves some cores to the NVDEC sessions.
+            g["video.cpu_decoders"] = sorted(counts | {c} if decode is VideoDecode.CPU else counts)
             # Hybrid CPU workers gain from look-ahead (64: +7%) and output budget (2 GiB: +15%).
             g["loader.lookahead"] = [16, 32, 64, 128]
             # A CPU pipeline has no hybrid output batches.

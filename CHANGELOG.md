@@ -109,6 +109,9 @@ All notable changes to forebay are recorded here. The format follows
 
 ### Changed
 
+- `forebay.Video()` decoding on the CPU for a GPU uses the loader's threads, all cores by default, instead of half the
+  cores. Several cameras share the cores, and long clips in small batches decode on several threads each.
+- Video with audio or tensor columns decodes as many batches at once as video alone: three staging buffers no longer limit it.
 - AVIF images decode about twice as fast, to the same pixels: the conversion from YUV to RGB is vectorised.
 - `forebay.Video()` decodes on the CPU, with a warning, where the driver's NVDEC library is missing, as in a container without
   the `video` driver capability. It raised an error. `decode=forebay.VideoDecode.NVDEC` and `HYBRID` still do.

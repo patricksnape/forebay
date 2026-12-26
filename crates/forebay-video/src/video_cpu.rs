@@ -53,6 +53,8 @@ pub(crate) struct CpuWorker {
     /// None: host output (the CPU lane), converted on this thread.
     cuda: Option<WorkerCuda>,
     decoders: HashMap<VideoCodec, CpuDecoder>,
+    /// The threads of each decoder.
+    threads: usize,
     /// Crops: samples outside the frame get this colour (padding) instead of edge pixels.
     pad: Option<[u8; 3]>,
     /// Clockwise quarter turns of the clip in hand.
@@ -80,8 +82,12 @@ struct Done {
 
 impl CpuWorker {
     /// A worker that uploads to `ctx`'s GPU and converts there, or (None) converts on its thread
-    /// into host batches.
-    pub fn new(ctx: Option<Arc<CudaContext>>, pad: Option<[u8; 3]>) -> Result<Self, String> {
+    /// into host batches. Its decoders run on `threads` threads each.
+    pub fn new(
+        ctx: Option<Arc<CudaContext>>,
+        pad: Option<[u8; 3]>,
+        threads: usize,
+    ) -> Result<Self, String> {
         let cuda = match ctx {
             None => None,
             Some(ctx) => {
@@ -100,6 +106,7 @@ impl CpuWorker {
         Ok(CpuWorker {
             cuda,
             decoders: HashMap::new(),
+            threads,
             pad,
             turn: 0,
             keep: None,
@@ -173,6 +180,7 @@ impl CpuWorker {
             None => CpuDecoder::new(
                 cpu_codec(codec).ok_or_else(|| format!("no CPU decoder for {}", codec.name()))?,
                 extradata,
+                self.threads,
             )?,
         };
         let mut done = Done::default();
