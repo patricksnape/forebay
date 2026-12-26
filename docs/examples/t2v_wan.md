@@ -104,15 +104,36 @@ slightly, and musubi measures the stored file.
 
 ## Throughput
 
-The machine had a Ryzen 5 3600, an RTX 2060 SUPER and 32 GB of RAM.
-`bench.py OUT_DIR MUSUBI_REPO` counts an image or a clip as one sample. Rates are the
-median of three runs of 20 s after a warm-up.
+The benchmark counts an image or a clip as one sample. The latent path reads cached features.
+See [Performance](../performance/index.md#method) for the timing and memory measurements.
 
-| | samples/s | RAM added / VRAM added | first batch |
-|---|---|---|---|
-| musubi-tuner decode and resize (8 workers, one sample per batch) | 16 | +1.7 / +0.0 GB | 0.23 s |
-| Forebay pixel path | 492 (x30) | +0.5 / +3.6 GB | 0.12 s |
-| Forebay latent path (cached rows, ~1 MB each) | 7,114 | +0.3 / +0.2 GB | 0.15 s |
+<!-- zoo:rates -->
+
+=== "A100"
+
+    A100 40 GB with 16 CPU cores. Each repeat ran for at least 8 s (quick run).
+
+    | Loader | Rate | vs optimised PyTorch | RAM added | VRAM added | First batch |
+    |---|---:|---:|---:|---:|---:|
+    | Original loader (15 workers) | 79.31/s | 0.65× | 4.96 GiB | 0.00 GiB | 0.89 s |
+    | Optimised PyTorch (16 workers) | 123/s | 1.00× | 2.98 GiB | 0.35 GiB | 0.66 s |
+    | Forebay default | 423/s | 3.44× | 0.41 GiB | 0.97 GiB | 0.11 s |
+    | Forebay tuned | 483/s | 3.94× | 0.15 GiB | 0.00 GiB | 0.07 s |
+    | Forebay latent path | 4,977/s | — | 0.25 GiB | 0.00 GiB | 0.05 s |
+
+=== "Local Ryzen"
+
+    Ryzen 5 3600 with an RTX 2060 SUPER. Each repeat ran for at least 8 s (quick run).
+
+    | Loader | Rate | vs optimised PyTorch | RAM added | VRAM added | First batch |
+    |---|---:|---:|---:|---:|---:|
+    | Original loader (12 workers) | 41.51/s | 0.71× | 2.54 GiB | 0.00 GiB | 0.41 s |
+    | Optimised PyTorch (16 workers) | 58.47/s | 1.00× | 1.66 GiB | 0.20 GiB | 0.49 s |
+    | Forebay default | 501/s | 8.57× | 0.49 GiB | 3.19 GiB | 0.15 s |
+    | Forebay tuned | 502/s | 8.59× | 0.21 GiB | 1.93 GiB | 0.15 s |
+    | Forebay latent path | 7,217/s | — | 0.24 GiB | 0.00 GiB | 0.18 s |
+
+<!-- /zoo:rates -->
 
 The rate for musubi-tuner is for its caching step. In training it reads a `.safetensors`
 file per sample, which this example does not write.

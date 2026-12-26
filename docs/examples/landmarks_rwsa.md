@@ -111,22 +111,40 @@ distance.
 
 ## Throughput
 
-The workload is WFLW faces at 256 x 256 with 98 heatmaps, in batches of 32. Rates are
-samples per second in steady state, each the median of alternating runs. The machine had
-an A100-SXM4-80GB, 16 CPU cores and 64 GiB of RAM (Modal), and the data was in the page
-cache. "Tuned" uses the settings that [`tune`][forebay.tune] measured on this machine.
-[Performance](../performance/index.md) describes the method.
+The workload is WFLW faces at 256 x 256 with 98 heatmaps, in batches of 32.
+See [Performance](../performance/index.md#method) for the timing and memory measurements.
 
-| loader | rate | vs original | RAM added | VRAM added | first batch |
-|---|---|---|---|---|---|
-| RwSa AlignmentDataset, heatmaps + edge maps (workers 12) | 988/s |  | 3.9 GB | 0.2 GB | 1.24 s |
-| RwSa AlignmentDataset, heatmaps only (workers 12) | 993/s | x1.0 | 4.3 GB | 0.2 GB | 1.29 s |
-| Forebay (face box decode, fused augment, GPU heatmaps) | 19,107/s | x19.3 | 0.3 GB | 0.3 GB | 0.10 s |
-| Forebay + contour heatmaps | 16,480/s | x16.7 | 0.4 GB | 0.2 GB | 0.08 s |
-| Forebay tuned | 20,933/s | x21.2 | 0.0 GB | 0.0 GB | 0.08 s |
+<!-- zoo:rates -->
 
-Decoding JPEG is the limit. The table has no primed row. Priming would store smaller
-images, and the face boxes are in the pixels of the originals.
+=== "A100"
+
+    A100 40 GB with 16 CPU cores. Each repeat ran for at least 8 s (quick run).
+
+    | Loader | Rate | vs optimised PyTorch | RAM added | VRAM added | First batch |
+    |---|---:|---:|---:|---:|---:|
+    | Original loader (21 workers) | 206/s | 0.07× | 7.83 GiB | 0.02 GiB | 6.42 s |
+    | Optimised PyTorch (16 workers) | 2,789/s | 1.00× | 2.12 GiB | 0.24 GiB | 1.30 s |
+    | Forebay default | 18,437/s | 6.61× | 0.35 GiB | 0.19 GiB | 0.07 s |
+    | Forebay tuned | 19,266/s | 6.91× | 0.36 GiB | 0.06 GiB | 0.07 s |
+    | Original loader + edge maps | 176/s | — | 8.00 GiB | 0.04 GiB | 6.30 s |
+    | Forebay default + contour heatmaps | 18,066/s | — | 0.36 GiB | 0.35 GiB | 0.13 s |
+
+=== "Local Ryzen"
+
+    Ryzen 5 3600 with an RTX 2060 SUPER. Each repeat ran for at least 8 s (quick run).
+
+    | Loader | Rate | vs optimised PyTorch | RAM added | VRAM added | First batch |
+    |---|---:|---:|---:|---:|---:|
+    | Original loader (12 workers) | 22.86/s | 0.02× | 4.14 GiB | 0.05 GiB | 17.98 s |
+    | Optimised PyTorch (12 workers) | 1,330/s | 1.00× | 0.91 GiB | 0.17 GiB | 1.14 s |
+    | Forebay default | 14,605/s | 10.98× | 0.34 GiB | 0.16 GiB | 0.12 s |
+    | Forebay tuned | 15,236/s | 11.46× | 0.34 GiB | 0.06 GiB | 0.11 s |
+    | Original loader + edge maps | 26.01/s | — | 3.63 GiB | 0.04 GiB | 20.03 s |
+    | Forebay default + contour heatmaps | 13,916/s | — | 0.34 GiB | 0.31 GiB | 0.13 s |
+
+<!-- /zoo:rates -->
+
+The face boxes use coordinates in the original images. The benchmark keeps the original resolution.
 
 ## Caveats
 

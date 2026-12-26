@@ -46,24 +46,38 @@ with.
 
 ## Throughput
 
-The workload is the 90,000 images of the test split, in the recipe's batches of 64. Rates
-are samples per second in steady state, each the median of alternating runs. The machine
-had an A100-SXM4-80GB, 16 CPU cores and 64 GiB of RAM (Modal), and the data was in the
-page cache. "As-is" reads the source files in place with the default settings. "Primed"
-reads a copy of the data prepared with [`prime_for`][forebay.priming.prime_for]. "Tuned"
-uses the settings that [`tune`][forebay.tune] measured on this machine.
-[Performance](../performance/index.md) describes the method.
+The workload is the 90,000 images of the test split, in the recipe's batches of 64.
+See [Performance](../performance/index.md#method) for the timing and memory measurements.
 
-| loader | rate | vs original | RAM added | VRAM added | first batch |
-|---|---|---|---|---|---|
-| recipe (Lance take + PIL, workers 12) | 14,671/s |  | 0.8 GB | 0.0 GB | 0.53 s |
-| Forebay as-is (Lance, in place) | 59,696/s | x4.1 | 0.0 GB | 0.0 GB | 0.06 s |
-| Forebay primed + tuned | 61,635/s | x4.2 | 0.0 GB | 0.0 GB | 0.06 s |
+<!-- zoo:rates -->
 
-The images are PNGs of about 2.8 KB, so decoding them is cheap. With only 64 images in a
-batch, the work that Forebay does once per batch on the host sets the pace. The stages on
-the training thread take about a third of the time the loop waits. The GPU is 5% busy
-as-is and 44% busy with the primed copy. A larger batch would raise the rate further.
+=== "A100"
+
+    A100 40 GB with 16 CPU cores. Each repeat ran for at least 8 s (quick run).
+
+    | Loader | Rate | vs optimised PyTorch | RAM added | VRAM added | First batch |
+    |---|---:|---:|---:|---:|---:|
+    | Original loader (21 workers) | 16,157/s | 0.49× | 1.25 GiB | 0.00 GiB | 0.83 s |
+    | Optimised PyTorch (11 workers) | 33,113/s | 1.00× | 5.84 GiB | 0.00 GiB | 8.10 s |
+    | Forebay default | 57,352/s | 1.73× | 0.13 GiB | 0.00 GiB | 0.06 s |
+    | Forebay primed | 130,218/s | 3.93× | 0.35 GiB | 0.00 GiB | 0.20 s |
+
+=== "Local Ryzen"
+
+    Ryzen 5 3600 with an RTX 2060 SUPER. Each repeat ran for at least 20 s.
+
+    | Loader | Rate | vs optimised PyTorch | RAM added | VRAM added | First batch |
+    |---|---:|---:|---:|---:|---:|
+    | Original loader (12 workers) | 13,579/s | 0.28× | 0.23 GiB | 0.00 GiB | 0.63 s |
+    | Optimised PyTorch (16 workers) | 49,355/s | 1.00× | 7.07 GiB | 0.00 GiB | 5.78 s |
+    | Forebay default | 170,023/s | 3.44× | 0.10 GiB | 0.00 GiB | 0.08 s |
+    | Forebay tuned | 172,989/s | 3.50× | 0.10 GiB | 0.00 GiB | 0.08 s |
+    | Forebay primed | 507,122/s | 10.27× | 0.10 GiB | 0.00 GiB | 0.25 s |
+
+<!-- /zoo:rates -->
+
+On the Ryzen desktop, `prime_for` selected PNG over FBZC for the 32 × 32 images.
+The A100 run used a separate primed copy.
 
 ## Caveats
 

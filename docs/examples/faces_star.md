@@ -84,25 +84,39 @@ eyes the wrong way round.
 
 ## Throughput
 
-The workload is 300VW in clips of 8 frames at 256 x 256, in batches of 8. Rates are
-samples per second in steady state, each the median of alternating runs. The machine had
-an A100-SXM4-40GB, 16 CPU cores and 64 GiB of RAM (Modal), and the data was in the page
-cache. "Primed" reads a copy of the data prepared with
-[`prime_for`][forebay.priming.prime_for]. [Performance](../performance/index.md) describes
-the method.
+The workload is 300VW in clips of 8 frames at 256 x 256, in batches of 8.
+See [Performance](../performance/index.md#method) for the timing and memory measurements.
 
-| loader | rate | vs original | RAM added | VRAM added | first batch |
-|---|---|---|---|---|---|
-| STAR clip loader (workers 12) | 195/s |  | 2.5 GB | 0.1 GB | 1.23 s |
-| Forebay (videos, NVDEC) | 411/s | x2.1 | 0.3 GB | 0.7 GB | 0.44 s |
-| Forebay (videos, hybrid NVDEC + CPU) | 693/s | x3.5 | 0.2 GB | 0.7 GB | 0.39 s |
-| Forebay primed: per-track cropped videos (hybrid) | 2,322/s | x11.9 | 0.3 GB | 0.5 GB | 0.35 s |
-| Forebay on STAR's JPEG frames (image clips) | 3,220/s | x16.5 | 0.4 GB | 0.0 GB | 0.13 s |
+<!-- zoo:rates -->
 
-On the original videos, NVDEC is the limit. By default Forebay opens one decoder session
-per NVDEC engine, which keeps the A100's five engines about 84% busy. Hybrid decoding adds
-CPU decoders beside them. The cropped videos and the JPEG frames have far fewer pixels to
-decode.
+=== "A100"
+
+    A100 40 GB with 16 CPU cores. Each repeat ran for at least 8 s (quick run).
+
+    | Loader | Rate | vs optimised PyTorch | RAM added | VRAM added | First batch |
+    |---|---:|---:|---:|---:|---:|
+    | Original loader (28 workers) | 216/s | 1.18× | 8.19 GiB | 0.10 GiB | 3.58 s |
+    | Optimised PyTorch (11 workers) | 182/s | 1.00× | 1.51 GiB | 0.19 GiB | 1.20 s |
+    | Forebay default | 496/s | 2.72× | 0.54 GiB | 0.13 GiB | 0.21 s |
+    | Forebay primed | 2,475/s | 13.58× | 0.26 GiB | 0.03 GiB | 0.07 s |
+    | Forebay default on the JPEG frames | 2,629/s | — | 0.45 GiB | 0.10 GiB | 0.07 s |
+
+=== "Local Ryzen"
+
+    Ryzen 5 3600 with an RTX 2060 SUPER. Each repeat ran for at least 8 s (quick run).
+
+    | Loader | Rate | vs optimised PyTorch | RAM added | VRAM added | First batch |
+    |---|---:|---:|---:|---:|---:|
+    | Original loader (21 workers) | 118/s | 0.55× | 4.31 GiB | 0.10 GiB | 2.57 s |
+    | Optimised PyTorch (12 workers) | 215/s | 1.00× | 0.98 GiB | 0.12 GiB | 1.11 s |
+    | Forebay default | 328/s | 1.52× | 0.38 GiB | 0.55 GiB | 0.22 s |
+    | Forebay primed | 2,164/s | 10.06× | 0.01 GiB | 0.22 GiB | 0.19 s |
+    | Forebay default, NVDEC only | 145/s | — | 0.03 GiB | 0.24 GiB | 0.23 s |
+    | Forebay default on the JPEG frames | 1,833/s | — | 0.17 GiB | 0.00 GiB | 0.12 s |
+
+<!-- /zoo:rates -->
+
+The cropped videos and JPEG frames contain fewer pixels to decode than the original videos.
 
 ## Caveats
 

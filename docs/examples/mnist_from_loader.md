@@ -46,16 +46,36 @@ torchvision's for the same index.
 
 ## Throughput
 
-The workload is batches of 64, delivered to the GPU. The machine had a Ryzen 5 3600 and an
-RTX 2060 SUPER, and the data was in the page cache. To reproduce, run
-`python zoo/mnist_from_loader/bench.py MNIST_ROOT OUT`.
+The workload is batches of 64, delivered to the GPU.
+See [Performance](../performance/index.md#method) for the timing and memory measurements.
 
-| PyTorch example (8 workers) | Forebay after from_loader |
-|---|---|
-| 41,888/s | 169,969/s (x4.1) |
+To reproduce the workload, run `python zoo/mnist_from_loader/bench.py MNIST_ROOT OUT`.
 
-The PyTorch example uses one worker by default, which gives 8,824 samples/s. The table
-shows it with 8.
+<!-- zoo:rates -->
+
+=== "A100"
+
+    A100 40 GB with 16 CPU cores. Each repeat ran for at least 8 s (quick run).
+
+    | Loader | Rate | vs optimised PyTorch | RAM added | VRAM added | First batch |
+    |---|---:|---:|---:|---:|---:|
+    | Original loader (16 workers) | 35,682/s | 0.04× | 1.07 GiB | 0.00 GiB | 0.47 s |
+    | Optimised PyTorch (0 workers) | 859,043/s | 1.00× | 0.12 GiB | 0.12 GiB | 0.02 s |
+    | Forebay default | 215,130/s | 0.25× | 0.25 GiB | 0.03 GiB | 0.05 s |
+    | Forebay tuned | 324,942/s | 0.38× | 0.26 GiB | 0.06 GiB | 0.07 s |
+
+=== "Local Ryzen"
+
+    Ryzen 5 3600 with an RTX 2060 SUPER. Each repeat ran for at least 8 s (quick run).
+
+    | Loader | Rate | vs optimised PyTorch | RAM added | VRAM added | First batch |
+    |---|---:|---:|---:|---:|---:|
+    | Original loader (12 workers) | 48,615/s | 0.05× | 0.21 GiB | 0.00 GiB | 0.31 s |
+    | Optimised PyTorch (0 workers) | 995,202/s | 1.00× | 0.15 GiB | 0.06 GiB | 0.03 s |
+    | Forebay default | 660,630/s | 0.66× | 0.25 GiB | 0.03 GiB | 0.15 s |
+    | Forebay tuned | 796,418/s | 0.80× | 0.27 GiB | 0.06 GiB | 0.23 s |
+
+<!-- /zoo:rates -->
 
 ## Caveats
 

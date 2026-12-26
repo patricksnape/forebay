@@ -64,25 +64,39 @@ Clone VGGT at the commit under [Upstream](#upstream). `prepare.py` indexes scene
 
 ## Throughput
 
-Each batch has up to 48 images, 518 pixels wide, with their depth, cameras and 3D points on the GPU. Rates count images,
-not scenes. The machine had a Ryzen 5 3600 (6 cores) and an RTX 2060 SUPER, and the data was in the page cache. "Primed"
-reads a copy prepared with [`prime_for`][forebay.priming.prime_for]. "Tuned" uses the settings that
-[`forebay.tune`][forebay.tune] found. To reproduce, run
-`python zoo/scenes_vggt/bench.py SCENES_DIR INDEX_DIR BAKE_DIR VGGT_DIR`.
+Each batch has up to 48 images, 518 pixels wide, with their depth, cameras and 3D points on the GPU. Rates count images.
+See [Performance](../performance/index.md#method) for the timing and memory measurements.
 
-| loader | rate | vs original | RAM added | first batch |
-|---|---|---|---|---|
-| VGGT (8 workers) | 41/s | | 7.6 GB | 14.6 s |
-| PyTorch, optimised (12 workers) | 403/s | x9.8 | 2.7 GB | 4.9 s |
-| Forebay as-is (PNG files) | 1,578/s | x38.3 | 1.1 GB | 0.55 s |
-| Forebay tuned | 1,598/s | x38.8 | 1.0 GB | 0.54 s |
-| Forebay primed + tuned | 2,613/s | x63.4 | 0.9 GB | 0.50 s |
+To reproduce the workload, run `python zoo/scenes_vggt/bench.py SCENES_DIR INDEX_DIR BAKE_DIR VGGT_DIR`.
+
+<!-- zoo:rates -->
+
+=== "A100"
+
+    A100 40 GB with 16 CPU cores. Each repeat ran for at least 8 s (quick run).
+
+    | Loader | Rate | vs optimised PyTorch | RAM added | VRAM added | First batch |
+    |---|---:|---:|---:|---:|---:|
+    | Original loader (11 workers) | 128/s | 0.22× | 12.36 GiB | 0.86 GiB | 6.86 s |
+    | Optimised PyTorch (11 workers) | 572/s | 1.00× | 3.25 GiB | 1.85 GiB | 5.21 s |
+    | Forebay default | 2,525/s | 4.41× | 1.05 GiB | 3.42 GiB | 0.21 s |
+    | Forebay primed | 3,725/s | 6.51× | 0.95 GiB | 3.41 GiB | 0.21 s |
+
+=== "Local Ryzen"
+
+    Ryzen 5 3600 with an RTX 2060 SUPER. Each repeat ran for at least 8 s (quick run).
+
+    | Loader | Rate | vs optimised PyTorch | RAM added | VRAM added | First batch |
+    |---|---:|---:|---:|---:|---:|
+    | Original loader (8 workers) | 44.53/s | 0.09× | 6.62 GiB | 1.00 GiB | 10.84 s |
+    | Optimised PyTorch (12 workers) | 496/s | 1.00× | 2.63 GiB | 2.51 GiB | 4.32 s |
+    | Forebay default | 1,581/s | 3.19× | 1.06 GiB | 2.95 GiB | 0.56 s |
+    | Forebay primed | 2,576/s | 5.19× | 0.94 GiB | 3.32 GiB | 0.50 s |
+
+<!-- /zoo:rates -->
 
 The optimised PyTorch loader is `reference_optimized.py`. Its workers read, crop and resize with OpenCV in one step, and the
 3D points and colour changes run on the GPU over whole batches.
-
-As-is, decoding PNG files keeps the CPU busy. The primed copy stores the images in FBZC, Forebay's lossless format, which
-the GPU decompresses. The depth maps stay PNG.
 
 ## Caveats
 

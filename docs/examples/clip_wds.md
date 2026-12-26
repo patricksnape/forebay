@@ -86,23 +86,36 @@ resizes it.
 
 ## Throughput
 
-The workload is the COCO shards in batches of 256. Rates are samples per second in steady
-state, each the median of alternating runs. The machine had an A100-SXM4-80GB, 16 CPU
-cores and 64 GiB of RAM (Modal), and the data was in the page cache. "As-is" reads the
-source files in place with the default settings. "Primed" reads a copy of the data
-prepared with [`prime_for`][forebay.priming.prime_for]. "Tuned" uses the settings that
-[`tune`][forebay.tune] measured on this machine. [Performance](../performance/index.md)
-describes the method.
+The workload is the COCO shards in batches of 256.
+See [Performance](../performance/index.md#method) for the timing and memory measurements.
 
-| loader | rate | vs original | RAM added | VRAM added | first batch |
-|---|---|---|---|---|---|
-| open_clip wds (workers 12) | 1,578/s |  | 10.1 GB | 0.3 GB | 3.09 s |
-| Forebay as-is (tars) | 7,419/s | x4.7 | 3.6 GB | 0.8 GB | 23.85 s |
-| Forebay primed | 14,815/s | x9.4 | 0.7 GB | 1.2 GB | 0.21 s |
-| Forebay primed + tuned | 23,300/s | x14.8 | 1.0 GB | 1.5 GB | 1.83 s |
+<!-- zoo:rates -->
 
-The first batch from the tars takes 23.85 s because the processes that run open_clip's
-tokenizer have to start.
+=== "A100"
+
+    A100 40 GB with 16 CPU cores. Each repeat ran for at least 8 s (quick run).
+
+    | Loader | Rate | vs optimised PyTorch | RAM added | VRAM added | First batch |
+    |---|---:|---:|---:|---:|---:|
+    | Original loader (28 workers) | 1,981/s | 0.46× | 26.01 GiB | 0.30 GiB | 5.81 s |
+    | Optimised PyTorch (16 workers) | 4,300/s | 1.00× | 6.99 GiB | 0.33 GiB | 1.81 s |
+    | Forebay default | 7,439/s | 1.73× | 1.19 GiB | 0.75 GiB | 0.19 s |
+    | Forebay primed | 18,226/s | 4.24× | 0.95 GiB | 0.69 GiB | 0.21 s |
+
+=== "Local Ryzen"
+
+    Ryzen 5 3600 with an RTX 2060 SUPER. Each repeat ran for at least 8 s (quick run).
+
+    | Loader | Rate | vs optimised PyTorch | RAM added | VRAM added | First batch |
+    |---|---:|---:|---:|---:|---:|
+    | Original loader (12 workers) | 1,206/s | 0.52× | 7.39 GiB | 0.15 GiB | 4.82 s |
+    | Optimised PyTorch (12 workers) | 2,338/s | 1.00× | 3.64 GiB | 0.33 GiB | 2.54 s |
+    | Forebay default | 4,650/s | 1.99× | 1.20 GiB | 0.91 GiB | 0.48 s |
+    | Forebay primed | 11,499/s | 4.92× | 1.32 GiB | 0.72 GiB | 0.39 s |
+
+<!-- /zoo:rates -->
+
+The first batch includes starting the workers and opening the shards.
 
 ## Caveats
 

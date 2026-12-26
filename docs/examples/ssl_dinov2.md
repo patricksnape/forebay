@@ -60,17 +60,36 @@ These results are for 500 ImageNet classes.
 
 ## Throughput
 
-The workload is batches of 64 images: 128 global crops, 512 local crops and 128 masks, normalised and delivered to the GPU.
-Rates count images, not crops. The machine had a Ryzen 5 3600 (6 cores) and an RTX 2060 SUPER, and the data was in the page
-cache. "Primed" reads a copy prepared with [`prime_for`][forebay.priming.prime_for]. To reproduce, run
-`python zoo/ssl_dinov2/bench.py IMAGE_FOLDER INDEX_DIR BAKE_DIR DINOV2_DIR`.
+The workload is batches of 64 images: 128 global crops, 512 local crops and 128 masks, normalised and delivered to the GPU. Rates count images.
+See [Performance](../performance/index.md#method) for the timing and memory measurements.
 
-| loader | rate | vs original | RAM added | first batch |
-|---|---|---|---|---|
-| DINOv2 (12 workers) | 296/s | | 3.7 GB | 4.73 s |
-| PyTorch, optimised (12 workers) | 1,589/s | x5.4 | 2.2 GB | 1.38 s |
-| Forebay as-is (JPEG folder) | 6,758/s | x22.9 | 0.2 GB | 0.15 s |
-| Forebay primed + tuned | 7,637/s | x25.8 | 3.3 GB | 1.66 s |
+To reproduce the workload, run `python zoo/ssl_dinov2/bench.py IMAGE_FOLDER INDEX_DIR BAKE_DIR DINOV2_DIR`.
+
+<!-- zoo:rates -->
+
+=== "A100"
+
+    A100 40 GB with 16 CPU cores. Each repeat ran for at least 8 s (quick run).
+
+    | Loader | Rate | vs optimised PyTorch | RAM added | VRAM added | First batch |
+    |---|---:|---:|---:|---:|---:|
+    | Original loader (16 workers) | 617/s | 0.23× | 6.89 GiB | 0.13 GiB | 2.73 s |
+    | Optimised PyTorch (16 workers) | 2,625/s | 1.00× | 3.84 GiB | 1.00 GiB | 1.13 s |
+    | Forebay default | 9,851/s | 3.75× | 0.24 GiB | 0.66 GiB | 0.09 s |
+    | Forebay primed | 13,742/s | 5.23× | 0.23 GiB | 0.31 GiB | 0.08 s |
+
+=== "Local Ryzen"
+
+    Ryzen 5 3600 with an RTX 2060 SUPER. Each repeat ran for at least 8 s (quick run).
+
+    | Loader | Rate | vs optimised PyTorch | RAM added | VRAM added | First batch |
+    |---|---:|---:|---:|---:|---:|
+    | Original loader (10 workers) | 278/s | 0.17× | 3.11 GiB | 0.13 GiB | 3.05 s |
+    | Optimised PyTorch (8 workers) | 1,595/s | 1.00× | 2.21 GiB | 0.98 GiB | 0.90 s |
+    | Forebay default | 6,733/s | 4.22× | 0.23 GiB | 0.50 GiB | 0.15 s |
+    | Forebay primed | 7,706/s | 4.83× | 3.26 GiB | 0.31 GiB | 1.69 s |
+
+<!-- /zoo:rates -->
 
 The optimised PyTorch loader is `reference_optimized.py`. Its workers decode with torchvision and cut the crops from
 tensors, and the colour changes run on the GPU over whole batches.

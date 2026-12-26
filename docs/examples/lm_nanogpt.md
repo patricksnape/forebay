@@ -56,13 +56,38 @@ nanoGPT covers 63% of the windows with as many draws as Forebay makes in an epoc
 
 ## Throughput
 
-The workload is batches of 12 x 1,024 IDs, delivered to the GPU. The machine had a Ryzen 5
-3600 and an RTX 2060 SUPER, and the data was in the page cache. To reproduce, run
-`python zoo/lm_nanogpt/bench.py OUT`.
+The workload is batches of 12 x 1,024 IDs, delivered to the GPU.
+See [Performance](../performance/index.md#method) for the timing and memory measurements.
 
-| nanoGPT `get_batch` | Forebay as-is (`Shuffle.GLOBAL`) | Forebay `Blocks` |
-|---|---|---|
-| 24,528/s | 63,924/s (x2.6) | 48,162/s (x2.0) |
+To reproduce the workload, run `python zoo/lm_nanogpt/bench.py OUT`.
+
+<!-- zoo:rates -->
+
+=== "A100"
+
+    A100 40 GB with 16 CPU cores. Each repeat ran for at least 8 s (quick run).
+
+    | Loader | Rate | vs optimised PyTorch | RAM added | VRAM added | First batch |
+    |---|---:|---:|---:|---:|---:|
+    | Original loader | 13,250/s | 0.22× | 0.02 GiB | 0.00 GiB | 0.00 s |
+    | Optimised PyTorch | 61,525/s | 1.00× | 0.03 GiB | 0.08 GiB | 0.00 s |
+    | Forebay default | 135,439/s | 2.20× | 0.25 GiB | 0.03 GiB | 0.04 s |
+    | Forebay tuned | 139,337/s | 2.26× | 0.25 GiB | 0.03 GiB | 0.05 s |
+    | Forebay default, Blocks (1 MiB reads) | 111,144/s | — | 0.40 GiB | 0.03 GiB | 0.11 s |
+
+=== "Local Ryzen"
+
+    Ryzen 5 3600 with an RTX 2060 SUPER. Each repeat ran for at least 8 s (quick run).
+
+    | Loader | Rate | vs optimised PyTorch | RAM added | VRAM added | First batch |
+    |---|---:|---:|---:|---:|---:|
+    | Original loader | 24,102/s | 0.17× | 0.01 GiB | — | 0.00 s |
+    | Optimised PyTorch | 139,632/s | 1.00× | 1.03 GiB | — | 0.00 s |
+    | Forebay default | 215,545/s | 1.54× | 0.25 GiB | — | 0.15 s |
+    | Forebay tuned | 210,548/s | 1.51× | 0.25 GiB | — | 0.15 s |
+    | Forebay default, Blocks (1 MiB reads) | 163,972/s | — | 0.39 GiB | — | 0.20 s |
+
+<!-- /zoo:rates -->
 
 For a corpus that does not fit in memory, [Language
 models](../guides/language-models.md#performance) compares the loaders with a cold cache.

@@ -68,19 +68,38 @@ total variation distance between two distributions, and is 0 when they are ident
 ## Throughput
 
 The workload is the spleen task with 4 patches of 96 x 96 x 96 per volume, in batches of 8.
-Rates are samples per second in steady state, each the median of alternating runs. The
-machine had an A100-SXM4-80GB, 16 CPU cores and 64 GiB of RAM (Modal), and the data was in
-the page cache. [Performance](../performance/index.md) describes the method.
+See [Performance](../performance/index.md#method) for the timing and memory measurements.
 
-| loader | rate | vs original | RAM added | VRAM added | first batch |
-|---|---|---|---|---|---|
-| MONAI CacheDataset (workers 8) | 29/s |  | 3.2 GB | 0.1 GB | 2.70 s |
-| Forebay (ingested volumes) | 2,163/s | x74.3 | 1.9 GB | 0.8 GB | 0.70 s |
-| Forebay + window plan | 1,906/s | x65.5 | 3.1 GB | 0.8 GB | 1.46 s |
+<!-- zoo:rates -->
 
-The GPU sets the pace for both Forebay rows. It is 93% to 94% busy decompressing chunks
-with nvCOMP and gathering the patches. When the volumes are in the page cache, the plain
-plan is faster than the window plan.
+=== "A100"
+
+    A100 40 GB with 16 CPU cores. Each repeat ran for at least 8 s (quick run).
+
+    | Loader | Rate | vs optimised PyTorch | RAM added | VRAM added | First batch |
+    |---|---:|---:|---:|---:|---:|
+    | Original loader (5 workers) | 61.45/s | 0.05× | 3.49 GiB | 0.11 GiB | 2.58 s |
+    | Optimised PyTorch (0 workers) | 1,298/s | 1.00× | 0.76 GiB | 1.43 GiB | 1.89 s |
+    | Forebay default | 2,055/s | 1.58× | 1.57 GiB | 0.69 GiB | 0.37 s |
+    | Forebay tuned | 18,709/s | 14.41× | 2.17 GiB | 1.34 GiB | 0.47 s |
+    | Forebay default + window plan | 2,010/s | — | 2.80 GiB | 0.72 GiB | 0.59 s |
+
+=== "Local Ryzen"
+
+    Ryzen 5 3600 with an RTX 2060 SUPER. Each repeat ran for at least 20 s.
+
+    | Loader | Rate | vs optimised PyTorch | RAM added | VRAM added | First batch |
+    |---|---:|---:|---:|---:|---:|
+    | Original loader (8 workers) | 36.44/s | 0.02× | 2.93 GiB | 0.11 GiB | 6.20 s |
+    | Optimised PyTorch (0 workers) | 2,017/s | 1.00× | 0.80 GiB | 1.41 GiB | 6.64 s |
+    | Forebay default | 3,064/s | 1.52× | 1.59 GiB | 0.91 GiB | 1.19 s |
+    | Forebay tuned | 8,617/s | 4.27× | 1.56 GiB | 1.25 GiB | 1.19 s |
+    | Forebay default + window plan | 1,465/s | — | 2.76 GiB | 0.88 GiB | 1.99 s |
+
+<!-- /zoo:rates -->
+
+The optimised PyTorch loader keeps the volumes on the GPU. The local Forebay run caches
+256 MiB of decompressed chunks by default. Tuning selected 1 GiB. The A100 run used no default cache.
 
 ## Caveats
 

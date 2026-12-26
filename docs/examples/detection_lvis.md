@@ -100,29 +100,34 @@ identical and 1 when they have nothing in common.
 
 ## Throughput
 
-The workload is repeat-factor sampling with aspect grouping in batches of 16. Rates are
-samples per second in steady state, each the median of alternating runs. The machine had
-an A100-SXM4-40GB, 16 CPU cores and 64 GiB of RAM (Modal), and the data was in the page
-cache. "As-is" reads the source files in place with the default settings. "Primed" reads a
-copy of the data prepared with [`prime_for`][forebay.priming.prime_for]. "Tuned" uses the
-settings that [`tune`][forebay.tune] measured on this machine.
-[Performance](../performance/index.md) describes the method.
+The workload is repeat-factor sampling with aspect grouping in batches of 16.
+See [Performance](../performance/index.md#method) for the timing and memory measurements.
 
-| loader | rate | vs original | RAM added | VRAM added | first batch |
-|---|---|---|---|---|---|
-| detectron2 mapper (workers 12) | 851/s |  | 1.9 GB | 0.1 GB | 0.97 s |
-| Forebay as-is (JPEGs in place) | 7,532/s | x8.9 | 1.0 GB | 0.8 GB | 0.38 s |
-| Forebay primed + tuned | 9,740/s | x11.4 | 1.0 GB | 0.8 GB | 0.40 s |
+<!-- zoo:rates -->
 
-The ratios here are too high. The original loader's rate comes from a port that is slower
-than the one in `reference.py`, which runs 1.3 times as fast on a desktop.
+=== "A100"
 
-The CPU sets the pace. Decoding the JPEGs at full size keeps all 16 cores busy, while the
-GPU is 56% busy as-is and 75% busy with the primed copy.
+    A100 40 GB with 16 CPU cores. Each repeat ran for at least 8 s (quick run).
 
-Priming adds 29% here, less than in the examples that train on small crops. Most COCO
-images are smaller than the 800-pixel short side, so the primed copy stores them at about
-their original size.
+    | Loader | Rate | vs optimised PyTorch | RAM added | VRAM added | First batch |
+    |---|---:|---:|---:|---:|---:|
+    | Original loader (21 workers) | 822/s | 0.82× | 4.37 GiB | 0.18 GiB | 1.31 s |
+    | Optimised PyTorch (21 workers) | 1,005/s | 1.00× | 3.39 GiB | 0.23 GiB | 1.09 s |
+    | Forebay default | 6,703/s | 6.67× | 1.04 GiB | 0.41 GiB | 0.37 s |
+    | Forebay primed | 7,080/s | 7.04× | 1.03 GiB | 0.41 GiB | 0.31 s |
+
+=== "Local Ryzen"
+
+    Ryzen 5 3600 with an RTX 2060 SUPER. Each repeat ran for at least 8 s (quick run).
+
+    | Loader | Rate | vs optimised PyTorch | RAM added | VRAM added | First batch |
+    |---|---:|---:|---:|---:|---:|
+    | Original loader (8 workers) | 426/s | 0.29× | 0.79 GiB | 0.14 GiB | 0.99 s |
+    | Optimised PyTorch (12 workers) | 1,463/s | 1.00× | 0.53 GiB | 0.28 GiB | 0.56 s |
+    | Forebay default | 4,274/s | 2.92× | 1.03 GiB | 0.50 GiB | 0.60 s |
+    | Forebay primed | 5,579/s | 3.81× | 1.04 GiB | 0.50 GiB | 0.58 s |
+
+<!-- /zoo:rates -->
 
 ## Caveats
 

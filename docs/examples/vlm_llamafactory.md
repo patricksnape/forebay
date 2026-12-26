@@ -52,17 +52,29 @@ images.
 
 ## Throughput
 
-The workload is batches of 8 conversations with 10 photos on average, padded, normalised and delivered to the GPU. Rates
-count conversations. The machine had a Ryzen 5 3600 (6 cores) and an RTX 2060 SUPER, and the data was in the page cache.
-To reproduce, run `python zoo/vlm_llamafactory/bench.py DATA PRIMED_DIR MODEL_DIR LLAMAFACTORY_DIR`.
+The workload is batches of 8 conversations with 10 photos on average, padded, normalised and delivered to the GPU. Rates count conversations.
+See [Performance](../performance/index.md#method) for the timing and memory measurements.
 
-| loader | rate | vs original | RAM added | first batch |
-|---|---|---|---|---|
-| LlamaFactory (8 workers) | 123/s | | 3.6 GB | 1.23 s |
-| PyTorch, optimised (12 workers) | 920/s | x7.5 | 1.4 GB | 0.78 s |
-| Forebay as-is (JPEG files) | 1,079/s | x8.7 | 0.6 GB | 0.64 s |
-| Forebay tuned | 1,364/s | x11.0 | 0.7 GB | 0.63 s |
-| Forebay primed + tuned | 1,805/s | x14.6 | 0.7 GB | 0.66 s |
+To reproduce the workload, run `python zoo/vlm_llamafactory/bench.py DATA PRIMED_DIR MODEL_DIR LLAMAFACTORY_DIR`.
+
+<!-- zoo:rates -->
+
+=== "A100"
+
+    No measurement is available for this machine.
+
+=== "Local Ryzen"
+
+    Ryzen 5 3600 with an RTX 2060 SUPER. Each repeat ran for at least 8 s (quick run).
+
+    | Loader | Rate | vs optimised PyTorch | RAM added | VRAM added | First batch |
+    |---|---:|---:|---:|---:|---:|
+    | Original loader (8 workers) | 120/s | 0.13× | 2.37 GiB | 0.49 GiB | 1.26 s |
+    | Optimised PyTorch (12 workers) | 915/s | 1.00× | 1.02 GiB | 0.70 GiB | 0.66 s |
+    | Forebay default | 1,087/s | 1.19× | 0.69 GiB | 0.75 GiB | 0.67 s |
+    | Forebay primed | 1,807/s | 1.98× | 0.74 GiB | 0.66 GiB | 0.67 s |
+
+<!-- /zoo:rates -->
 
 The optimised PyTorch loader is `reference_optimized.py`. It starts from conversations that are already tokenized, with their
 image sizes and positions. Its workers decode and resize with torchvision and send uint8 patches, and the GPU does the rest.

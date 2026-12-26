@@ -1,126 +1,184 @@
 # Performance
 
-The [loader zoo](../examples/index.md) measures how quickly each loader supplies the inputs for a
-particular training workload. The table distinguishes three configurations where measurements are
-available.
-
-1. **Original** uses the upstream loader or the port identified in the recipe. For PyTorch
-   DataLoader baselines, the table gives the measured worker count.
-2. **As-is** reads the source data using the preparation and decoder listed for that workload.
-3. **Optimised** changes the stored layout, the runtime settings or the pipeline. The cell names which,
-   because it is not the same change for every workload.
-
-Every ratio compares Forebay with the loader the project ships, at the worker count the table gives.
-None of them compares it with the fastest loader you could write in PyTorch.
-
-The ratios for lerobot_pusht, av2_cbgs and detection_lvis are too high. Their original-loader rates come
-from ports that are slower than the ones in the zoo now. On a desktop, the zoo's ports run 3.3, 1.8 and 1.3
-times as fast as the ones measured here.
-
-For a comparison with the model running, see [Comparing Forebay with a PyTorch DataLoader](pytorch.md).
-It follows two workloads from the first batch through training and a mid-epoch restart.
-[Comparing Forebay with other data loaders](loaders.md) runs DALI, FFCV, WebDataset, Mosaic Streaming, SPDL and
-PyTorch on the same images.
+The [loader zoo](../examples/index.md) measures how quickly each loader supplies batches.
+Each example checks outputs against a reference loader. For random transforms the checks
+compare distributions. To measure a training loop, see [Comparing Forebay with a PyTorch
+DataLoader](pytorch.md). [Other data loaders](loaders.md) compares DALI, FFCV, WebDataset,
+Mosaic Streaming, SPDL and PyTorch on the same images.
 
 ## Method
 
-- Each recipe reports which outputs it checked against the reference loader and the tolerance used
-  for pixel or audio differences. Throughput measures batch delivery. End-to-end training time
-  also depends on the model.
-- Rates are steady-state samples per second unless the row specifies another unit, such as views per
-  second. The reported rates are medians of three runs after warm-up, alternating loaders between runs.
-- Data is warm in the page cache where it fits. The harness reads it in first, and says so when it does not
-  fit. Steady numbers need that warm-up to finish before timing starts. Comparing loaders on different datasets
-  (Forebay against FFCV's format, say) that together exceed the RAM, warm each dataset right before its loader
-  and run that loader's repeats back to back. Alternating between them left the kernel reclaiming pages during
-  the next run: on the desktop, Forebay's rate then varied from 8k to 18k images/s, against 17.3k to 17.9k back
-  to back.
-- The machine is a Modal container with an A100-SXM4-80GB (5 NVDEC engines, a hardware JPEG engine, PCIe 4),
-  16 CPU cores and 64 GiB of RAM. The data is copied to the container's local disk first. Every entry ran once,
-  in one container, with `bench/modal/runbook.py` (`--steps zoo`); `bench/modal/zoo_tables.py` writes these
-  tables from its results. detection_lvis, video_multiview, faces_star and s2v_talkverse were re-run after
-  fixes on an A100-SXM4-40GB, the same chip with half the HBM.
-- Each run measures its batches or 20 seconds, whichever comes first, but at least 10 batches, after a warm-up
-  of its batches or 10 seconds.
-- The multi-GPU figures in [Choosing settings](../concepts/performance.md#measured-on-4-a100s) come from
-  [`bench/train/multigpu.py`](https://github.com/patricksnape/forebay/blob/main/bench/train/multigpu.py). It runs N data-parallel ranks as processes or from one process, as
-  simulated machines with their own share of the cores, pinned or not, with or without a training step and DDP,
-  and reports images/s, the wait per step and the machine's RAM.
-- To reproduce one entry, run `python zoo/<entry>/bench.py ...`. Each bench script's header lists its
-  arguments. `ZOO_PROFILE_ONLY=1` prints a `resources:` line per profile. Each run keeps its
-  [`forebay.trace`][forebay.trace] and [`explain`][forebay.explain.Report] profiles.
+Choose a machine in the tabs. The same selection applies on the example pages.
+
+- **A100** uses a Modal A100-SXM4-40GB with 16 CPU cores. Video decoding runs on the CPU.
+- **Local Ryzen** uses a Ryzen 5 3600 with six cores, 12 threads and an RTX 2060 SUPER with 8 GB of VRAM.
+
+Rates are medians of three alternating runs after warm-up. Each run measures at least ten batches.
+The local MONAI and CINIC-10 measurements use 20 seconds per repeat. All other measurements use
+the zoo's quick mode with eight seconds per repeat. Quick mode skips a separate tuned row when
+a primed row is available. The A100 measurements used the previous patch settings and existing primed datasets.
+The local MONAI run uses the 256 MiB GPU cache, and CINIC-10 uses a fresh primed copy.
+
+The **original** loader follows the upstream recipe. **Optimised PyTorch** uses the zoo's optimised
+implementation. **Forebay default** uses the entry's input data and pipeline. **Tuned** uses
+settings measured on the machine. **Primed** reads a prepared copy with tuned settings.
+A dash means that no rate was recorded for that configuration. The example pages list additional
+variants, worker counts and first-batch times.
+
+To repeat the two full desktop runs with the datasets installed, run
+`python zoo/run.py medical_monai cinic10_lance --primes NEW_DIRECTORY --out RESULTS`.
+Use a new directory to measure codec selection. Add `--quick` for the shorter measurement.
 
 ## Throughput
 
-| entry | original | Forebay as-is | Forebay optimised |
-|---|---|---|---|
-| [image_cls_timm](../examples/image_cls_timm.md) (ImageNet-500, RandAugment + erasing + mixup) | 2,069/s (timm DataLoader (workers 12)) | 15,102/s (x7.3) | 29,179/s (x14.1) (Forebay primed + tuned) |
-| [clip_wds](../examples/clip_wds.md) (COCO wds, B 256) | 1,578/s (open_clip wds (workers 12)) | 7,419/s (x4.7) | 23,300/s (x14.8) (Forebay primed + tuned) |
-| [metric_learning](../examples/metric_learning.md) (ImageNet-500, 64 x 4, B 256) | 2,615/s (PML + ImageFolder (workers 12)) | 28,986/s (x11.1) | 33,014/s (x12.6) (Forebay primed + tuned) |
-| [detection_lvis](../examples/detection_lvis.md) (RFS + aspect grouping, B 16) | 851/s (detectron2 mapper (workers 12)) | 7,532/s (x8.9) | 9,740/s (x11.4) (Forebay primed + tuned) |
-| [sd_kohya](../examples/sd_kohya.md) (COCO + LVIS tags, 13 buckets, B 8) | 606/s (kohya dataset (workers 12)) | 5,635/s (x9.3) | 6,369/s (x10.5) (Forebay primed + tuned) |
-| [landmarks_rwsa](../examples/landmarks_rwsa.md) (WFLW faces, 256^2 + 98 heatmaps, B 32) | 988/s (RwSa AlignmentDataset, heatmaps + edge maps (workers 12)) | 19,107/s (x19.3) | 20,933/s (x21.2) (Forebay tuned) |
-| [cinic10_lance](../examples/cinic10_lance.md) (CINIC-10 test, Lance in place, B 64) | 14,671/s (recipe (Lance take + PIL, workers 12)) | 59,696/s (x4.1) | 61,635/s (x4.2) (Forebay primed + tuned) |
-| [flickr8k_clip](../examples/flickr8k_clip.md) (Flickr8k images + captions, Lance, B 32) | 1,216/s (recipe (Lance take + OpenCV, workers 12)) | 8,972/s (x7.4) | 10,402/s (x8.6) (Forebay primed + tuned) |
-| [flow_raft](../examples/flow_raft.md) (Sintel pairs + flow, B 6) | 108/s (RAFT FlowDataset (workers 12)) | 1,200/s (x11.1) | 1,612/s (x14.9) (Forebay primed + tuned) |
-| [medical_monai](../examples/medical_monai.md) (MSD spleen, 96^3 x 4 per volume, B 8) | 29/s (MONAI CacheDataset (workers 8)) | 2,163/s (x74.3) | 1,906/s (x65.5) (Forebay + window plan) |
-| [video_multiview](../examples/video_multiview.md) (K400 val, 5 clips x 3 crops, views/s) | 552/s (mmaction-style decord (workers 12)) | 290/s (x0.5) | 946/s (x1.7) (Forebay ingested + pool + hybrid decode) |
-| [faces_star](../examples/faces_star.md) (300VW, 8 x 256^2 clips, B 8) | 195/s (STAR clip loader (workers 12)) | 411/s (x2.1) | 3,220/s (x16.5) (Forebay on STAR's JPEG frames (image clips)) |
-| [lerobot_pusht](../examples/lerobot_pusht.md) (pusht, 2 x 96^2 frames + state + 16-step actions, B 64) | 828/s (LeRobot __getitem__ path, ported (workers 8)) | 20,482/s (x24.7) | 24,356/s (x29.4) (Forebay tuned) |
-| [s2v_talkverse](../examples/s2v_talkverse.md) (145 x 720p-bucket frames + 16 kHz audio + text embedding + reference frame, B 1) | 0.60/s (TalkVerse dataset (3 workers)) | 7.33/s (x12.1) | 7.41/s (x12.3) (Forebay primed (CPU)) |
-| [asr_lhotse](../examples/asr_lhotse.md) (LibriSpeech 100 h, 16 kHz, 200 s budget batches) | 1,561/s (Lhotse DynamicBucketingSampler + collate_audio (workers 12)) | 5,722/s (x3.7) | 6,479/s (x4.2) (Forebay tuned) |
-| [av2_cbgs](../examples/av2_cbgs.md) (AV2 val, 7 ring cameras at 256 x 512, CBGS, B 4) | 70/s (mmdet3d path ported: CBGS + cv2 multi-view load (workers 12)) | 381/s (x5.5) |  |
-| [ava256](../examples/ava256.md) (8 cameras of one capture, B 16) | 20/s (official loader (workers 4)) | 698/s (x35.3) | 2,802/s (x141.6) (Forebay primed + tuned) |
-| [detection_yolo](../examples/detection_yolo.md) (LVIS val2017, imgsz 640, Mosaic + perspective + HSV + flip, B 16) | 1,167/s (ultralytics YOLODataset (workers 12)) | 2,363/s (x2.0) | 6,266/s (x5.4) (Forebay primed + tuned) |
+Rates count samples per second. Multiview counts views, MONAI counts patches and TalkVerse counts clips.
+TalkVerse uses the 720 bucket on the A100 and 480 on the desktop because 720 exceeded local GPU memory.
 
-ava256's official loader reads the 40,110 (frame, camera) samples whose files exist, as Forebay's index does:
-the published capture lists 5 frames with no mesh, texture or head pose, and 31 camera images its zips do not
-hold. At 4 workers the official loader adds 8.8 GB of RAM.
+<!-- zoo:rates -->
+
+=== "A100"
+
+    | Workload | Original | Optimised PyTorch | Forebay default | Forebay tuned | Forebay primed |
+    |---|---:|---:|---:|---:|---:|
+    | [cinic10_lance](../examples/cinic10_lance.md#throughput) | 16,157/s | 33,113/s | 57,352/s | — | 130,218/s |
+    | [flickr8k_clip](../examples/flickr8k_clip.md#throughput) | 870/s | 5,656/s | 8,157/s | — | 24,256/s |
+    | [metric_learning](../examples/metric_learning.md#throughput) | 3,388/s | 8,308/s | 26,856/s | — | 28,919/s |
+    | [ssl_dinov2](../examples/ssl_dinov2.md#throughput) | 617/s | 2,625/s | 9,851/s | — | 13,742/s |
+    | [scenes_vggt](../examples/scenes_vggt.md#throughput) | 128/s | 572/s | 2,525/s | — | 3,725/s |
+    | [detection_lvis](../examples/detection_lvis.md#throughput) | 822/s | 1,005/s | 6,703/s | — | 7,080/s |
+    | [clip_wds](../examples/clip_wds.md#throughput) | 1,981/s | 4,300/s | 7,439/s | — | 18,226/s |
+    | [medical_monai](../examples/medical_monai.md#throughput) | 61.45/s | 1,298/s | 2,055/s | 18,709/s | — |
+    | [flow_raft](../examples/flow_raft.md#throughput) | 145/s | 216/s | 1,065/s | — | 1,825/s |
+    | [video_multiview](../examples/video_multiview.md#throughput) | 594/s | 735/s | 1,293/s | 1,296/s | — |
+    | [image_cls_timm](../examples/image_cls_timm.md#throughput) | 3,776/s | 4,162/s | 23,243/s | — | 27,620/s |
+    | [sd_kohya](../examples/sd_kohya.md#throughput) | 1,289/s | 2,408/s | 6,160/s | — | 6,300/s |
+    | [faces_star](../examples/faces_star.md#throughput) | 216/s | 182/s | 496/s | — | 2,475/s |
+    | [landmarks_rwsa](../examples/landmarks_rwsa.md#throughput) | 206/s | 2,789/s | 18,437/s | 19,266/s | — |
+    | [asr_lhotse](../examples/asr_lhotse.md#throughput) | — | — | — | — | — |
+    | [s2v_talkverse](../examples/s2v_talkverse.md#throughput) | 1.23/s | 12.66/s | 27.38/s | — | 28.23/s |
+    | [t2v_wan](../examples/t2v_wan.md#throughput) | 79.31/s | 123/s | 423/s | 483/s | — |
+    | [lerobot_pusht](../examples/lerobot_pusht.md#throughput) | 15,001/s | 15,515/s | 19,132/s | 22,307/s | — |
+    | [av2_cbgs](../examples/av2_cbgs.md#throughput) | 164/s | 294/s | 365/s | — | 2,290/s |
+    | [ava256](../examples/ava256.md#throughput) | 62.41/s | 771/s | 1,720/s | — | 2,025/s |
+    | [detection_yolo](../examples/detection_yolo.md#throughput) | 1,442/s | 1,977/s | 4,784/s | — | 4,794/s |
+    | [mnist_from_loader](../examples/mnist_from_loader.md#throughput) | 35,682/s | 859,043/s | 215,130/s | 324,942/s | — |
+    | [lm_nanogpt](../examples/lm_nanogpt.md#throughput) | 13,250/s | 61,525/s | 135,439/s | 139,337/s | — |
+    | [lm_megatron](../examples/lm_megatron.md#throughput) | 2,696/s | 6,195/s | 46,791/s | 46,163/s | — |
+    | [sft_trl](../examples/sft_trl.md#throughput) | 2,721/s | 30,074/s | 54,185/s | 54,565/s | — |
+    | [vlm_llamafactory](../examples/vlm_llamafactory.md#throughput) | — | — | — | — | — |
+
+=== "Local Ryzen"
+
+    | Workload | Original | Optimised PyTorch | Forebay default | Forebay tuned | Forebay primed |
+    |---|---:|---:|---:|---:|---:|
+    | [cinic10_lance](../examples/cinic10_lance.md#throughput) | 13,579/s | 49,355/s | 170,023/s | 172,989/s | 507,122/s |
+    | [flickr8k_clip](../examples/flickr8k_clip.md#throughput) | 1,132/s | 4,086/s | 5,203/s | — | 47,103/s |
+    | [metric_learning](../examples/metric_learning.md#throughput) | 1,766/s | 5,741/s | 17,755/s | — | 19,299/s |
+    | [ssl_dinov2](../examples/ssl_dinov2.md#throughput) | 278/s | 1,595/s | 6,733/s | — | 7,706/s |
+    | [scenes_vggt](../examples/scenes_vggt.md#throughput) | 44.53/s | 496/s | 1,581/s | — | 2,576/s |
+    | [detection_lvis](../examples/detection_lvis.md#throughput) | 426/s | 1,463/s | 4,274/s | — | 5,579/s |
+    | [clip_wds](../examples/clip_wds.md#throughput) | 1,206/s | 2,338/s | 4,650/s | — | 11,499/s |
+    | [medical_monai](../examples/medical_monai.md#throughput) | 36.44/s | 2,017/s | 3,064/s | 8,617/s | — |
+    | [flow_raft](../examples/flow_raft.md#throughput) | 44.54/s | 182/s | 639/s | — | 1,071/s |
+    | [video_multiview](../examples/video_multiview.md#throughput) | 208/s | 368/s | 846/s | 931/s | — |
+    | [image_cls_timm](../examples/image_cls_timm.md#throughput) | 2,165/s | 2,627/s | 16,140/s | — | 17,715/s |
+    | [sd_kohya](../examples/sd_kohya.md#throughput) | 311/s | 1,265/s | 4,426/s | — | 4,181/s |
+    | [faces_star](../examples/faces_star.md#throughput) | 118/s | 215/s | 328/s | — | 2,164/s |
+    | [landmarks_rwsa](../examples/landmarks_rwsa.md#throughput) | 22.86/s | 1,330/s | 14,605/s | 15,236/s | — |
+    | [asr_lhotse](../examples/asr_lhotse.md#throughput) | 1,092/s | 1,816/s | 2,431/s | 3,165/s | — |
+    | [s2v_talkverse](../examples/s2v_talkverse.md#throughput) | 0.59/s | 4.63/s | 10.32/s | — | 10.48/s |
+    | [t2v_wan](../examples/t2v_wan.md#throughput) | 41.51/s | 58.47/s | 501/s | 502/s | — |
+    | [lerobot_pusht](../examples/lerobot_pusht.md#throughput) | 15,160/s | 19,893/s | 28,580/s | 28,692/s | — |
+    | [av2_cbgs](../examples/av2_cbgs.md#throughput) | 70.18/s | 173/s | 245/s | — | 1,764/s |
+    | [ava256](../examples/ava256.md#throughput) | 10.76/s | 157/s | 844/s | — | 1,342/s |
+    | [detection_yolo](../examples/detection_yolo.md#throughput) | 485/s | 553/s | 4,205/s | — | 3,850/s |
+    | [mnist_from_loader](../examples/mnist_from_loader.md#throughput) | 48,615/s | 995,202/s | 660,630/s | 796,418/s | — |
+    | [lm_nanogpt](../examples/lm_nanogpt.md#throughput) | 24,102/s | 139,632/s | 215,545/s | 210,548/s | — |
+    | [lm_megatron](../examples/lm_megatron.md#throughput) | 6,358/s | 14,475/s | 78,554/s | 79,828/s | — |
+    | [sft_trl](../examples/sft_trl.md#throughput) | 5,177/s | 35,922/s | 70,698/s | 70,864/s | — |
+    | [vlm_llamafactory](../examples/vlm_llamafactory.md#throughput) | 120/s | 915/s | 1,087/s | — | 1,807/s |
+
+<!-- /zoo:rates -->
 
 ## Memory and time to the first batch
 
-RAM is the peak of the container's anonymous and shared memory (`AnonPages` + `Shmem` in its
-`/proc/meminfo`): the container holds only the bench, each page counts once, DataLoader workers' shared memory
-included, and the page cache, which holds the dataset, is excluded. The sandbox hides the per-process figures
-(`zoo/_bench.py` uses the PSS of the loader's process tree where it can). The figure is what the loader added
-over the moment it started, since the interpreter, the libraries and the CUDA context are there for every
-loader. VRAM is the peak of the GPU's used memory, also as added; the bench is the GPU's only user. First batch is the time in seconds from building the loader to its first batch, warm,
-as a median. The bench reports the first run in a process, which includes worker start-up and kernel
-compiles, as "cold".
+Each cell gives added RAM in GiB, added VRAM in GiB and seconds to the first batch after warm-up.
+The benchmark subtracts memory already in use when each loader starts. The A100 run measures
+the container's memory and device-wide VRAM. The desktop run measures proportional memory
+across the process tree and the process's VRAM. Compare memory within each machine.
+A dash in the VRAM column means the benchmark could not read GPU memory usage.
 
-| entry | original: RAM / VRAM / first batch | Forebay as-is | Forebay, the last row of the throughput table |
-|---|---|---|---|
-| image_cls_timm | +6.2 / +0.4 / 2.34 s | +0.6 / +1.1 / 0.40 s | +0.9 / +0.6 / 0.89 s |
-| clip_wds | +10.1 / +0.3 / 3.09 s | +3.6 / +0.8 / 23.85 s | +1.0 / +1.5 / 1.83 s |
-| metric_learning | +5.8 / +0.3 / 1.97 s | +1.6 / +0.7 / 1.51 s | +1.5 / +0.4 / 0.53 s |
-| detection_lvis | +1.9 / +0.1 / 0.97 s | +1.0 / +0.8 / 0.38 s | +1.0 / +0.8 / 0.40 s |
-| sd_kohya | +1.5 / +0.0 / 1.05 s | +1.2 / +0.2 / 0.34 s | +0.3 / +0.0 / 0.08 s |
-| landmarks_rwsa | +3.9 / +0.2 / 1.24 s | +0.3 / +0.3 / 0.10 s | +0.0 / +0.0 / 0.08 s |
-| cinic10_lance | +0.8 / +0.0 / 0.53 s | +0.0 / +0.0 / 0.06 s | +0.0 / +0.0 / 0.06 s |
-| flickr8k_clip | +1.2 / +0.0 / 0.93 s | +0.1 / +0.1 / 0.06 s | +0.0 / +0.0 / 0.03 s |
-| flow_raft | +2.1 / +0.1 / 1.29 s | +0.5 / +0.3 / 0.33 s | +0.5 / +0.3 / 0.50 s |
-| medical_monai | +3.2 / +0.1 / 2.70 s | +1.9 / +0.8 / 0.70 s | +3.1 / +0.8 / 1.46 s |
-| video_multiview | +4.8 / +0.0 / 2.14 s | +0.3 / +1.0 / 0.55 s | +0.3 / +1.7 / 0.45 s |
-| faces_star | +2.5 / +0.1 / 1.23 s | +0.3 / +0.7 / 0.44 s | +0.4 / +0.0 / 0.13 s |
-| lerobot_pusht | +1.2 / +0.0 / 1.15 s | +0.3 / +0.0 / 0.12 s | +0.0 / +0.0 / 0.07 s |
-| s2v_talkverse | +22.8 / +2.9 / 6.86 s | +0.3 / +8.0 / 0.38 s | +0.2 / +5.0 / 0.57 s |
-| asr_lhotse | +1.4 / +0.0 / 0.60 s | +0.2 / +0.1 / 0.06 s | +0.2 / +0.1 / 0.06 s |
-| av2_cbgs | +1.2 / +0.0 / 1.33 s | +0.9 / +0.2 / 0.29 s | |
-| ava256 | +8.8 / +0.6 / 16.97 s | +0.9 / +2.0 / 0.23 s | +0.9 / +2.9 / 0.22 s |
-| detection_yolo | +2.4 / +0.0 / 0.92 s | +0.1 / +0.1 / 0.09 s | +0.4 / +0.2 / 0.09 s |
+<!-- zoo:memory -->
 
-Where the original loader's workers carry heavy state, Forebay adds less RAM: about 10x less for CLIP and AVA,
-7x for image_cls, 4x for RAFT and metric learning, 6x for faces and 16x for multiview. TalkVerse's workers add
-22.8 GB, Forebay 0.3 GB.
+=== "A100"
 
-Forebay uses more VRAM, up to +2.9 GB for decode buffers, output pools and a prefetched batch, and +8.0 GB for
-TalkVerse's 145-frame 720p clips decoded by NVDEC (+4.9 GB on the CPU path). Warm, it reaches its first batch
-sooner than the original loader on every entry except clip_wds as-is, whose 23.9 s is its tokenizer processes
-starting.
+    | Workload | Original | Optimised PyTorch | Forebay default | Forebay tuned | Forebay primed |
+    |---|---:|---:|---:|---:|---:|
+    | [cinic10_lance](../examples/cinic10_lance.md#throughput) | 1.25 / 0.00 / 0.83 | 5.84 / 0.00 / 8.10 | 0.13 / 0.00 / 0.06 | — | 0.35 / 0.00 / 0.20 |
+    | [flickr8k_clip](../examples/flickr8k_clip.md#throughput) | 2.95 / 0.02 / 1.87 | 9.67 / 0.02 / 102.98 | 0.08 / 0.00 / 0.06 | — | 0.04 / 0.00 / 0.04 |
+    | [metric_learning](../examples/metric_learning.md#throughput) | 12.74 / 0.30 / 2.35 | 3.08 / 0.33 / 1.11 | 1.60 / 0.66 / 0.52 | — | 1.42 / 0.38 / 0.29 |
+    | [ssl_dinov2](../examples/ssl_dinov2.md#throughput) | 6.89 / 0.13 / 2.73 | 3.84 / 1.00 / 1.13 | 0.24 / 0.66 / 0.09 | — | 0.23 / 0.31 / 0.08 |
+    | [scenes_vggt](../examples/scenes_vggt.md#throughput) | 12.36 / 0.86 / 6.86 | 3.25 / 1.85 / 5.21 | 1.05 / 3.42 / 0.21 | — | 0.95 / 3.41 / 0.21 |
+    | [detection_lvis](../examples/detection_lvis.md#throughput) | 4.37 / 0.18 / 1.31 | 3.39 / 0.23 / 1.09 | 1.04 / 0.41 / 0.37 | — | 1.03 / 0.41 / 0.31 |
+    | [clip_wds](../examples/clip_wds.md#throughput) | 26.01 / 0.30 / 5.81 | 6.99 / 0.33 / 1.81 | 1.19 / 0.75 / 0.19 | — | 0.95 / 0.69 / 0.21 |
+    | [medical_monai](../examples/medical_monai.md#throughput) | 3.49 / 0.11 / 2.58 | 0.76 / 1.43 / 1.89 | 1.57 / 0.69 / 0.37 | 2.17 / 1.34 / 0.47 | — |
+    | [flow_raft](../examples/flow_raft.md#throughput) | 3.87 / 0.13 / 1.56 | 2.99 / 0.32 / 0.91 | 0.53 / 0.31 / 0.13 | — | 0.50 / 0.28 / 0.11 |
+    | [video_multiview](../examples/video_multiview.md#throughput) | 8.68 / 0.00 / 3.63 | 4.10 / 0.40 / 1.55 | 0.28 / 0.91 / 0.19 | 0.01 / 0.09 / 0.14 | — |
+    | [image_cls_timm](../examples/image_cls_timm.md#throughput) | 4.10 / 0.48 / 2.39 | 3.11 / 0.48 / 1.59 | 0.59 / 0.72 / 0.14 | — | 3.39 / 0.53 / 0.47 |
+    | [sd_kohya](../examples/sd_kohya.md#throughput) | 4.86 / 0.05 / 0.91 | 1.52 / 0.07 / 0.75 | 1.25 / 0.35 / 0.28 | — | 1.24 / 0.22 / 0.17 |
+    | [faces_star](../examples/faces_star.md#throughput) | 8.19 / 0.10 / 3.58 | 1.51 / 0.19 / 1.20 | 0.54 / 0.13 / 0.21 | — | 0.26 / 0.03 / 0.07 |
+    | [landmarks_rwsa](../examples/landmarks_rwsa.md#throughput) | 7.83 / 0.02 / 6.42 | 2.12 / 0.24 / 1.30 | 0.35 / 0.19 / 0.07 | 0.36 / 0.06 / 0.07 | — |
+    | [asr_lhotse](../examples/asr_lhotse.md#throughput) | — | — | — | — | — |
+    | [s2v_talkverse](../examples/s2v_talkverse.md#throughput) | 57.62 / 4.88 / 11.01 | 10.88 / 5.47 / 2.22 | 0.68 / 8.23 / 0.53 | — | 0.14 / 4.80 / 0.51 |
+    | [t2v_wan](../examples/t2v_wan.md#throughput) | 4.96 / 0.00 / 0.89 | 2.98 / 0.35 / 0.66 | 0.41 / 0.97 / 0.11 | 0.15 / 0.00 / 0.07 | — |
+    | [lerobot_pusht](../examples/lerobot_pusht.md#throughput) | 4.61 / 0.06 / 4.87 | 4.77 / 0.04 / 5.05 | 0.25 / 0.00 / 0.15 | 0.26 / 0.00 / 0.09 | — |
+    | [av2_cbgs](../examples/av2_cbgs.md#throughput) | 1.77 / 0.04 / 1.19 | 1.58 / 0.04 / 1.05 | 0.90 / 0.16 / 0.29 | — | 0.45 / 0.22 / 0.14 |
+    | [ava256](../examples/ava256.md#throughput) | 35.70 / 0.66 / 58.05 | 14.00 / 1.06 / 3.37 | 0.93 / 2.41 / 0.18 | — | 0.92 / 3.16 / 0.21 |
+    | [detection_yolo](../examples/detection_yolo.md#throughput) | 4.98 / 0.04 / 1.12 | 4.42 / 0.04 / 1.06 | 0.11 / 0.00 / 0.15 | — | 0.20 / 0.16 / 0.12 |
+    | [mnist_from_loader](../examples/mnist_from_loader.md#throughput) | 1.07 / 0.00 / 0.47 | 0.12 / 0.12 / 0.02 | 0.25 / 0.03 / 0.05 | 0.26 / 0.06 / 0.07 | — |
+    | [lm_nanogpt](../examples/lm_nanogpt.md#throughput) | 0.02 / 0.00 / 0.00 | 0.03 / 0.08 / 0.00 | 0.25 / 0.03 / 0.04 | 0.25 / 0.03 / 0.05 | — |
+    | [lm_megatron](../examples/lm_megatron.md#throughput) | 0.97 / 0.00 / 0.48 | 0.87 / 0.00 / 0.51 | 0.27 / 0.03 / 0.10 | 0.27 / 0.03 / 0.09 | — |
+    | [sft_trl](../examples/sft_trl.md#throughput) | 0.04 / 0.02 / 1.08 | 0.57 / 0.09 / 1.20 | 0.25 / 0.03 / 0.16 | 0.26 / 0.03 / 0.14 | — |
+    | [vlm_llamafactory](../examples/vlm_llamafactory.md#throughput) | — | — | — | — | — |
+
+=== "Local Ryzen"
+
+    | Workload | Original | Optimised PyTorch | Forebay default | Forebay tuned | Forebay primed |
+    |---|---:|---:|---:|---:|---:|
+    | [cinic10_lance](../examples/cinic10_lance.md#throughput) | 0.23 / 0.00 / 0.63 | 7.07 / 0.00 / 5.78 | 0.10 / 0.00 / 0.08 | 0.10 / 0.00 / 0.08 | 0.10 / 0.00 / 0.25 |
+    | [flickr8k_clip](../examples/flickr8k_clip.md#throughput) | 0.51 / 0.02 / 0.67 | 6.38 / 0.02 / 39.83 | 0.07 / 0.00 / 0.04 | — | 0.04 / 0.00 / 0.02 |
+    | [metric_learning](../examples/metric_learning.md#throughput) | 4.58 / 0.29 / 2.63 | 1.48 / 0.33 / 1.37 | 1.59 / 0.69 / 0.87 | — | 1.42 / 0.41 / 0.83 |
+    | [ssl_dinov2](../examples/ssl_dinov2.md#throughput) | 3.11 / 0.13 / 3.05 | 2.21 / 0.98 / 0.90 | 0.23 / 0.50 / 0.15 | — | 3.26 / 0.31 / 1.69 |
+    | [scenes_vggt](../examples/scenes_vggt.md#throughput) | 6.62 / 1.00 / 10.84 | 2.63 / 2.51 / 4.32 | 1.06 / 2.95 / 0.56 | — | 0.94 / 3.32 / 0.50 |
+    | [detection_lvis](../examples/detection_lvis.md#throughput) | 0.79 / 0.14 / 0.99 | 0.53 / 0.28 / 0.56 | 1.03 / 0.50 / 0.60 | — | 1.04 / 0.50 / 0.58 |
+    | [clip_wds](../examples/clip_wds.md#throughput) | 7.39 / 0.15 / 4.82 | 3.64 / 0.33 / 2.54 | 1.20 / 0.91 / 0.48 | — | 1.32 / 0.72 / 0.39 |
+    | [medical_monai](../examples/medical_monai.md#throughput) | 2.93 / 0.11 / 6.20 | 0.80 / 1.41 / 6.64 | 1.59 / 0.91 / 1.19 | 1.56 / 1.25 / 1.19 | — |
+    | [flow_raft](../examples/flow_raft.md#throughput) | 2.02 / 0.09 / 3.02 | 1.37 / 0.32 / 1.00 | 0.53 / 0.28 / 0.31 | — | 0.52 / 0.34 / 0.30 |
+    | [video_multiview](../examples/video_multiview.md#throughput) | 4.25 / 0.00 / 5.40 | 2.18 / 0.33 / 1.93 | 0.31 / 2.11 / 0.23 | 0.28 / 1.35 / 0.26 | — |
+    | [image_cls_timm](../examples/image_cls_timm.md#throughput) | 1.53 / 0.47 / 2.42 | 2.06 / 0.47 / 2.80 | 0.58 / 0.72 / 0.22 | — | 3.39 / 0.72 / 1.76 |
+    | [sd_kohya](../examples/sd_kohya.md#throughput) | 1.51 / 0.05 / 1.04 | 0.45 / 0.07 / 0.51 | 1.25 / 0.31 / 0.54 | — | 0.35 / 0.22 / 0.15 |
+    | [faces_star](../examples/faces_star.md#throughput) | 4.31 / 0.10 / 2.57 | 0.98 / 0.12 / 1.11 | 0.38 / 0.55 / 0.22 | — | 0.01 / 0.22 / 0.19 |
+    | [landmarks_rwsa](../examples/landmarks_rwsa.md#throughput) | 4.14 / 0.05 / 17.98 | 0.91 / 0.17 / 1.14 | 0.34 / 0.16 / 0.12 | 0.34 / 0.06 / 0.11 | — |
+    | [asr_lhotse](../examples/asr_lhotse.md#throughput) | 0.72 / 0.04 / 0.54 | 0.60 / 0.04 / 0.80 | 0.12 / 0.09 / 0.08 | 0.12 / 0.09 / 0.08 | — |
+    | [s2v_talkverse](../examples/s2v_talkverse.md#throughput) | 7.46 / 2.00 / 5.36 | 3.52 / 2.79 / 2.14 | 0.43 / 4.47 / 0.30 | — | 0.08 / 4.45 / 0.29 |
+    | [t2v_wan](../examples/t2v_wan.md#throughput) | 2.54 / 0.00 / 0.41 | 1.66 / 0.20 / 0.49 | 0.49 / 3.19 / 0.15 | 0.21 / 1.93 / 0.15 | — |
+    | [lerobot_pusht](../examples/lerobot_pusht.md#throughput) | 2.22 / 0.06 / 2.05 | 2.25 / 0.04 / 2.03 | 0.26 / 0.00 / 0.09 | 0.25 / 0.00 / 0.08 | — |
+    | [av2_cbgs](../examples/av2_cbgs.md#throughput) | 0.89 / 0.04 / 1.34 | 1.12 / 0.04 / 0.79 | 0.89 / 0.16 / 0.54 | — | 0.88 / 0.22 / 0.51 |
+    | [ava256](../examples/ava256.md#throughput) | 11.61 / 0.62 / 15.61 | 3.22 / 1.04 / 4.22 | 0.00 / 2.03 / 0.59 | — | 0.00 / 2.41 / 0.58 |
+    | [detection_yolo](../examples/detection_yolo.md#throughput) | 2.13 / 0.04 / 1.41 | 0.45 / 0.04 / 0.75 | 0.14 / 0.00 / 0.14 | — | 0.36 / 0.13 / 0.28 |
+    | [mnist_from_loader](../examples/mnist_from_loader.md#throughput) | 0.21 / 0.00 / 0.31 | 0.15 / 0.06 / 0.03 | 0.25 / 0.03 / 0.15 | 0.27 / 0.06 / 0.23 | — |
+    | [lm_nanogpt](../examples/lm_nanogpt.md#throughput) | 0.01 / — / 0.00 | 1.03 / — / 0.00 | 0.25 / — / 0.15 | 0.25 / — / 0.15 | — |
+    | [lm_megatron](../examples/lm_megatron.md#throughput) | 1.06 / — / 0.10 | 1.13 / — / 0.28 | 0.27 / — / 0.20 | 0.27 / — / 0.20 | — |
+    | [sft_trl](../examples/sft_trl.md#throughput) | 0.60 / — / 1.04 | 1.10 / — / 0.86 | 0.26 / — / 0.23 | 0.25 / — / 0.23 | — |
+    | [vlm_llamafactory](../examples/vlm_llamafactory.md#throughput) | 2.37 / 0.49 / 1.26 | 1.02 / 0.70 / 0.66 | 0.69 / 0.75 / 0.67 | — | 0.74 / 0.66 / 0.67 |
+
+<!-- /zoo:memory -->
 
 ## Bottlenecks
 
-This table shows what limits each path on the A100 machine, and what to check on another. For each profiled path
+The following profiles come from separate A100 runs with hardware video decoding available.
+Their rates include tracing overhead and use different loader settings from the tables above.
+For each profiled path
 it gives the samples/s while traced, the CPU cores used (process-tree CPU time over wall time), and from NVML the
 GPU's SM busy share, the NVDEC busy share and the host-to-GPU PCIe rate. The limit is read from those figures. The
 sandbox's CPU accounting is approximate: clip_wds as-is shows 21 cores in a 16-core container.

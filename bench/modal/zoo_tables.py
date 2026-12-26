@@ -1,4 +1,4 @@
-"""The zoo's result tables: python bench/modal/zoo_tables.py RESULTS_DIR [RESULTS_DIR ...] [--machine TEXT] [--write]
+"""The zoo's result tables: python bench/modal/zoo_tables.py RESULTS_DIR [RESULTS_DIR ...] [--local DIR ...] [--full-local DIR ...] [--write]
 
 RESULTS_DIR is a run's directory (bench/modal/results/<run>, or a zoo/run.py --out directory): its results.jsonl
 holds each entry's ZOOBENCH line (runbook `full` records, or zoo/run.py rows). Prints, as markdown:
@@ -7,10 +7,9 @@ holds each entry's ZOOBENCH line (runbook `full` records, or zoo/run.py rows). P
   first-batch table;
 - each entry's full row set (every loader the bench compares), as in its example page.
 
-With --write it also replaces, in docs/examples/<entry>.md, the table under "## Throughput" and the machine named
-in the paragraph above it, so the examples quote the same run. The entry column of the Performance tables keeps
-the descriptions already there; the prose around the tables (what binds, caveats) is not touched and needs
-reading against the run's profiles.
+Pass the A100 runs first, then --local followed by the Ryzen runs and optionally --full-local
+followed by the longer Ryzen runs. With --write these replace the marked tables in the docs.
+Supply the complete set of runs in chronological order. Later results replace earlier ones.
 """
 from __future__ import annotations
 
@@ -19,18 +18,21 @@ import json
 import os
 import re
 import sys
+from pathlib import Path
 
 REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-OLD_MACHINE = re.compile(r"on an RTX 2060 SUPER\s+\(8 GB\)\s+with\s+a\s+Ryzen\s+5\s+3600\s+\(6\s+cores,\s+12\s+threads\)"
-                         r"(,\s+32\s+GB\s+of\s+RAM)?")
+DOCS = Path(REPO) / "docs"
+LABELS = ("A100", "Local Ryzen")
 
 
 def load(run_dir: str) -> dict[str, dict]:
-    """Entry -> its last ZOOBENCH record in the run."""
+    """Return the last successful measurement for each entry, excluding preflight runs."""
     out: dict[str, dict] = {}
     with open(os.path.join(run_dir, "results.jsonl")) as f:
         for line in f:
             r = json.loads(line)
+            if r.get("rc", 0) != 0 or r.get("step", "full") != "full":
+                continue
             for b in r.get("bench") or []:                                  # (runbook zoo_full records)
                 out[b["entry"]] = b
             for b in r.get("rows") or []:                                   # (zoo/run.py records)
@@ -40,11 +42,7 @@ def load(run_dir: str) -> dict[str, dict]:
 
 
 def _rate(v: float) -> str:
-    return f"{v:,.0f}/s" if v >= 10 else f"{v:.2f}/s"
-
-
-def _x(v: float, base: float) -> str:
-    return f" (x{v / base:.1f})" if base > 0 else ""
+    return f"{v:,.0f}/s" if v >= 100 else f"{v:.2f}/s"
 
 
 #: The rows every bench has, in order (zoo/_bench.py: TIERS); a row an entry lacks is an empty cell.
@@ -55,7 +53,7 @@ TIERS = (UPSTREAM, OPTIMIZED, "forebay default", "forebay tuned", "forebay prime
 def _settings(b: dict, row: str) -> str:
     """The workers a torch row was tuned to, in brackets."""
     w = b.get("settings", {}).get(row, {}).get("num_workers")
-    return "" if w is None else f" ({w} workers)"
+    return "" if w is None else f" ({w} worker{'s' if w != 1 else ''})"
 
 
 def throughput(results: dict[str, dict], descriptions: dict[str, str]) -> list[str]:
@@ -88,68 +86,141 @@ def memory(results: dict[str, dict]) -> list[str]:
     return rows
 
 
-def entry_table(b: dict) -> list[str]:
-    """One row per loader: rate, against the first loader (upstream default), memory added and the warm first batch."""
-    items = list(b["samples_per_s"].items())
-    base = items[0][1]
-    rows = ["| loader | rate | vs original | RAM added | VRAM added | first batch |", "|---|---|---|---|---|---|"]
-    for i, (k, v) in enumerate(items):
-        m, fb = b["memory"].get(k, {}), b["first_batch"].get(k, {})
-        rows.append(f"| {k} | {_rate(v)} | {'' if i == 0 else f'x{v / base:.1f}' if base > 0 else ''} | "
-                    f"{m.get('ram_added_gb', 0):.1f} GB | {m.get('vram_added_gb', 0):.1f} GB | "
-                    f"{fb.get('warm_s', float('nan')):.2f} s |")
+def vram_added(record: dict, key: str, unit: str = "") -> str:
+    """NVML reports neither a GPU name nor memory when the bindings are unavailable."""
+    memory = record["memory"][key]
+    if not record.get("gpu") and not memory["vram_gb"]:
+        return "—"
+    return f"{memory['vram_added_gb']:.2f}{unit}"
+
+
+def entry_table(b: dict, latent: dict | None = None) -> list[str]:
+    """Show all measured loaders, including variants that deliver different outputs."""
+    rates = b["samples_per_s"]
+    rows = ["| Loader | Rate | vs optimised PyTorch | RAM added | VRAM added | First batch |",
+            "|---|---:|---:|---:|---:|---:|"]
+    for record in (b, latent):
+        if not record:
+            continue
+        measured = record["samples_per_s"]
+        for key in sorted(measured, key=lambda k: TIERS.index(k) if k in TIERS else len(TIERS)):
+            rate = measured[key]
+            m = record["memory"][key]
+            first = record["first_batch"][key]["warm_s"]
+            label = key.replace("forebay", "Forebay").replace("optimized torch", "Optimised PyTorch")
+            label = label.replace("upstream default", "Original loader") + _settings(record, key)
+            ratio = f"{rate / rates[OPTIMIZED]:.2f}×" if key in TIERS and rates.get(OPTIMIZED) else "—"
+            rows.append(f"| {label} | {_rate(rate)} | {ratio} | {m['ram_added_gb']:.2f} GiB | "
+                        f"{vram_added(record, key, ' GiB')} | {first:.2f} s |")
     return rows
 
 
-def _descriptions() -> dict[str, str]:
-    """The Performance page's entry cells, by entry name."""
-    out = {}
-    path = os.path.join(REPO, "docs", "performance", "index.md")
-    for line in open(path):
-        m = re.match(r"\| (\[(\w+)\]\([^)]*\)[^|]*)\|", line)
-        if m:
-            out[m.group(2)] = m.group(1).strip()
-    return out
+def tabs(tables: list[list[str]]) -> str:
+    """Use the same tab labels across pages so Material remembers the reader's machine."""
+    return "\n\n".join(f'=== "{label}"\n\n' + "\n".join("    " + line if line else "" for line in table)
+                         for label, table in zip(LABELS, tables, strict=True))
 
 
-def write_example(name: str, b: dict, machine: str) -> bool:
-    """Replace docs/examples/<name>.md's throughput table and machine; False when the page has no such section."""
-    path = os.path.join(REPO, "docs", "examples", f"{name}.md")
-    if not os.path.exists(path):
-        return False
-    text = open(path).read()
-    m = re.search(r"## Throughput\n(.*?)\n\n(\|.*?\n)(?=\n|\Z)", text, re.S)
-    if not m:
-        return False
-    para = OLD_MACHINE.sub(f"on {machine}", m.group(1))
-    table = "\n".join(entry_table(b)) + "\n"
-    text = text[:m.start()] + f"## Throughput\n{para}\n\n{table}" + text[m.end():]
-    open(path, "w").write(text)
-    return True
+def replace_table(path: Path, name: str, tables: list[list[str]]) -> None:
+    text = path.read_text()
+    start, end = f"<!-- zoo:{name} -->", f"<!-- /zoo:{name} -->"
+    before, rest = text.split(start)
+    _, after = rest.split(end)
+    path.write_text(before + start + "\n\n" + tabs(tables) + "\n\n" + end + after)
+
+
+def collect(paths: list[str]) -> dict[str, dict]:
+    return {k: v for path in paths for k, v in load(path).items()}
+
+
+def write_docs(a100: dict, local: dict, full: dict) -> None:
+    """Keep the entry and summary tables on the same runs."""
+    local = {**local, **full}
+    examples = DOCS / "examples"
+    names = re.findall(r"^\| \[(\w+)\]\(", (examples / "index.md").read_text(), re.MULTILINE)
+    if not a100 or not local or set(names) != (set(a100) | set(local)) - {"t2v_wan latents"}:
+        raise ValueError("Supply results for every example before rewriting the tables")
+    for records, gpu in ((a100, "A100"), (local, "2060 SUPER")):
+        if any(b.get("gpu") and gpu not in b["gpu"] for b in records.values()):
+            raise ValueError(f"Expected results measured on {gpu}")
+    machines = (a100, local)
+    for name in names:
+        tables = []
+        for results in machines:
+            if name not in results:
+                tables.append(["No measurement is available for this machine."])
+                continue
+            desktop = results is local
+            machine = "Ryzen 5 3600 with an RTX 2060 SUPER" if desktop else "A100 40 GB with 16 CPU cores"
+            duration = "20 s" if desktop and name in full else "8 s (quick run)"
+            note = f"{machine}. Each repeat ran for at least {duration}."
+            if name == "s2v_talkverse":
+                note += (" The 720 bucket ran out of GPU memory, so this run uses fasttalk-480." if desktop
+                         else " This run uses fasttalk-720 with CPU decoding.")
+            tables.append([note, "", *entry_table(results[name], results.get(name + " latents"))])
+        replace_table(examples / f"{name}.md", "rates", tables)
+
+    ratios = []
+    for results in machines:
+        rows = ["| Example | Forebay default | Forebay tuned | Forebay primed |", "|---|---:|---:|---:|"]
+        for name in names:
+            rates = results.get(name, {}).get("samples_per_s", {})
+            cells = [f"[{name}]({name}.md#throughput)"]
+            for key in TIERS[2:]:
+                cells.append(f"{rates[key] / rates[OPTIMIZED]:.2f}×" if key in rates and rates.get(OPTIMIZED) else "—")
+            rows.append("| " + " | ".join(cells) + " |")
+        ratios.append(rows)
+    replace_table(examples / "index.md", "ratios", ratios)
+
+    summary = DOCS / "performance" / "index.md"
+    for metric in ("rates", "memory"):
+        tables = []
+        for results in machines:
+            table = ["| Workload | Original | Optimised PyTorch | Forebay default | Forebay tuned | Forebay primed |",
+                     "|---|---:|---:|---:|---:|---:|"]
+            for name in names:
+                record = results.get(name, {})
+                cells = [f"[{name}](../examples/{name}.md#throughput)"]
+                for key in TIERS:
+                    rate = record.get("samples_per_s", {}).get(key)
+                    if rate is None:
+                        cells.append("—")
+                    elif metric == "rates":
+                        cells.append(_rate(rate))
+                    else:
+                        m = record["memory"][key]
+                        first = record["first_batch"][key]["warm_s"]
+                        cells.append(f"{m['ram_added_gb']:.2f} / {vram_added(record, key)} / {first:.2f}")
+                table.append("| " + " | ".join(cells) + " |")
+            tables.append(table)
+        replace_table(summary, metric, tables)
 
 
 def main(argv: list[str]) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("run_dir", nargs="+", help="run directories; an entry in a later run replaces the earlier one")
-    ap.add_argument("--machine", default="an A100-SXM4-40GB with 16 cores and 64 GiB",
-                    help="the machine, as the docs name it")
-    ap.add_argument("--write", action="store_true", help="rewrite the example pages' throughput tables")
+    ap.add_argument("--local", nargs="+", help="Ryzen quick runs in chronological order")
+    ap.add_argument("--full-local", nargs="+", default=[], help="Ryzen full runs")
+    ap.add_argument("--write", action="store_true", help="rewrite both machine tabs in the docs")
     a = ap.parse_args(argv)
-    res: dict[str, dict] = {}
-    for d in a.run_dir:
-        res.update(load(d))
+    res = collect(a.run_dir)
+    if (a.local or a.full_local) and not a.write:
+        ap.error("--local and --full-local require --write")
+    if a.write:
+        if not a.local:
+            ap.error("--write needs both A100 runs and --local runs")
+        write_docs(res, collect(a.local), collect(a.full_local))
+        return 0
     if not res:
         print(f"{a.run_dir}: no ZOOBENCH results", file=sys.stderr)
         return 1
     any_b = next(iter(res.values()))
     print(f"<!-- {len(res)} entries from {', '.join(a.run_dir)}; GPU {any_b.get('gpu')}, {any_b.get('cpus')} CPUs, memory "
           f"{any_b.get('memory_method')} -->\n")
-    print("\n".join(throughput(res, _descriptions())) + "\n")
+    print("\n".join(throughput(res, {})) + "\n")
     print("\n".join(memory(res)) + "\n")
     for name, b in res.items():
         print(f"### {name}\n\n" + "\n".join(entry_table(b)) + "\n")
-        if a.write:
-            print(f"<!-- docs/examples/{name}.md: {'rewritten' if write_example(name, b, a.machine) else 'no Throughput table'} -->\n")
     return 0
 
 

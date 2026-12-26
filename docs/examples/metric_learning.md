@@ -53,22 +53,34 @@ give about 0.055 here, so 0.023 is no sign of an imbalance.
 
 ## Throughput
 
-The workload is 500 ImageNet classes, in batches of 256 with 64 classes and 4 images of
-each. Rates are samples per second in steady state, each the median of alternating runs.
-The machine had an A100-SXM4-80GB, 16 CPU cores and 64 GiB of RAM (Modal), and the data
-was in the page cache. "As-is" reads the source files in place with the default settings.
-"Primed" reads a copy of the data prepared with [`prime_for`][forebay.priming.prime_for].
-"Tuned" uses the settings that [`tune`][forebay.tune] measured on this machine.
-[Performance](../performance/index.md) describes the method.
+The workload is 500 ImageNet classes, in batches of 256 with 64 classes and 4 images of each.
+See [Performance](../performance/index.md#method) for the timing and memory measurements.
 
-| loader | rate | vs original | RAM added | VRAM added | first batch |
-|---|---|---|---|---|---|
-| PML + ImageFolder (workers 12) | 2,615/s |  | 5.8 GB | 0.3 GB | 1.97 s |
-| Forebay as-is (JPEG folder) | 28,986/s | x11.1 | 1.6 GB | 0.7 GB | 1.51 s |
-| Forebay primed + tuned | 33,014/s | x12.6 | 1.5 GB | 0.4 GB | 0.53 s |
+<!-- zoo:rates -->
 
-Decoding JPEG on the CPU is the limit. The loader uses all 16 cores, both as-is and with
-the primed copy, and the GPU is about half busy.
+=== "A100"
+
+    A100 40 GB with 16 CPU cores. Each repeat ran for at least 8 s (quick run).
+
+    | Loader | Rate | vs optimised PyTorch | RAM added | VRAM added | First batch |
+    |---|---:|---:|---:|---:|---:|
+    | Original loader (21 workers) | 3,388/s | 0.41× | 12.74 GiB | 0.30 GiB | 2.35 s |
+    | Optimised PyTorch (16 workers) | 8,308/s | 1.00× | 3.08 GiB | 0.33 GiB | 1.11 s |
+    | Forebay default | 26,856/s | 3.23× | 1.60 GiB | 0.66 GiB | 0.52 s |
+    | Forebay primed | 28,919/s | 3.48× | 1.42 GiB | 0.38 GiB | 0.29 s |
+
+=== "Local Ryzen"
+
+    Ryzen 5 3600 with an RTX 2060 SUPER. Each repeat ran for at least 8 s (quick run).
+
+    | Loader | Rate | vs optimised PyTorch | RAM added | VRAM added | First batch |
+    |---|---:|---:|---:|---:|---:|
+    | Original loader (12 workers) | 1,766/s | 0.31× | 4.58 GiB | 0.29 GiB | 2.63 s |
+    | Optimised PyTorch (12 workers) | 5,741/s | 1.00× | 1.48 GiB | 0.33 GiB | 1.37 s |
+    | Forebay default | 17,755/s | 3.09× | 1.59 GiB | 0.69 GiB | 0.87 s |
+    | Forebay primed | 19,299/s | 3.36× | 1.42 GiB | 0.41 GiB | 0.83 s |
+
+<!-- /zoo:rates -->
 
 ## Caveats
 

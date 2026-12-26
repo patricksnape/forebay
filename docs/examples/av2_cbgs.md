@@ -61,22 +61,34 @@ data to 1.4% of the samples drawn.
 
 ## Throughput
 
-The workload is the Argoverse 2 validation data with seven ring cameras at 256 x 512, CBGS
-sampling and batches of 4. Rates are samples per second in steady state, each the median
-of alternating runs. The machine had an A100-SXM4-80GB, 16 CPU cores and 64 GiB of RAM
-(Modal), and the data was in the page cache. [Performance](../performance/index.md)
-describes the method.
+The workload is the Argoverse 2 validation data with seven ring cameras at 256 x 512, CBGS sampling and batches of 4.
+See [Performance](../performance/index.md#method) for the timing and memory measurements.
 
-| loader | rate | vs original | RAM added | VRAM added | first batch |
-|---|---|---|---|---|---|
-| mmdet3d path ported: CBGS + cv2 multi-view load (workers 12) | 70/s |  | 1.2 GB | 0.0 GB | 1.33 s |
-| Forebay (7 image sources, DCT-scaled decode) | 381/s | x5.5 | 0.9 GB | 0.2 GB | 0.29 s |
+<!-- zoo:rates -->
 
-The ratios here are too high. The original loader's rate comes from a port that is slower
-than the one in `reference.py`, which runs 1.8 times as fast on a desktop.
+=== "A100"
 
-Each sample holds seven large camera JPEGs, so the CPU sets the pace. The loader used 13
-of the 16 cores, and the GPU was 14% busy.
+    A100 40 GB with 16 CPU cores. Each repeat ran for at least 8 s (quick run).
+
+    | Loader | Rate | vs optimised PyTorch | RAM added | VRAM added | First batch |
+    |---|---:|---:|---:|---:|---:|
+    | Original loader (16 workers) | 164/s | 0.56× | 1.77 GiB | 0.04 GiB | 1.19 s |
+    | Optimised PyTorch (16 workers) | 294/s | 1.00× | 1.58 GiB | 0.04 GiB | 1.05 s |
+    | Forebay default | 365/s | 1.24× | 0.90 GiB | 0.16 GiB | 0.29 s |
+    | Forebay primed | 2,290/s | 7.80× | 0.45 GiB | 0.22 GiB | 0.14 s |
+
+=== "Local Ryzen"
+
+    Ryzen 5 3600 with an RTX 2060 SUPER. Each repeat ran for at least 8 s (quick run).
+
+    | Loader | Rate | vs optimised PyTorch | RAM added | VRAM added | First batch |
+    |---|---:|---:|---:|---:|---:|
+    | Original loader (12 workers) | 70.18/s | 0.41× | 0.89 GiB | 0.04 GiB | 1.34 s |
+    | Optimised PyTorch (16 workers) | 173/s | 1.00× | 1.12 GiB | 0.04 GiB | 0.79 s |
+    | Forebay default | 245/s | 1.42× | 0.89 GiB | 0.16 GiB | 0.54 s |
+    | Forebay primed | 1,764/s | 10.22× | 0.88 GiB | 0.22 GiB | 0.51 s |
+
+<!-- /zoo:rates -->
 
 ## Caveats
 

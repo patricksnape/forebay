@@ -65,23 +65,34 @@ distributions. The number after `<` is the limit for the check to pass.
 
 ## Throughput
 
-The workload is 500 ImageNet classes with RandAugment, erasing and Mixup, in batches
-of 256. Rates are samples per second in steady state, each the median of alternating runs.
-The machine had an A100-SXM4-80GB, 16 CPU cores and 64 GiB of RAM (Modal), and the data
-was in the page cache. "As-is" reads the source files in place with the default settings.
-"Primed" reads a copy of the data prepared with [`prime_for`][forebay.priming.prime_for].
-"Tuned" uses the settings that [`tune`][forebay.tune] measured on this machine.
-[Performance](../performance/index.md) describes the method.
+The workload is 500 ImageNet classes with RandAugment, erasing and Mixup, in batches of 256.
+See [Performance](../performance/index.md#method) for the timing and memory measurements.
 
-| loader | rate | vs original | RAM added | VRAM added | first batch |
-|---|---|---|---|---|---|
-| timm DataLoader (workers 12) | 2,069/s |  | 6.2 GB | 0.4 GB | 2.34 s |
-| Forebay as-is (JPEG folder) | 15,102/s | x7.3 | 0.6 GB | 1.1 GB | 0.40 s |
-| Forebay primed | 29,454/s | x14.2 | 0.9 GB | 0.4 GB | 0.26 s |
-| Forebay primed + tuned | 29,179/s | x14.1 | 0.9 GB | 0.6 GB | 0.89 s |
+<!-- zoo:rates -->
 
-Decoding JPEG on the CPU is the limit. As-is, the decode threads use 9 of the 16 cores.
-With the primed copy they use all 16, and the GPU is 65% busy.
+=== "A100"
+
+    A100 40 GB with 16 CPU cores. Each repeat ran for at least 8 s (quick run).
+
+    | Loader | Rate | vs optimised PyTorch | RAM added | VRAM added | First batch |
+    |---|---:|---:|---:|---:|---:|
+    | Original loader (21 workers) | 3,776/s | 0.91× | 4.10 GiB | 0.48 GiB | 2.39 s |
+    | Optimised PyTorch (16 workers) | 4,162/s | 1.00× | 3.11 GiB | 0.48 GiB | 1.59 s |
+    | Forebay default | 23,243/s | 5.58× | 0.59 GiB | 0.72 GiB | 0.14 s |
+    | Forebay primed | 27,620/s | 6.64× | 3.39 GiB | 0.53 GiB | 0.47 s |
+
+=== "Local Ryzen"
+
+    Ryzen 5 3600 with an RTX 2060 SUPER. Each repeat ran for at least 8 s (quick run).
+
+    | Loader | Rate | vs optimised PyTorch | RAM added | VRAM added | First batch |
+    |---|---:|---:|---:|---:|---:|
+    | Original loader (12 workers) | 2,165/s | 0.82× | 1.53 GiB | 0.47 GiB | 2.42 s |
+    | Optimised PyTorch (16 workers) | 2,627/s | 1.00× | 2.06 GiB | 0.47 GiB | 2.80 s |
+    | Forebay default | 16,140/s | 6.14× | 0.58 GiB | 0.72 GiB | 0.22 s |
+    | Forebay primed | 17,715/s | 6.74× | 3.39 GiB | 0.72 GiB | 1.76 s |
+
+<!-- /zoo:rates -->
 
 ## Caveats
 

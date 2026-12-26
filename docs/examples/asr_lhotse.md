@@ -28,15 +28,30 @@
 KS and TV both measure how far apart two distributions are, and are 0 when they match. KS is the largest gap between the cumulative distributions, and TV the total variation distance.
 
 ## Throughput
-The workload is LibriSpeech 100 h at 16 kHz in 200 s budget batches. Figures are samples/s in steady state, the median of alternating runs, on an A100-SXM4-80GB with 16 CPU cores and 64 GiB of RAM (Modal) and the data in the page cache. "As-is" is Forebay on the data as it is, indexed in place with default settings. "Primed + tuned" is Forebay on data prepared with [`prime_for`][forebay.priming.prime_for], with settings from [`tune`][forebay.tune]. [Performance](../performance/index.md) describes the method. To reproduce, run `python zoo/asr_lhotse/bench.py LIBRISPEECH_LANCE LIBRISPEECH_DIR`.
 
-| loader | rate | vs original | RAM added | VRAM added | first batch |
-|---|---|---|---|---|---|
-| Lhotse DynamicBucketingSampler + collate_audio (workers 12) | 1,561/s |  | 1.4 GB | 0.0 GB | 0.60 s |
-| Forebay (`forebay.Audio`, budget batches) | 5,722/s | x3.7 | 0.2 GB | 0.1 GB | 0.06 s |
-| Forebay tuned | 6,479/s | x4.2 | 0.2 GB | 0.1 GB | 0.06 s |
+The workload is LibriSpeech 100 h at 16 kHz in 200 s budget batches.
+See [Performance](../performance/index.md#method) for the timing and memory measurements.
 
-FLAC decode on the CPU is the limit (15 of 16 cores), and [`tune`][forebay.tune] sweeps the audio decode threads. PCM storage decodes about 10x more cheaply but takes about 2x the bytes.
+To reproduce the workload, run `python zoo/asr_lhotse/bench.py LIBRISPEECH_LANCE LIBRISPEECH_DIR`.
+
+<!-- zoo:rates -->
+
+=== "A100"
+
+    No measurement is available for this machine.
+
+=== "Local Ryzen"
+
+    Ryzen 5 3600 with an RTX 2060 SUPER. Each repeat ran for at least 8 s (quick run).
+
+    | Loader | Rate | vs optimised PyTorch | RAM added | VRAM added | First batch |
+    |---|---:|---:|---:|---:|---:|
+    | Original loader (12 workers) | 1,092/s | 0.60× | 0.72 GiB | 0.04 GiB | 0.54 s |
+    | Optimised PyTorch (21 workers) | 1,816/s | 1.00× | 0.60 GiB | 0.04 GiB | 0.80 s |
+    | Forebay default | 2,431/s | 1.34× | 0.12 GiB | 0.09 GiB | 0.08 s |
+    | Forebay tuned | 3,165/s | 1.74× | 0.12 GiB | 0.09 GiB | 0.08 s |
+
+<!-- /zoo:rates -->
 
 ## Caveats
 - Budget batching works on `forebay.Audio` only. Images and video use a fixed batch size.

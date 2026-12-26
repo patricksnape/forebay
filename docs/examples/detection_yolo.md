@@ -66,27 +66,36 @@ results.
 
 ## Throughput
 
-The workload is LVIS val2017 at an image size of 640, in batches of 16. To reproduce it,
-run `python zoo/detection_yolo/bench.py YOLO_DIR` on the prepared data. Rates are samples
-per second in steady state, each the median of alternating runs. The machine had an
-A100-SXM4-80GB, 16 CPU cores and 64 GiB of RAM (Modal), and the data was in the page
-cache. "As-is" reads the source files in place with the default settings. "Primed" reads a
-copy of the data prepared with [`prime_for`][forebay.priming.prime_for]. "Tuned" uses the
-settings that [`tune`][forebay.tune] measured on this machine.
-[Performance](../performance/index.md) describes the method.
+The workload is LVIS val2017 at an image size of 640, in batches of 16.
+See [Performance](../performance/index.md#method) for the timing and memory measurements.
 
-The Forebay rows were measured with a loader that attached the boxes in a `Pipeline.map`,
-not with the one above.
+To reproduce the workload, run `python zoo/detection_yolo/bench.py YOLO_DIR`.
 
-| loader | rate | vs original | RAM added | VRAM added | first batch |
-|---|---|---|---|---|---|
-| ultralytics YOLODataset (workers 12) | 1,167/s |  | 2.4 GB | 0.0 GB | 0.92 s |
-| Forebay (`forebay.Image` + mosaic kernel) | 2,363/s | x2.0 | 0.1 GB | 0.1 GB | 0.09 s |
-| Forebay primed + tuned | 6,266/s | x5.4 | 0.4 GB | 0.2 GB | 0.09 s |
+<!-- zoo:rates -->
 
-As-is, neither the CPU (6 of 16 cores) nor the GPU (18%) is busy, so decoding is not the
-limit. The stage that does limit it has not been identified. With the primed copy, the GPU
-sets the pace. It is 90% busy with the mosaic and the resize.
+=== "A100"
+
+    A100 40 GB with 16 CPU cores. Each repeat ran for at least 8 s (quick run).
+
+    | Loader | Rate | vs optimised PyTorch | RAM added | VRAM added | First batch |
+    |---|---:|---:|---:|---:|---:|
+    | Original loader (21 workers) | 1,442/s | 0.73× | 4.98 GiB | 0.04 GiB | 1.12 s |
+    | Optimised PyTorch (21 workers) | 1,977/s | 1.00× | 4.42 GiB | 0.04 GiB | 1.06 s |
+    | Forebay default | 4,784/s | 2.42× | 0.11 GiB | 0.00 GiB | 0.15 s |
+    | Forebay primed | 4,794/s | 2.42× | 0.20 GiB | 0.16 GiB | 0.12 s |
+
+=== "Local Ryzen"
+
+    Ryzen 5 3600 with an RTX 2060 SUPER. Each repeat ran for at least 8 s (quick run).
+
+    | Loader | Rate | vs optimised PyTorch | RAM added | VRAM added | First batch |
+    |---|---:|---:|---:|---:|---:|
+    | Original loader (8 workers) | 485/s | 0.88× | 2.13 GiB | 0.04 GiB | 1.41 s |
+    | Optimised PyTorch (4 workers) | 553/s | 1.00× | 0.45 GiB | 0.04 GiB | 0.75 s |
+    | Forebay default | 4,205/s | 7.60× | 0.14 GiB | 0.00 GiB | 0.14 s |
+    | Forebay primed | 3,850/s | 6.96× | 0.36 GiB | 0.13 GiB | 0.28 s |
+
+<!-- /zoo:rates -->
 
 ## Caveats
 

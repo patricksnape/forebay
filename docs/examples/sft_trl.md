@@ -57,16 +57,40 @@ holds [trl-lib/tldr](https://huggingface.co/datasets/trl-lib/tldr) and `GPT2_DIR
 
 ## Throughput
 
-The workload is batches of 8 packed samples of up to 1,024 IDs, with the loss mask and
-position IDs, delivered to the GPU. The machine had a Ryzen 5 3600 and an RTX 2060 SUPER.
-To reproduce, run `python zoo/sft_trl/bench.py TLDR_DIR GPT2_DIR OUT`.
+The workload is batches of 8 packed samples of up to 1,024 IDs, with the loss mask and position IDs, delivered to the GPU.
+See [Performance](../performance/index.md#method) for the timing and memory measurements.
 
-| TRL `SFTTrainer` dataloader (8 workers) | Forebay (pools of 1,000) | Forebay (whole epoch) |
-|---|---|---|
-| 5,047/s | 19,454/s (x3.9) | 15,504/s (x3.1) |
+To reproduce the workload, run `python zoo/sft_trl/bench.py TLDR_DIR GPT2_DIR OUT`.
 
-Tokenizing the records takes 12 s with `forebay.ingest.tokenize`. TRL's own preparation
-takes 36 s with 6 processes.
+<!-- zoo:rates -->
+
+=== "A100"
+
+    A100 40 GB with 16 CPU cores. Each repeat ran for at least 8 s (quick run).
+
+    | Loader | Rate | vs optimised PyTorch | RAM added | VRAM added | First batch |
+    |---|---:|---:|---:|---:|---:|
+    | Original loader (0 workers) | 2,721/s | 0.09× | 0.04 GiB | 0.02 GiB | 1.08 s |
+    | Optimised PyTorch (0 workers) | 30,074/s | 1.00× | 0.57 GiB | 0.09 GiB | 1.20 s |
+    | Forebay default | 54,185/s | 1.80× | 0.25 GiB | 0.03 GiB | 0.16 s |
+    | Forebay tuned | 54,565/s | 1.81× | 0.26 GiB | 0.03 GiB | 0.14 s |
+    | Forebay default, whole-epoch packing | 41,789/s | — | 0.26 GiB | 0.03 GiB | 0.22 s |
+
+=== "Local Ryzen"
+
+    Ryzen 5 3600 with an RTX 2060 SUPER. Each repeat ran for at least 8 s (quick run).
+
+    | Loader | Rate | vs optimised PyTorch | RAM added | VRAM added | First batch |
+    |---|---:|---:|---:|---:|---:|
+    | Original loader (8 workers) | 5,177/s | 0.14× | 0.60 GiB | — | 1.04 s |
+    | Optimised PyTorch (0 workers) | 35,922/s | 1.00× | 1.10 GiB | — | 0.86 s |
+    | Forebay default | 70,698/s | 1.97× | 0.26 GiB | — | 0.23 s |
+    | Forebay tuned | 70,864/s | 1.97× | 0.25 GiB | — | 0.23 s |
+    | Forebay default, whole-epoch packing | 68,923/s | — | 0.26 GiB | — | 0.29 s |
+
+<!-- /zoo:rates -->
+
+The rates exclude tokenisation. Whole-epoch packing changes how many records the packer considers together.
 
 ## Caveats
 

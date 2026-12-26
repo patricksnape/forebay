@@ -55,24 +55,34 @@ both, then checks batches of Sintel.
 
 ## Throughput
 
-The workload is Sintel pairs with their flow, in batches of 6. Rates are samples per
-second in steady state, each the median of alternating runs. The machine had an
-A100-SXM4-80GB, 16 CPU cores and 64 GiB of RAM (Modal), and the data was in the page
-cache. "As-is" reads the source files in place with the default settings. "Primed" reads a
-copy of the data prepared with [`prime_for`][forebay.priming.prime_for]. "Tuned" uses the
-settings that [`tune`][forebay.tune] measured on this machine.
-[Performance](../performance/index.md) describes the method.
+The workload is Sintel pairs with their flow, in batches of 6.
+See [Performance](../performance/index.md#method) for the timing and memory measurements.
 
-| loader | rate | vs original | RAM added | VRAM added | first batch |
-|---|---|---|---|---|---|
-| RAFT FlowDataset (workers 12) | 108/s |  | 2.1 GB | 0.1 GB | 1.29 s |
-| Forebay as-is (PNG + .flo) | 1,200/s | x11.1 | 0.5 GB | 0.3 GB | 0.33 s |
-| Forebay primed | 1,633/s | x15.1 | 0.5 GB | 0.3 GB | 0.25 s |
-| Forebay primed + tuned | 1,612/s | x14.9 | 0.5 GB | 0.3 GB | 0.50 s |
+<!-- zoo:rates -->
 
-As-is, decoding PNG on the CPU (14 of 16 cores) and the work on the GPU (75% busy) both
-run near their limits. The primed copy uses FBZC, Forebay's lossless codec. The GPU then
-sets the pace. It is 91% busy and receives 8.9 GB/s over PCIe.
+=== "A100"
+
+    A100 40 GB with 16 CPU cores. Each repeat ran for at least 8 s (quick run).
+
+    | Loader | Rate | vs optimised PyTorch | RAM added | VRAM added | First batch |
+    |---|---:|---:|---:|---:|---:|
+    | Original loader (16 workers) | 145/s | 0.67× | 3.87 GiB | 0.13 GiB | 1.56 s |
+    | Optimised PyTorch (16 workers) | 216/s | 1.00× | 2.99 GiB | 0.32 GiB | 0.91 s |
+    | Forebay default | 1,065/s | 4.93× | 0.53 GiB | 0.31 GiB | 0.13 s |
+    | Forebay primed | 1,825/s | 8.45× | 0.50 GiB | 0.28 GiB | 0.11 s |
+
+=== "Local Ryzen"
+
+    Ryzen 5 3600 with an RTX 2060 SUPER. Each repeat ran for at least 8 s (quick run).
+
+    | Loader | Rate | vs optimised PyTorch | RAM added | VRAM added | First batch |
+    |---|---:|---:|---:|---:|---:|
+    | Original loader (12 workers) | 44.54/s | 0.25× | 2.02 GiB | 0.09 GiB | 3.02 s |
+    | Optimised PyTorch (12 workers) | 182/s | 1.00× | 1.37 GiB | 0.32 GiB | 1.00 s |
+    | Forebay default | 639/s | 3.52× | 0.53 GiB | 0.28 GiB | 0.31 s |
+    | Forebay primed | 1,071/s | 5.90× | 0.52 GiB | 0.34 GiB | 0.30 s |
+
+<!-- /zoo:rates -->
 
 ## Caveats
 

@@ -49,13 +49,36 @@ ID.
 
 ## Throughput
 
-The workload is batches of 8 x 1,024 IDs with position IDs and the loss mask, delivered to
-the GPU. The machine had a Ryzen 5 3600 and an RTX 2060 SUPER, and the data was in the
-page cache. To reproduce, run `python zoo/lm_megatron/bench.py OUT`.
+The workload is batches of 8 x 1,024 IDs with position IDs and the loss mask, delivered to the GPU.
+See [Performance](../performance/index.md#method) for the timing and memory measurements.
 
-| Megatron `GPTDataset` (12 workers) | Forebay as-is |
-|---|---|
-| 6,188/s | 20,894/s (x3.4) |
+To reproduce the workload, run `python zoo/lm_megatron/bench.py OUT`.
+
+<!-- zoo:rates -->
+
+=== "A100"
+
+    A100 40 GB with 16 CPU cores. Each repeat ran for at least 8 s (quick run).
+
+    | Loader | Rate | vs optimised PyTorch | RAM added | VRAM added | First batch |
+    |---|---:|---:|---:|---:|---:|
+    | Original loader (16 workers) | 2,696/s | 0.44× | 0.97 GiB | 0.00 GiB | 0.48 s |
+    | Optimised PyTorch (16 workers) | 6,195/s | 1.00× | 0.87 GiB | 0.00 GiB | 0.51 s |
+    | Forebay default | 46,791/s | 7.55× | 0.27 GiB | 0.03 GiB | 0.10 s |
+    | Forebay tuned | 46,163/s | 7.45× | 0.27 GiB | 0.03 GiB | 0.09 s |
+
+=== "Local Ryzen"
+
+    Ryzen 5 3600 with an RTX 2060 SUPER. Each repeat ran for at least 8 s (quick run).
+
+    | Loader | Rate | vs optimised PyTorch | RAM added | VRAM added | First batch |
+    |---|---:|---:|---:|---:|---:|
+    | Original loader (4 workers) | 6,358/s | 0.44× | 1.06 GiB | — | 0.10 s |
+    | Optimised PyTorch (12 workers) | 14,475/s | 1.00× | 1.13 GiB | — | 0.28 s |
+    | Forebay default | 78,554/s | 5.43× | 0.27 GiB | — | 0.20 s |
+    | Forebay tuned | 79,828/s | 5.51× | 0.27 GiB | — | 0.20 s |
+
+<!-- /zoo:rates -->
 
 ## Caveats
 

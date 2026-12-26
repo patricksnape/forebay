@@ -88,52 +88,45 @@ and the embeddings do not change.
 
 ## Throughput
 
-The batch size is 1, as in TalkVerse's training. Everything is delivered on the GPU, and
-the clip is converted to `float` in [0, 1] as TalkVerse does. Rates are clips per second
-in steady state, each the median of alternating runs. The machine had an A100-SXM4-40GB,
-16 CPU cores and 64 GiB of RAM (Modal), and the data was in the page cache.
-[Performance](../performance/index.md) describes the method.
+Each batch holds one 145-frame clip. The two machines use different resolution buckets.
+See [Performance](../performance/index.md#method) for the timing and memory measurements.
 
-| loader | rate | vs original | RAM added | VRAM added | first batch |
-|---|---|---|---|---|---|
-| TalkVerse dataset (3 workers) | 0.60/s |  | 22.8 GB | 2.9 GB | 6.86 s |
-| Forebay (NVDEC) | 7.33/s | x12.1 | 0.3 GB | 8.0 GB | 0.38 s |
-| Forebay (CPU) | 6.98/s | x11.6 | 0.2 GB | 4.9 GB | 0.57 s |
-| Forebay primed (NVDEC) | 7.57/s | x12.5 | 0.3 GB | 6.9 GB | 0.38 s |
-| Forebay primed (CPU) | 7.41/s | x12.3 | 0.2 GB | 5.0 GB | 0.57 s |
+<!-- zoo:rates -->
 
-Decoding sets the pace, either in one NVDEC session or in the CPU decoders. The benchmark
-keeps NVDEC to one session because that is what fits on an 8 GB GPU with these clips. On
-the A100 the NVDEC path takes 8.0 GB of GPU memory.
+=== "A100"
 
-**Why does priming change so little?** These videos are already 720p, and every bucket
-needs all of their pixels. `prime_for` keeps their size and only encodes them again, with
-a keyframe interval measured for these clips. If your videos are larger than the buckets,
-priming stores them at the size of the buckets, and there is less to decode.
+    A100 40 GB with 16 CPU cores. Each repeat ran for at least 8 s (quick run). This run uses fasttalk-720 with CPU decoding.
+
+    | Loader | Rate | vs optimised PyTorch | RAM added | VRAM added | First batch |
+    |---|---:|---:|---:|---:|---:|
+    | Original loader (9 workers) | 1.23/s | 0.10× | 57.62 GiB | 4.88 GiB | 11.01 s |
+    | Optimised PyTorch (11 workers) | 12.66/s | 1.00× | 10.88 GiB | 5.47 GiB | 2.22 s |
+    | Forebay default | 27.38/s | 2.16× | 0.68 GiB | 8.23 GiB | 0.53 s |
+    | Forebay primed | 28.23/s | 2.23× | 0.14 GiB | 4.80 GiB | 0.51 s |
+
+=== "Local Ryzen"
+
+    Ryzen 5 3600 with an RTX 2060 SUPER. Each repeat ran for at least 8 s (quick run). The 720 bucket ran out of GPU memory, so this run uses fasttalk-480.
+
+    | Loader | Rate | vs optimised PyTorch | RAM added | VRAM added | First batch |
+    |---|---:|---:|---:|---:|---:|
+    | Original loader (2 workers) | 0.59/s | 0.13× | 7.46 GiB | 2.00 GiB | 5.36 s |
+    | Optimised PyTorch (7 workers) | 4.63/s | 1.00× | 3.52 GiB | 2.79 GiB | 2.14 s |
+    | Forebay default | 10.32/s | 2.23× | 0.43 GiB | 4.47 GiB | 0.30 s |
+    | Forebay primed | 10.48/s | 2.26× | 0.08 GiB | 4.45 GiB | 0.29 s |
+    | Forebay primed (CPU decode) | 13.69/s | — | 0.25 GiB | 3.74 GiB | 0.88 s |
+    | Forebay default (CPU decode) | 13.47/s | — | 0.39 GiB | 3.74 GiB | 0.93 s |
+
+<!-- /zoo:rates -->
 
 ### Memory
 
-Each TalkVerse worker holds a whole decoded video and a `float` clip, about 2.5 GB. More
-workers do not fit in 32 GB of RAM.
+A 145-frame clip at 720p takes about 375 MiB as `uint8`. Converting it to `float` needs another
+1.5 GiB, and the loader holds several clips. On the 8 GB desktop GPU, the 720 run ran out of
+memory during this conversion even with one NVDEC session. The 480 run keeps the same frame count.
 
-On the 8 GB GPU, the benchmark sets `PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True`.
-The `float` copy of each clip takes 1.5 GB. Without the setting, those copies fragment
-PyTorch's allocator until the decoder cannot allocate memory.
-
-A clip of 145 frames at 720p takes about 375 MiB on the GPU as `uint8`, and the loader
-holds several. This is what the loader alone added on the 8 GB desktop GPU.
-
-| Setting | GPU memory added |
-|---|---:|
-| default (hybrid decoding, 3 NVDEC sessions) | 6.9 GB |
-| `forebay.tuning.Video(sessions=1)` | 3.6 GB |
-| `decode=forebay.VideoDecode.CPU` | 2.7 GB |
-
-The default fits on its own, but not next to a training step that holds the 1.5 GB `float`
-copy of a clip, as the benchmark does. Use one session or CPU decoding there.
-
-A decoder that cannot allocate its memory stops the pipeline and says why. A clip that
-fails to decode is counted in `batch["failures"]`.
+A decoder that cannot allocate its memory stops the pipeline. The loader counts clips that
+fail to decode in `batch["failures"]`.
 
 ## Caveats
 

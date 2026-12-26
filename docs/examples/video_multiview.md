@@ -55,28 +55,39 @@ A level is a difference of one in an 8-bit pixel value.
 
 ## Throughput
 
-The workload is the Kinetics-400 validation set with 5 clips x 3 crops. Rates are views
-per second in steady state, each the median of alternating runs. The machine had an
-A100-SXM4-40GB, 16 CPU cores and 64 GiB of RAM (Modal), and the data was in the page
-cache. "As-is" reads the MP4 files in place with the default settings, and "ingested"
-reads a Forebay dataset written from them. [Performance](../performance/index.md)
-describes the method.
+The workload is the Kinetics-400 validation set with 5 clips x 3 crops. Rates count views.
+See [Performance](../performance/index.md#method) for the timing and memory measurements.
 
-| loader | rate | vs original | RAM added | VRAM added | first batch |
-|---|---|---|---|---|---|
-| mmaction-style decord (workers 12) | 552/s |  | 4.8 GB | 0.0 GB | 2.14 s |
-| Forebay as-is (mp4 files) | 290/s | x0.5 | 0.3 GB | 1.0 GB | 0.55 s |
-| Forebay as-is + decoded pool | 659/s | x1.2 | 0.3 GB | 0.7 GB | 0.49 s |
-| Forebay ingested + decoded pool | 651/s | x1.2 | 0.3 GB | 0.6 GB | 0.43 s |
-| Forebay ingested + pool + hybrid decode | 946/s | x1.7 | 0.3 GB | 1.7 GB | 0.45 s |
+<!-- zoo:rates -->
 
-Without the pool, Forebay is slower than the original, because it decodes a clip again for
-each view (290 against 552 views/s). With the pool, it decodes once for the three crops
-and is 1.2 times as fast (659 views/s). Hybrid decoding adds the CPU's decoders and
-reaches 946 views/s.
+=== "A100"
 
-NVDEC is the limit. By default Forebay opens one decoder session per NVDEC engine, which
-keeps the A100's five engines about 80% busy as-is.
+    A100 40 GB with 16 CPU cores. Each repeat ran for at least 8 s (quick run).
+
+    | Loader | Rate | vs optimised PyTorch | RAM added | VRAM added | First batch |
+    |---|---:|---:|---:|---:|---:|
+    | Original loader (21 workers) | 594/s | 0.81× | 8.68 GiB | 0.00 GiB | 3.63 s |
+    | Optimised PyTorch (16 workers) | 735/s | 1.00× | 4.10 GiB | 0.40 GiB | 1.55 s |
+    | Forebay default | 1,293/s | 1.76× | 0.28 GiB | 0.91 GiB | 0.19 s |
+    | Forebay tuned | 1,296/s | 1.76× | 0.01 GiB | 0.09 GiB | 0.14 s |
+    | Forebay default, ingested | 1,218/s | — | 0.01 GiB | 0.06 GiB | 0.14 s |
+
+=== "Local Ryzen"
+
+    Ryzen 5 3600 with an RTX 2060 SUPER. Each repeat ran for at least 8 s (quick run).
+
+    | Loader | Rate | vs optimised PyTorch | RAM added | VRAM added | First batch |
+    |---|---:|---:|---:|---:|---:|
+    | Original loader (16 workers) | 208/s | 0.57× | 4.25 GiB | 0.00 GiB | 5.40 s |
+    | Optimised PyTorch (12 workers) | 368/s | 1.00× | 2.18 GiB | 0.33 GiB | 1.93 s |
+    | Forebay default | 846/s | 2.30× | 0.31 GiB | 2.11 GiB | 0.23 s |
+    | Forebay tuned | 931/s | 2.53× | 0.28 GiB | 1.35 GiB | 0.26 s |
+    | Forebay default, NVDEC only | 330/s | — | 0.28 GiB | 0.51 GiB | 0.32 s |
+    | Forebay default, ingested | 830/s | — | 0.28 GiB | 1.47 GiB | 0.22 s |
+
+<!-- /zoo:rates -->
+
+The ingested variant reads a Forebay dataset written from the same MP4 files.
 
 ## Caveats
 
