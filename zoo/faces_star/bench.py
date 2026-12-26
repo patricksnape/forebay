@@ -56,15 +56,17 @@ if __name__ == "__main__":
     opt, opt_set = _bench.best_loader(_bench.OPTIMIZED, lambda w, p: O.loader(meta, B, w, p), warm=4)
     fbp = L.pipeline(uri, meta, batch=B, frames=T, size=S)
     nvd = L.pipeline(uri, meta, batch=B, frames=T, size=S, decode=forebay.VideoDecode.NVDEC)
+    only = {"forebay default, NVDEC only": forebay_run(nvd)} if _bench.has_nvdec() else {}
     pre = L.pipeline_precrop(os.path.join(meta, "lance-precrop"), meta, batch=B, frames=T, size=S)
     jpg = L.pipeline_frames(os.path.join(meta, "lance-jpeg"), meta, batch=B, frames=T, size=S)
     _bench.compare("faces_star", {_bench.UPSTREAM: up, _bench.OPTIMIZED: opt, _bench.DEFAULT: forebay_run(fbp),
                                   _bench.TUNED: _bench.Later(lambda: forebay_run(_bench.tuned(fbp))),
                                   # (primed: per-track cropped videos, tuned)
                                   _bench.PRIMED: forebay_run(_bench.tuned(pre)),
-                                  "forebay default, NVDEC only": forebay_run(nvd),
+                                  **only,
                                   "forebay default on the JPEG frames": forebay_run(jpg, "image")},
-                   warm=6, settings={_bench.UPSTREAM: up_set, _bench.OPTIMIZED: opt_set})
+                   warm=6, settings={_bench.UPSTREAM: up_set, _bench.OPTIMIZED: opt_set},
+                   missing={} if only else {"forebay default, NVDEC only": _bench.NO_NVDEC})
     _bench.profile("faces_star", "forebay default", fbp)
     _bench.profile("faces_star", "forebay precrop", pre)
     _bench.profile("faces_star", "forebay frames", jpg)

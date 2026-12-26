@@ -407,11 +407,24 @@ def step_zoo(entries, box_s, tag="zoo", extra_env=None):
 ZOO_FULL_BOX = int(os.environ.get("RUNBOOK_ZOO_FULL_BOX", "2400"))   # seconds per entry: original loader's sweep + 3 forebay rows
 
 
+def unprime():
+    """Drop the staged primes that RUNBOOK_REPRIME names (paths under the data root), so that their benches prime on this
+    machine: priming measures the machine to choose an image format."""
+    for rel in filter(None, os.environ.get("RUNBOOK_REPRIME", "").split(",")):
+        d = (LOCAL / rel).resolve()
+        if LOCAL.resolve() not in d.parents:
+            raise ValueError(f"RUNBOOK_REPRIME: {rel} is not under {LOCAL}")
+        if d.exists():
+            shutil.rmtree(d)
+        record("unprime", root=rel)
+
+
 def step_zoo_full(box_s):
     """Every zoo entry's full bench.py: the original loader at its best workers, forebay as-is, primed and (where the
     entry tunes) primed + tuned, each with the compare's runs, memory and first batch (ZOOBENCH lines). Primes that
     were uploaded are reused; the others are made on this machine (their time is in the log)."""
     link()
+    unprime()
     env = {"TRITON_CACHE_DIR": ROOT + "/vol/triton-cache", "ZOO_WORKERS_OUT": str(OUT),
            "ZOO_QUICK": os.environ.get("RUNBOOK_QUICK", "0")}
     for rep_ in range(REPEATS):

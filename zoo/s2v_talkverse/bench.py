@@ -48,7 +48,11 @@ DECODES = {"NVDEC": (forebay.VideoDecode.NVDEC, dict(sessions=1)),
            "CPU": (forebay.VideoDecode.CPU, dict(cpu_decoders=10))}
 
 
-def base(decode: str = "NVDEC"):
+#: The decoder of the default and primed rows; the CPU rows beside them are the same loaders without NVDEC.
+DECODE = "NVDEC" if _bench.has_nvdec() else "CPU"
+
+
+def base(decode: str = DECODE):
     mode, kw = DECODES[decode]
     return L.pipeline(os.path.join(root, "forebay"), repo, batch=1, seed=0, decode=mode,
                       tuning=forebay.Tuning(video=forebay.tuning.Video(**kw)))
@@ -72,14 +76,18 @@ def fb(pipe_of=base):
 up, up_set = _bench.best_loader(_bench.UPSTREAM, talkverse, prefetch=(1, 2), batch_gb=2.4, warm=2, own=(2, 2))
 opt, opt_set = _bench.best_loader(_bench.OPTIMIZED, lambda w, p: O.loader(R.dataset(root, repo), w, p),
                                   prefetch=(1, 2), batch_gb=0.4, warm=4)
-loaders = {_bench.UPSTREAM: up, _bench.OPTIMIZED: opt, _bench.DEFAULT: fb(lambda: base("NVDEC"))}
+loaders = {_bench.UPSTREAM: up, _bench.OPTIMIZED: opt, _bench.DEFAULT: fb(lambda: base())}
 missing = {_bench.TUNED: "forebay.tune tries more decoder sessions, which do not fit an 8 GB GPU with these clips"}
 if primed_dir is not None:
     from forebay.priming import primed_pipeline
 
     _bench.primed(base(), primed_dir, tune=False)  # (made once; the decode modes read the same primed dataset)
-    loaders[_bench.PRIMED] = fb(lambda: primed_pipeline(base("NVDEC"), primed_dir))
-    loaders["forebay primed (CPU decode)"] = fb(lambda: primed_pipeline(base("CPU"), primed_dir))
-loaders["forebay default (CPU decode)"] = fb(lambda: base("CPU"))
+    loaders[_bench.PRIMED] = fb(lambda: primed_pipeline(base(), primed_dir))
+    if DECODE == "NVDEC":
+        loaders["forebay primed (CPU decode)"] = fb(lambda: primed_pipeline(base("CPU"), primed_dir))
+if DECODE == "NVDEC":
+    loaders["forebay default (CPU decode)"] = fb(lambda: base("CPU"))
+else:
+    missing["forebay default (NVDEC)"] = _bench.NO_NVDEC
 _bench.compare("s2v_talkverse", loaders, repeats=3, warm=3, missing=missing,
                settings={_bench.UPSTREAM: up_set, _bench.OPTIMIZED: opt_set})

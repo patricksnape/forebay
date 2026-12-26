@@ -88,13 +88,16 @@ if __name__ == "__main__":
     opt, opt_set = _bench.best_loader(_bench.OPTIMIZED, lambda w, p: O.loader(files, V, w, p), warm=3)
     nvdec = forebay.VideoDecode.NVDEC
     asis, asis_nvdec, ing = L.pipeline(index_dir, V), L.pipeline(index_dir, V, decode=nvdec), L.pipeline(lance_uri, V)
+    only = {"forebay default, NVDEC only": forebay_run(asis_nvdec)} if _bench.has_nvdec() else {}
     tuned = _bench.tuned(asis)
     _bench.compare("video_multiview", {_bench.UPSTREAM: up, _bench.OPTIMIZED: opt, _bench.DEFAULT: forebay_run(asis),
                                        _bench.TUNED: forebay_run(tuned),
-                                       "forebay default, NVDEC only": forebay_run(asis_nvdec),
+                                       **only,
                                        "forebay default, ingested": forebay_run(ing)},
                    warm=4, settings={_bench.UPSTREAM: up_set, _bench.OPTIMIZED: opt_set},
-                   missing={_bench.PRIMED: "a dataset primed for these views has not been made"})
+                   missing={_bench.PRIMED: "a dataset primed for these views has not been made",
+                            **({} if only else {"forebay default, NVDEC only": _bench.NO_NVDEC})})
     _bench.profile("video_multiview", "forebay default", asis)
-    _bench.profile("video_multiview", "forebay default, NVDEC only", asis_nvdec)
+    if only:
+        _bench.profile("video_multiview", "forebay default, NVDEC only", asis_nvdec)
     _bench.profile("video_multiview", "forebay ingested", ing)

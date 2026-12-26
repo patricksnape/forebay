@@ -5,6 +5,8 @@
   modal run bench/modal/app.py --gpu A100-40GB --cpu 16 --mem-gib 64 --timeout-min 24 --steps trial \
       --entries mnist_from_loader,lm_nanogpt --quick                                                 # some of them
 
+--reprime datasets/zoo/yolo-lvis/primed drops that prepared prime from the container, so the bench primes there.
+
 Data: the Volume 'forebay-data' mirrors ~/.cache/claude-scratch (bench/modal/upload.py). Some indexes hold
 absolute source paths, so the container links /home/psnape/.cache/claude-scratch to the local copy.
 Results: /vol/results/<run>/ (synced every 60 s) and bench/modal/results/<run>/ here.
@@ -76,7 +78,7 @@ image = (
 
 @app.function(image=image, volumes={"/vol": vol}, gpu="T4", cpu=8.0, memory=32768, timeout=30 * 60)
 def run(run_id: str, steps: str, cores: int, ram_gb: float, repeats: int = 1, entries: str = "", zoo_box: int = 0,
-        quick: bool = False, budget_s: float = 30 * 60):
+        quick: bool = False, budget_s: float = 30 * 60, reprime: str = ""):
     import sys
     import threading
     t0 = time.time()
@@ -98,6 +100,7 @@ def run(run_id: str, steps: str, cores: int, ram_gb: float, repeats: int = 1, en
     threading.Thread(target=sync, daemon=True).start()
     env = dict(os.environ, BENCH_CORES=str(cores), BENCH_RAM_GB=str(ram_gb), PYTHONPATH="/bench/site",
                RUNBOOK_REPEATS=str(repeats), RUNBOOK_ENTRIES=entries, RUNBOOK_QUICK="1" if quick else "0",
+               RUNBOOK_REPRIME=reprime,
                **({"RUNBOOK_ZOO_FULL_BOX": str(zoo_box)} if zoo_box else {}))
     try:
         rc = subprocess.run([sys.executable, "/bench/runbook.py", run_id, steps], env=env, timeout=max(left, 1)).returncode
@@ -175,7 +178,7 @@ def month_metered():
 @app.local_entrypoint()
 def main(steps: str = "smoke", gpu: str = "T4", cpu: float = 8.0, mem_gib: int = 32, timeout_min: int = 30,
          cap: float = 25.0, repeats: int = 1, sweep_cores: str = "", ffcv: str = "", entries: str = "",
-         zoo_box: int = 0, quick: bool = False):
+         zoo_box: int = 0, quick: bool = False, reprime: str = ""):
     """One container (steps), or with --sweep-cores "4,8,16" one container per core level (cpu=(k, k): the only
     CPU limit gVisor enforces; taskset inside does nothing) running the 'sweep' steps."""
     levels = [int(x) for x in sweep_cores.split(",") if x] or [int(cpu)]
@@ -204,7 +207,7 @@ def main(steps: str = "smoke", gpu: str = "T4", cpu: float = 8.0, mem_gib: int =
                 res = run_ffcv.with_options(**opts).remote(run_id, ffcv)
             else:
                 res = run.with_options(**opts).remote(run_id, steps, k, mem_gib * 1.073741824, repeats, entries, zoo_box, quick,
-                                                   timeout_min * 60)
+                                                   timeout_min * 60, reprime)
         except Exception as e:                   # the spend is logged either way
             err = repr(e)[:500]
         cs = time.time() - t0

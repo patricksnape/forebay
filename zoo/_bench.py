@@ -537,6 +537,17 @@ def compare(entry: str, loaders: dict, repeats: int = 3, warm: int = 10, setting
     return med
 
 
+#: Why a bench leaves out its NVDEC rows on a machine without NVDEC.
+NO_NVDEC = "this machine has no NVDEC: every video row decodes on the CPU"
+
+
+def has_nvdec() -> bool:
+    """Whether the driver's NVDEC library loads here (a cloud GPU's container may lack it)."""
+    from forebay import _forebay
+
+    return _forebay.nvdec_load_error() is None
+
+
 def tuned(pipe, device: str = "cuda:0"):
     """`pipe` with the tuning `forebay.tune` measures for it on `device`, where the bench runs it.
 
