@@ -80,6 +80,19 @@ def test_output_prime_refuses_a_resize_it_cannot_reproduce(tmp_path):
         )
 
 
+def test_lossless_prime_compares_png_and_fbzc(tmp_path, monkeypatch):
+    ds, _ = _ds(tmp_path)
+    monkeypatch.setattr(forebay, "_nvcomp_path", lambda: "nvcomp")
+
+    def choose(pipe, *, candidates, **kw):
+        assert candidates == (forebay.Codec.PNG, forebay.Codec.FBZC)
+        return forebay.Codec.PNG, [(forebay.Codec.PNG, 100, 512)]
+
+    monkeypatch.setattr(priming, "choose_codec", choose)
+    report = priming.prime_for(_pipe(ds), str(tmp_path / "out"))
+    assert any("-> PNG" in note for note in report.notes)
+
+
 def test_lossless_source_stays_lossless_without_nvcomp(tmp_path, monkeypatch):
     ds, _ = _ds(tmp_path, n=4)
     monkeypatch.setattr(forebay, "_nvcomp_path", lambda: None)

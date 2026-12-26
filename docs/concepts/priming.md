@@ -135,8 +135,8 @@ transcode for each column, the source settings that change when reading the prim
 
 The codec never makes a lossless source lossy unless you ask:
 
-- A lossless source becomes FBZC, which is lossless and decoded on the GPU with nvCOMP, or PNG without
-  nvCOMP. `codec=forebay.Codec.JPEG` accepts lossy pixels.
+- For a lossless source, `prime_for` measures PNG against FBZC on a sample. Both preserve pixels.
+  Without nvCOMP it uses PNG. `codec=forebay.Codec.JPEG` accepts lossy pixels.
 - For a lossy source, `prime_for` primes a sample as JPEG and as FBZC and runs the pipeline on each. Without
   nvCOMP it uses JPEG.
 

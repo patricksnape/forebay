@@ -2014,8 +2014,9 @@ def prime_for(
     Args:
         pipe: The pipeline to prime for.
         dataset_dir: The directory, or `s3://` prefix, to write to.
-        codec: The image format. `None` uses FBZC if the source is lossless, and otherwise the
-            faster of JPEG and FBZC. The images of conversations are stored as JPEG if the source is
+        codec: The image format. With nvCOMP, `None` measures FBZC against PNG for lossless
+            sources or JPEG for lossy ones. Without nvCOMP it uses PNG or JPEG respectively.
+            The images of conversations are stored as JPEG if the source is
             lossy, and otherwise as PNG.
         verify: How many rows to compare with the source, as for [`forebay.prime`][forebay.prime].
             If the pipeline has no random crops, its output is also compared before and after. A
@@ -2051,21 +2052,16 @@ def prime_for(
         os.makedirs(kw["temp_dir"], exist_ok=True)
     pre: list[str] = []
     has_images = bool(_pictures(pipe))
-    # JPEG only when every image column is already lossy; lossless sources stay exact (FBZC).
-    lossy = _lossy_columns(pipe)
-    lossy_ok = has_images and all(x.column in lossy for x in _pictures(pipe))
-    if (
-        codec is None
-        and store is PrimeStore.COMPACT
-        and has_images
-        and _nvcomp_path() is not None
-        and not lossy_ok
-    ):
-        codec = Codec.FBZC
-        pre.append("image codec: FBZC (the source is lossless; JPEG would change pixels)")
     if codec is None and store is PrimeStore.COMPACT and has_images and _nvcomp_path() is not None:
+        # Only offer JPEG when every source is already lossy. Small PNGs can beat GPU decoding.
+        lossy = _lossy_columns(pipe)
+        other = Codec.JPEG if all(x.column in lossy for x in _pictures(pipe)) else Codec.PNG
         codec, table = choose_codec(
-            pipe, temp_dir=kw.get("temp_dir"), dataset_dir=dataset_dir, endpoint=kw.get("endpoint")
+            pipe,
+            candidates=(other, Codec.FBZC),
+            temp_dir=kw.get("temp_dir"),
+            dataset_dir=dataset_dir,
+            endpoint=kw.get("endpoint"),
         )
         # Dataset rows: epoch_samples counts uses.
         n = _dataset_rows(pipe)
