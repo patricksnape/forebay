@@ -162,7 +162,7 @@ def step_preflight():
 PACKED = ["datasets/wflw", "datasets/k400/val320g05", "datasets/zoo/coco", "datasets/zoo/yolo-lvis",
           "datasets/medical/Task09_Spleen", "datasets/body/w7", "datasets/zoo/av2", "datasets/in500/train/folder",
           "datasets/flow/sintel", "datasets/librispeech/LibriSpeech/train-clean-100", "datasets/zoo/t2v_wan",
-          "mediabatch/kohya-ss_musubi-tuner"]
+          "mediabatch/kohya-ss_musubi-tuner", "datasets/wildrgbd/cellphone/scenes", "vggt-upstream", "dinov2-upstream"]
 PLAIN = ["datasets/zoo/lerobot", "datasets/zoo/pusht-frames", "rwsa-upstream", "wflw-meta", "datasets/zoo/coco-wds",
          "datasets/zoo/coco-wds-baked", "datasets/zoo/k400-g05-index", "datasets/k400/ingested/val320g05",
          "datasets/zoo/in500-index", "datasets/zoo/av2-index", "datasets/zoo/ava256", "datasets/zoo/ava256-index",
@@ -172,7 +172,8 @@ PLAIN = ["datasets/zoo/lerobot", "datasets/zoo/pusht-frames", "rwsa-upstream", "
          "datasets/zoo/yolo-lvis-baked", "datasets/zoo/ava256-baked",
          "datasets/librispeech/lance-train-clean-100", "datasets/librispeech/lhotse-manifests",
          "datasets/zoo/in500-cls-primed3", "datasets/zoo/in500-ml-primed3", "datasets/zoo/sintel-raft-primed2",
-         "datasets/lance-recipes", "datasets/zoo/s2v_talkverse6", "ext/TalkVerse", "sota/raft", "sota/ava-256"]
+         "datasets/lance-recipes", "datasets/zoo/s2v_talkverse6", "datasets/zoo/s2v_talkverse6-primed", "datasets/zoo/av2-primed",
+         "datasets/zoo/in500-dino-primed", "datasets/zoo/wildrgbd", "ext/TalkVerse", "sota/raft", "sota/ava-256"]
 
 
 def stage(roots, threads=32):
