@@ -1,4 +1,4 @@
-"""The README's examples run, or are the docs snippets the suite runs."""
+"""The README's examples run, and its benchmark table is the docs landing page's."""
 
 import os
 import pathlib
@@ -21,6 +21,15 @@ def test_the_readme_reproducibility_example_is_the_tested_snippet():
     assert snippet in _blocks(), (
         "README.md's reproducibility example differs from docs/snippets/reproduce.py"
     )
+
+
+def test_the_benchmark_table_is_the_landing_pages():
+    tables = [
+        re.findall(r"^\| Workload \|.*\n(?:\|.*\n)+", (ROOT / page).read_text("utf-8"), re.M)
+        for page in ("README.md", "docs/index.md")
+    ]
+    assert len(tables[0]) == 1
+    assert tables[0] == tables[1], "the benchmark tables in README.md and docs/index.md differ"
 
 
 @pytest.mark.parametrize("device", ["cpu", "cuda:0"])

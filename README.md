@@ -190,28 +190,27 @@ change between runs, including the number of GPUs.
 
 ## Benchmarks
 
-Each [example](https://forebay.readthedocs.io/en/latest/examples/) checks Forebay’s
-batches against the original loader for that recipe. The table shows samples per
-second. For the original loader, it shows the best result across worker counts.
-For Forebay, it shows the best result with either the original data or a copy
-[prepared for the pipeline](https://forebay.readthedocs.io/en/latest/concepts/priming/).
-The original loader is the one each project ships, not the fastest you could write in PyTorch.
+Each [example](https://forebay.readthedocs.io/en/latest/examples/) compares Forebay with the original
+data loader for that workload and explains how to check that the loaders agree. The table shows samples
+per second on an A100-SXM4-80GB with 16 CPU cores and 64 GiB of RAM. The original loader is the one each
+project ships, not the fastest you could write in PyTorch.
 
-| Recipe | Original loader | Forebay | Speed-up |
+| Workload | Original loader | Forebay | Forebay after optimisation |
 |---|---|---|---|
-| ImageNet classification with timm (RandAugment, erasing, Mixup) | 1,358/s | 17,772/s | **×13.1** |
-| Optical flow with RAFT (Sintel pairs + flow) | 58/s | 1,110/s | **×19.2** |
-| Medical segmentation with MONAI (3D patches) | 33/s | 1,227/s | **×37** |
-| Robot policies with LeRobot (video frames + actions) | 15,155/s | 29,051/s | **×1.9** |
-| Multi-camera capture (8 views, AVIF) | 16/s | 1,162/s | **×73** |
-| Speech-to-video with TalkVerse (145 frames + audio) | 0.46/s | 5.47/s | **×11.8** |
-| Detection with ultralytics YOLO (Mosaic, perspective, HSV) | 416/s | 4,179/s | **×10.1** |
-| Speech recognition with Lhotse (budget batches) | 1,030/s | 2,613/s | **×2.5** |
+| ImageNet classification (timm RandAugment + erasing + Mixup) | 2,069/s | 15,102/s (×7.3) | 29,179/s (×14.1), primed and tuned |
+| CLIP pretraining (open_clip webdataset) | 1,578/s | 7,419/s (×4.7) | 23,300/s (×14.8), primed and tuned |
+| YOLO detection (ultralytics Mosaic + perspective + HSV) | 1,167/s | 2,363/s (×2.0) | 6,266/s (×5.4), primed and tuned |
+| Optical flow (RAFT, Sintel) | 108/s | 1,200/s (×11.1) | 1,612/s (×14.9), primed and tuned |
+| Face landmarks (WFLW + 98 heatmaps) | 988/s | 19,107/s (×19.3) | 20,933/s (×21.2), tuned |
 
-These measurements used an RTX 2060 SUPER (8 GB) and a Ryzen 5 3600 (6 cores, 12 threads)
-with the data in the page cache. They measure loading alone. Training gets faster only by the time your
-loop now spends [waiting for data](https://forebay.readthedocs.io/en/latest/concepts/explain/): a model that
-already keeps the GPU busy trains at the same speed.
+[Priming](https://forebay.readthedocs.io/en/latest/concepts/priming/) writes a copy of the data in which the
+images the pipeline reads together are grouped into larger files. It can also resize the images once, so each
+epoch has fewer pixels to decode. Tuning chooses settings such as the number of threads for your machine.
+
+These rates measure loading alone. Training gets faster only by the time your loop now spends
+[waiting for data](https://forebay.readthedocs.io/en/latest/concepts/explain/): a model that already keeps the
+GPU busy trains at the same speed. See [Performance](https://forebay.readthedocs.io/en/latest/performance/) for
+the full results and benchmark method.
 
 ## Where to go next
 
