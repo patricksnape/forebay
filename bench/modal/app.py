@@ -2,12 +2,15 @@
 
   modal run bench/modal/app.py --gpu T4 --cpu 8 --mem-gib 32 --timeout-min 30 --steps smoke
   modal run bench/modal/app.py --gpu A100-40GB --cpu 16 --mem-gib 64 --timeout-min 360 --steps zoo   # every zoo entry
+  modal run bench/modal/app.py --gpu A100-40GB --cpu 16 --mem-gib 64 --timeout-min 24 --steps trial \
+      --entries mnist_from_loader,lm_nanogpt --quick                                                 # some of them
 
 Data: the Volume 'forebay-data' mirrors ~/.cache/claude-scratch (bench/modal/upload.py). Some indexes hold
 absolute source paths, so the container links /home/psnape/.cache/claude-scratch to the local copy.
 Results: /vol/results/<run>/ (synced every 60 s) and bench/modal/results/<run>/ here.
 Spend guard: refuses a launch when this month's metered cost (modal billing summary, every app) plus this
-run's worst case exceeds the cap (default $25 of the $30/month free credit).
+run's worst case exceeds the cap (default $25 of the $30/month free credit). A run stops at --timeout-min counted
+from its first container's start, also when Modal restarts a preempted container.
 """
 import json
 import os
@@ -73,10 +76,16 @@ image = (
 
 @app.function(image=image, volumes={"/vol": vol}, gpu="T4", cpu=8.0, memory=32768, timeout=30 * 60)
 def run(run_id: str, steps: str, cores: int, ram_gb: float, repeats: int = 1, entries: str = "", zoo_box: int = 0,
-        quick: bool = False):
+        quick: bool = False, budget_s: float = 30 * 60):
     import sys
     import threading
     t0 = time.time()
+    started = pathlib.Path("/vol/results") / run_id / "started"
+    if not started.exists():
+        started.parent.mkdir(parents=True, exist_ok=True)
+        started.write_text(str(t0))
+        vol.commit()
+    left = float(started.read_text()) + budget_s - 60 - t0   # (a minute to return the results)
     done = threading.Event()
 
     def sync():                                  # results reach the Volume every 60 s (a lost run loses <= 1 min)
@@ -90,7 +99,10 @@ def run(run_id: str, steps: str, cores: int, ram_gb: float, repeats: int = 1, en
     env = dict(os.environ, BENCH_CORES=str(cores), BENCH_RAM_GB=str(ram_gb), PYTHONPATH="/bench/site",
                RUNBOOK_REPEATS=str(repeats), RUNBOOK_ENTRIES=entries, RUNBOOK_QUICK="1" if quick else "0",
                **({"RUNBOOK_ZOO_FULL_BOX": str(zoo_box)} if zoo_box else {}))
-    p = subprocess.run([sys.executable, "/bench/runbook.py", run_id, steps], text=True, env=env)
+    try:
+        rc = subprocess.run([sys.executable, "/bench/runbook.py", run_id, steps], env=env, timeout=max(left, 1)).returncode
+    except subprocess.TimeoutExpired:
+        rc = "timeout"
     done.set()
     vol.commit()
     out = pathlib.Path("/vol/results") / run_id
@@ -98,7 +110,7 @@ def run(run_id: str, steps: str, cores: int, ram_gb: float, repeats: int = 1, en
     for f in out.glob("*"):
         if f.is_file() and f.stat().st_size < 4_000_000:
             files[f.name] = f.read_text(errors="replace")
-    return dict(rc=p.returncode, wall_s=time.time() - t0, files=files)
+    return dict(rc=rc, wall_s=time.time() - t0, files=files)
 
 
 
@@ -191,7 +203,8 @@ def main(steps: str = "smoke", gpu: str = "T4", cpu: float = 8.0, mem_gib: int =
             if ffcv:
                 res = run_ffcv.with_options(**opts).remote(run_id, ffcv)
             else:
-                res = run.with_options(**opts).remote(run_id, steps, k, mem_gib * 1.073741824, repeats, entries, zoo_box, quick)
+                res = run.with_options(**opts).remote(run_id, steps, k, mem_gib * 1.073741824, repeats, entries, zoo_box, quick,
+                                                   timeout_min * 60)
         except Exception as e:                   # the spend is logged either way
             err = repr(e)[:500]
         cs = time.time() - t0

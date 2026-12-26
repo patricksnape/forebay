@@ -40,6 +40,7 @@ TRAIN_ROOTS = ["datasets/in500/train/folder", "datasets/zoo/in500-index", "datas
 TRAIN_STEPS = "preflight,hostcheck,stage_train,kernels_cached,train"
 A100 = ("preflight,hostcheck,stage_all,micro,gds,kernels,kernels_cached,nvdec,zoo_all,kernels_ptx,zoo_remote,train")
 ZOO_STEPS = "preflight,hostcheck,stage_all,kernels_cached,zoo_full"   # every zoo entry, the full comparison
+TRIAL_STEPS = "preflight,hostcheck,stage_entries,kernels_cached,zoo_full"   # the RUNBOOK_ENTRIES alone, and their data
 SUBSET = ["datasets/zoo/lerobot", "datasets/zoo/pusht-frames", "datasets/wflw", "rwsa-upstream", "wflw-meta",
           "datasets/zoo/coco-wds", "datasets/zoo/coco-wds-baked", "datasets/k400/val320g05",
           "datasets/zoo/k400-g05-index", "datasets/k400/ingested/val320g05"]
@@ -219,6 +220,12 @@ def stage(roots, threads=32):
     link()
     dt = time.time() - t_all
     record("stage_total", gb=round(tot_b / 1e9, 2), s=round(dt, 1), gbps=round(tot_b / 1e9 / max(dt, 1e-3), 3))
+
+
+def entry_roots():
+    """The roots the chosen entries' arguments name: a root itself, one above it or one below it."""
+    want = [os.path.relpath(a, S) for args in ZOO_ALL.values() for a in args if a.startswith(S + "/")]
+    return [r for r in PACKED + PLAIN if any((r + "/").startswith(w + "/") or (w + "/").startswith(r + "/") for w in want)]
 
 
 def step_copy():
@@ -857,6 +864,7 @@ STEP = {"preflight": step_preflight, "copy": step_copy, "micro": step_micro,
         "kernels": lambda: kernels("kernels", False), "kernels_cached": lambda: kernels("kernels_cached", True),
         "nvdec": step_nvdec, "gds": step_gds, "hostcheck": step_hostcheck,
         "stage_probe": step_stage_probe, "stage_all": lambda: stage(PACKED + PLAIN),
+        "stage_entries": lambda: stage(entry_roots()),
         "zoo_all": lambda: step_zoo(ZOO_ALL, ZOO_BOX), "zoo_remote": lambda: step_zoo(ZOO_REMOTE, ZOO_BOX, tag="remote"),
         "train": step_train, "stage_lsweep": lambda: stage(LSWEEP_ROOTS), "loader_sweep": step_loader_sweep,
         "file_reads": step_file_reads, "loader_trace": step_loader_trace, "block_sweep": step_block_sweep, "hw_sweep": step_hw_sweep, "engine_bench": step_engine_bench, "gpu_alone": step_gpu_alone, "ycc_bench": step_ycc_bench, "split_sweep": step_split_sweep, "train_best": step_train_best, "train_fix": step_train_fix, "closeout": step_closeout,
@@ -866,7 +874,7 @@ STEP = {"preflight": step_preflight, "copy": step_copy, "micro": step_micro,
         "zoo_full": lambda: step_zoo_full(ZOO_FULL_BOX), "multigpu": step_multigpu, "multigpu_split": step_multigpu_split, "multigpu_a100": step_multigpu_a100, "multigpu_probe": step_multigpu_probe}
 
 if __name__ == "__main__":
-    names = {"zoo": ZOO_STEPS, "smoke": SMOKE, "probe": PROBE, "full": FULL, "sweep": SWEEP_STEPS, "trainbench": TRAIN_STEPS, "a100": A100, "lsweep": LSWEEP_STEPS, "files": FILES_STEPS, "blocks": BLOCKS_STEPS, "hw": HW_STEPS, "engine": ENGINE_STEPS, "gpualone": GPUALONE_STEPS, "ycc": YCC_STEPS, "split": SPLIT_STEPS, "trainbest": TRAINBEST_STEPS, "trainfix": TRAINFIX_STEPS, "closeout": CLOSEOUT_STEPS, "multigpu": MULTIGPU_STEPS, "multigpu_split": MULTIGPU_SPLIT_STEPS, "multigpu_a100": MULTIGPU_A100_STEPS, "multigpu_probe": MULTIGPU_PROBE_STEPS, "saturate": SATURATE_STEPS}.get(STEPS, STEPS).split(",")
+    names = {"zoo": ZOO_STEPS, "trial": TRIAL_STEPS, "smoke": SMOKE, "probe": PROBE, "full": FULL, "sweep": SWEEP_STEPS, "trainbench": TRAIN_STEPS, "a100": A100, "lsweep": LSWEEP_STEPS, "files": FILES_STEPS, "blocks": BLOCKS_STEPS, "hw": HW_STEPS, "engine": ENGINE_STEPS, "gpualone": GPUALONE_STEPS, "ycc": YCC_STEPS, "split": SPLIT_STEPS, "trainbest": TRAINBEST_STEPS, "trainfix": TRAINFIX_STEPS, "closeout": CLOSEOUT_STEPS, "multigpu": MULTIGPU_STEPS, "multigpu_split": MULTIGPU_SPLIT_STEPS, "multigpu_a100": MULTIGPU_A100_STEPS, "multigpu_probe": MULTIGPU_PROBE_STEPS, "saturate": SATURATE_STEPS}.get(STEPS, STEPS).split(",")
     t_all = time.time()
     if DONE_STEPS:
         record("resume", done=sorted(DONE_STEPS), zoo_rows=len(DONE_ZOO), train_configs=len(DONE_TRAIN))
