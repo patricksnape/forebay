@@ -584,7 +584,8 @@ class VideoDecode(Option):
     """Choose the video decoder, for `Video(decode=)`."""
 
     AUTO = "auto"
-    """`HYBRID` for a CUDA output, otherwise `CPU`."""
+    """`HYBRID` for a CUDA output, otherwise `CPU`. Where the driver's NVDEC library
+    (`libnvcuvid`) is missing, `CPU` with a warning."""
     NVDEC = "nvdec"
     """The GPU's video decoder, NVDEC."""
     CPU = "cpu"

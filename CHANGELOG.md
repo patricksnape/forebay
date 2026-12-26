@@ -109,6 +109,8 @@ All notable changes to forebay are recorded here. The format follows
 
 ### Changed
 
+- `forebay.Video()` decodes on the CPU, with a warning, where the driver's NVDEC library is missing, as in a container without
+  the `video` driver capability. It raised an error. `decode=forebay.VideoDecode.NVDEC` and `HYBRID` still do.
 - `Plan(shuffle=)` takes `forebay.StorageWindow`, and `Plan(window=)` is removed: a window plan is one more way to order
   an epoch. `Plan.view(shuffle=)` and `Pipeline.view(shuffle=)` take one too.
 - `Plan(batching=)` takes the batch rules `Distinct`, `Homogeneous` and `PerBatch`, and `Plan(rule=)` is removed. A rule

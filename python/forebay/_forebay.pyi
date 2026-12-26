@@ -117,6 +117,7 @@ __all__ = [
     "cuda_driver_present",
     "cuda_device_count",
     "cuda_probe",
+    "nvdec_load_error",
     "store_get",
     "store_put",
     "store_list",
@@ -1069,6 +1070,9 @@ def cuda_probe(
     """Return GPU `device`'s name, compute capability and memory.
 
     Also whether NVDEC, nvJPEG and nvCOMP load."""
+
+def nvdec_load_error() -> str | None:
+    """Return why NVDEC's library (libnvcuvid, from the driver) does not load, or `None`."""
 
 def cuda_device_count() -> int:
     """Return the GPUs visible to this process (after `CUDA_VISIBLE_DEVICES`).

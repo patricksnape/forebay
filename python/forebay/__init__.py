@@ -7861,6 +7861,19 @@ class Pipeline:
         lib = self._lib
         vd = self._video
         assert vd is not None
+        if self._device is not None and vd.decode is VideoDecode.AUTO:
+            from forebay.capabilities import nvdec_load_error
+
+            why = nvdec_load_error()
+            if why is not None:
+                warnings.warn(
+                    f"forebay: video is decoded on the CPU only: {why}. In a container, NVDEC "
+                    "needs the driver capability `video` "
+                    "(NVIDIA_DRIVER_CAPABILITIES=compute,utility,video). "
+                    "forebay.Video(decode=forebay.VideoDecode.CPU) chooses the CPU without "
+                    "this warning",
+                    stacklevel=2,
+                )
         args, kw = self._video_args()
         per_unit = self._unit_attributes() is not None
         lane_fields = _lane_fields(self, by_unit=per_unit)
@@ -8127,14 +8140,18 @@ class Pipeline:
         """Return (decoder, NVDEC sessions, CPU decode threads) of a video engine.
 
         `vd.decode` with AUTO resolved for the pipeline's device (HYBRID on a CUDA device, CPU on
-        the CPU); the sessions and CPU decoders from `Tuning.video` (`sessions`, default one per
-        NVDEC engine and at least 3; `cpu_decoders`), the decoders defaulting to 0 with NVDEC, on
-        the CPU to the pipeline's worker threads (the decode threads also convert and resize there:
-        K400 320p -> 16 x 224^2 on 12 threads, 6 / 12 decoders = 325 / 495 clips/s), else half the
-        cores (on a GPU device the CPU decoders share the cores with the GPU engines' work)."""
+        the CPU and where NVDEC's library does not load); the sessions and CPU decoders from
+        `Tuning.video` (`sessions`, default one per NVDEC engine and at least 3; `cpu_decoders`),
+        the decoders defaulting to 0 with NVDEC, on the CPU to the pipeline's worker threads (the
+        decode threads also convert and resize there: K400 320p -> 16 x 224^2 on 12 threads, 6 / 12
+        decoders = 325 / 495 clips/s), else half the cores (on a GPU device the CPU decoders share
+        the cores with the GPU engines' work)."""
         decode = vd.decode
         if decode is VideoDecode.AUTO:
-            decode = VideoDecode.CPU if self._device is None else VideoDecode.HYBRID
+            from forebay.capabilities import nvdec_load_error
+
+            on_cpu = self._device is None or nvdec_load_error() is not None
+            decode = VideoDecode.CPU if on_cpu else VideoDecode.HYBRID
         tv = self._tuning.video if self._tuning is not None else None
         sessions = (
             tv.sessions if tv is not None and tv.sessions is not None else self._default_sessions()

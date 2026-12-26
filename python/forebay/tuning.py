@@ -843,7 +843,8 @@ def default_grid(pipe: "Pipeline") -> dict[str, list[Any]]:
         if pipe._image.jpeg == On.GPU:
             g["image.gpu_huffman_px"] = [250_000, 1_000_000, 4_000_000]
     if "video" in lanes and pipe._video is not None:
-        if pipe._video.decode != VideoDecode.CPU and pipe._device is not None:
+        decode = pipe._video_decode(pipe._video)[0]
+        if decode is not VideoDecode.CPU:
             # One per NVDEC engine and then some: the A100 has 5.
             g["video.sessions"] = [
                 2,
@@ -851,7 +852,7 @@ def default_grid(pipe: "Pipeline") -> dict[str, list[Any]]:
                 5,
                 8,
             ]
-        if pipe._video.decode != VideoDecode.NVDEC:
+        if decode is not VideoDecode.NVDEC:
             g["video.cpu_decoders"] = sorted(
                 {max(1, c // 4), max(1, c // 2), max(1, 2 * c // 3), max(1, 5 * c // 6)}
             )

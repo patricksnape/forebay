@@ -272,7 +272,8 @@ class Video:
         column: The video column.
         name: The clip's key in the batch. `None`: `"video"`.
         decode: The decoder: `VideoDecode.AUTO` uses NVDEC and CPU workers together for a CUDA
-            output and the CPU otherwise.
+            output, and the CPU otherwise or, with a warning, where the driver's NVDEC library is
+            missing.
         audio: Also read each clip's audio ([`ClipAudio`][forebay.ClipAudio]).
         manifest_path: A manifest file of the videos' media indexes, when they are not stored with
             the dataset.

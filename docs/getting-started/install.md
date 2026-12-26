@@ -108,7 +108,7 @@ to `forebay.writer.Video` or `forebay.ingest.video`.
 
 To use a GPU in Docker, install the NVIDIA Container Toolkit on the host.
 For NVDEC, add `video` to `NVIDIA_DRIVER_CAPABILITIES` so the container can load
-`libnvcuvid`. You can start with a standard Python image.
+`libnvcuvid`. Without it, video is decoded on the CPU, and Forebay warns. You can start with a standard Python image.
 
 ```dockerfile
 FROM python:3.12-slim

@@ -195,6 +195,12 @@ fn cuda_compute_capability(device: usize) -> PyResult<(i32, i32)> {
     ))
 }
 
+/// Why NVDEC's library (libnvcuvid, from the driver) does not load here; None when it does.
+#[pyfunction]
+fn nvdec_load_error() -> Option<String> {
+    forebay_gpu::nvcuvid::api().err().map(|e| e.to_string())
+}
+
 /// What GPU `device` and this install can do: name, compute capability, memory, and whether NVDEC
 /// (libnvcuvid, from the driver), nvJPEG (`nvjpeg_lib` or the loader's path; with its backend) and
 /// nvCOMP (`nvcomp_lib`) load. Values are the error text when a library does not load.
@@ -284,6 +290,7 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(cuda_driver_present, m)?)?;
     m.add_function(wrap_pyfunction!(cuda_device_count, m)?)?;
     m.add_function(wrap_pyfunction!(cuda_probe, m)?)?;
+    m.add_function(wrap_pyfunction!(nvdec_load_error, m)?)?;
     m.add_function(wrap_pyfunction!(register_triton_kernel, m)?)?;
     m.add_function(wrap_pyfunction!(triton_kernel_source, m)?)?;
     Ok(())

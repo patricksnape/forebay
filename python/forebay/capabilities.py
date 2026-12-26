@@ -224,6 +224,15 @@ def device_nvdec_engines(device: int) -> int:
         return 1
 
 
+def nvdec_load_error() -> str | None:
+    """Return why NVDEC's library does not load here, or `None` when it does.
+
+    A container gets it only with the `video` driver capability."""
+    from forebay import _forebay
+
+    return _forebay.nvdec_load_error() if getattr(_forebay, "HAS_CUDA", False) else None
+
+
 def gpu_available() -> bool:
     """Return whether forebay's GPU paths can run here.
 
