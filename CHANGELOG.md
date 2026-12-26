@@ -392,6 +392,8 @@ All notable changes to forebay are recorded here. The format follows
 - A loop started in a `torch.distributed` group of several processes warns when its `Plan` was given no `world_size`,
   since every process then reads the same samples; `Pipeline.check()` reports it too. Pass `world_size=1` where that
   is intended.
+- Token windows, and small tensors delivered to a GPU, load faster from local files in sandboxes that refuse
+  non-blocking reads (gVisor, which Modal uses): short reads no longer go through a pool of threads there.
 
 ### Removed
 

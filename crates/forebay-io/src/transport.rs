@@ -100,6 +100,17 @@ pub trait Transport: Send + Sync + 'static {
         let _ = cancel;
         self.get(object, offset, dst)
     }
+    /// [`Transport::get`] for a caller that takes its reads one after another ([`crate::Config::inline_first`]): the
+    /// transport may run a short read that blocks on the calling task, where handing it to another thread costs more
+    /// than the read. Default: `get`.
+    fn get_inline(
+        &self,
+        object: Arc<str>,
+        offset: u64,
+        dst: BufMut,
+    ) -> BoxFuture<'static, GetResult> {
+        self.get(object, offset, dst)
+    }
     fn name(&self) -> &str;
     /// True when a request's time to first byte includes queueing at a server, so a rising time means
     /// congestion and the scheduler cuts concurrency. False for local files: a read's time is its whole
@@ -704,6 +715,9 @@ struct OpenFile {
 /// which copies whatever is already in the page cache without blocking; only the rest goes to the
 /// blocking pool. Page-cache hits therefore cost one kernel copy and no thread handoff.
 ///
+/// Where Linux refuses such reads (a gVisor sandbox, some filesystems), small ones of [`Transport::get_inline`] run on
+/// the IO task while recent ones were fast, and on the blocking pool while they are slow (a cold disk).
+///
 /// Direct mode ([`FileTransport::direct`]): reads whose offset is 4 KiB-aligned use `O_DIRECT` for
 /// their 4 KiB-aligned body (the device DMAs into the arena; no CPU copy, no page-cache pollution);
 /// unaligned reads and the unaligned tail are read buffered. Lay datasets out on 4 KiB boundaries to
@@ -714,6 +728,8 @@ struct OpenFile {
 pub struct FileTransport {
     files: Arc<Files>,
     nowait_ok: Arc<std::sync::atomic::AtomicBool>,
+    /// The mean time of recent small blocking reads, in nanoseconds.
+    read_ns: Arc<std::sync::atomic::AtomicU64>,
     stats: Arc<FileStats>,
 }
 
@@ -769,6 +785,24 @@ struct OpenFiles {
 /// handoff to the pool (tens).
 const SLOW_OPEN_NS: u64 = 100_000;
 
+/// Without non-blocking reads, reads of at most this many bytes may run on the IO task. The pool copies larger ones
+/// in parallel, which saves as much as the handoff costs.
+const SMALL_READ: usize = 32 << 10;
+
+/// Small blocking reads slower than this go to the blocking pool, which runs many at once: below the 20 us or so
+/// where the two take as long.
+const SLOW_READ_NS: u64 = 15_000;
+
+/// Move the mean `ns` an eighth of the way to `took`. (An estimate: concurrent updates may drop each other's.)
+fn track(ns: &std::sync::atomic::AtomicU64, took: std::time::Duration) {
+    use std::sync::atomic::Ordering;
+    let mean = ns.load(Ordering::Relaxed);
+    ns.store(
+        mean - mean / 8 + took.as_nanos() as u64 / 8,
+        Ordering::Relaxed,
+    );
+}
+
 /// The most files a transport keeps open: an eighth of the process's descriptor limit (several transports and
 /// the rest of the process share it), within 64 to 4096.
 fn open_cap() -> usize {
@@ -806,6 +840,8 @@ impl FileTransport {
             nowait_ok: Arc::new(std::sync::atomic::AtomicBool::new(cfg!(
                 target_os = "linux"
             ))),
+            // (the first reads run on the pool, where their time is measured)
+            read_ns: Arc::new((2 * SLOW_READ_NS).into()),
             stats: Default::default(),
         }
     }
@@ -840,7 +876,6 @@ impl Files {
 
     /// Open `object` and hold it open. Two reads that miss at once may both open it; the first is kept.
     fn open(&self, object: &Arc<str>) -> Result<Arc<OpenFile>, Error> {
-        use std::sync::atomic::Ordering;
         let t0 = std::time::Instant::now();
         let path = self.root.join(&**object);
         let err = |e: std::io::Error| {
@@ -870,13 +905,7 @@ impl Files {
             None
         };
         let f = Arc::new(OpenFile { buffered, direct });
-        // (an estimate: concurrent opens may drop each other's update)
-        let (ns, mean) = (
-            t0.elapsed().as_nanos() as u64,
-            self.open_ns.load(Ordering::Relaxed),
-        );
-        self.open_ns
-            .store(mean - mean / 8 + ns / 8, Ordering::Relaxed);
+        track(&self.open_ns, t0.elapsed());
         // (declared before the lock, so the files close after it is released)
         let mut evicted = Vec::new();
         let mut m = self.open.write().unwrap();
@@ -1014,12 +1043,20 @@ fn read_blocking(f: &OpenFile, dst: &mut [u8], offset: u64) -> std::io::Result<u
     Ok(body as u64)
 }
 
-impl Transport for FileTransport {
-    fn get(&self, object: Arc<str>, offset: u64, mut dst: BufMut) -> BoxFuture<'static, GetResult> {
+impl FileTransport {
+    /// Read `dst` at `offset`; `may_block`: small reads may block the calling task ([`Transport::get_inline`]).
+    fn read(
+        &self,
+        object: Arc<str>,
+        offset: u64,
+        mut dst: BufMut,
+        may_block: bool,
+    ) -> BoxFuture<'static, GetResult> {
         use std::sync::atomic::Ordering;
-        let (stats, nowait_ok, direct) = (
+        let (stats, nowait_ok, read_ns, direct) = (
             self.stats.clone(),
             self.nowait_ok.clone(),
+            self.read_ns.clone(),
             self.files.direct,
         );
         let held = self.files.held(&object);
@@ -1055,11 +1092,25 @@ impl Transport for FileTransport {
                     ttfb: t0.elapsed(),
                 });
             }
-            let r = tokio::task::spawn_blocking(move || {
+            let small = may_block
+                && cfg!(target_os = "linux")
+                && !direct
+                && !nowait_ok.load(Ordering::Relaxed)
+                && dst.len() <= SMALL_READ;
+            let inline = small && read_ns.load(Ordering::Relaxed) <= SLOW_READ_NS;
+            let read = move || {
+                let t0 = std::time::Instant::now();
                 let r = read_blocking(&file, &mut dst[cached..], offset + cached as u64);
+                if small {
+                    track(&read_ns, t0.elapsed());
+                }
                 (r, dst)
-            })
-            .await;
+            };
+            let r = if inline {
+                Ok(read())
+            } else {
+                tokio::task::spawn_blocking(read).await
+            };
             match r {
                 Ok((Ok(direct_bytes), buf)) => {
                     let rest = (buf.len() - cached) as u64;
@@ -1091,6 +1142,20 @@ impl Transport for FileTransport {
                 )),
             }
         })
+    }
+}
+
+impl Transport for FileTransport {
+    fn get(&self, object: Arc<str>, offset: u64, dst: BufMut) -> BoxFuture<'static, GetResult> {
+        self.read(object, offset, dst, false)
+    }
+    fn get_inline(
+        &self,
+        object: Arc<str>,
+        offset: u64,
+        dst: BufMut,
+    ) -> BoxFuture<'static, GetResult> {
+        self.read(object, offset, dst, true)
     }
     fn name(&self) -> &str {
         if self.files.direct {
@@ -1655,6 +1720,53 @@ mod open_file_cap_tests {
     }
 
     #[cfg(unix)]
+    /// Without non-blocking reads, a small `get_inline` stays on the IO task while reads are fast and goes to the pool
+    /// while they are slow; a large one, and every `get`, goes to the pool.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn small_reads_skip_the_pool_while_they_are_fast() {
+        use std::sync::atomic::Ordering;
+        let dir = pipe_dir("small-read-inline");
+        std::fs::write(dir.join("big.bin"), vec![7u8; SMALL_READ + 1]).unwrap();
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .max_blocking_threads(1)
+            .enable_time()
+            .build()
+            .unwrap();
+        for (may_block, read_ns, len, inline) in [
+            (true, 0, SMALL_READ, true),
+            (false, 0, SMALL_READ, false),
+            (true, 0, SMALL_READ + 1, false),
+            (true, 100 * SLOW_READ_NS, SMALL_READ, false),
+        ] {
+            let t = FileTransport::new(&dir);
+            t.nowait_ok.store(false, Ordering::Relaxed);
+            t.read_ns.store(read_ns, Ordering::Relaxed);
+            rt.block_on(async {
+                let arena = forebay_core::Arena::heap(1 << 20);
+                // The pool's only thread is busy: a read that finishes now ran on the IO task.
+                let (free, busy) = std::sync::mpsc::channel::<()>();
+                let holds = tokio::task::spawn_blocking(move || busy.recv());
+                let dst = arena.alloc(len).await.unwrap();
+                let mut get = match may_block {
+                    true => t.get_inline(Arc::from("big.bin"), 0, dst),
+                    false => t.get(Arc::from("big.bin"), 0, dst),
+                };
+                let early =
+                    tokio::time::timeout(std::time::Duration::from_millis(50), &mut get).await;
+                assert_eq!(early.is_ok(), inline, "read_ns {read_ns}, {len} bytes");
+                free.send(()).unwrap();
+                let r = match early {
+                    Ok(r) => r,
+                    Err(_) => get.await,
+                };
+                assert!(r.ok().unwrap().buf.iter().all(|&b| b == 7));
+                holds.await.unwrap().unwrap();
+            });
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
     #[test]
     fn slow_opens_leave_the_io_task_free() {
         let dir = pipe_dir("slow-open-pool");

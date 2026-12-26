@@ -1769,6 +1769,12 @@ async fn attempt(
                 .get_cancellable(object.clone(), offset, buf, c.clone())
                 .await
         }
+        None if inner.cfg.inline_first => {
+            inner
+                .transport
+                .get_inline(object.clone(), offset, buf)
+                .await
+        }
         None => inner.transport.get(object.clone(), offset, buf).await,
     };
     drop(permit);

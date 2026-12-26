@@ -110,6 +110,18 @@ impl Transport for InflateTransport {
         })
     }
 
+    fn get_inline(
+        &self,
+        object: Arc<str>,
+        offset: u64,
+        dst: BufMut,
+    ) -> BoxFuture<'static, GetResult> {
+        if parse(&object).is_none() {
+            return self.inner.get_inline(object, offset, dst);
+        }
+        self.get(object, offset, dst)
+    }
+
     fn get_cancellable(
         &self,
         object: Arc<str>,
