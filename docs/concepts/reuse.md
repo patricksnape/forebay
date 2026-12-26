@@ -96,13 +96,13 @@ repeated use skips the decode too. Turn one on when decode is the bottleneck and
   than everything it holds. That is the most hits a pool of its size can give.
 - **Boxes on the GPU**: `forebay.tuning.Pools(gpu_pool_mb=)` keeps the volume chunks that nvCOMP decompressed in
   VRAM, dropped by the same rule. A box whose chunks are all there needs no read and no upload: the GPU cuts it
-  from the pool.
+  from the pool. The default is 256 MiB. Set `gpu_pool_mb=0` to disable it.
 - **Tensors on the GPU**: with the same setting, `forebay.Tensor` columns stored raw (embeddings, features, small
   images) stay in VRAM whole, when every row fits in the pool. They are loaded before the first batch, and each batch
   is then gathered on the GPU. When they do not fit, the pipeline warns and reads them as usual.
 
-The pools are tuning, not part of the data: they change the speed, never the batches. They are off by
-default, because when nothing repeats their memory is better spent elsewhere. `pipe.view()` models their hits
+The pools are tuning, not part of the data: they change the speed, never the batches. Only GPU-decompressed volume
+chunks are cached by default. `pipe.view()` models their hits
 (with `resolve=True` for images and video), so you can size one before a run; what each costs in memory is
 in [Memory and caching](memory.md#where-the-memory-goes).
 
@@ -186,7 +186,7 @@ Its reuse, read from its source, against Forebay's:
 | the plan | `weights=`, `Balance`, `Mixture`, `RepeatFactor`; `plan.view()` shows each row's uses | no oversampling built in |
 | a resident window | `StorageWindow(reuse=k)`: one read serves up to `k` uses while the row is resident | `OrderOption.QUASI_RANDOM` draws each batch from a buffer of 6 pages, so fewer pages are read; each sample is still read once per use (not available in distributed mode) |
 | compressed bytes in memory | the window's host pool and the local cache, both scheduled from the plan | a process cache of pages, scheduled from the epoch's order |
-| decoded values | GPU pools for images and video, host pools for audio and boxes, evicting by next use | none |
+| decoded values | GPU pools for images, video and boxes, host pools for audio and boxes, evicting by next use | none |
 | the page cache | local datasets | `os_cache=True` (memory-mapped file) |
 | at rest | priming stores each value at the training resolution, and a value several rows use once | the writer stores images at a chosen size (`max_resolution`); each row keeps its own copy |
 

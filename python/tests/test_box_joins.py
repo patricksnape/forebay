@@ -332,8 +332,21 @@ def test_resources_of_a_grid_say_what_they_leave_out(grid: tuple[str, np.ndarray
 
 
 @gpu
+def test_patch_cache_follows_decompression(vols: str) -> None:
+    pipe = _patches(vols, decompress=forebay.On.GPU).to_torch("cuda:0")
+    assert pipe._patch_args()[1]["decoded_pool_mb"] == 256
+    assert pipe.tuned(forebay.Tuning())._patch_args()[1]["decoded_pool_mb"] == 256
+    for mb in (0, 64):
+        tuning = forebay.Tuning(pools=forebay.tuning.Pools(gpu_pool_mb=mb))
+        assert pipe.tuned(tuning)._patch_args()[1].get("decoded_pool_mb", 0) == mb
+    cpu = _patches(vols).to_torch("cuda:0")
+    assert not cpu._patch_args()[1].get("decoded_pool_mb")
+
+
+@gpu
 def test_chunks_kept_on_the_gpu_do_not_change_the_batches(vols: str) -> None:
-    plain = _steps(_out(_patches(vols, decompress=forebay.On.GPU), "cuda"))
+    off = forebay.Tuning(pools=forebay.tuning.Pools(gpu_pool_mb=0))
+    plain = _steps(_patches(vols, decompress=forebay.On.GPU).to_torch("cuda:0", tuning=off))
     tuning = forebay.Tuning(pools=forebay.tuning.Pools(gpu_pool_mb=1))
     p = _patches(vols, decompress=forebay.On.GPU).to_torch("cuda:0", tuning=tuning)
     pooled = _steps(p)

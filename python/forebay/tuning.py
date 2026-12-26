@@ -325,7 +325,9 @@ class Pools:
         decoded_pool_mb: The size of the pool for audio, patches and array windows, in MiB (default
             0, off). When it is full, it drops the data that the plan needs furthest ahead. The
             batches do not depend on it.
-        gpu_pool_mb: The size of a pool in GPU memory, in MiB (default 0, off). For patches it keeps
+        gpu_pool_mb: The size of a pool in GPU memory, in MiB. Patches decompressed on the GPU
+            use 256 MiB by default. Set this to 0 to disable caching. Other engines default to 0.
+            For patches it keeps
             the volume chunks decompressed there (`decompress=forebay.On.GPU`), and later
             patches are cut from it with no read, upload or decompression; it works as
             `decoded_pool_mb` does,

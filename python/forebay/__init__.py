@@ -3734,6 +3734,9 @@ class Pipeline:
                 )
             if lib is not None:
                 kw.update(gpu_decompress=True, nvcomp_lib=lib)
+                # Choose the device first so the default pool never forces AUTO onto the GPU.
+                if pools is None or (pools.gpu_pool_mb is None and pools.decoded_pool_mb is None):
+                    kw["decoded_pool_mb"] = 256
         if pa.intensity is not None:
             a0, a1, b0, b1 = (float(x) for x in pa.intensity[:4])
             kw.update(
