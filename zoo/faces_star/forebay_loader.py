@@ -165,7 +165,7 @@ def pipeline_precrop(
     jitter: tuple[float, float] = (0.1, 0.05),
     seed: int = 0,
     augment: bool = True,
-    decode: forebay.VideoDecode = forebay.VideoDecode.HYBRID,
+    decode: forebay.VideoDecode = forebay.VideoDecode.AUTO,
 ) -> forebay.Pipeline:
     """Read a primed dataset in which each unit is pre-cut as its own small
     video around its face.
