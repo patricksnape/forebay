@@ -1719,7 +1719,6 @@ mod open_file_cap_tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
-    #[cfg(unix)]
     /// Without non-blocking reads, a small `get_inline` stays on the IO task while reads are fast and goes to the pool
     /// while they are slow; a large one, and every `get`, goes to the pool.
     #[cfg(target_os = "linux")]
@@ -1767,6 +1766,7 @@ mod open_file_cap_tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
+    #[cfg(unix)]
     #[test]
     fn slow_opens_leave_the_io_task_free() {
         let dir = pipe_dir("slow-open-pool");
