@@ -1,14 +1,14 @@
 {
   "unknown, 16 cores, torch 2.14.1+cu130": {
     "optimized torch": {
-      "code": "888b0fa9244177ad",
-      "num_workers": 21,
+      "code": "8c73b99ba9af68e3",
+      "num_workers": 11,
       "prefetch_factor": 1
     },
     "upstream default": {
-      "code": "888b0fa9244177ad",
-      "num_workers": 5,
-      "prefetch_factor": 2
+      "code": "8c73b99ba9af68e3",
+      "num_workers": 9,
+      "prefetch_factor": 1
     }
   }
 }
