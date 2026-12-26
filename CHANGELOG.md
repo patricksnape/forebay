@@ -109,6 +109,7 @@ All notable changes to forebay are recorded here. The format follows
 
 ### Changed
 
+- AVIF images decode about twice as fast, to the same pixels: the conversion from YUV to RGB is vectorised.
 - `forebay.Video()` decodes on the CPU, with a warning, where the driver's NVDEC library is missing, as in a container without
   the `video` driver capability. It raised an error. `decode=forebay.VideoDecode.NVDEC` and `HYBRID` still do.
 - `Plan(shuffle=)` takes `forebay.StorageWindow`, and `Plan(window=)` is removed: a window plan is one more way to order

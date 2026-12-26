@@ -229,18 +229,71 @@ pub fn size(b: &[u8]) -> Result<(u32, u32)> {
     parse(b).map(|a| (a.width, a.height))
 }
 
-/// 8-bit Y'CbCr planes to packed RGB (`out` w x h x 3): the matrix (BT.601 / BT.709 / identity),
-/// full or limited range; 4:2:0 / 4:2:2 chroma (ss_x, ss_y) upsampled bilinearly (chroma centred:
-/// libavif's default through libyuv).
+forebay_core::multiversion!(
+    /// 8-bit Y'CbCr planes to packed RGB (`out`, w x h x 3; `size` is (w, h)): the matrix (BT.601 / BT.709 / BT.2020 /
+    /// identity), full or limited range; chroma halved across and down (`half`) is upsampled bilinearly, its samples
+    /// centred between their luma pairs (libavif's default through libyuv).
+    #[allow(clippy::too_many_arguments)]
+    pub fn yuv_to_rgb[](y: &[u8], ys: usize, u: &[u8], v: &[u8], cs: usize, size: (usize, usize), half: (bool, bool),
+        matrix: u16, full_range: bool, out: &mut [u8]) => yuv_to_rgb_body
+);
+
+/// One chroma row at luma resolution, in sixteenths: output row `r` of the plane `p` (`ch` rows of `cw`, `cs` apart).
+/// `edge` holds the vertical blend with its first and last samples repeated. The bilinear weights are 3/4 and 1/4, and
+/// a repeated edge sample keeps its value, so the integers are exact.
+#[inline(always)]
+fn chroma_row(
+    p: &[u8],
+    cs: usize,
+    (cw, ch): (usize, usize),
+    (half_x, half_y): (bool, bool),
+    r: usize,
+    edge: &mut [u16],
+    out: &mut [u16],
+) {
+    let k = if half_y { r / 2 } else { r };
+    let far = match (half_y, r % 2) {
+        (false, _) => k,
+        (true, 0) => k.saturating_sub(1),
+        (true, _) => (k + 1).min(ch - 1),
+    };
+    let (near, far) = (&p[k * cs..][..cw], &p[far * cs..][..cw]);
+    let edge = &mut edge[..cw + 2];
+    for ((e, &a), &b) in edge[1..].iter_mut().zip(near).zip(far) {
+        *e = 3 * a as u16 + b as u16;
+    }
+    if !half_x {
+        for (o, &e) in out[..cw].iter_mut().zip(&edge[1..]) {
+            *o = 4 * e;
+        }
+        return;
+    }
+    edge[0] = edge[1];
+    edge[cw + 1] = edge[cw];
+    let (left, mid, right) = (&edge[..cw], &edge[1..=cw], &edge[2..]);
+    for (c, o) in out.as_chunks_mut::<2>().0[..cw].iter_mut().enumerate() {
+        *o = [3 * mid[c] + left[c], 3 * mid[c] + right[c]];
+    }
+}
+
+/// Round half up and clamp to a byte.
+#[inline(always)]
+#[allow(clippy::manual_clamp)] // (max and min vectorise)
+fn to_u8(x: f32) -> u8 {
+    // SAFETY: the value is in [0.5, 255.5] (max returns 0 for NaN), which an i32 holds.
+    unsafe { (x.max(0.0).min(255.0) + 0.5).to_int_unchecked::<i32>() as u8 }
+}
+
+#[inline(always)]
 #[allow(clippy::too_many_arguments)]
-pub fn yuv_to_rgb(
+fn yuv_to_rgb_body(
     y: &[u8],
     ys: usize,
     u: &[u8],
     v: &[u8],
     cs: usize,
     (w, h): (usize, usize),
-    (ss_x, ss_y): (bool, bool),
+    half: (bool, bool),
     matrix: u16,
     full_range: bool,
     out: &mut [u8],
@@ -258,102 +311,38 @@ pub fn yuv_to_rgb(
     } else {
         (16.0, 255.0 / 219.0, 255.0 / 224.0)
     };
-    // round(x) clamped to 0..=255 == floor(clamp(x) + 0.5) (the cast truncates): vectorises
-    // (f32::round does not), same results.
-    let clamp = |x: f32| (x.clamp(0.0, 255.0) + 0.5) as u8;
-    let (cw, chh) = (
-        if ss_x { w.div_ceil(2) } else { w },
-        if ss_y { h.div_ceil(2) } else { h },
+    let chroma = (
+        if half.0 { w.div_ceil(2) } else { w },
+        if half.1 { h.div_ceil(2) } else { h },
     );
-    // Bilinear chroma (libavif's default via libyuv): chroma samples centred between their luma
-    // pairs, weights 3/4, 1/4, clamped at the edges. Separable: each chroma row upsampled
-    // horizontally once (cached: rows advance monotonically), then a vertical blend per output row;
-    // the same expression order as a per-pixel 2 x 2 blend, so results are bit-identical.
-    let taps = |p: usize, sub: bool, n: usize| -> (usize, usize, f32) {
-        if !sub {
-            return (p, p, 1.0);
-        }
-        let k = p / 2;
-        if p.is_multiple_of(2) {
-            (
-                k.saturating_sub(1).min(n - 1),
-                k.min(n - 1),
-                if k == 0 { 0.0 } else { 0.25 },
-            )
-        } else {
-            (k.min(n - 1), (k + 1).min(n - 1), 0.75)
-        }
-    };
-    let ht: Vec<(usize, usize, f32)> = (0..w).map(|c| taps(c, ss_x, cw)).collect();
-    let hup = |pl: &[u8], row: usize, out: &mut Vec<f32>| {
-        let r = &pl[row * cs..row * cs + cw];
-        out.clear();
-        out.extend(
-            ht.iter()
-                .map(|&(c0, c1, wc)| r[c0] as f32 * wc + r[c1] as f32 * (1.0 - wc)),
-        );
-    };
-    // Cache of horizontally upsampled chroma rows: (row index, U, V) x 2.
-    let mut cache: [(usize, Vec<f32>, Vec<f32>); 2] = [
-        (usize::MAX, Vec::with_capacity(w), Vec::with_capacity(w)),
-        (usize::MAX, Vec::with_capacity(w), Vec::with_capacity(w)),
-    ];
-    let get = |row: usize, cache: &mut [(usize, Vec<f32>, Vec<f32>); 2]| -> usize {
-        for (k, e) in cache.iter().enumerate() {
-            if e.0 == row {
-                return k;
-            }
-        }
-        // Replace the entry with the smaller row (rows only advance).
-        let k = if cache[0].0 == usize::MAX || (cache[1].0 != usize::MAX && cache[0].0 < cache[1].0)
-        {
-            0
-        } else {
-            1
-        };
-        let (_, ub, vb) = &mut cache[k];
-        hup(u, row, ub);
-        hup(v, row, vb);
-        cache[k].0 = row;
-        k
-    };
-    let (mut ur, mut vr) = (vec![0f32; w], vec![0f32; w]);
+    let mut edge = vec![0u16; chroma.0 + 2];
+    let (mut ur, mut vr) = (vec![0u16; w + 1], vec![0u16; w + 1]);
     let (mut pr, mut pg, mut pb) = (vec![0u8; w], vec![0u8; w], vec![0u8; w]);
     for r in 0..h {
-        let (r0, r1, wr) = taps(r, ss_y, chh);
-        let k0 = get(r0, &mut cache);
-        let k1 = get(r1, &mut cache);
-        {
-            let (u0, v0) = (&cache[k0].1, &cache[k0].2);
-            let (u1, v1) = (&cache[k1].1, &cache[k1].2);
-            for c in 0..w {
-                ur[c] = u0[c] * wr + u1[c] * (1.0 - wr);
-                vr[c] = v0[c] * wr + v1[c] * (1.0 - wr);
-            }
-        }
-        let yrow = &y[r * ys..r * ys + w];
-        let orow = &mut out[r * w * 3..(r + 1) * w * 3];
+        chroma_row(u, cs, chroma, half, r, &mut edge, &mut ur);
+        chroma_row(v, cs, chroma, half, r, &mut edge, &mut vr);
+        let (yrow, ur, vr) = (&y[r * ys..][..w], &ur[..w], &vr[..w]);
+        let (pr, pg, pb) = (&mut pr[..w], &mut pg[..w], &mut pb[..w]);
         if matrix == 0 {
             for c in 0..w {
-                orow[c * 3] = clamp(vr[c]);
-                orow[c * 3 + 1] = yrow[c];
-                orow[c * 3 + 2] = clamp(ur[c]);
+                pr[c] = ((vr[c] + 8) >> 4) as u8;
+                pg[c] = yrow[c];
+                pb[c] = ((ur[c] + 8) >> 4) as u8;
             }
-            continue;
+        } else {
+            for c in 0..w {
+                let yy = (yrow[c] as f32 - yo) * ysc;
+                let cb = (ur[c] as f32 * 0.0625 - 128.0) * csc;
+                let cr = (vr[c] as f32 * 0.0625 - 128.0) * csc;
+                pr[c] = to_u8(yy + cr_r * cr);
+                pg[c] = to_u8(yy - cb_g * cb - cr_g * cr);
+                pb[c] = to_u8(yy + cb_b * cb);
+            }
         }
-        // Planar first (vectorises), then interleave.
-        for c in 0..w {
-            let yy = (yrow[c] as f32 - yo) * ysc;
-            let cb = (ur[c] - 128.0) * csc;
-            let crv = (vr[c] - 128.0) * csc;
-            pr[c] = clamp(yy + cr_r * crv);
-            pg[c] = clamp(yy - cb_g * cb - cr_g * crv);
-            pb[c] = clamp(yy + cb_b * cb);
-        }
-        for (c, px) in orow.as_chunks_mut::<3>().0.iter_mut().enumerate() {
-            px[0] = pr[c];
-            px[1] = pg[c];
-            px[2] = pb[c];
+        // (planar first, then interleaved: both loops vectorise)
+        let row = out[r * w * 3..][..w * 3].as_chunks_mut::<3>().0;
+        for (c, px) in row.iter_mut().enumerate() {
+            *px = [pr[c], pg[c], pb[c]];
         }
     }
 }
@@ -362,7 +351,7 @@ pub fn yuv_to_rgb(
 mod tests {
     use super::*;
 
-    /// The per-pixel form (the reference the separable yuv_to_rgb must equal bit for bit).
+    /// The per-pixel form (the reference yuv_to_rgb must equal bit for bit).
     #[allow(clippy::too_many_arguments)]
     fn per_pixel(
         y: &[u8],
@@ -372,9 +361,19 @@ mod tests {
         cs: usize,
         (w, h): (usize, usize),
         (sx, sy): (bool, bool),
+        (matrix, full): (u16, bool),
         out: &mut [u8],
     ) {
-        let (kr, kb) = (0.299f32, 0.114f32);
+        let (kr, kb) = match matrix {
+            1 => (0.2126f32, 0.0722f32),
+            9 => (0.2627, 0.0593),
+            _ => (0.299, 0.114),
+        };
+        let (yo, ysc, csc) = if full {
+            (0.0, 1.0, 1.0)
+        } else {
+            (16.0, 255.0 / 219.0, 255.0 / 224.0)
+        };
         let kg = 1.0 - kr - kb;
         let (cr_r, cb_b) = (2.0 * (1.0 - kr), 2.0 * (1.0 - kb));
         let (cb_g, cr_g) = (cb_b * kb / kg, cr_r * kr / kg);
@@ -408,10 +407,15 @@ mod tests {
         };
         for r in 0..h {
             for c in 0..w {
-                let yy = y[r * ys + c] as f32;
-                let cb = sample(u, r, c) - 128.0;
-                let crv = sample(v, r, c) - 128.0;
                 let o = (r * w + c) * 3;
+                if matrix == 0 {
+                    let gbr = [sample(v, r, c), y[r * ys + c] as f32, sample(u, r, c)];
+                    out[o..o + 3].copy_from_slice(&gbr.map(clamp));
+                    continue;
+                }
+                let yy = (y[r * ys + c] as f32 - yo) * ysc;
+                let cb = (sample(u, r, c) - 128.0) * csc;
+                let crv = (sample(v, r, c) - 128.0) * csc;
                 out[o] = clamp(yy + cr_r * crv);
                 out[o + 1] = clamp(yy - cb_g * cb - cr_g * crv);
                 out[o + 2] = clamp(yy + cb_b * cb);
@@ -420,25 +424,44 @@ mod tests {
     }
 
     #[test]
-    fn separable_conversion_equals_per_pixel() {
-        for &(w, h, sx, sy) in &[
-            (37usize, 23usize, true, true),
-            (40, 20, true, false),
-            (17, 9, false, false),
-        ] {
-            let (cw, ch) = (
-                if sx { w.div_ceil(2) } else { w },
-                if sy { h.div_ceil(2) } else { h },
-            );
-            let rnd = |i: usize| ((i * 2654435761) >> 7) as u8;
-            let (ys, cs) = (w + 3, cw + 5);
-            let y: Vec<u8> = (0..ys * h).map(rnd).collect();
-            let u: Vec<u8> = (0..cs * ch).map(|i| rnd(i + 99)).collect();
-            let v: Vec<u8> = (0..cs * ch).map(|i| rnd(i + 7777)).collect();
-            let (mut a, mut b) = (vec![0u8; w * h * 3], vec![0u8; w * h * 3]);
-            yuv_to_rgb(&y, ys, &u, &v, cs, (w, h), (sx, sy), 6, true, &mut a);
-            per_pixel(&y, ys, &u, &v, cs, (w, h), (sx, sy), &mut b);
-            assert_eq!(a, b, "{w} x {h} ss {sx} {sy}");
+    fn conversion_equals_per_pixel() {
+        let sizes: [(usize, usize); 8] = [
+            (37, 23),
+            (40, 20),
+            (17, 9),
+            (1, 1),
+            (2, 2),
+            (3, 1),
+            (1, 5),
+            (130, 67),
+        ];
+        for (w, h) in sizes {
+            for half in [(true, true), (true, false), (false, false)] {
+                let (cw, ch) = (
+                    if half.0 { w.div_ceil(2) } else { w },
+                    if half.1 { h.div_ceil(2) } else { h },
+                );
+                let rnd = |i: usize| ((i * 2654435761) >> 7) as u8;
+                let (ys, cs) = (w + 3, cw + 5);
+                let y: Vec<u8> = (0..ys * h).map(rnd).collect();
+                let u: Vec<u8> = (0..cs * ch).map(|i| rnd(i + 99)).collect();
+                let v: Vec<u8> = (0..cs * ch).map(|i| rnd(i + 7777)).collect();
+                for color in [0, 1, 6, 9]
+                    .into_iter()
+                    .flat_map(|m| [(m, true), (m, false)])
+                {
+                    let mut want = vec![0u8; w * h * 3];
+                    per_pixel(&y, ys, &u, &v, cs, (w, h), half, color, &mut want);
+                    let (mut fast, mut base) = (want.clone(), want.clone());
+                    fast.fill(7);
+                    base.fill(7);
+                    let (m, full) = color;
+                    yuv_to_rgb(&y, ys, &u, &v, cs, (w, h), half, m, full, &mut fast);
+                    yuv_to_rgb_body(&y, ys, &u, &v, cs, (w, h), half, m, full, &mut base);
+                    assert_eq!(fast, want, "{w} x {h} half {half:?} {color:?}");
+                    assert_eq!(base, want, "baseline: {w} x {h} half {half:?} {color:?}");
+                }
+            }
         }
     }
 }
