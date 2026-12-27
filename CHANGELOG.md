@@ -7,6 +7,8 @@ All notable changes to forebay are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.1.0rc5] - 2026-12-27
+
 ### Added
 
 - `forebay.ingest.tokenize(column=forebay.ingest.Chat(images=...))` takes the processors of Qwen2-VL, Qwen2.5-VL and
@@ -108,6 +110,12 @@ All notable changes to forebay are recorded here. The format follows
   that of a `forebay.Pack` each image's class number. `forebay.Fields("label")` delivers them.
 
 ### Changed
+
+- Patches decompressed on the GPU cache 256 MiB of volume chunks by default. To disable the cache,
+  set `forebay.tuning.Pools(gpu_pool_mb=0)`.
+- With nvCOMP available, `forebay.priming.prime_for` measures PNG and FBZC for lossless images before
+  choosing the format. Both preserve pixels. Pass an explicit codec to skip this comparison.
+- The loader zoo compares each loader with optimised PyTorch in linked A100 and local Ryzen tabs.
 
 - `forebay.Video()` decoding on the CPU for a GPU uses the loader's threads, all cores by default, instead of half the
   cores. Several cameras share the cores, and long clips in small batches decode on several threads each.
@@ -1661,7 +1669,8 @@ The first release candidate, published to reserve the names: `forebay` on PyPI (
   measure settings.
 - Clip audio and tensor columns in sync with the frames shown; per-clip feature windows and whole-row tensors.
 
-[Unreleased]: https://github.com/patricksnape/forebay/compare/v0.1.0rc4...HEAD
+[Unreleased]: https://github.com/patricksnape/forebay/compare/v0.1.0rc5...HEAD
+[0.1.0rc5]: https://github.com/patricksnape/forebay/compare/v0.1.0rc4...v0.1.0rc5
 [0.1.0rc4]: https://github.com/patricksnape/forebay/compare/v0.1.0rc3...v0.1.0rc4
 [0.1.0rc3]: https://github.com/patricksnape/forebay/compare/v0.1.0rc2...v0.1.0rc3
 [0.1.0rc2]: https://github.com/patricksnape/forebay/compare/1e08e9c...v0.1.0rc2
