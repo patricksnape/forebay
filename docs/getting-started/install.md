@@ -7,8 +7,7 @@ CUDA version your NVIDIA driver supports.
 
 --8<-- "snippets/install_selector.html"
 
-The `--pre` flag lets pip install a release candidate. You can omit it for a final
-release. The base package depends only on NumPy.
+The base package depends only on NumPy.
 
 ## Check the install
 
@@ -23,7 +22,7 @@ print(forebay.capabilities())
 Here’s an example from a machine with an NVIDIA GPU.
 
 ```text
-forebay 0.1.0rc5, 12 CPU cores
+forebay 0.1.0, 12 CPU cores
 NVIDIA driver: yes
 GPU 0: NVIDIA GeForce RTX 2060 SUPER, compute 7.5, 8.2 GB
   jpeg: CPU, GPU | decompress: CPU, GPU | video: CPU, NVDEC, HYBRID
@@ -112,7 +111,7 @@ For NVDEC, add `video` to `NVIDIA_DRIVER_CAPABILITIES` so the container can load
 
 ```dockerfile
 FROM python:3.12-slim
-RUN python -m pip install --no-cache-dir --pre "forebay[cu12]"
+RUN python -m pip install --no-cache-dir "forebay[cu12]"
 ENV NVIDIA_DRIVER_CAPABILITIES=compute,utility,video
 ```
 

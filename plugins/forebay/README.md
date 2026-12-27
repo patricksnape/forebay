@@ -23,7 +23,7 @@ In Claude Code:
 or in two steps, `/plugin marketplace add patricksnape/forebay` then `/plugin install forebay@forebay`.
 From a shell: `claude plugin marketplace add patricksnape/forebay && claude plugin install forebay@forebay`.
 
-The skills need forebay installed in the project's Python environment (`pip install --pre "forebay[cu13]"`, or
+The skills need forebay installed in the project's Python environment (`pip install "forebay[cu13]"`, or
 `cu12`, or plain `forebay` without an NVIDIA GPU).
 
 ## What is inside

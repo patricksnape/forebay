@@ -10,7 +10,7 @@
 [Examples](https://forebay.readthedocs.io/en/latest/examples/) •
 [Benchmarks](https://forebay.readthedocs.io/en/latest/performance/)
 
-[![PyPI](https://img.shields.io/pypi/v/forebay?include_prereleases&label=PyPI)](https://pypi.org/project/forebay/)
+[![PyPI](https://img.shields.io/pypi/v/forebay?label=PyPI)](https://pypi.org/project/forebay/)
 [![Docs](https://readthedocs.org/projects/forebay/badge/?version=latest)](https://forebay.readthedocs.io)
 [![crates.io](https://img.shields.io/crates/v/forebay-core?label=crates.io)](https://crates.io/crates/forebay-core)
 [![Python](https://img.shields.io/badge/python-3.12%2B-blue)](https://pypi.org/project/forebay/)
@@ -36,16 +36,15 @@ You need CPython 3.12 or later. The [quickstart](#quickstart) runs on the CPU wi
 which pip installs for you.
 
 ```sh
-python -m pip install --pre forebay
+python -m pip install forebay
 ```
 
 For GPU image decoding and decompression, choose the extra that matches your NVIDIA
-driver. For example, with CUDA 12, run `python -m pip install --pre "forebay[cu12]"`.
+driver. For example, with CUDA 12, run `python -m pip install "forebay[cu12]"`.
 Use `cu13` for CUDA 13. The [installation guide](https://forebay.readthedocs.io/en/latest/getting-started/install/)
 lists supported platforms and shows how to check your setup.
 
-Forebay is in pre-release, so use `--pre` to install it. The API may change between
-[releases](https://forebay.readthedocs.io/en/latest/help/changelog/).
+See the [changelog](https://forebay.readthedocs.io/en/stable/help/changelog/) for upgrade notes.
 
 ## Quickstart
 

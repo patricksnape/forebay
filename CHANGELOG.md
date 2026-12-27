@@ -7,6 +7,30 @@ All notable changes to forebay are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.1.0] - 2026-12-27
+
+Forebay 0.1.0 is the first stable release. Install it with `python -m pip install forebay`
+on CPython 3.12 or later. The [first batch tutorial](https://forebay.readthedocs.io/en/v0.1.0/getting-started/first-pipeline/)
+runs on the CPU with generated images.
+
+### What you can do
+
+- Index existing files or prepare a copy for repeated training. Read images, video, audio,
+  text and tensors from local storage or object stores and combine them in one batch.
+- Plan sampling, shuffling, bucketing and distributed splits from a seed. Inspect the samples
+  at a step, replay a batch and resume training from a checkpoint.
+- Deliver batches to NumPy, PyTorch, JAX and other DLPack consumers. On supported NVIDIA GPUs,
+  decode media and run transforms directly on the device.
+- Check a pipeline before training, estimate its memory use and measure how long training waits
+  for data. Compare loaders on 26 workloads in the [examples](https://forebay.readthedocs.io/en/v0.1.0/examples/).
+
+### Upgrading from a release candidate
+
+The Python and Rust library code matches the last release candidate. If you are coming from
+an earlier candidate, use `pipe.steps()` for continuous training or `pipe.epoch(0)` for one pass.
+Use `batch["failures"]` to check for failed samples. See the [changelog](https://forebay.readthedocs.io/en/v0.1.0/help/changelog/)
+for the full API changes, migration notes and fixes.
+
 ## [0.1.0rc5] - 2026-12-27
 
 ### Added
@@ -1669,7 +1693,8 @@ The first release candidate, published to reserve the names: `forebay` on PyPI (
   measure settings.
 - Clip audio and tensor columns in sync with the frames shown; per-clip feature windows and whole-row tensors.
 
-[Unreleased]: https://github.com/patricksnape/forebay/compare/v0.1.0rc5...HEAD
+[Unreleased]: https://github.com/patricksnape/forebay/compare/v0.1.0...HEAD
+[0.1.0]: https://github.com/patricksnape/forebay/compare/v0.1.0rc5...v0.1.0
 [0.1.0rc5]: https://github.com/patricksnape/forebay/compare/v0.1.0rc4...v0.1.0rc5
 [0.1.0rc4]: https://github.com/patricksnape/forebay/compare/v0.1.0rc3...v0.1.0rc4
 [0.1.0rc3]: https://github.com/patricksnape/forebay/compare/v0.1.0rc2...v0.1.0rc3

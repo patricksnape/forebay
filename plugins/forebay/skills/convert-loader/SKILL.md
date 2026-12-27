@@ -24,7 +24,7 @@ python -c "import forebay; print(forebay.__version__); print(forebay.capabilitie
 
 `capabilities()` lists the GPUs, the decoders each one has (`jpeg: CPU, GPU`, `video: NVDEC, HYBRID`) and the
 optional packages (torch, jax, pyarrow, triton, the ffmpeg program). If forebay is missing:
-`pip install --pre "forebay[cu13]"` (or `cu12`, or plain `forebay` for CPU only). Python 3.12 or later.
+`pip install "forebay[cu13]"` (or `cu12`, or plain `forebay` for CPU only). Python 3.12 or later.
 
 ## 1. Inventory the original loader
 
