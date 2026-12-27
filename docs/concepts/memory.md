@@ -106,6 +106,23 @@ takes its full size in host memory when on. What it holds and when it pays is in
 - **The CUDA context.** The context and the built-in kernels cost a fixed amount per process and per
   device. On the measured machine, torch's own context was 106 MB in `nvidia-smi`.
 
+### Saving VRAM on video decoding
+
+Each NVDEC session keeps frames in GPU memory. If VRAM is tight, try
+`pipe.tuned(forebay.Tuning(video=forebay.tuning.Video(sessions=1)))` before reducing
+prefetch. This leaves the batch size and resolution unchanged.
+
+On a Ryzen 5 3600 with an RTX 2060 SUPER, switching from three sessions to one on the
+[Wan image and video workload](../examples/t2v_wan.md#throughput) reduced peak VRAM
+from **3.36 to 2.53 GiB**. Throughput fell from **497 to 490 samples/s** (1.4%).
+Also lowering `loader.max_batches_out` from four to three saved another 0.09 GiB
+and reduced throughput to 476 samples/s.
+
+These figures cover the pixel loader alone. Each image or clip counts as one sample.
+Rates are medians of three 20-second runs after warm-up, with a fresh process for each
+run. VRAM is the highest sampled process usage across the separate memory measurements.
+Check both speed and memory on your own clips, especially on GPUs with more NVDEC engines.
+
 ## What holding batches costs
 
 Each batch your loop receives is a view of a pool buffer for as long as you hold it. The source cannot reuse
