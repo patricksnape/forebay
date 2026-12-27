@@ -1,8 +1,8 @@
 # Install
 
 You’ll need **CPython 3.12 or later**. Choose your platform below and run the command
-in your terminal. For the [first batch tutorial](first-pipeline.md), select **None**
-under **GPU driver**. If you want GPU image decoding and decompression, select the
+in your terminal. For the [first batch tutorial](first-pipeline.md), leave **GPU driver**
+set to **None**. If you want GPU image decoding and decompression, select the
 CUDA version your NVIDIA driver supports.
 
 --8<-- "snippets/install_selector.html"

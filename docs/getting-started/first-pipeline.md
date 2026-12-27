@@ -99,6 +99,11 @@ uses a fixed mean and standard deviation for each RGB channel.
 An *epoch* is one pass through the samples in the plan. The first epoch starts at
 step 0. Use `break` to stop after the first batch.
 
+If you brought your own images, the default shuffle fills a short batch with
+samples from the next epoch. With fewer than 64 images, you’ll see some images
+more than once in the first batch. To keep a smaller batch, set
+`last=forebay.Last.PARTIAL` in the [plan](#how-the-batch-is-made).
+
 ```python
 --8<-- "snippets/first_pipeline.py:batch"
 ```
@@ -159,11 +164,12 @@ batches: 5 last: 16
 every row once: True
 ```
 
-Four full batches account for 240 images. `last=forebay.Last.PARTIAL` keeps the
-remaining 16 in a smaller batch. By default, Forebay would fill that batch with
-images from the next epoch.
+Four full batches account for 240 images. The last batch contains the remaining 16.
+`shuffle=forebay.Shuffle.NONE` keeps rows in storage order and defaults to
+`forebay.Last.PARTIAL`. The example sets it explicitly so the last batch stays
+partial even if you turn shuffling on. With shuffling enabled and no explicit
+`last`, the [default is to wrap](../concepts/model.md#epochs) into the next epoch.
 
-`shuffle=forebay.Shuffle.NONE` keeps the rows in storage order.
 `max_failures=0` makes the loop stop if any image fails to load.
 If your [trainer](../guides/trainers.md) manages the loop, pass
 `forebay.Epochs(val, advance=False)` to repeat the same epoch on each validation pass.

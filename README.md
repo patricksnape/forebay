@@ -19,18 +19,16 @@
 
 </div>
 
-Forebay loads training data for PyTorch, JAX, NumPy and other libraries that support
-DLPack. It reads images, video, audio, text and tensors from local files or object
-stores. You can combine them in one batch, for example to pair video clips with
-their audio.
+Forebay is a Python data loader for GPU training. A seed and a step number determine
+which samples go into a batch. Forebay can prepare the next batch while your model
+trains, show you the exact crop from a step where the loss spiked, and resume at
+the next step after a checkpoint.
 
-Forebay uses a seed to choose the samples for each training step. While your model
-trains on one batch, Forebay can read and prepare the next. On NVIDIA GPUs it can
-decode images and video and apply transforms directly on the device.
-
-You can also inspect a batch before training or reproduce it later from the step
-number. For example, if you crop an image at random, you can see exactly which
-part of the image the model saw.
+Use Forebay with PyTorch, JAX, NumPy or another library that supports DLPack.
+Read images, video, audio, text and tensors from local files or object stores.
+You can combine them in one batch, for example to pair video clips with their
+audio. On NVIDIA GPUs, Forebay can decode images and video and apply transforms
+directly on the device.
 
 ## Install
 
@@ -92,6 +90,10 @@ for step, batch in pipe.epoch(0):
 The first number is the step, starting at zero. The batch contains 64 RGB images,
 each 224 pixels high and 224 pixels wide. `labels[i]` is the class of `images[i]`.
 Remove the `break` to read the rest of the epoch.
+
+With the default shuffle, Forebay fills a short batch from the next epoch. If you
+have fewer than 64 images, the first batch will contain repeats. Set
+`last=forebay.Last.PARTIAL` in `forebay.Plan` to keep a smaller final batch.
 
 ### Use PyTorch on a GPU
 
@@ -190,27 +192,28 @@ change between runs, including the number of GPUs.
 
 ## Benchmarks
 
-Each [example](https://forebay.readthedocs.io/en/latest/examples/) compares Forebay with the original
-data loader for that workload and explains how to check that the loaders agree. The table shows samples
-per second on an A100-SXM4-80GB with 16 CPU cores and 64 GiB of RAM. The original loader is the one each
-project ships, not the fastest you could write in PyTorch.
+These desktop benchmarks compare Forebay
+with the optimised PyTorch loader for each workload. Both ran on a Ryzen 5 3600
+and an RTX 2060 SUPER. Rates are medians of three runs of at least 20 seconds
+after warm-up. Multipliers show throughput relative to optimised PyTorch.
 
-| Workload | Original loader | Forebay | Forebay after optimisation |
-|---|---|---|---|
-| ImageNet classification (timm RandAugment + erasing + Mixup) | 2,069/s | 15,102/s (×7.3) | 29,179/s (×14.1), primed and tuned |
-| CLIP pretraining (open_clip webdataset) | 1,578/s | 7,419/s (×4.7) | 23,300/s (×14.8), primed and tuned |
-| YOLO detection (ultralytics Mosaic + perspective + HSV) | 1,167/s | 2,363/s (×2.0) | 6,266/s (×5.4), primed and tuned |
-| Optical flow (RAFT, Sintel) | 108/s | 1,200/s (×11.1) | 1,612/s (×14.9), primed and tuned |
-| Face landmarks (WFLW + 98 heatmaps) | 988/s | 19,107/s (×19.3) | 20,933/s (×21.2), tuned |
+<!-- zoo:desktop -->
 
-[Priming](https://forebay.readthedocs.io/en/latest/concepts/priming/) writes a copy of the data in which the
-images the pipeline reads together are grouped into larger files. It can also resize the images once, so each
-epoch has fewer pixels to decode. Tuning chooses settings such as the number of threads for your machine.
+| Workload | Optimised PyTorch | Forebay default | Tuned | Primed |
+|---|---:|---:|---:|---:|
+| [MONAI patches](https://forebay.readthedocs.io/en/latest/examples/medical_monai/#throughput) | 2,017/s | 3,064/s (1.52×) | 8,617/s (4.27×) | — |
+| [CINIC-10 images](https://forebay.readthedocs.io/en/latest/examples/cinic10_lance/#throughput) | 49,355/s | 170,023/s (3.44×) | 172,989/s (3.50×) | 507,122/s (10.27×) |
 
-These rates measure loading alone. Training gets faster only by the time your loop now spends
-[waiting for data](https://forebay.readthedocs.io/en/latest/concepts/explain/): a model that already keeps the
-GPU busy trains at the same speed. See [Performance](https://forebay.readthedocs.io/en/latest/performance/) for
-the full results and benchmark method.
+<!-- /zoo:desktop -->
+
+[Tuning](https://forebay.readthedocs.io/en/latest/concepts/tuning/) selected a 1 GiB
+GPU cache for MONAI patches. For CINIC-10, [priming](https://forebay.readthedocs.io/en/latest/concepts/priming/)
+prepared a copy of the images in PNG format and tuning chose settings for that copy.
+
+These rates measure loading alone. Training benefits when the model spends time
+[waiting for data](https://forebay.readthedocs.io/en/latest/concepts/explain/).
+See the [A100 and Ryzen results](https://forebay.readthedocs.io/en/latest/performance/#throughput)
+for all 26 workloads, including the original loaders and the benchmark method.
 
 ## Where to go next
 

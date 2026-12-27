@@ -9,8 +9,9 @@ hide:
 
 ![Forebay](assets/forebay-wordmark.png){ .fb-wordmark }
 
-Forebay is a Python library for loading training data. It plans which samples go into
-each batch so it can read, decode and transform the next batch while your model trains.
+Forebay is a Python data loader for GPU training. It plans which samples go into
+each batch so it can prepare the next batch while your model trains. You can
+inspect any step, replay its random crops and flips, or resume from a checkpoint.
 
 [Install](getting-started/install.md){ .md-button .md-button--primary }
 [Read your first batch](getting-started/first-pipeline.md){ .md-button }
@@ -127,21 +128,43 @@ training, consider priming before a long run. The [Priming guide](concepts/primi
 
 ## How fast can Forebay load data? { #how-fast }
 
-The [examples](examples/index.md) compare Forebay with the original data loader
-for each workload. Each example explains how to check that the loaders agree.
-The table shows samples per second on an A100-SXM4-80GB with 16 CPU cores and
-64 GiB of RAM. The original loader is the one each project ships, not the fastest
-you could write in PyTorch.
+Compare each loader with optimised PyTorch on the same machine. Rates count samples
+per second after warm-up. Each multiplier divides the Forebay rate by the optimised
+PyTorch rate. Select a workload to see the original loader, memory use and time
+to the first batch.
 
-| Workload | Original loader | Forebay | Forebay after optimisation |
-|---|---|---|---|
-| ImageNet classification (timm RandAugment + erasing + Mixup) | 2,069/s | 15,102/s (×7.3) | 29,179/s (×14.1), primed and tuned |
-| CLIP pretraining (open_clip webdataset) | 1,578/s | 7,419/s (×4.7) | 23,300/s (×14.8), primed and tuned |
-| YOLO detection (ultralytics Mosaic + perspective + HSV) | 1,167/s | 2,363/s (×2.0) | 6,266/s (×5.4), primed and tuned |
-| Optical flow (RAFT, Sintel) | 108/s | 1,200/s (×11.1) | 1,612/s (×14.9), primed and tuned |
-| Face landmarks (WFLW + 98 heatmaps) | 988/s | 19,107/s (×19.3) | 20,933/s (×21.2), tuned |
+<!-- zoo:highlights -->
 
-See [Performance](performance/index.md) for the full results and benchmark method.
+=== "A100"
+
+    | Workload | Optimised PyTorch | Forebay default | Tuned | Primed |
+    |---|---:|---:|---:|---:|
+    | [ImageNet classification (timm)](examples/image_cls_timm.md#throughput) | 4,162/s | 23,243/s (5.58×) | — | 27,620/s (6.64×) |
+    | [CLIP pretraining (WebDataset)](examples/clip_wds.md#throughput) | 4,300/s | 7,439/s (1.73×) | — | 18,226/s (4.24×) |
+    | [YOLO detection (LVIS)](examples/detection_yolo.md#throughput) | 1,977/s | 4,784/s (2.42×) | — | 4,794/s (2.42×) |
+    | [Optical flow (RAFT)](examples/flow_raft.md#throughput) | 216/s | 1,065/s (4.93×) | — | 1,825/s (8.45×) |
+    | [Face landmarks (WFLW)](examples/landmarks_rwsa.md#throughput) | 2,789/s | 18,437/s (6.61×) | 19,266/s (6.91×) | — |
+
+=== "Local Ryzen"
+
+    | Workload | Optimised PyTorch | Forebay default | Tuned | Primed |
+    |---|---:|---:|---:|---:|
+    | [ImageNet classification (timm)](examples/image_cls_timm.md#throughput) | 2,627/s | 16,140/s (6.14×) | — | 17,715/s (6.74×) |
+    | [CLIP pretraining (WebDataset)](examples/clip_wds.md#throughput) | 2,338/s | 4,650/s (1.99×) | — | 11,499/s (4.92×) |
+    | [YOLO detection (LVIS)](examples/detection_yolo.md#throughput) | 553/s | 4,205/s (7.60×) | — | 3,850/s (6.96×) |
+    | [Optical flow (RAFT)](examples/flow_raft.md#throughput) | 182/s | 639/s (3.52×) | — | 1,071/s (5.90×) |
+    | [Face landmarks (WFLW)](examples/landmarks_rwsa.md#throughput) | 1,330/s | 14,605/s (10.98×) | 15,236/s (11.46×) | — |
+
+<!-- /zoo:highlights -->
+
+The A100 has 40 GB of VRAM and 16 CPU cores. The local Ryzen 5 3600 uses an RTX 2060 SUPER.
+These are the [loader zoo’s quick runs](performance/index.md#method), with three repeats of
+at least eight seconds. The primed column includes tuning. A dash means the zoo did
+not measure that configuration separately.
+
+See [all workloads](performance/index.md#throughput) for the full results, including the
+longer local runs for CINIC-10 and MONAI. For training speed, see
+[the ResNet-18 comparison](#when-planning-helps).
 
 ## Where to start
 

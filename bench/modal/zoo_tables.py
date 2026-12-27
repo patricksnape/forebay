@@ -8,7 +8,7 @@ holds each entry's ZOOBENCH line (runbook `full` records, or zoo/run.py rows). P
 - each entry's full row set (every loader the bench compares), as in its example page.
 
 Pass the A100 runs first, then --local followed by the Ryzen runs and optionally --full-local
-followed by the longer Ryzen runs. With --write these replace the marked tables in the docs.
+followed by the longer Ryzen runs. With --write these replace the marked tables in the docs and README.
 Supply the complete set of runs in chronological order. Later results replace earlier ones.
 """
 from __future__ import annotations
@@ -121,12 +121,30 @@ def tabs(tables: list[list[str]]) -> str:
                          for label, table in zip(LABELS, tables, strict=True))
 
 
-def replace_table(path: Path, name: str, tables: list[list[str]]) -> None:
+def replace_block(path: Path, name: str, content: str) -> None:
     text = path.read_text()
     start, end = f"<!-- zoo:{name} -->", f"<!-- /zoo:{name} -->"
     before, rest = text.split(start)
     _, after = rest.split(end)
-    path.write_text(before + start + "\n\n" + tabs(tables) + "\n\n" + end + after)
+    path.write_text(before + start + "\n\n" + content + "\n\n" + end + after)
+
+
+def replace_table(path: Path, name: str, tables: list[list[str]]) -> None:
+    replace_block(path, name, tabs(tables))
+
+
+def highlights(results: dict, workloads: dict[str, str], base: str) -> list[str]:
+    """Use the same measured rates and unrounded ratios on the homepage and GitHub."""
+    rows = ["| Workload | Optimised PyTorch | Forebay default | Tuned | Primed |", "|---|---:|---:|---:|---:|"]
+    for name, label in workloads.items():
+        rates = results[name]["samples_per_s"]
+        baseline = rates[OPTIMIZED]
+        cells = [f"[{label}]({base.format(name=name)}#throughput)", _rate(baseline)]
+        for key in TIERS[2:]:
+            rate = rates.get(key)
+            cells.append(f"{_rate(rate)} ({rate / baseline:.2f}×)" if rate is not None else "—")
+        rows.append("| " + " | ".join(cells) + " |")
+    return rows
 
 
 def collect(paths: list[str]) -> dict[str, dict]:
@@ -144,6 +162,19 @@ def write_docs(a100: dict, local: dict, full: dict) -> None:
         if any(b.get("gpu") and gpu not in b["gpu"] for b in records.values()):
             raise ValueError(f"Expected results measured on {gpu}")
     machines = (a100, local)
+    workloads = {
+        "image_cls_timm": "ImageNet classification (timm)",
+        "clip_wds": "CLIP pretraining (WebDataset)",
+        "detection_yolo": "YOLO detection (LVIS)",
+        "flow_raft": "Optical flow (RAFT)",
+        "landmarks_rwsa": "Face landmarks (WFLW)",
+    }
+    desktop_workloads = {"medical_monai": "MONAI patches", "cinic10_lance": "CINIC-10 images"}
+    if desktop_workloads.keys() <= full.keys():
+        rows = highlights(full, desktop_workloads, "https://forebay.readthedocs.io/en/latest/examples/{name}/")
+        replace_block(DOCS.parent / "README.md", "desktop", "\n".join(rows))
+    replace_table(DOCS / "index.md", "highlights",
+                  [highlights(results, workloads, "examples/{name}.md") for results in machines])
     for name in names:
         tables = []
         for results in machines:

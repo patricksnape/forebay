@@ -1,8 +1,9 @@
 # Getting started
 
-In this tutorial you’ll load a batch of images as NumPy arrays and compare the images
-with their original files. You can get started on the CPU with a script that generates
-the images for you.
+Start on the CPU with 256 images you can generate yourself. You’ll load a batch as
+NumPy arrays, check the random crops against the original files and use the same
+images to train a small PyTorch model. The final example resumes from a checkpoint
+and verifies that the model sees the same images in the same order.
 
 1. [Install Forebay](install.md) and check your installation.
 2. [Read your first batch](first-pipeline.md) from a folder of JPEGs.

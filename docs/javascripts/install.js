@@ -6,7 +6,7 @@
   function setup(root) {
     if (!root || root.dataset.ready) return;
     root.dataset.ready = "1";
-    var state = { os: "linux", gpu: "cu13" };
+    var state = { os: "linux", gpu: "none" };
     var out = root.querySelector(".fb-install-cmd code");
 
     function command() {
