@@ -133,6 +133,23 @@ per second after warm-up. Each multiplier divides the Forebay rate by the optimi
 PyTorch rate. Select a workload to see the original loader, memory use and time
 to the first batch.
 
+### Full desktop runs
+
+On a Ryzen 5 3600 with an RTX 2060 SUPER, each rate is the median of three runs
+of at least 20 seconds. Tuning selected a 1 GiB GPU cache for MONAI. Priming
+selected PNG for CINIC-10 and the loader was tuned on that copy.
+
+<!-- zoo:desktop -->
+
+| Workload | Optimised PyTorch | Forebay default | Tuned | Primed |
+|---|---:|---:|---:|---:|
+| [MONAI patches](https://forebay.readthedocs.io/en/latest/examples/medical_monai/#throughput) | 2,017/s | 3,064/s (1.52×) | 8,617/s (4.27×) | — |
+| [CINIC-10 images](https://forebay.readthedocs.io/en/latest/examples/cinic10_lance/#throughput) | 49,355/s | 170,023/s (3.44×) | 172,989/s (3.50×) | 507,122/s (10.27×) |
+
+<!-- /zoo:desktop -->
+
+### Quick comparisons by machine
+
 <!-- zoo:highlights -->
 
 === "A100"
@@ -162,8 +179,7 @@ These are the [loader zoo’s quick runs](performance/index.md#method), with thr
 at least eight seconds. The primed column includes tuning. A dash means the zoo did
 not measure that configuration separately.
 
-See [all workloads](performance/index.md#throughput) for the full results, including the
-longer local runs for CINIC-10 and MONAI. For training speed, see
+See [all 26 workloads](performance/index.md#throughput) for the full results. For training speed, see
 [the ResNet-18 comparison](#when-planning-helps).
 
 ## Where to start

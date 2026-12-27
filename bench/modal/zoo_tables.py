@@ -172,7 +172,8 @@ def write_docs(a100: dict, local: dict, full: dict) -> None:
     desktop_workloads = {"medical_monai": "MONAI patches", "cinic10_lance": "CINIC-10 images"}
     if desktop_workloads.keys() <= full.keys():
         rows = highlights(full, desktop_workloads, "https://forebay.readthedocs.io/en/latest/examples/{name}/")
-        replace_block(DOCS.parent / "README.md", "desktop", "\n".join(rows))
+        for page in (DOCS.parent / "README.md", DOCS / "index.md"):
+            replace_block(page, "desktop", "\n".join(rows))
     replace_table(DOCS / "index.md", "highlights",
                   [highlights(results, workloads, "examples/{name}.md") for results in machines])
     for name in names:
