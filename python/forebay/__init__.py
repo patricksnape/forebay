@@ -1090,10 +1090,10 @@ def _nvidia_lib(name: str) -> str | None:
 
 
 def _nvjpeg_path() -> str | None:
-    """Libnvjpeg from NVIDIA's wheel, or None (the loader's path: the CUDA toolkit).
+    """Libnvjpeg from NVIDIA's wheel or torchvision, or None (the loader's path: the CUDA toolkit).
 
-    The wheel is nvidia-nvjpeg: nvidia/nvjpeg/lib for CUDA 12, nvidia/cu13/lib for CUDA 13 (Windows:
-    nvidia/nvjpeg/bin, nvidia/cu13/bin/x86_64)."""
+    Checks nvidia-nvjpeg (`nvidia/nvjpeg/lib` for CUDA 12, `nvidia/cu13/lib` for CUDA 13; Windows:
+    `nvidia/nvjpeg/bin`, `nvidia/cu13/bin/x86_64`), then `torchvision.libs`."""
     import glob
     import importlib.util
     import os
@@ -1115,6 +1115,18 @@ def _nvjpeg_path() -> str | None:
         for root in spec.submodule_search_locations:
             for sub, pattern in found:
                 libs = sorted(glob.glob(os.path.join(root, sub, pattern)))
+                if libs:
+                    return libs[0]
+    tv_patterns = ("nvjpeg64*.dll",) if sys.platform == "win32" else ("libnvjpeg*.so.*",)
+    try:
+        spec = importlib.util.find_spec("torchvision")
+    except (ImportError, ValueError):
+        spec = None
+    if spec is not None and spec.submodule_search_locations:
+        for root in spec.submodule_search_locations:
+            libs_dir = os.path.join(os.path.dirname(root), "torchvision.libs")
+            for pattern in tv_patterns:
+                libs = sorted(glob.glob(os.path.join(libs_dir, pattern)))
                 if libs:
                     return libs[0]
     return None
