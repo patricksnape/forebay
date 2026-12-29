@@ -508,3 +508,55 @@ def test_planar_tiffs_read_as_interleaved_ones(tmp_path, device, tiff):
             v = b["image"]
             got[kind] = np.asarray(v.cpu() if hasattr(v, "cpu") else v)
         assert np.array_equal(got["planar"], got["chunky"]), name
+
+
+@pytest.mark.parametrize("device", DEVICES)
+def test_pixels_geometric_ops_and_normalize_scale(tmp_path, device):
+    """Non-RGB8 Pixels columns accept HFlip/RandomCrop with mask followers and raw-DN scale=."""
+    rng = np.random.default_rng(7)
+    imgs = [rng.integers(500, 3500, (32, 32, 4), dtype=np.uint16) for _ in range(4)]
+    masks = [np.zeros((32, 32), dtype=np.uint8) for _ in range(4)]
+    for i, m in enumerate(masks):
+        m[:, :16] = 1
+        imgs[i][:, :16, :] += 1000
+    img_paths, msk_paths = [], []
+    for i, (im, mk) in enumerate(zip(imgs, masks)):
+        ip, mp = tmp_path / f"i{i}.tif", tmp_path / f"m{i}.png"
+        _tiff(ip, im)
+        from PIL import Image
+
+        Image.fromarray(mk).save(mp)
+        img_paths.append(str(ip))
+        msk_paths.append(str(mp))
+    ds_dir = tmp_path / "ds"
+    forebay.index.table(
+        str(ds_dir),
+        {"image": img_paths, "mask": msk_paths},
+        file_columns={"image": forebay.index.File(), "mask": forebay.index.File()},
+    )
+    ds = forebay.Dataset(str(ds_dir))
+    px = forebay.Pixels(channels=None, dtype=forebay.DType.UINT16)
+    mean = (2000.0, 2000.0, 2000.0, 2000.0)
+    std = (1000.0, 1000.0, 1000.0, 1000.0)
+    pipe = (
+        forebay.Pipeline(
+            forebay.Plan(ds, global_batch_size=4, seed=1, shuffle=forebay.Shuffle.NONE),
+            forebay.Image("image", pixels=px),
+            forebay.Image("mask", role=forebay.Role.MASK, belongs_to="image"),
+        )
+        .transform(
+            forebay.RandomCrop((24, 24)),
+            forebay.HFlip(0.5),
+            forebay.Normalize(mean, std, scale=1.0),
+        )
+    )
+    it = (pipe.to_numpy() if device == "cpu" else pipe.to_torch(device)).epoch(0)
+    _, b = next(iter(it))
+    im_out = np.asarray(b["image"].cpu() if hasattr(b["image"], "cpu") else b["image"])
+    mk_out = np.asarray(b["mask"].cpu() if hasattr(b["mask"], "cpu") else b["mask"])
+    assert im_out.shape == (4, 4, 24, 24) and im_out.dtype == np.float32
+    assert mk_out.shape == (4, 1, 24, 24)
+    # Mask foreground matches the +1000 brighter half even after RandomCrop + HFlip.
+    fg = im_out[:, 0][mk_out[:, 0] == 1]
+    bg = im_out[:, 0][mk_out[:, 0] == 0]
+    assert fg.size and bg.size and fg.mean() > bg.mean() + 0.5

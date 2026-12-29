@@ -332,21 +332,27 @@ class Normalize:
     """Normalise `[0, 1]` floats per channel as `(x - mean) / std`, as torchvision's `normalize`.
 
     Args:
-        mean: The mean of each channel, on the `[0, 1]` scale: three, in RGB order, for RGB images,
-            one after `Grayscale`, or one per channel for images read with `forebay.Pixels`.
+        mean: The mean of each channel, on the `[0, 1]` scale by default (or the scaled units when
+            `scale` is given): three, in RGB order, for RGB images, one after `Grayscale`, or one
+            per channel for images read with `forebay.Pixels`.
         std: The standard deviation of each channel, in the same order.
         bgr: Write the channels in BGR order, for models trained on images loaded with OpenCV.
+        scale: Factor multiplying raw pixel values before subtracting `mean` and dividing by `std`.
+            `None` divides integer pixels by their maximum (`255` for `uint8`, `65535` for
+            `uint16`) and leaves floats unscaled. Pass `scale=1.0` for raw digital-number stats
+            (e.g. Sentinel-2 `uint16` bands).
 
     Raises:
         TypeError: `mean` or `std` is a single number.
-        ValueError: A `std` is 0, negative or not finite, a `mean` is not finite, or the two differ
-            in length.
+        ValueError: A `std` or `scale` is 0, negative or not finite, a `mean` is not finite, or
+            the two differ in length.
     """
 
     mean: tuple[float, ...] = (0.485, 0.456, 0.406)
     std: tuple[float, ...] = (0.229, 0.224, 0.225)
     _: KW_ONLY
     bgr: bool = False
+    scale: float | None = None
 
     def __post_init__(self) -> None:
         given: dict[str, object] = {"mean": self.mean, "std": self.std}
@@ -357,6 +363,8 @@ class Normalize:
                 )
         for v in self.std:
             positive(v, "Normalize(std=)")
+        if self.scale is not None:
+            positive(self.scale, "Normalize(scale=)")
         for v in self.mean:
             number(v, "Normalize(mean=)")
             if not np.isfinite(v):
@@ -668,7 +676,15 @@ def _native_aug(ops: Sequence[AugOp]) -> _forebay.AugSpec:
         ),
         normalize=None
         if nm is None
-        else F.Normalize(mean=_channels3(nm.mean), std=_channels3(nm.std), bgr=bool(nm.bgr)),
+        else F.Normalize(
+            mean=_channels3(
+                nm.mean if nm.scale is None else tuple(m / (255.0 * nm.scale) for m in nm.mean)
+            ),
+            std=_channels3(
+                nm.std if nm.scale is None else tuple(s / (255.0 * nm.scale) for s in nm.std)
+            ),
+            bgr=bool(nm.bgr),
+        ),
         mono=_one(ops, Grayscale) is not None,
     )
 

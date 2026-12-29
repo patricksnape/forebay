@@ -94,6 +94,7 @@ class PixelNormalize:
         if norm.bgr:
             raise ValueError("Normalize(bgr=True) reorders RGB, and these pixels are not 8-bit RGB")
         self.columns, self.dtype = columns, dtype
+        self.scale = SCALE[dtype] if norm.scale is None else float(norm.scale)
         self.mean = np.asarray(norm.mean, np.float32)
         self.istd = (1.0 / np.asarray(norm.std, np.float64)).astype(np.float32)
         self._stage: KernelStage | None = None
@@ -117,14 +118,12 @@ class PixelNormalize:
                 f"{dtype_name(x.dtype)} {list(x.shape)}"
             )
         if cuda_device(x) is None:
-            ex = _forebay.CpuPixelNormalize(
-                self.mean.tolist(), self.istd.tolist(), SCALE[self.dtype]
-            )
+            ex = _forebay.CpuPixelNormalize(self.mean.tolist(), self.istd.tolist(), self.scale)
             return wrap_like(ex.run(host_input(x), pool=stage_pool()), x)
         if self._stage is None:
             from forebay.kernel import KernelStage
 
-            self._stage = KernelStage(kernels("x", SCALE[self.dtype]))
+            self._stage = KernelStage(kernels("x", self.scale))
         return self._stage({"x": x, "_mean": self.mean, "_istd": self.istd})["y"]
 
     def _native(
@@ -136,7 +135,7 @@ class PixelNormalize:
         from forebay import _forebay
         from forebay.kernel import KernelStage
 
-        stage = KernelStage(kernels("x", SCALE[self.dtype]))
+        stage = KernelStage(kernels("x", self.scale))
         dtypes = {"x": self.dtype.value, "_mean": "float32", "_istd": "float32"}
         names = [v for _, v in stage.inputs if isinstance(v, str)]
         exec_ = stage._prepare(tuple(dtypes[n] for n in names), device)

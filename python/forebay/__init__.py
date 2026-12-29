@@ -3231,24 +3231,35 @@ class Pipeline:
         return PixelNormalize(rest[0], tuple(columns), channels, dt)
 
     def _pixel_stages(
-        self, specs: Sequence[_Image], rest: Sequence[object], dtype: DTypeArg | None
+        self,
+        specs: Sequence[_Image],
+        rest: Sequence[object],
+        dtype: DTypeArg | None,
+        cols: Sequence[str] = (),
+        targets: Mapping[str, Target] | None = None,
     ) -> Pipeline:
         """Apply the transforms after the sizing ones to columns read with non-8-bit-RGB `Pixels`.
 
-        They are `Normalize` alone, as a `forebay.pixels.PixelNormalize` stage.
+        Supports geometric ops (`RandomScale`, `RandomCrop`, `HFlip`, `VFlip`, `RandomAffine`)
+        and `Normalize` (`forebay.pixels.PixelNormalize`), preserving dtype and bands.
 
         Raises:
             ValueError: Another transform follows the sizing ones, `dtype` is given, or the columns
                 differ in their pixels."""
-        from forebay.augment import Normalize
+        from forebay.augment import HFlip, Normalize, VFlip
+        from forebay.geometric import Geometric, RandomAffine, RandomCrop, RandomScale
         from forebay.pixels import PixelNormalize
 
+        geo_types = (RandomScale, RandomCrop, HFlip, VFlip, RandomAffine)
         what = f"columns {[m.key for m in specs]} read with {specs[0].pixels!r}"
-        others = [type(o).__name__ for o in rest if not isinstance(o, Normalize)]
-        if others or dtype is not None:
+        others = [type(o).__name__ for o in rest if not isinstance(o, (*geo_types, Normalize))]
+        norms = [o for o in rest if isinstance(o, Normalize)]
+        geos = tuple(o for o in rest if isinstance(o, geo_types))
+        if others or dtype is not None or len(norms) > 1:
             raise ValueError(
-                f"transform: {what} take the sizing transforms, HFlip and Normalize; "
-                f"{others or ['dtype=']} work on 8-bit RGB"
+                f"transform: {what} take the sizing transforms, geometric ops "
+                f"(RandomScale, RandomCrop, HFlip, VFlip, RandomAffine) and Normalize; "
+                f"{others or (['Normalize'] if len(norms) > 1 else ['dtype='])} work on 8-bit RGB"
                 + (
                     ". For one grey channel, read the images without pixels= and put "
                     "forebay.Grayscale() after them"
@@ -3258,6 +3269,19 @@ class Pipeline:
             )
         if not rest:
             return self
+        p = self
+        if geos:
+            target_cols = tuple(cols) if cols else tuple(m.key for m in specs)
+            p = replace(
+                p,
+                _maps=p._maps
+                + tuple(
+                    Geometric(cast("tuple[_GeometricOp, ...]", geos), t, c, salt)
+                    for salt, c, t in p._alike(target_cols, targets, True)
+                ),
+            )
+        if not norms:
+            return p
         if len({m.pixels for m in specs}) > 1:
             raise ValueError(
                 f"transform: Normalize: {what} differ in their pixels; normalise them separately"
@@ -3267,12 +3291,10 @@ class Pipeline:
         channels = (
             px.channels
             if px.channels is not None
-            else _stored_pixels(self.plan.dataset, specs[0].column)[0]
+            else _stored_pixels(p.plan.dataset, specs[0].column)[0]
         )
-        stage = PixelNormalize(
-            cast("Normalize", rest[0]), tuple(m.key for m in specs), channels, px.dtype
-        )
-        return replace(self, _maps=self._maps + (stage,))
+        stage = PixelNormalize(norms[0], tuple(m.key for m in specs), channels, px.dtype)
+        return replace(p, _maps=p._maps + (stage,))
 
     def _pixels_wire(self, im: _Image) -> tuple[int, str, bool] | None:
         """The image engine's sample layout on the wire (`channels=None`: from the first header).
@@ -4693,7 +4715,7 @@ class Pipeline:
             if m.key in ecols and not m.mask and m.pixels is not None and not m.pixels.rgb8
         ]
         if native:
-            return p._pixel_stages(native, rest, dtype)
+            return p._pixel_stages(native, rest, dtype, cols, targets)
         if dtype is None and (arrays := p._tensor_pixels(ecols, rest)) is not None:
             return replace(p, _maps=p._maps + (arrays,))
         if (
