@@ -76,8 +76,9 @@ class GopReport:
 
     Args:
         rows: One `GopRow` per candidate.
-        chosen: The chosen GOP in seconds: the cheapest decode within `budget` x the smallest
-            re-encode's bytes (ties go to the longer GOP).
+        chosen: The chosen GOP in seconds, or `None` to keep the source videos as stored: the
+            cheapest decode within `budget` x the smallest re-encode's bytes (ties prefer keeping
+            an eligible H.264 source, else the longer GOP).
         budget: The byte budget used, as a multiple of the smallest re-encode.
         sampled_videos: Videos re-encoded per candidate.
         clips: Planned clips measured per candidate.
@@ -85,7 +86,7 @@ class GopReport:
     """
 
     rows: list[GopRow]
-    chosen: float
+    chosen: float | None
     budget: float
     sampled_videos: int
     clips: int
@@ -221,6 +222,15 @@ def _gop_of(r: GopRow) -> float:
     g = r["gop"]
     assert g is not None
     return g
+
+
+def _all_h264(rows_tbl: Table, picked: Sequence[int], column: str) -> bool:
+    """Whether every sampled source row records H.264 video (safe to keep without re-encoding)."""
+    for name in (f"{column}_codec", "video_codec"):
+        if name in rows_tbl:
+            vals = rows_tbl[name]
+            return all(str(vals[int(r)]).lower() == "h264" for r in picked)
+    return False
 
 
 @overload
@@ -398,19 +408,31 @@ def choose_gop(
             for p in [] if g is None else paths:
                 os.unlink(p)
         enc = [r for r in out if r["gop"] is not None]
+        source_h264 = spec.short_side is None and _all_h264(rows_tbl, picked, col)
+        pool = list(out) if source_h264 else enc
         min_starts = spec.min_starts_per_s
         if min_starts is None and pipe._video.align is Align.KEYFRAME:
             min_starts = 1.0
         if min_starts is not None:
             # 10% slack: keyframes per clip duration land just under 1 / GOP (e.g. 10 in 10.03 s).
-            varied = [r for r in enc if r["starts_per_s"] >= 0.9 * min_starts]
-            enc = varied or [max(enc, key=lambda r: r["starts_per_s"])]
+            varied = [r for r in pool if r["starts_per_s"] >= 0.9 * min_starts]
+            pool = varied or [max(pool, key=lambda r: r["starts_per_s"])]
         best = min(r["bytes_per_s"] for r in enc)
-        ok_rows = [r for r in enc if r["bytes_per_s"] <= spec.budget * best] or [
+        ok_rows = [r for r in pool if r["bytes_per_s"] <= spec.budget * best] or [
             min(enc, key=lambda r: r["bytes_per_s"])
         ]
-        chosen = _gop_of(min(ok_rows, key=lambda r: (round(r["cost_ms"], 3), -_gop_of(r))))
+        chosen_row = min(
+            ok_rows,
+            key=lambda r: (
+                round(r["cost_ms"], 3),
+                0 if r["gop"] is None else 1,
+                -(r["gop"] or 0.0),
+            ),
+        )
+        chosen = chosen_row["gop"]
         notes: list[str] = []
+        if chosen is None:
+            notes.append("source H.264 kept as stored (at least as cheap to decode as re-encoding)")
         if min_starts is not None:
             got = next(r["starts_per_s"] for r in out if r["gop"] == chosen)
             notes.append(

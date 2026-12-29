@@ -300,8 +300,10 @@ unsafe fn open_encoder(
         set(priv_, c"rc", "vbr")?;
         set(priv_, c"cq", &spec.crf.to_string())?;
         if spec.gop.is_some() {
-            // Only the forced keyframes (a GOP longer than any clip), as IDRs; no scene-cut I-frames.
+            // Only the forced keyframes (a GOP longer than any clip), as IDRs; no scene-cut I-frames
+            // or B-frames (random-access clip decode stays sequential and avoids reordering).
             enc.gop_size = 100_000;
+            enc.max_b_frames = 0;
             set(priv_, c"forced-idr", "1")?;
             set(priv_, c"no-scenecut", "1")?;
         }

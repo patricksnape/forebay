@@ -151,7 +151,7 @@ fn x264_video_args(c: &mut Command, spec: &VideoEncode, preset: &str) {
         &spec.crf.to_string(),
     ]);
     if spec.gop.is_some() {
-        c.args(["-sc_threshold", "0"]);
+        c.args(["-sc_threshold", "0", "-bf", "0"]);
     }
     c.args(["-pix_fmt", "yuv420p"]);
     if let Some(g) = spec.gop {

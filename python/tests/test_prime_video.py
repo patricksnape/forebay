@@ -231,3 +231,88 @@ def test_primed_pipeline_keeps_units_crop_boxes_and_buckets(tmp_path, monkeypatc
         s = primed_w[ra] / sizes[ra][0]
         # x, y, w, h of the crop, in the primed video's pixels.
         assert np.allclose(cb, ca * s, atol=1.0)
+
+
+def test_prime_video_disables_bframes_and_can_keep_source_h264(tmp_path, monkeypatch):
+    """Re-encoded primes emit no B-frames (-bf 0), and choose_gop keeps H.264 sources verbatim
+    when they are cheapest to decode within budget."""
+    monkeypatch.chdir(tmp_path)
+    os.makedirs("videos")
+    for i in range(3):
+        subprocess.run(
+            [
+                "ffmpeg",
+                "-loglevel",
+                "error",
+                "-f",
+                "lavfi",
+                "-i",
+                f"testsrc=duration=2:size=96x96:rate=16,hue=h={40 * i}",
+                "-c:v",
+                "libx264",
+                "-preset",
+                "veryfast",
+                "-g",
+                "8",
+                "-bf",
+                "0",
+                "-pix_fmt",
+                "yuv420p",
+                f"videos/{i}.mp4",
+            ],
+            check=True,
+        )
+    fb.index.table(
+        "ds",
+        {"media": [os.path.abspath(f"videos/{i}.mp4") for i in range(3)]},
+        file_columns={"media": fb.index.File()},
+    )
+    ds = fb.Dataset("ds")
+    p = fb.Pipeline(
+        fb.Plan(ds, global_batch_size=2, seed=0, units=fb.Clips(frames=4)),
+        fb.Video("media"),
+    )
+    # 1. Re-encoding with an explicit GOP disables B-frames.
+    r_enc = fb.prime(
+        ds,
+        "enc",
+        transcode={"media": fb.writer.Video(gop=1.0)},
+        verify=0,
+    )
+    rows, objs, _ = fb._manifest.read_manifest("enc")
+    enc_file = os.path.join("enc", "data", os.path.basename(objs[0]))
+    with open(enc_file, "rb") as f:
+        f.seek(int(rows["media_offset"][0]))
+        blob = f.read(int(rows["media_len"][0]))
+    out = subprocess.check_output(
+        [
+            "ffprobe",
+            "-v",
+            "error",
+            "-select_streams",
+            "v:0",
+            "-show_entries",
+            "frame=pict_type",
+            "-of",
+            "csv=p=0",
+            "-",
+        ],
+        input=blob,
+    ).decode()
+    assert "B" not in out.splitlines()
+    assert r_enc.transcoded
+    # 2. When source H.264 beats the offered candidates within budget, keep it verbatim.
+    r_keep = fb.prime(
+        ds,
+        "keep",
+        order=p,
+        transcode={
+            "media": fb.writer.Video(
+                gop=fb.options.Gop.AUTO, candidates=(1.0, 2.0), budget=3.0, pipeline=p
+            )
+        },
+        verify=3,
+    )
+    assert r_keep.gop["media"].chosen is None
+    assert r_keep.transcoded == {}
+    assert r_keep.verify["media"]["mode"] == "bytes" and r_keep.verify["media"]["ok"]

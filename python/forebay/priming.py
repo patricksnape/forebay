@@ -779,7 +779,13 @@ def prime(
                 column=c,
             )
             gop_reports[c] = gop_report
-            videos[c] = transcode[c] = replace(v, gop=gop_report.chosen)
+            if gop_report.chosen is None:
+                # Source H.264 beat (or tied) re-encoding: copy video and its index verbatim.
+                del videos[c]
+                del transcode[c]
+                derived.pop(f"{c}_index", None)
+            else:
+                videos[c] = transcode[c] = replace(v, gop=gop_report.chosen)
     n = len(perm)
     loc = {
         c: (
