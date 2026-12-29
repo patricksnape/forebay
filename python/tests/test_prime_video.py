@@ -316,3 +316,58 @@ def test_prime_video_disables_bframes_and_can_keep_source_h264(tmp_path, monkeyp
     assert r_keep.gop["media"].chosen is None
     assert r_keep.transcoded == {}
     assert r_keep.verify["media"]["mode"] == "bytes" and r_keep.verify["media"]["ok"]
+
+
+def test_sample_pipe_keeps_all_units_of_a_shared_video(tmp_path, monkeypatch):
+    """Frame-indexed datasets share one MP4 across many rows; _sample_pipe must keep every unit
+    whose video blob is in the sample, not just row 0."""
+    monkeypatch.chdir(tmp_path)
+    subprocess.run(
+        [
+            "ffmpeg",
+            "-loglevel",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc=duration=2:size=96x96:rate=10",
+            "-c:v",
+            "libx264",
+            "-g",
+            "10",
+            "-bf",
+            "0",
+            "-pix_fmt",
+            "yuv420p",
+            "shared.mp4",
+        ],
+        check=True,
+    )
+    vp = os.path.abspath("shared.mp4")
+    fb.index.table(
+        "ds",
+        {
+            "media": [vp] * 10,
+            "episode": [0] * 10,
+            "frame_index": list(range(10)),
+            "video_time": [i * 0.1 for i in range(10)],
+        },
+        file_columns={"media": fb.index.File()},
+    )
+    rows_tbl, _, _ = fb._manifest.read_manifest("ds")
+    p = fb.Pipeline(
+        fb.Plan(
+            fb.Dataset("ds"),
+            global_batch_size=2,
+            seed=0,
+            units=fb.Clips(
+                frames=3,
+                offsets=[-0.1, 0.0, 0.2],
+                at=fb.RowTime("video_time", clamp="episode"),
+            ),
+        ),
+        fb.Video("media"),
+    )
+    sp = fb.gop._sample_pipe(p, "ds", [0], "media", rows_tbl=rows_tbl)
+    assert len(sp._units.video) == 10
+    assert set(sp._units.video) == {0}

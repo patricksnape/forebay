@@ -117,31 +117,49 @@ class GopReport:
 
 
 def _sample_pipe(
-    pipe: "Pipeline", uri: str, rows: Sequence[int] | None = None, column: str | None = None
+    pipe: "Pipeline",
+    uri: str,
+    rows: Sequence[int] | None = None,
+    column: str | None = None,
+    rows_tbl: "Table | None" = None,
 ) -> "Pipeline":
     """Return `pipe`'s clip sampling over another dataset (the sample; row i is source row rows[i]).
 
-    Segments are kept, a UnitTable's units of the sampled videos remapped, other per-dataset parts
-    dropped."""
+    Segments are kept, a UnitTable's units of the sampled videos remapped (by shared video blob
+    when `rows_tbl` is given), other per-dataset parts dropped."""
     import forebay
 
     plan = pipe.plan
     assert pipe._video is not None
+    src = _video_spec(pipe, column)
     units: _Segments | _UnitTable | None = (
         pipe._units if isinstance(pipe._units, forebay._Segments) else None
     )
     if isinstance(pipe._units, forebay._UnitTable) and rows is not None:
-        at = {int(r): i for i, r in enumerate(rows)}
         ut = pipe._units
-        keep = [k for k, v in enumerate(ut.video) if int(v) in at]
+        if rows_tbl is not None:
+            o = np.asarray(rows_tbl[f"{src.column}_object"])
+            off = np.asarray(rows_tbl[f"{src.column}_offset"])
+            ln = np.asarray(rows_tbl[f"{src.column}_len"])
+            blob_at = {
+                (int(o[int(r)]), int(off[int(r)]), int(ln[int(r)])): i for i, r in enumerate(rows)
+            }
+            mapped: list[int | None] = [
+                blob_at.get((int(o[int(v)]), int(off[int(v)]), int(ln[int(v)]))) for v in ut.video
+            ]
+            keep = [k for k, mv in enumerate(mapped) if mv is not None]
+            new_video = tuple(int(mapped[k]) for k in keep if mapped[k] is not None)
+        else:
+            at = {int(r): i for i, r in enumerate(rows)}
+            keep = [k for k, v in enumerate(ut.video) if int(v) in at]
+            new_video = tuple(at[int(ut.video[k])] for k in keep)
         if keep:
             units = forebay._UnitTable(
-                video=tuple(at[int(ut.video[k])] for k in keep),
+                video=new_video,
                 start=tuple(ut.start[k] for k in keep),
                 end=tuple(ut.end[k] for k in keep),
                 box=None if ut.box is None else tuple(ut.box[k] for k in keep),
             )
-    src = _video_spec(pipe, column)
     p2 = forebay.Plan(
         forebay.Dataset(uri),
         global_batch_size=plan.global_batch_size,
@@ -405,7 +423,7 @@ def choose_gop(
                     )
             ds = os.path.join(d, "ds")
             nbytes, secs = _write_sample(ds, paths, spec.workers)
-            v = _sample_pipe(pipe, ds, picked, col)._view(
+            v = _sample_pipe(pipe, ds, picked, col, rows_tbl=rows_tbl)._view(
                 steps=spec.steps, resolve=True, media_sample=1 << 20
             )
             s = v.samples
