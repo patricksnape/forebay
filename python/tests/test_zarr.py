@@ -272,3 +272,35 @@ def test_the_plan_view_lists_every_windows_origin(tmp_path: Path) -> None:
         ix.dataset, global_batch_size=8, seed=0, units=GRID, where="origin_time >= 16"
     )
     assert late.samples(0) == plan.samples(0) * 5 // 9
+
+
+def test_zarr_v2_arrays_index_and_match_values(tmp_path: Path) -> None:
+    """Zarr v2 arrays (.zarray) with Zstd or Blosc decode identically to Zarr v3."""
+    import numcodecs
+
+    store = str(tmp_path / "v2.zarr")
+    root = zarr.open_group(store, mode="w", zarr_format=2)
+    vals = _values()
+    a = root.create_array(
+        "t2m",
+        shape=SHAPE,
+        chunks=CHUNKS,
+        dtype="float32",
+        fill_value=0,
+        compressors=[numcodecs.Zstd(level=3)],
+    )
+    a[:] = vals
+    ix = forebay.index.zarr(str(tmp_path / "w2"), store, "t2m")
+    pipe = forebay.Pipeline(
+        forebay.Plan(
+            ix.dataset, global_batch_size=8, seed=0, units=GRID, last=forebay.Last.PARTIAL
+        ),
+        forebay.Tensor("t2m"),
+        forebay.Fields("origin_dim_0", "origin_dim_1", "origin_dim_2"),
+    ).to_numpy()
+    for _, b in pipe.epoch(0):
+        for i in range(len(b["row"])):
+            t = int(b["origin_dim_0"][i])
+            la = int(b["origin_dim_1"][i])
+            lo = int(b["origin_dim_2"][i])
+            np.testing.assert_array_equal(b["t2m"][i], vals[t : t + 8, la : la + 10, lo : lo + 12])

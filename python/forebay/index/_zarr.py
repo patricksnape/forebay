@@ -36,14 +36,76 @@ _BLOSC_CNAMES = ("lz4", "lz4hc", "zstd")
 _BLOSC_SHUFFLES = ("noshuffle", "shuffle")
 
 
-def _zarr_meta(path: str) -> dict[str, Any]:
-    with open(os.path.join(path, "zarr.json")) as f:
-        meta: dict[str, Any] = json.load(f)
-    if meta.get("zarr_format") != 3 or meta.get("node_type") != "array":
+def _zarr_v2_to_v3(path: str, raw: dict[str, Any]) -> dict[str, Any]:
+    """Convert a Zarr v2 `.zarray` metadata dict into the v3 dict shape `index_zarr` reads."""
+    if raw.get("zarr_format") != 2:
+        raise ValueError(f"{path}: not a Zarr v2 array (.zarray with zarr_format 2)")
+    if raw.get("order", "C") != "C":
+        raise ValueError(f"{path}: Fortran-order Zarr v2 arrays are not supported (order='C' is)")
+    if raw.get("filters"):
         raise ValueError(
-            f"{path}: not a Zarr v3 array (zarr.json with zarr_format 3 and node_type array)"
+            f"{path}: Zarr v2 filters {raw.get('filters')!r} are not supported"
         )
-    return meta
+    dt = np.dtype(raw["dtype"])
+    if dt.newbyteorder("=").name not in _DTYPES:
+        raise ValueError(
+            f"{path}: data type {dt.name!r} is not supported (one of {sorted(_DTYPES)} is)"
+        )
+    endian = "big" if dt.byteorder == ">" else "little"
+    codecs: list[dict[str, Any]] = [{"name": "bytes", "configuration": {"endian": endian}}]
+    comp = raw.get("compressor")
+    if comp is not None:
+        cid = comp.get("id")
+        if cid == "zstd":
+            codecs.append({"name": "zstd", "configuration": {"checksum": False}})
+        elif cid == "blosc":
+            shuf = {0: "noshuffle", 1: "shuffle"}.get(int(comp.get("shuffle", 1)))
+            if shuf is None:
+                raise ValueError(
+                    f"{path}: blosc shuffle {comp.get('shuffle')!r} is not supported (0 or 1 is)"
+                )
+            codecs.append(
+                {
+                    "name": "blosc",
+                    "configuration": {"cname": comp.get("cname"), "shuffle": shuf},
+                }
+            )
+        else:
+            raise ValueError(
+                f"{path}: Zarr v2 compressor {cid!r} is not supported ('zstd' or 'blosc' is)"
+            )
+    sep = raw.get("dimension_separator", ".")
+    return {
+        "zarr_format": 3,
+        "node_type": "array",
+        "shape": raw["shape"],
+        "data_type": dt.newbyteorder("=").name,
+        "chunk_grid": {
+            "name": "regular",
+            "configuration": {"chunk_shape": raw["chunks"]},
+        },
+        "chunk_key_encoding": {"name": "v2", "configuration": {"separator": sep}},
+        "codecs": codecs,
+        "fill_value": raw.get("fill_value"),
+    }
+
+
+def _zarr_meta(path: str) -> dict[str, Any]:
+    v3_path = os.path.join(path, "zarr.json")
+    v2_path = os.path.join(path, ".zarray")
+    if os.path.exists(v3_path):
+        with open(v3_path) as f:
+            meta: dict[str, Any] = json.load(f)
+        if meta.get("zarr_format") != 3 or meta.get("node_type") != "array":
+            raise ValueError(
+                f"{path}: not a Zarr v3 array (zarr.json with zarr_format 3 and node_type array)"
+            )
+        return meta
+    if os.path.exists(v2_path):
+        with open(v2_path) as f:
+            raw: dict[str, Any] = json.load(f)
+        return _zarr_v2_to_v3(path, raw)
+    raise ValueError(f"{path}: not a Zarr v3 or v2 array (missing zarr.json / .zarray)")
 
 
 def _codecs(path: str, meta: dict[str, Any], item: int) -> tuple[bool, list[str]]:
@@ -106,7 +168,7 @@ def index_zarr(
     *,
     overwrite: bool = False,
 ) -> Indexed:
-    """Index a Zarr v3 array in place: one dataset row, the array.
+    """Index a Zarr v3 or v2 array in place: one dataset row, the array.
 
     It is read window by window under `forebay.Patches`. The index records the array's chunk grid,
     data type, codecs and each chunk's byte range beside the manifest, and copies nothing. The array
