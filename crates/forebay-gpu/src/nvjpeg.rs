@@ -428,6 +428,9 @@ impl JpegDecoder {
         region: Option<[u32; 4]>,
         stream: &Arc<CudaStream>,
     ) -> Result<(), String> {
+        if !has_eoi(jpeg) {
+            return Err("truncated JPEG: missing EOI marker".into());
+        }
         let i = self.next;
         self.next = (self.next + 1) % self.slots.len();
         let lib = self.lib.clone();
@@ -505,6 +508,18 @@ impl Drop for JpegDecoder {
     }
 }
 
+/// Whether `jpeg` ends with the EOI marker (`0xFF 0xD9`), ignoring trailing padding.
+/// nvJPEG can return `NVJPEG_STATUS_SUCCESS` with partial/corrupted pixels on truncated bitstreams.
+fn has_eoi(jpeg: &[u8]) -> bool {
+    let end = jpeg
+        .iter()
+        .rposition(|&x| !matches!(x, 0x00 | b'\t' | b'\r' | b'\n' | b' '));
+    match end {
+        Some(i) if i >= 1 => jpeg[i - 1] == 0xFF && jpeg[i] == 0xD9,
+        _ => false,
+    }
+}
+
 /// Whether the hardware JPEG engine decodes this JPEG, from its markers and header alone (no nvJPEG
 /// parse): baseline / extended sequential Huffman (SOF0 / SOF1), 8-bit, 1 or 3 components, a subsampling
 /// the engine supports (not 4:1:0 / 4:1:1). A batch that still fails falls back to the CPU.
@@ -577,6 +592,9 @@ impl BatchDecoder {
     /// Whether the batched backend decodes `jpeg` (the hardware engine: baseline single-scan JPEGs,
     /// no 4:1:0 / 4:1:1); the others go to the CPU decoder.
     pub fn supported(&mut self, jpeg: &[u8]) -> bool {
+        if !has_eoi(jpeg) {
+            return false;
+        }
         let mut s = 1i32;
         // SAFETY: valid handle and stream object; `jpeg` is valid for the parse (not kept).
         unsafe {
@@ -668,5 +686,19 @@ impl Drop for BatchDecoder {
             (self.lib.stream_destroy)(self.stream);
             (self.lib.state_destroy)(self.state);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn has_eoi_catches_truncated_bitstreams() {
+        assert!(has_eoi(&[0xFF, 0xD8, 0x01, 0x02, 0xFF, 0xD9]));
+        assert!(has_eoi(&[0xFF, 0xD8, 0x01, 0xFF, 0xD9, 0x00, 0x00]));
+        assert!(!has_eoi(&[0xFF, 0xD8, 0x01, 0x02, 0x03]));
+        assert!(!has_eoi(&[]));
+        assert!(!has_eoi(&[0xD9]));
     }
 }
