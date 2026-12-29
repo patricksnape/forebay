@@ -298,4 +298,44 @@ def test_primed_pipeline_measures_a_gpu_only_pipeline_on_the_gpu(tmp_path):
     _, b = next(primed.to_torch("cuda:0").steps())
     assert tuple(b["image"].shape[:2]) == (8, 3)
     # The prime keeps the source's PNG, and the lane reads it as PNG.
+
+
+def test_multiband_uint16_tiff_is_kept_verbatim_by_prime_for(tmp_path):
+    tifffile = pytest.importorskip("tifffile")
+    paths = []
+    for i in range(4):
+        arr = np.full((32, 32, 4), 1000 + i * 500, dtype=np.uint16)
+        arr[..., 3] = 4000 + i * 100
+        p = tmp_path / f"{i}.tif"
+        tifffile.imwrite(str(p), arr)
+        paths.append(str(p))
+    os.makedirs(tmp_path / "ds")
+    forebay.index.table(
+        str(tmp_path / "ds"),
+        {"image": paths},
+        file_columns={"image": forebay.index.File()},
+    )
+    ds = forebay.Dataset(str(tmp_path / "ds"))
+    pipe = forebay.Pipeline(
+        forebay.Plan(
+            ds,
+            global_batch_size=2,
+            shuffle=forebay.Shuffle.NONE,
+            units=forebay.Patches((16, 16), per_row=1),
+        ),
+        forebay.Image("image", pixels=forebay.Pixels(channels=None, dtype=forebay.DType.UINT16)),
+    )
+    specs, _, notes = priming.plan_prime(pipe)
+    assert "image" not in specs
+    assert any("kept as stored" in n for n in notes)
+    with pytest.raises(ValueError, match="8-bit RGB"):
+        priming.prime_for(pipe, str(tmp_path / "bad"), codec=forebay.Codec.PNG)
+    with pytest.raises(ValueError, match="8-bit RGB"):
+        priming.prime_for(pipe, str(tmp_path / "bad2"), store=forebay.options.PrimeStore.OUTPUT)
+    rep = priming.prime_for(pipe, str(tmp_path / "out"), verify=4)
+    assert rep.verify["image"]["ok"]
+    _, b = next(iter(rep.pipeline.to_numpy().epoch(0)))
+    assert b["image"].shape == (2, 4, 16, 16)
+    assert b["image"].dtype == np.uint16
+    assert int(b["image"][:, 3].min()) >= 4000
     assert int(b["failures"]) == 0

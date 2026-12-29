@@ -1458,7 +1458,20 @@ def plan_prime(
     # (masks and depth maps follow their image: copied, or resized with it)
     images = _pictures(built)
     for column in dict.fromkeys(x.column for x in images):
-        im, *more = (x for x in images if x.column == column)
+        readers = [x for x in images if x.column == column]
+        im, *more = readers
+        if any(not _is_rgb8(m) for m in readers):
+            non_rgb = next(m for m in readers if not _is_rgb8(m))
+            if store is PrimeStore.OUTPUT:
+                raise ValueError(
+                    f"store=forebay.options.PrimeStore.OUTPUT: {column} reads {non_rgb.pixels} "
+                    "(stored tensors are 8-bit RGB); use store=forebay.options.PrimeStore.COMPACT"
+                )
+            notes.append(
+                f"{column}: kept as stored ({non_rgb.pixels}; image transcoding only supports "
+                "8-bit RGB)"
+            )
+            continue
         assert im.size is not None
         oh, ow = im.size
         g = _lane_geometry(im)
@@ -1577,6 +1590,11 @@ def _pictures(pipe: "Pipeline") -> "list[_Image]":
     """`pipe`'s images, without its masks and depth maps (which have no `pixels`)."""
     images = (pipe._image, *pipe._more_images)
     return [x for x in images if x is not None and x.pixels is not None]
+
+
+def _is_rgb8(im: "_Image") -> bool:
+    """Whether `im` reads 8-bit 3-channel RGB (the only layout image transcoding writes)."""
+    return im.pixels is not None and im.pixels.channels == 3 and im.pixels.dtype is DType.UINT8
 
 
 def _declared_sources(pipe: "Pipeline") -> "list[_declare.Source]":
@@ -2051,11 +2069,16 @@ def prime_for(
         kw["temp_dir"] = os.path.join(os.path.dirname(os.path.abspath(dataset_dir)), ".forebay-tmp")
         os.makedirs(kw["temp_dir"], exist_ok=True)
     pre: list[str] = []
-    has_images = bool(_pictures(pipe))
-    if codec is None and store is PrimeStore.COMPACT and has_images and _nvcomp_path() is not None:
+    rgb8_images = [x for x in _pictures(pipe) if _is_rgb8(x)]
+    if codec is not None and _pictures(pipe) and not rgb8_images:
+        raise ValueError(
+            f"prime_for(codec={codec}): non-RGB8 Pixels columns cannot be transcoded "
+            "(image transcoding only supports 8-bit RGB); pass codec=None to keep them as stored"
+        )
+    if codec is None and store is PrimeStore.COMPACT and rgb8_images and _nvcomp_path() is not None:
         # Only offer JPEG when every source is already lossy. Small PNGs can beat GPU decoding.
         lossy = _lossy_columns(pipe)
-        other = Codec.JPEG if all(x.column in lossy for x in _pictures(pipe)) else Codec.PNG
+        other = Codec.JPEG if all(x.column in lossy for x in rgb8_images) else Codec.PNG
         codec, table = choose_codec(
             pipe,
             candidates=(other, Codec.FBZC),
