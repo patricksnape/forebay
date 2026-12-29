@@ -173,7 +173,7 @@ def reprojection(world, valid, depth, K, E):
 
 
 it = pipe.to_torch("cuda:0", max_failures=0).steps()
-mine = np.median([reprojection(*(b[k] for k in ("world_points", "valid", "depth", "K", "extrinsic")))
+mine = np.median([reprojection(*(b[k] for k in ("world_points", "valid", "depth_m", "K", "extrinsic")))
                   for _, (_, b) in zip(range(12), it)])
 it.close()
 it = iter(reference.loader(scenes, 6, 2))

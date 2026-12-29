@@ -42,7 +42,7 @@ def forebay_run(pipe):
         try:
             for _, b in it:
                 _bench._check(b)
-                yield images(b[k] for k in ("image", "depth", "K", "extrinsic", "camera_points", "world_points", "valid"))
+                yield images(b[k] for k in ("image", "depth_m", "K", "extrinsic", "camera_points", "world_points", "valid"))
         finally:
             it.close()
     return gen
