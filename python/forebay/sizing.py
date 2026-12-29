@@ -433,8 +433,8 @@ def _decoder_run(head: tuple[object, ...]) -> Fused:
         )
     raise ValueError(
         f"transform: {names}: not a chain the image decoder runs; the sizing transforms open the "
-        f"chain as one of: RandomResizedCrop; Resize, CenterCrop; Resize; CenterCrop; "
-        f"ResizeShortestEdge, with a Pad after it or without"
+        f"chain as one of: RandomResizedCrop; Resize, CenterCrop; Resize; CenterCrop; or "
+        f"ResizeShortestEdge (optionally followed by Pad)"
     )
 
 
