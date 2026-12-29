@@ -671,9 +671,10 @@ pub fn fbzc_decode_rgb(b: &[u8], out: &mut [u8], scratch: &mut Vec<u8>) -> Resul
     Ok((w, h))
 }
 
-/// Whether `b` is an image forebay decodes whole (PNG, AVIF, WebP, TIFF, JPEG 2000, or any blob under Fbzc).
+/// Whether `b` is an image forebay decodes whole (PNG, AVIF, WebP, TIFF, JPEG 2000, or FBZC).
 pub fn is_lossless(b: &[u8], format: Format) -> bool {
     format == Format::Fbzc
+        || crate::is_fbzc(b)
         || is_png(b)
         || avif::is_avif(b)
         || formats::webp::is_webp(b)
@@ -734,7 +735,7 @@ pub fn jpeg_size(b: &[u8]) -> Result<(u32, u32)> {
     Err(Error::Unsupported("JPEG without a frame header"))
 }
 
-/// (width, height) of any image the lanes decode (JPEG, PNG, or FBZC under [`Format::Fbzc`]).
+/// (width, height) of any image the lanes decode (JPEG, PNG, AVIF, WebP, TIFF, JPEG 2000, or FBZC).
 pub fn image_size(b: &[u8], format: Format) -> Result<(u32, u32)> {
     if is_lossless(b, format) {
         lossless_size(b, format)
@@ -743,10 +744,11 @@ pub fn image_size(b: &[u8], format: Format) -> Result<(u32, u32)> {
     }
 }
 
-/// Size of a whole-decoded image (PNG, AVIF, WebP, TIFF, JPEG 2000, or FBZC under [`Format::Fbzc`]).
+/// Size of a whole-decoded image (PNG, AVIF, WebP, TIFF, JPEG 2000, or FBZC).
 pub fn lossless_size(b: &[u8], format: Format) -> Result<(u32, u32)> {
     match format {
         Format::Fbzc => fbzc_size(b),
+        Format::Auto if crate::is_fbzc(b) => fbzc_size(b),
         Format::Auto if avif::is_avif(b) => avif::size(b),
         Format::Auto if formats::webp::is_webp(b) => formats::webp::size(b),
         Format::Auto if formats::tiff::is_tiff(b) => formats::tiff::size(b),
@@ -765,6 +767,7 @@ pub fn lossless_decode_rgb(
 ) -> Result<(u32, u32)> {
     match format {
         Format::Fbzc => fbzc_decode_rgb(b, out, scratch),
+        Format::Auto if crate::is_fbzc(b) => fbzc_decode_rgb(b, out, scratch),
         Format::Auto if formats::webp::is_webp(b) => formats::webp::decode_rgb(b, out, scratch),
         Format::Auto if formats::tiff::is_tiff(b) => formats::tiff::decode_rgb(b, out),
         Format::Auto if formats::jp2::is_jp2(b) => formats::jp2::decode_rgb(b, out),
@@ -791,5 +794,23 @@ mod fbzc_tests {
         );
         assert_eq!(out, rgb);
         assert!(fbzc_decode_rgb(&e[..e.len() / 2], &mut out, &mut Vec::new()).is_err());
+    }
+
+    #[test]
+    fn fbzc_auto_detect_roundtrip_exact() {
+        let (w, h) = (37u32, 23u32);
+        let rgb: Vec<u8> = (0..w * h * 3)
+            .map(|i| (i.wrapping_mul(2654435761) >> 13) as u8)
+            .collect();
+        let e = fbzc_encode_rgb(&rgb, w, h, 3).unwrap();
+        assert!(is_lossless(&e, Format::Auto));
+        assert_eq!(image_size(&e, Format::Auto).unwrap(), (w, h));
+        assert_eq!(lossless_size(&e, Format::Auto).unwrap(), (w, h));
+        let mut out = vec![0; rgb.len()];
+        assert_eq!(
+            lossless_decode_rgb(&e, Format::Auto, &mut out, &mut Vec::new()).unwrap(),
+            (w, h)
+        );
+        assert_eq!(out, rgb);
     }
 }
