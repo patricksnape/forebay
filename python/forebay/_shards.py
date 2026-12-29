@@ -1389,8 +1389,9 @@ def commit_spec(
     scalars: dict[str, Any] = {}
     for c in [c for c in meta["scalar_columns"] if c in rows_tbl]:
         v = rows_tbl[c]
-        # Numbers and bools keep their dtype.
-        if isinstance(v, np.ndarray) and v.dtype != object:
+        # Fancy-index ndarrays (including object arrays of inner float32/int32 arrays) so dtypes
+        # are preserved instead of widened through Python lists.
+        if isinstance(v, np.ndarray):
             scalars[c] = v[np.asarray(perm, np.int64)]
         else:
             col = _table.tolist(v)

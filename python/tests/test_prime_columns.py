@@ -103,3 +103,24 @@ def test_prime_says_when_there_is_nothing_to_prime(tmp_path):
     with pytest.raises(ValueError, match=r"\['label'\] are not columns of media"):
         forebay.prime(ds, tmp_path / "out", columns=["label"])
     assert not (tmp_path / "out").exists()
+
+
+def test_prime_preserves_float32_list_column_dtype(tmp_path):
+    """Reordering rows during prime must not widen inner float32 list arrays to float64."""
+    schema = {
+        "x": writer.Tensor(np.float32, (2,)),
+        "state": writer.List(np.float32),
+    }
+    rows = {
+        "x": np.arange(8, dtype=np.float32).reshape(4, 2),
+        "state": [np.array([i, i + 0.5], dtype=np.float32) for i in range(4)],
+    }
+    ds = writer.write(tmp_path / "ds", schema, [rows]).dataset
+    out = tmp_path / "out"
+    forebay.prime(ds, out, order=forebay.priming.ByColumn("state"))
+    pipe = forebay.Pipeline(
+        forebay.Plan(forebay.Dataset(out), global_batch_size=4, shuffle=forebay.Shuffle.NONE),
+        forebay.Fields("state"),
+    )
+    _, b = next(iter(pipe.to_numpy().epoch(0)))
+    assert b["state"].dtype == np.float32
