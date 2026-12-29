@@ -3081,6 +3081,7 @@ struct VideoModel {
     classes: Vec<String>,
     n: u64,
     nu: u64,
+    unique_videos: u64,
     media_bytes: u64,
     /// Per video: (duration s, width, height); NaN / 0 when unknown.
     meta: Vec<(f64, u32, u32)>,
@@ -3179,7 +3180,7 @@ fn open_video(
     if n == 0 {
         return Err(Error::Other(format!("no videos in {}", cfg.uri)));
     }
-    let media_bytes = rows.media_bytes();
+    let (unique_videos, media_bytes) = rows.media_stats();
     let mut meta: Vec<(f64, u32, u32)> = rows.meta();
     let (objects, rows) = (Arc::new(objects), Arc::new(rows));
     let io_cfg = cfg.tuning.io(IoConfig {
@@ -3373,6 +3374,7 @@ fn open_video(
         classes,
         n,
         nu,
+        unique_videos,
         media_bytes,
         meta,
         sched,
@@ -3480,6 +3482,7 @@ impl VideoLane {
             classes,
             n,
             nu,
+            unique_videos,
             media_bytes,
             meta: meta_io,
             sched,
@@ -4161,7 +4164,7 @@ impl VideoLane {
         });
         let facts = Facts {
             source: cfg.source,
-            videos: n,
+            videos: unique_videos,
             units: nu,
             objects: objects.len() as u64,
             media_bytes,

@@ -112,16 +112,20 @@ impl VideoRows {
         }
     }
 
-    /// The videos' total media bytes, counting each `(object, offset, len)` blob once (exact for held
-    /// rows and manifests that share blobs across frame rows; estimated from a sample of rows otherwise).
-    pub(crate) fn media_bytes(&self) -> u64 {
+    /// The videos' `(unique_count, total_media_bytes)`, counting each `(object, offset, len)` blob
+    /// once (exact for held rows and manifests that share blobs across frame rows; estimated from a
+    /// sample of rows otherwise).
+    pub(crate) fn media_stats(&self) -> (u64, u64) {
         match self {
             VideoRows::Owned(v) => {
                 let mut seen = HashSet::new();
-                v.iter()
-                    .filter(|r| seen.insert(r.media))
-                    .map(|r| r.media.2)
-                    .sum()
+                let mut bytes = 0u64;
+                for r in v {
+                    if seen.insert(r.media) {
+                        bytes += r.media.2;
+                    }
+                }
+                (seen.len() as u64, bytes)
             }
             VideoRows::Manifest { m, media, .. } => {
                 let mut seen = HashSet::new();
@@ -138,16 +142,18 @@ impl VideoRows {
                     }
                 }
                 if !shared {
-                    return sum / k.max(1) * m.len();
+                    return (m.len(), sum / k.max(1) * m.len());
                 }
                 // Shared video blobs (e.g. LeRobot frame tables): count every unique blob once.
                 seen.clear();
-                (0..m.len())
-                    .filter_map(|r| {
-                        let loc = m.location_index(r, *media);
-                        seen.insert(loc).then_some(loc.2 as u64)
-                    })
-                    .sum()
+                let mut bytes = 0u64;
+                for r in 0..m.len() {
+                    let loc = m.location_index(r, *media);
+                    if seen.insert(loc) {
+                        bytes += loc.2 as u64;
+                    }
+                }
+                (seen.len() as u64, bytes)
             }
         }
     }
@@ -603,6 +609,6 @@ mod tests {
             feat: vec![],
         };
         let rows = VideoRows::Owned(vec![shared.clone(), shared, other]);
-        assert_eq!(rows.media_bytes(), 3072);
+        assert_eq!(rows.media_stats(), (2, 3072));
     }
 }
