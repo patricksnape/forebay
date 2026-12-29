@@ -180,6 +180,24 @@ def _video_spec(pipe: "Pipeline", column: str | None) -> "_Video":
     )
 
 
+def _unique_video_rows(
+    rows_tbl: "Table", col: str, among: Iterable[int] | None = None
+) -> list[int]:
+    """First row holding each distinct video blob `(object, offset, len)`."""
+    pool = range(rows_tbl.num_rows) if among is None else sorted(int(r) for r in among)
+    o = np.asarray(rows_tbl[f"{col}_object"])
+    off = np.asarray(rows_tbl[f"{col}_offset"])
+    ln = np.asarray(rows_tbl[f"{col}_len"])
+    seen: set[tuple[int, int, int]] = set()
+    out: list[int] = []
+    for r in pool:
+        key = (int(o[r]), int(off[r]), int(ln[r]))
+        if key not in seen:
+            seen.add(key)
+            out.append(r)
+    return out
+
+
 def _pick_rows(n: int, sample: int, among: Iterable[int] | None = None) -> list[int]:
     """Deterministic rows spread over the dataset or `among` (the rows a primed dataset writes)."""
     pool = np.arange(n) if among is None else np.sort(np.asarray(list(among), np.int64))
@@ -350,7 +368,8 @@ def choose_gop(
     rows_tbl, objs, meta = read_manifest(src_uri, endpoint)
     objs = objects_at(objs, meta["dataset_uri"], src_uri)
     col = _video_spec(pipe, column).column
-    picked = _pick_rows(rows_tbl.num_rows, spec.sample, rows)
+    unique = _unique_video_rows(rows_tbl, col, rows)
+    picked = _pick_rows(rows_tbl.num_rows, spec.sample, unique)
     tmp = tempfile.mkdtemp(prefix="forebay-gop-", dir=temp_dir)
     try:
         srcs = _extract(src_uri, objs, rows_tbl, col, picked, endpoint, tmp)
