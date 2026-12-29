@@ -234,7 +234,7 @@ def _coverage(pipe: Pipeline, o: _Order, weights: F64 | None, epochs: int) -> Me
         else:
             each = max(int(np.bincount(uses).argmax()), 1)
             want, kept = np.full(n, float(each)), np.ones(n, bool)
-            short = np.maximum(each - uses, 0)
+            short = np.maximum(want - uses, 0.0)
         extra = np.maximum(uses - np.ceil(want - 1e-9), 0)
         worst = max(worst, float(short.sum() + extra.sum()) / max(float(want.sum()), 1.0))
         left, again = max(left, int(short.sum())), max(again, int(extra.sum()))

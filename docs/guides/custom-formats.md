@@ -71,7 +71,7 @@ in `forebay.Decoder("pointcloud", {"intensity": True})`.
 
 | Name | Decodes | Outputs | Options |
 |---|---|---|---|
-| `pointcloud` | Binary little-endian PLY files | `points`, delivered under the source's name: ragged `float32`, `(N, 3)` per sample | `intensity`: if `True`, adds `<name>_intensity`, `float32` `(N,)` |
+| `pointcloud` | Binary little-endian PLY files | `points`, delivered under the source's name: ragged `float32`, `(N, 3)` per sample | `intensity` (`<name>_intensity`, `float32` `(N,)`), `rgb` (`<name>_rgb`, `float32` `(N, 3)` from `red`/`green`/`blue`), `normals` (`<name>_normals`, `float32` `(N, 3)` from `nx`/`ny`/`nz`), `label` (`<name>_label`, `int32` `(N,)` from `label`/`segment`) |
 | `npy` | Raw little-endian rows, as the column's kind `Kind(forebay.Codec.RAW, dtype, (None, *row))` describes them. These are `.npy` files indexed by `forebay.index.files` or `forebay.index.table`, or a `forebay.writer.Tensor(dtype, (None, ...))` column. | The column's name: the rows, ragged. Null where a row has no bytes. | None. The kind gives the dtype and row shape. |
 
 You rarely need to name `npy`: `forebay.Tensor` uses it when it reads a column of `.npy` rows.

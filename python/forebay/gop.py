@@ -148,7 +148,7 @@ def _sample_pipe(
                 blob_at.get((int(o[int(v)]), int(off[int(v)]), int(ln[int(v)]))) for v in ut.video
             ]
             keep = [k for k, mv in enumerate(mapped) if mv is not None]
-            new_video = tuple(int(mapped[k]) for k in keep if mapped[k] is not None)
+            new_video = tuple(m for m in mapped if m is not None)
         else:
             at = {int(r): i for i, r in enumerate(rows)}
             keep = [k for k, v in enumerate(ut.video) if int(v) in at]

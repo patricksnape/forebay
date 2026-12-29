@@ -86,10 +86,10 @@ You can weight, distribute and resume them in the same way as rows.
 
 ## What the index reads
 
-`forebay.index.zarr` indexes one local Zarr v3 array with a regular
-chunk grid. The index stores one row for the array. It records the
-shape, dimension names, chunk grid, data type, fill value, codecs and
-stored size of each chunk.
+`forebay.index.zarr` indexes one local Zarr v3 or Zarr v2 (`.zarray`,
+`order="C"`) array with a regular chunk grid. The index stores one row
+for the array. It records the shape, dimension names, chunk grid, data
+type, fill value, codecs and stored size of each chunk.
 
 | Feature | Supported values |
 |---|---|

@@ -200,12 +200,13 @@ def _encode_column(name: str, v: Any, nullable: bool) -> tuple[Any, ...]:
         # (the non-empty lists' dtype: an empty list, float64 to NumPy, widens no int64 list)
         held = [p.dtype for p in parts if p.size]
         dt = np.result_type(*held) if held else np.dtype(np.int32)
-        cat = (
-            np.ma.concatenate
-            if any(isinstance(p, np.ma.MaskedArray) for p in parts)
-            else np.concatenate
-        )
-        values = cat([p.astype(dt, copy=False) for p in parts]) if parts else np.empty(0, dt)
+        typed = [p.astype(dt, copy=False) for p in parts]
+        if not parts:
+            values = np.empty(0, dt)
+        elif any(isinstance(p, np.ma.MaskedArray) for p in parts):
+            values = np.ma.concatenate(typed)
+        else:
+            values = np.concatenate(typed)
         if values.dtype.kind not in "iuf":
             values = values.astype(np.int32)
         offsets = np.concatenate([[0], np.cumsum([len(p) for p in parts])]).astype(np.int64)

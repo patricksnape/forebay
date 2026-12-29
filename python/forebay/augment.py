@@ -847,8 +847,8 @@ def params_reference(
             if len(rs) > 1
             else np.zeros(n, int)
         )
-        lo, hi = rs[pick, 0], rs[pick, 1]
-        out["gamma"] = np.where(u(_OP_GAMMA, 0) < gm.p, lo + (hi - lo) * u(_OP_GAMMA, 1), 1.0)
+        glo, ghi = rs[pick, 0], rs[pick, 1]
+        out["gamma"] = np.where(u(_OP_GAMMA, 0) < gm.p, glo + (ghi - glo) * u(_OP_GAMMA, 1), 1.0)
     else:
         out["gamma"] = np.ones(n)
     bl, bb = _one(ops, GaussianBlur), _one(ops, BoxBlur)

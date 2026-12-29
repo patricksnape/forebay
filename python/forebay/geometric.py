@@ -1275,7 +1275,9 @@ class FollowCrops:
         if missing.any():
             # A zeroed image that was never read has no crop: the whole output moves nothing.
             unread = missing & zeroed()
-            crop = np.where(unread[:, None], np.asarray((0, 0, w, h), np.float32), crop)
+            crop = np.where(unread[:, None], np.asarray((0, 0, w, h), np.float32), crop).astype(
+                np.float32, copy=False
+            )
             missing = missing & ~unread
         if missing.any():
             raise ValueError(

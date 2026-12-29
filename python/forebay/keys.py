@@ -266,8 +266,9 @@ def tokens_of(text: str) -> str:
 
 
 def attention_mask_of(text: str) -> str:
-    """The key of a text's attention mask (`Tokenizer(attention_mask=True)`):
-    `<text>_attention_mask`.
+    """The key of a text's attention mask (`<text>_attention_mask`).
+
+    Returned when `Tokenizer(attention_mask=True)` is set.
 
     Args:
         text: The text's key."""
@@ -275,8 +276,9 @@ def attention_mask_of(text: str) -> str:
 
 
 def token_type_ids_of(text: str) -> str:
-    """The key of a text's token type ids (`Tokenizer(token_type_ids=True)`):
-    `<text>_token_type_ids`.
+    """The key of a text's token type ids (`<text>_token_type_ids`).
+
+    Returned when `Tokenizer(token_type_ids=True)` is set.
 
     Args:
         text: The text's key."""

@@ -553,7 +553,7 @@ class Balance(Term):
         if g is not None:
             n = np.bincount(g[mask & (g >= 0)], minlength=max(int(g.max()) + 1, 1)).astype(float)
             ng = np.where(g >= 0, n[np.clip(g, 0, None)], 1.0)
-            return np.power(np.maximum(ng, 1.0), self.alpha - 1.0)
+            return np.asarray(np.power(np.maximum(ng, 1.0), self.alpha - 1.0), dtype=np.float64)
         # _groups gives codes or tags.
         assert tags is not None
         cnt: dict[int, int] = {}

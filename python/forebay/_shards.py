@@ -457,7 +457,11 @@ def pack_follow(frame_w: Any, frame_h: Any, size_w: Any, size_h: Any) -> I64:
     parts = [np.asarray(x, np.int64) for x in (frame_w, frame_h, size_w, size_h)]
     if any(((x < 1) | (x > 0xFFFF)).any() for x in parts):
         raise ValueError("prime: an image side of 1 to 65535 pixels to resize its followers with")
-    packed: I64 = (parts[0] << 48) | (parts[1] << 32) | (parts[2] << 16) | parts[3]
+    p0, p1, p2, p3 = (np.asarray(x, np.int64) for x in parts)
+    packed: I64 = np.bitwise_or(
+        np.bitwise_or(np.left_shift(p0, 48), np.left_shift(p1, 32)),
+        np.bitwise_or(np.left_shift(p2, 16), p3),
+    )
     return packed
 
 

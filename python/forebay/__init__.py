@@ -3236,7 +3236,7 @@ class Pipeline:
         rest: Sequence[object],
         dtype: DTypeArg | None,
         cols: Sequence[str] = (),
-        targets: Mapping[str, Target] | None = None,
+        targets: Mapping[str, Role] | None = None,
     ) -> Pipeline:
         """Apply the transforms after the sizing ones to columns read with non-8-bit-RGB `Pixels`.
 
@@ -3246,8 +3246,8 @@ class Pipeline:
         Raises:
             ValueError: Another transform follows the sizing ones, `dtype` is given, or the columns
                 differ in their pixels."""
-        from forebay.augment import HFlip, Normalize, VFlip
-        from forebay.geometric import Geometric, RandomAffine, RandomCrop, RandomScale
+        from forebay.augment import Normalize
+        from forebay.geometric import Geometric, HFlip, RandomAffine, RandomCrop, RandomScale, VFlip
         from forebay.pixels import PixelNormalize
 
         geo_types = (RandomScale, RandomCrop, HFlip, VFlip, RandomAffine)
@@ -3276,7 +3276,7 @@ class Pipeline:
                 p,
                 _maps=p._maps
                 + tuple(
-                    Geometric(cast("tuple[_GeometricOp, ...]", geos), t, c, salt)
+                    Geometric(geos, t, c, salt)
                     for salt, c, t in p._alike(target_cols, targets, True)
                 ),
             )

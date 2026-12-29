@@ -117,7 +117,9 @@ def grid_index(dataset: Any, patches: Patches) -> Any:
             if n
             else np.zeros((len(counts), 0), np.int64)
         )
-        cols = {f"origin_{d}": origins[k].astype(np.int64) for k, d in enumerate(side["dims"])}
+        cols: dict[str, Any] = {
+            f"origin_{d}": origins[k].astype(np.int64) for k, d in enumerate(side["dims"])
+        }
         index_table(tmp, cols)
         set_kinds(
             forebay.Dataset(tmp),

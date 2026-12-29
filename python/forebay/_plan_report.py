@@ -437,7 +437,7 @@ def _heatmaps(
         for i in range(label_bins):
             for j in range(step_bins):
                 v = grid[i, j] / exp if exp else 0
-                k = sum(v >= c for c in cuts)
+                k = sum(1 for c in cuts if v >= c)
                 parts.append(
                     f'<rect x="{L + j * cw:.2f}" y="{T + i * ch:.2f}" width="{cw + 0.05:.2f}" '
                     f'height="{ch + 0.05:.2f}" fill="{ramp[k]}"/>'
