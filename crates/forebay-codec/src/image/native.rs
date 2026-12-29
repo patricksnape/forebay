@@ -235,7 +235,7 @@ fn jp2_info(b: &[u8]) -> Result<Info> {
     })
 }
 
-/// What `b` stores (JPEG, PNG, WebP, TIFF, JPEG 2000), from its header. AVIF reads as 8-bit RGB.
+/// What `b` stores (JPEG, PNG, WebP, TIFF, JPEG 2000, FBZC), from its header. AVIF reads as 8-bit RGB.
 pub fn info(b: &[u8]) -> Result<Info> {
     let rgb8 = |(width, height): (u32, u32)| Info {
         width,
@@ -246,6 +246,9 @@ pub fn info(b: &[u8]) -> Result<Info> {
     };
     if crate::image::is_png(b) {
         return png_info(b);
+    }
+    if crate::is_fbzc(b) {
+        return crate::image::fbzc_size(b).map(rgb8);
     }
     if crate::image::avif::is_avif(b) {
         return crate::image::avif::size(b).map(rgb8);
@@ -881,5 +884,21 @@ mod tests {
             .map(|c| f32::from_ne_bytes([c[0], c[1], c[2], c[3]]))
             .collect();
         assert_eq!(got, f);
+    }
+
+    #[test]
+    fn fbzc_info_reports_rgb8() {
+        let rgb = vec![12u8; 4 * 3 * 3];
+        let b = crate::image::fbzc_encode_rgb(&rgb, 4, 3, 1).unwrap();
+        let i = info(&b).unwrap();
+        assert_eq!(
+            (i.width, i.height, i.channels, i.alpha, i.depth),
+            (4, 3, 3, false, Depth::U8)
+        );
+        let iv = info_values(&b).unwrap();
+        assert_eq!(
+            (iv.width, iv.height, iv.channels, iv.alpha, iv.depth),
+            (4, 3, 3, false, Depth::U8)
+        );
     }
 }
