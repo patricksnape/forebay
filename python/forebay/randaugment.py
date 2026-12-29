@@ -184,8 +184,9 @@ def maps_reference(
     for i in range(len(ops)):
         steps = []
         for oi, arg in zip(ops[i, ::-1], args[i, ::-1], strict=True):
-            if oi >= 0 and ra.ops[oi] in GEOMETRIC:
-                m = _geo_matrix(ra.ops[oi], float(arg), W, H)
+            oi_i = int(oi)
+            if oi_i >= 0 and ra.ops[oi_i] in GEOMETRIC:
+                m = _geo_matrix(ra.ops[oi_i], float(arg), W, H)
                 whole[i] = np.array([m[:3], m[3:], (0.0, 0.0, 1.0)]) @ whole[i]
                 steps.append(whole[i].copy())
         for j, m3 in enumerate(steps[:-1]):

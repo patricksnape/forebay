@@ -198,11 +198,11 @@ def test_tokenizer_attention_mask_and_token_type_ids(tmp_path):
     tok = pickle.loads(pickle.dumps(tok))
     assert tok.attention_mask and tok.token_type_ids
     ds_dir = tmp_path / "ds"
-    forebay.index.table(
-        str(ds_dir), {"caption": ["A photo of a cat", "cat", "", "a dog"]}
-    )
+    forebay.index.table(str(ds_dir), {"caption": ["A photo of a cat", "cat", "", "a dog"]})
     pipe = forebay.Pipeline(
-        forebay.Plan(forebay.Dataset(str(ds_dir)), global_batch_size=4, shuffle=forebay.Shuffle.NONE),
+        forebay.Plan(
+            forebay.Dataset(str(ds_dir)), global_batch_size=4, shuffle=forebay.Shuffle.NONE
+        ),
         forebay.Text("caption", tokenizer=tok),
     ).to_numpy()
     _, b = next(iter(pipe.epoch(0)))

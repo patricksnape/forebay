@@ -618,7 +618,7 @@ def _save_tasks(spec: Spec) -> None:
             np.concatenate(
                 [us, np.asarray([d for u in us.tolist() for d in derived.get(u, ())], np.int64)]
             )
-        )
+        ).astype(np.int64, copy=False)
         tbl, o = blobs(ids)
         _table.write(_task_path(spec, "stage", j, "order"), {"blob": us}, spec.endpoint)
         _table.write(_task_path(spec, "stage", j, "blobs"), tbl, spec.endpoint)

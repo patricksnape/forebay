@@ -43,9 +43,7 @@ def _zarr_v2_to_v3(path: str, raw: dict[str, Any]) -> dict[str, Any]:
     if raw.get("order", "C") != "C":
         raise ValueError(f"{path}: Fortran-order Zarr v2 arrays are not supported (order='C' is)")
     if raw.get("filters"):
-        raise ValueError(
-            f"{path}: Zarr v2 filters {raw.get('filters')!r} are not supported"
-        )
+        raise ValueError(f"{path}: Zarr v2 filters {raw.get('filters')!r} are not supported")
     dt = np.dtype(raw["dtype"])
     if dt.newbyteorder("=").name not in _DTYPES:
         raise ValueError(

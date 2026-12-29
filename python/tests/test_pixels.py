@@ -538,17 +538,14 @@ def test_pixels_geometric_ops_and_normalize_scale(tmp_path, device):
     px = forebay.Pixels(channels=None, dtype=forebay.DType.UINT16)
     mean = (2000.0, 2000.0, 2000.0, 2000.0)
     std = (1000.0, 1000.0, 1000.0, 1000.0)
-    pipe = (
-        forebay.Pipeline(
-            forebay.Plan(ds, global_batch_size=4, seed=1, shuffle=forebay.Shuffle.NONE),
-            forebay.Image("image", pixels=px),
-            forebay.Image("mask", role=forebay.Role.MASK, belongs_to="image"),
-        )
-        .transform(
-            forebay.RandomCrop((24, 24)),
-            forebay.HFlip(0.5),
-            forebay.Normalize(mean, std, scale=1.0),
-        )
+    pipe = forebay.Pipeline(
+        forebay.Plan(ds, global_batch_size=4, seed=1, shuffle=forebay.Shuffle.NONE),
+        forebay.Image("image", pixels=px),
+        forebay.Image("mask", role=forebay.Role.MASK, belongs_to="image"),
+    ).transform(
+        forebay.RandomCrop((24, 24)),
+        forebay.HFlip(0.5),
+        forebay.Normalize(mean, std, scale=1.0),
     )
     it = (pipe.to_numpy() if device == "cpu" else pipe.to_torch(device)).epoch(0)
     _, b = next(iter(it))
