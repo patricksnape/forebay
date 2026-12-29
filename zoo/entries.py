@@ -58,6 +58,13 @@ ENTRIES: dict[str, list[str]] = {
     # (its own environment: zoo/requirements-llamafactory.txt)
     "vlm_llamafactory": ["{root}/datasets/zoo/coco-chat", "{root}/datasets/zoo/coco-chat-primed", "{root}/qwen2.5-vl-3b",
                          "{root}/llamafactory-upstream"],
+    # synthetic entries added in v0.1.0 testing (self-contained prepare.py)
+    "geo_torchgeo": ["{root}/datasets/zoo/geo_torchgeo"],
+    "weather_zarr": ["{root}/datasets/zoo/weather_zarr"],
+    "pc_pointcept": ["{root}/datasets/zoo/pc_pointcept"],
+    "track_cotracker": ["{root}/datasets/zoo/track_cotracker"],
+    "video_sam2": ["{root}/datasets/zoo/video_sam2"],
+    "wm_action_video": ["{root}/datasets/zoo/wm_action_video"],
 }
 
 PRIMED: dict[str, int] = {"image_cls_timm": 2, "clip_wds": 1, "metric_learning": 2, "ssl_dinov2": 2, "scenes_vggt": 2,

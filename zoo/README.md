@@ -52,6 +52,12 @@ need the packages in `requirements-llm.txt`, in an environment of their own, and
 | [lm_megatron](lm_megatron/README.md) | Megatron-Core `GPTDataset` | a Megatron shard in place, `Documents` position ids, the end-of-document loss mask |
 | [sft_trl](sft_trl/README.md) | TRL `SFTTrainer` (BFD packing, completion-only loss) | `forebay.ingest.tokenize` with completion masks, `DocumentPacking` |
 | [vlm_llamafactory](vlm_llamafactory/README.md) | LlamaFactory fine-tuning data for Qwen2.5-VL | `forebay.ingest.tokenize` on conversations with images, their uint8 patches, grids and position ids |
+| [geo_torchgeo](geo_torchgeo/README.md) | TorchGeo Sentinel-2 segmentation (synthetic) | 4-band `uint16` TIFF via `Pixels(channels=None, dtype=DType.UINT16)`, native `HFlip` + `Normalize(scale=1.0)` |
+| [weather_zarr](weather_zarr/README.md) | WeatherBench / Aurora Zarr v3 windows (synthetic) | `forebay.index.zarr` (`bytes` + `zstd`) with `Patches` along time |
+| [pc_pointcept](pc_pointcept/README.md) | Pointcept ragged PLY point clouds (synthetic) | `forebay.Decoder("pointcloud", options={"intensity": True})` returning concatenated points + offsets |
+| [track_cotracker](track_cotracker/README.md) | CoTracker3 dense point tracks (synthetic) | zero-Python `Video` + `Tensor("tracks", rate=12.0, role=POINTS_INDEX)` + `Tensor("vis", rate=12.0)` following `HFlip` |
+| [video_sam2](video_sam2/README.md) | SAM2 video masklets + prompt points (synthetic) | `Video` + native `Tensor("mask", rate=10.0, role=MASK)` following `HFlip`, GPU centroid prompt |
+| [wm_action_video](wm_action_video/README.md) | NWM / Cosmos world-model episodes (synthetic) | `Clips(offsets=, at=RowTime(clamp="episode"))`, `Fields("action", rows=RowOffsets(...))`, `Fields("state")` |
 
 ## Benchmarks
 

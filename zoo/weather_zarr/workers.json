@@ -1,0 +1,14 @@
+{
+  "AMD Ryzen 5 3600 6-Core Processor, 12 cores, torch 2.14.1+cu130": {
+    "optimized torch": {
+      "code": "1e442e5d9305e7f8",
+      "num_workers": 8,
+      "prefetch_factor": 2
+    },
+    "upstream default": {
+      "code": "1e442e5d9305e7f8",
+      "num_workers": 8,
+      "prefetch_factor": 2
+    }
+  }
+}

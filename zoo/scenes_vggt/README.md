@@ -15,7 +15,7 @@ source licence. This repository holds none of its code.
 
 `Plan(units=RandomRows("scene", count=(2, 24), max_rows=48, replacement=True), batching=RandomSize(shapes))`, one `RandomResizedCrop` at the
 principal point that the depth map and the intrinsics follow, `ColorJitter` and `RandomGrayscale` with `same_in_sample=0.7`, and
-a `.map` that lifts the depth on the GPU.
+a fused Triton `.kernel(unproject_kernel())` that lifts the depth into `depth_m`, `camera_points`, `world_points`, and `valid` on the GPU.
 
 ## Data
 
@@ -49,7 +49,18 @@ VGGT drops a pixel (the 98th percentile of each map), and indexes one row per fr
 ## Throughput
 
 `python zoo/scenes_vggt/bench.py SCENES_DIR OUT/index BAKE_DIR VGGT_DIR` compares the loaders; the
-[example page](../../docs/examples/scenes_vggt.md) has the results.
+[example page](../../docs/examples/scenes_vggt.md) has the A100 results.
+
+With the fused Triton `unproject_kernel` (`31900cd0`) on Ryzen 5 3600 (12 cores), RTX 2060 SUPER (8 GB), `ZOO_QUICK=1`, warm cache:
+
+| | images/s | RAM / VRAM | first batch (warm) |
+|---|---:|---:|---:|
+| upstream default (8 w, pf 2) | 44 | 8.0 / 1.8 GB | 14.82 s |
+| optimized torch (12 w, pf 4) | 360 (×8.19) | 4.6 / 2.3 GB | 6.66 s |
+| forebay default | 1,544 (×35.12) | 2.8 / 1.9 GB | 0.72 s |
+| forebay primed (`image.staging_buffers=8`) | **2,545** (×57.89 vs up / ×7.06 vs opt) | 2.9 / 2.2 GB | 0.63 s |
+
+Before the Triton kernel, `.map(points)` measured `1,454` as-is / `1,709` primed images/s on the same machine (`+8.4%` as-is, `+43.2%` primed in paired runs).
 
 ## Differences
 
