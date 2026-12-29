@@ -4530,10 +4530,12 @@ class Pipeline:
         Sizing transforms, and an `HFlip` right after them, run inside the decoder. The rest run on
         the whole batch.
 
-        A chain of only sizing and geometric transforms keeps the images `uint8`, a quarter of the
-        size of `float32`. Any other transform makes them `float32` in `[0, 1]`, before `Normalize`.
-        `dtype=torch.float32` converts them in either case. Images that an earlier `.map` made may
-        be `uint8`, or `float32` in `[0, 1]`.
+        A chain of transforms keeps `uint8` images as `uint8` (`[0, 255]`, a quarter of the size
+        of `float32`) unless `Normalize` or an explicit `dtype=` is given. Internally, photometric
+        ops compute in `float32` and round back to `uint8` once at the end. `dtype=torch.float32`
+        (or `forebay.DType.FLOAT32`) converts them to `[0, 1]`. Passing `uint8` with `Normalize`
+        raises `ValueError`. Images that an earlier `.map` made may be `uint8`, or `float32` in
+        `[0, 1]`.
 
         Masks, boxes, points and optical flow follow the image's crop, flip and other geometric
         changes: the ones their sources declare (`role=`, `belongs_to=`), and the keys an earlier
@@ -4696,13 +4698,18 @@ class Pipeline:
                 _maps=p._maps
                 + tuple(Geometric(geo, t, c, salt) for salt, c, t in p._alike(cols, targets, True)),
             )
-        # dtype alone: a conversion to float in [0, 1].
+        # Keep uint8 [0, 255] unless Normalize or an explicit dtype= requests float scaling.
         if rest or dtype is not None:
             # fuse() leaves no sizing transform in the rest.
             aug = cast("tuple[_AugmentOp, ...]", rest)
+            out_dtype = (
+                DType.UINT8
+                if dtype is None and not any(isinstance(o, Normalize) for o in aug)
+                else dtype
+            )
             moves = targets is not None and bool(Augment(aug, cols, targets)._geo)
             stages = tuple(
-                Augment(aug, c, t, dtype, salt) for salt, c, t in p._alike(cols, targets, moves)
+                Augment(aug, c, t, out_dtype, salt) for salt, c, t in p._alike(cols, targets, moves)
             )
             p = replace(p, _maps=p._maps + stages)
         return p

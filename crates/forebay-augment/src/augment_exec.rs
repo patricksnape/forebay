@@ -31,15 +31,16 @@ const RA: [&str; 4] = [
 
 const BLOCK: u32 = 1024;
 
-/// The augment kernels' variant suffix for an output dtype (float32 / bfloat16 / float16).
+/// The augment kernels' variant suffix for an output dtype (uint8 / float32 / bfloat16 / float16).
 fn dtype_suffix(d: DType) -> Result<&'static str> {
     Ok(match d {
+        DType::U8 => "u8",
         DType::F32 => "f32",
         DType::BF16 => "bf16",
         DType::F16 => "f16",
         other => {
             return Err(Error::Other(format!(
-                "augment output dtype: float32, bfloat16 or float16, got {other:?}"
+                "augment output dtype: uint8, float32, bfloat16 or float16, got {other:?}"
             )));
         }
     })
@@ -50,7 +51,7 @@ fn dtype_suffix(d: DType) -> Result<&'static str> {
 pub struct AugmentSpec {
     pub geo: Vec<GeoOp>,
     pub aug: AugSpec,
-    /// Output element type: float32, bfloat16 or float16.
+    /// Output element type: uint8, float32, bfloat16 or float16.
     pub out: DType,
     /// RandAugment, run first on the uint8 input (forebay.randaugment.apply_fused).
     pub ra: Option<RaSpec>,
@@ -74,6 +75,11 @@ impl AugmentExec {
     pub fn new(ctx: Arc<CudaContext>, spec: AugmentSpec) -> Result<Self> {
         ctx.bind_to_thread()?;
         let out = dtype_suffix(spec.out)?;
+        if spec.out == DType::U8 && spec.aug.normalize.is_some() {
+            return Err(Error::Other(
+                "augment: Normalize produces signed floats and cannot output uint8".into(),
+            ));
+        }
         // (load every kernel the stage may launch on uint8 images now: a missing one fails here, not mid-epoch;
         // the few stages that read float32 images load theirs on the first batch)
         let mut names: Vec<String> = [
@@ -584,11 +590,18 @@ impl AugmentExec {
             let plane = (ch * cw) as i64;
             let channels = sp.aug.channels();
             let fill = match sp.aug.occlude_fill() {
-                Some(f) => tab(tb.put(
-                    &(0..n_img)
-                        .flat_map(|_| f.into_iter().take(channels).map(|x| x as f32))
-                        .collect::<Vec<_>>(),
-                )),
+                Some(f) => {
+                    let scale = if self.spec.out == DType::U8 {
+                        255.0
+                    } else {
+                        1.0
+                    };
+                    tab(tb.put(
+                        &(0..n_img)
+                            .flat_map(|_| f.into_iter().take(channels).map(|x| x as f32 * scale))
+                            .collect::<Vec<_>>(),
+                    ))
+                }
                 None => {
                     let cm = ks.output(OutputSpec::new(
                         "float32",

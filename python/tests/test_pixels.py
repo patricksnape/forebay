@@ -333,17 +333,19 @@ def test_grayscale_leaves_one_channel_after_the_colour_transforms(tmp_path, devi
     root = _dataset(tmp_path, images, "png", _png)
     size = forebay.Resize((24, 32))
     x = _batch(root, device, forebay.Pixels(), size, forebay.Grayscale())
-    want = np.stack(images) @ np.array([0.2989, 0.587, 0.114]) / 255
-    assert x.shape == (4, 1, 24, 32) and x.dtype == np.float32
-    assert np.abs(x[:, 0] - want).max() < 1e-6
+    want = np.stack(images) @ np.array([0.2989, 0.587, 0.114])
+    assert x.shape == (4, 1, 24, 32) and x.dtype == np.uint8
+    assert np.abs(x[:, 0].astype(np.float32) - want).max() <= 1.0
     n = _batch(
         root, device, forebay.Pixels(), size, forebay.Grayscale(), forebay.Normalize((0.5,), (0.2,))
     )
-    assert np.abs(n[:, 0] - (want - 0.5) / 0.2).max() < 1e-5
+    assert n.dtype == np.float32
+    assert np.abs(n[:, 0] - (want / 255 - 0.5) / 0.2).max() < 1e-5
     jittered = _batch(
         root, device, forebay.Pixels(), size, forebay.ColorJitter(0.5, 0.5), forebay.Grayscale()
     )
-    assert jittered.shape == x.shape and np.abs(jittered - x).max() > 0.01
+    assert jittered.shape == x.shape and jittered.dtype == np.uint8
+    assert np.abs(jittered.astype(np.float32) - x.astype(np.float32)).max() > 1.0
 
 
 def test_grayscale_checks_the_settings_given_per_channel(tmp_path):

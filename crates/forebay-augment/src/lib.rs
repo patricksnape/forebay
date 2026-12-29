@@ -32,7 +32,7 @@ pub mod rand;
 pub mod randaugment;
 pub mod sampling;
 
-pub use elem::{FloatElem, WarpElem};
+pub use elem::{AugElem, FloatElem, WarpElem};
 pub use exec_buf::quiesce;
 pub use half;
 

@@ -42,10 +42,10 @@ After creating `data/shapes`, run this script to save `data/augment_grid.png`. A
 original                 torch.uint8 (8, 3, 128, 128)
 RandomScale RandomCrop   torch.uint8 (8, 3, 96, 96)
 RandomAffine             torch.uint8 (8, 3, 128, 128)
-ColorJitter Grayscale    torch.float32 (8, 3, 128, 128)
-RandAugment              torch.float32 (8, 3, 128, 128)
-Blur Noise               torch.float32 (8, 3, 128, 128)
-RandomErasing Occlude    torch.float32 (8, 3, 128, 128)
+ColorJitter Grayscale    torch.uint8 (8, 3, 128, 128)
+RandAugment              torch.uint8 (8, 3, 128, 128)
+Blur Noise               torch.uint8 (8, 3, 128, 128)
+RandomErasing Occlude    torch.uint8 (8, 3, 128, 128)
 Mixup / CutMix           torch.float32 (8, 3, 128, 128) target [0.0, 0.9733003377914429, 0.02669966220855713, 0.0]
 Mosaic                   torch.uint8 (8, 3, 128, 128)
 ```
@@ -112,7 +112,7 @@ The second also changes colours. Do the masks and boxes still line up?
 ```
 
 ```text
-geometric: torch.uint8 (8, 3, 96, 96) | augment: torch.float32 (8, 3, 96, 96)
+geometric: torch.uint8 (8, 3, 96, 96) | augment: torch.uint8 (8, 3, 96, 96)
 mask torch.uint8 (8, 96, 96) boxes (8, 1, 4) points (8, 3, 2)
 same draws: True True
 0 box [4.0, 50.3, 85.0, 90.7] mask extent [4, 50, 85, 91]
@@ -121,9 +121,9 @@ same draws: True True
 ```
 
 Look at sample 0. The box starts at `(4.2, 50.7)` and the first mask pixels start at `(4, 51)`.
-The coordinates agree to the nearest pixel. The image dtype changed from `uint8` to `float32`
-in the second pipeline, but the two `True` values show that both pipelines used the same
-geometry.
+The coordinates agree to the nearest pixel. Both pipelines keep the image `uint8` (since there
+is no `Normalize` or explicit `dtype=`), and the two `True` values show that both pipelines
+used the same geometry.
 
 - Points and boxes are **mapped, not clipped or dropped**. A box that leaves the crop keeps its mapped
   coordinates, which can fall outside the output. If the loss needs it, filter them in your own stage.

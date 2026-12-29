@@ -42,6 +42,42 @@ impl FloatElem for f16 {
     }
 }
 
+/// Output element types of the fused augment stage: floats store the unit/normalized value as is;
+/// `u8` scales `[0, 1]` back to `[0, 255]` (rounded ties to even, clamped).
+pub trait AugElem: Copy + Send + Sync + Default + 'static {
+    const U8: bool = false;
+    fn from_unit(v: f32) -> Self;
+    fn to_unit(self) -> f32;
+}
+
+impl AugElem for u8 {
+    const U8: bool = true;
+    #[inline(always)]
+    fn from_unit(v: f32) -> Self {
+        (v * 255.0).round_ties_even().clamp(0.0, 255.0) as u8
+    }
+    #[inline(always)]
+    fn to_unit(self) -> f32 {
+        self as f32 / 255.0
+    }
+}
+
+macro_rules! aug_float {
+    ($($t:ty),*) => {$(
+        impl AugElem for $t {
+            #[inline(always)]
+            fn from_unit(v: f32) -> Self {
+                <$t as FloatElem>::from_f32(v)
+            }
+            #[inline(always)]
+            fn to_unit(self) -> f32 {
+                <$t as FloatElem>::to_f32(self)
+            }
+        }
+    )*};
+}
+aug_float!(f32, bf16, f16);
+
 /// A dtype geometric_warp resamples: loaded as float32 (`.to(tl.float32)`), stored back as the
 /// kernel stores it (uint8: rounded half to even and clamped to 0..255; other integers truncated
 /// toward zero; floats rounded to nearest).

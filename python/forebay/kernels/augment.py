@@ -10,6 +10,7 @@ compiles to a few variants (MODE, output dtype) that can be prebuilt and launche
 
 import triton
 import triton.language as tl
+from triton.language.extra.cuda import libdevice
 
 # The op switches are defined in Rust (AugFlag); Triton reads globals only as constexprs.
 from forebay._forebay import AugFlag
@@ -170,13 +171,26 @@ def _mono(r, g, b):
 @triton.jit
 def _store(out_ptr, r, g, b, img, P, offs, m, MONO):
     """Store image `img`'s block: planes of P elements, three, or one with Grayscale."""
-    if MONO:
-        tl.store(out_ptr + img * P + offs, r, mask=m)
+    OUT_U8: tl.constexpr = out_ptr.dtype.element_ty == tl.uint8
+    if OUT_U8:
+        r8 = tl.minimum(tl.maximum(libdevice.rint(r * 255.0), 0.0), 255.0).to(tl.uint8)
+        if MONO:
+            tl.store(out_ptr + img * P + offs, r8, mask=m)
+        else:
+            g8 = tl.minimum(tl.maximum(libdevice.rint(g * 255.0), 0.0), 255.0).to(tl.uint8)
+            b8 = tl.minimum(tl.maximum(libdevice.rint(b * 255.0), 0.0), 255.0).to(tl.uint8)
+            ob = out_ptr + img * 3 * P
+            tl.store(ob + offs, r8, mask=m)
+            tl.store(ob + P + offs, g8, mask=m)
+            tl.store(ob + 2 * P + offs, b8, mask=m)
     else:
-        ob = out_ptr + img * 3 * P
-        tl.store(ob + offs, r, mask=m)
-        tl.store(ob + P + offs, g, mask=m)
-        tl.store(ob + 2 * P + offs, b, mask=m)
+        if MONO:
+            tl.store(out_ptr + img * P + offs, r, mask=m)
+        else:
+            ob = out_ptr + img * 3 * P
+            tl.store(ob + offs, r, mask=m)
+            tl.store(ob + P + offs, g, mask=m)
+            tl.store(ob + 2 * P + offs, b, mask=m)
 
 
 @triton.jit
@@ -471,4 +485,9 @@ def augment_occlude(img, mean, boxes, m_boxes, C, H, W, s_b, s_c, s_h, s_w, BLOC
     m = live & hit
     for c in range(0, C):
         mc = tl.load(mean + b * C + c)
-        tl.store(img + b * s_b + c * s_c + y * s_h + x * s_w, mc.to(img.dtype.element_ty), mask=m)
+        val = (
+            tl.minimum(tl.maximum(libdevice.rint(mc), 0.0), 255.0).to(tl.uint8)
+            if img.dtype.element_ty == tl.uint8
+            else mc.to(img.dtype.element_ty)
+        )
+        tl.store(img + b * s_b + c * s_c + y * s_h + x * s_w, val, mask=m)

@@ -285,10 +285,15 @@ impl CpuAugmentExec {
         ra: Option<forebay_plan::augment::RaSpec>,
     ) -> PyResult<Self> {
         let out = parse_dtype(out_dtype)?;
-        if !matches!(out, DType::F32 | DType::BF16 | DType::F16) {
+        if !matches!(out, DType::U8 | DType::F32 | DType::BF16 | DType::F16) {
             return Err(value_err(format!(
-                "augment output dtype: float32, bfloat16 or float16, got {out_dtype}"
+                "augment output dtype: uint8, float32, bfloat16 or float16, got {out_dtype}"
             )));
+        }
+        if out == DType::U8 && aug.normalize.is_some() {
+            return Err(value_err(
+                "augment: Normalize produces signed floats and cannot output uint8",
+            ));
         }
         Ok(CpuAugmentExec {
             spec: forebay_augment::augment::AugmentSpec { geo, aug, ra },
@@ -353,9 +358,11 @@ impl CpuAugmentExec {
             }};
         }
         match (a.dtype(), self.out) {
+            (DType::U8, DType::U8) => go!(u8, u8),
             (DType::U8, DType::BF16) => go!(u8, bf16),
             (DType::U8, DType::F16) => go!(u8, f16),
             (DType::U8, _) => go!(u8, f32),
+            (_, DType::U8) => go!(f32, u8),
             (_, DType::BF16) => go!(f32, bf16),
             (_, DType::F16) => go!(f32, f16),
             _ => go!(f32, f32),

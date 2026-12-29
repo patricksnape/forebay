@@ -51,8 +51,8 @@ ops = (
 # Geometric ops only: every target follows by its role, and the image stays
 # uint8.
 geo = base.transform(*ops).to_torch("cuda:0")
-# With photometric ops they run in one fused pass. The image comes out float32
-# in [0, 1].
+# With photometric ops they run in one fused pass (computed in float32, cast
+# back to uint8 since there is no Normalize or explicit dtype=).
 aug = base.transform(*ops, forebay.ColorJitter(0.4, 0.4, 0.4, 0.05)).to_torch(
     "cuda:0"
 )

@@ -1246,7 +1246,8 @@ def fused(
         ops: The augmentation ops, in the order `Pipeline.transform` requires.
         draw_keys: Each sample's draw key (`batch["draw"]`).
         frames: The frames per sample. A clip's frames share its draws.
-        dtype: The output dtype, `bfloat16` or `float16`. `None` means float32.
+        dtype: The output dtype (`uint8`, `float32`, `bfloat16`, or `float16`). `None` means
+            `float32`. `uint8` is refused when `Normalize` is present.
         column: As in [`params`][forebay.augment.params].
         occlude: Apply `Occlude`, if it is among the ops.
         rows: As in [`params`][forebay.augment.params].
@@ -1255,9 +1256,11 @@ def fused(
         The augmented batch, `[N, 3, ch, cw]` or `[B, T, 3, ch, cw]` (one channel with `Grayscale`),
         as the same array type as `x`.
     """
-    from forebay._arrays import cuda_device, host_input, is_host, wrap_like
+    from forebay._arrays import cuda_device, dtype_name, host_input, is_host, wrap_like
     from forebay.host import stage_pool
 
+    if dtype is not None and dtype_name(dtype) == "uint8" and _one(ops, Normalize) is not None:
+        raise ValueError("augment: Normalize produces signed floats and cannot output uint8")
     pos = np.asarray(draw_keys, np.int64).reshape(-1)
     dev = cuda_device(x)
     ex = _exec(ops, dtype, dev) if dev is not None else None
@@ -1284,7 +1287,11 @@ def fused(
             out = y.reshape(B, T, *y.shape[1:])
         else:
             out = reference(x, ops, draw_keys, frames, column, occlude, rows)
-        return out if dtype is None else out.to(dtype)
+        if dtype is None:
+            return out
+        if dtype_name(dtype) == "uint8":
+            return (out * 255.0).clamp(0.0, 255.0).round().to(torch.uint8)
+        return out.to(dtype)
     return wrap_like(ex.run(x, int(frames), pos, int(column), bool(occlude), int(rows)), x)
 
 
@@ -1300,7 +1307,8 @@ class Augment:
         columns: The image columns to augment.
         targets: `{column: role}` for the other spatial targets, as the sources and stages declare
             them. `None`: none.
-        dtype: The output dtype of the augmented columns. `None` means float32.
+        dtype: The output dtype of the augmented columns (`uint8`, `float32`, `bfloat16`, or
+            `float16`). `None` means float32. `uint8` is refused when `Normalize` is present.
         salt: Mixed into the draw keys: the images' random group's (0: the samples' own draws).
 
     Raises:
@@ -1318,6 +1326,13 @@ class Augment:
         salt: int = 0,
     ) -> None:
         _check(ops)
+        if dtype is not None:
+            from forebay._arrays import dtype_name
+
+            if dtype_name(dtype) == "uint8" and _one(ops, Normalize) is not None:
+                raise ValueError(
+                    "augment: Normalize produces signed floats and cannot output uint8"
+                )
         self.salt = salt
         self.ops, self.columns, self.dtype = tuple(ops), tuple(columns), dtype
         self.targets = targets

@@ -17,6 +17,7 @@ from forebay.kernel import Binding, In, Kernel, Name, i64
 from forebay.options import DType, DTypeArg
 
 _FLOAT_OUT = (DType.FLOAT32, DType.BFLOAT16, DType.FLOAT16)
+_AUG_OUT = (DType.UINT8, DType.FLOAT32, DType.BFLOAT16, DType.FLOAT16)
 _WARP = (
     DType.UINT8,
     DType.UINT16,
@@ -100,7 +101,7 @@ def declarations() -> list[Kernel]:
         "forebay.kernels.augment",
         "forebay.kernels.randaugment",
     )
-    out_variants = tuple({"out_ptr": d} for d in _FLOAT_OUT)
+    out_variants = tuple({"out_ptr": d} for d in _AUG_OUT)
     return [
         # Geometric targets (forebay_augment::geometric_exec).
         _k(
@@ -230,7 +231,7 @@ def declarations() -> list[Kernel]:
             {"x_ptr": In("x_ptr"), "mean_ptr": In("mean_ptr", DType.FLOAT32), "HW": 0},
             {"BLOCK": 1024},
             name=Name("augment_channel_mean", "x_ptr"),
-            variants=tuple({"x_ptr": d} for d in _FLOAT_OUT),
+            variants=tuple({"x_ptr": d} for d in _AUG_OUT),
         ),
         _k(
             f"{aug}:augment_occlude",
@@ -243,7 +244,7 @@ def declarations() -> list[Kernel]:
             },
             {"BLOCK": 1024},
             name=Name("augment_occlude", "img"),
-            variants=tuple({"img": d} for d in _FLOAT_OUT),
+            variants=tuple({"img": d} for d in _AUG_OUT),
         ),
         _k(
             f"{aug}:augment_mean",

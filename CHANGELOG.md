@@ -7,6 +7,34 @@ All notable changes to forebay are recorded here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- `Pipeline.transform()` now keeps `uint8` images as `uint8` (`[0, 255]`) by default across
+  photometric, blur, noise, and erasing ops (`ColorJitter`, `Grayscale`, `RandomGrayscale`,
+  `RandAugment`, `GaussianBlur`, `RandomErasing`, `Occlude`) unless `Normalize` or an explicit
+  `dtype=` is given. Internally, the fused CPU and GPU augment passes still compute in
+  `float32` for precision and round back to `uint8` once at the end (clamped, ties to even).
+  Pass `dtype=forebay.DType.FLOAT32` (or `torch.float32`) to request `[0, 1]` float output.
+
+### Added
+
+- Fused CPU and GPU augment passes (`forebay.augment.fused`, `AugmentExec`, `CpuAugmentExec`,
+  and the Triton augment kernels) now support `uint8` output when `Normalize` is not present.
+  Passing `dtype=forebay.DType.UINT8` together with `Normalize` raises `ValueError`.
+
+### Fixed
+
+- `forebay_codec::image::is_lossless`, `lossless_size`, and `lossless_decode_rgb` now detect
+  `FBZC` blobs under `Format::Auto`. Previously, lossless datasets primed with
+  `forebay.priming.prime_for` that selected `FBZC` (such as `wildrgbd/primed` or PNG image +
+  mask datasets) failed to decode under the default `Image()` format while reporting
+  `verify: ok`.
+- `forebay._arrays.dtype_name` now handles `forebay.DType` enums (using `.value` instead of
+  `.name`) and NumPy scalar types (`np.float16`, etc.), fixing `transform(dtype=forebay.DType.FLOAT16)`
+  and similar callers.
+- Clarified the `Resize, Pad` error message in `forebay.sizing` so it is clear that `Pad` is
+  only accepted after `ResizeShortestEdge`.
+
 ## [0.1.0] - 2026-12-27
 
 Forebay 0.1.0 is the first stable release. Install it with `python -m pip install forebay`

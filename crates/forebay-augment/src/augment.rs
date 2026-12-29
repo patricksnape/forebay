@@ -17,7 +17,7 @@ use forebay_plan::augment::{
 use rayon::prelude::*;
 
 use crate::sampling::{Axis, bilinear, map_at, mapped};
-use crate::{FloatElem, Planes, Result, rand, randaugment};
+use crate::{AugElem, Planes, Result, rand, randaugment};
 use forebay_core::simd::multiversion;
 
 /// ColorJitter's op codes (forebay_plan::augment's cj_order; 4: not applied).
@@ -53,7 +53,7 @@ impl AugmentSpec {
     /// draws) for column `column` into `out` (contiguous [images, 3, ch, cw] of `O`, one channel with Grayscale); with
     /// `occlude`, Occlude's boxes are filled last. Every `rows` draws in turn are one sample's. Runs on the calling thread's rayon pool.
     #[allow(clippy::too_many_arguments)]
-    pub fn run<I: Pixel, O: FloatElem>(
+    pub fn run<I: Pixel, O: AugElem>(
         &self,
         x: Planes<'_, I>,
         frames: usize,
@@ -63,6 +63,9 @@ impl AugmentSpec {
         rows: usize,
         out: &mut [O],
     ) -> Result<()> {
+        if O::U8 && self.aug.normalize.is_some() {
+            return Err("augment: Normalize produces signed floats and cannot output uint8".into());
+        }
         let [n_img, c, _, _] = x.dims;
         let t = frames.max(1);
         if c != 3 || n_img != draws.len() * t {
@@ -382,13 +385,13 @@ fn hue(r: f32, g: f32, b: f32, hf: f32) -> (f32, f32, f32) {
     )
 }
 
-multiversion!(fn image[I: Pixel, O: FloatElem](b: &Batch, x: &Planes<'_, I>, img: usize, out: &mut [O]) => image_body[I, O]);
+multiversion!(fn image[I: Pixel, O: AugElem](b: &Batch, x: &Planes<'_, I>, img: usize, out: &mut [O]) => image_body[I, O]);
 
 /// Augment image `img` of the batch into `out` ([3, ch, cw], one channel with Grayscale).
 ///
 /// (No closures around the work: they would not be compiled with the caller's target features.)
 #[inline(always)]
-fn image_body<I: Pixel, O: FloatElem>(b: &Batch, input: &Planes<'_, I>, img: usize, out: &mut [O]) {
+fn image_body<I: Pixel, O: AugElem>(b: &Batch, input: &Planes<'_, I>, img: usize, out: &mut [O]) {
     let mut sc = SCRATCH.take();
     {
         let Scratch {
@@ -514,12 +517,12 @@ fn image_body<I: Pixel, O: FloatElem>(b: &Batch, input: &Planes<'_, I>, img: usi
 /// An image whose output values each depend on one stored value ([`Batch::stored_values`]): / 255 and Normalize, looked
 /// up in a table per channel.
 #[inline(always)]
-fn table_rows<I: Pixel, O: FloatElem>(b: &Batch, src: &Src<'_, I>, out: &mut [O]) {
+fn table_rows<I: Pixel, O: AugElem>(b: &Batch, src: &Src<'_, I>, out: &mut [O]) {
     let (mean, std) = b.norm.unwrap_or(([0.0; 3], [1.0; 3]));
     let p = b.ch * b.cw;
     for (oc, plane) in out[..3 * p].chunks_exact_mut(p).enumerate() {
         let c = if b.bgr { 2 - oc } else { oc };
-        let table: [O; 256] = std::array::from_fn(|v| O::from_f32((b.unit[v] - mean[c]) / std[c]));
+        let table: [O; 256] = std::array::from_fn(|v| O::from_unit((b.unit[v] - mean[c]) / std[c]));
         for (oy, row) in plane.chunks_exact_mut(b.cw).enumerate() {
             let from = &src.data[src.base + c * src.sc + oy * src.sh..];
             if src.sw == 1 {
@@ -714,7 +717,7 @@ fn gray_gamma(b: &Batch, s: usize, r: &mut [f32], g: &mut [f32], bl: &mut [f32])
 /// RandomSolarize, RandomNoise, Grayscale, Normalize, BGR and RandomErasing on output row `oy` of image `img`, stored into
 /// `out` ([3, ch, cw], one channel with Grayscale).
 #[inline(always)]
-fn finish_row<O: FloatElem>(
+fn finish_row<O: AugElem>(
     b: &Batch,
     img: usize,
     oy: usize,
@@ -789,7 +792,7 @@ fn finish_row<O: FloatElem>(
     for (c, v) in chans.iter().take(channels).enumerate() {
         let o = &mut out[c * p + oy * cw..c * p + oy * cw + cw];
         for (o, &v) in o.iter_mut().zip(v.iter()) {
-            *o = O::from_f32(v);
+            *o = O::from_unit(v);
         }
     }
 }
@@ -866,7 +869,7 @@ fn blur_planes(b: &Batch, s: usize, planes: &mut [f32], tmp: &mut [f32]) {
 /// Fill the image's Occlude boxes (clipped) with its per-channel mean, measured on the output
 /// before any box is filled, or the constant fill.
 #[inline(always)]
-fn occlude<O: FloatElem>(b: &Batch, boxes: &[[i64; 4]], out: &mut [O]) {
+fn occlude<O: AugElem>(b: &Batch, boxes: &[[i64; 4]], out: &mut [O]) {
     if !boxes.iter().any(|bx| bx[2] > 0) {
         return;
     }
@@ -878,7 +881,7 @@ fn occlude<O: FloatElem>(b: &Batch, boxes: &[[i64; 4]], out: &mut [O]) {
             let c = c.min(out.len() / p - 1);
             let sum: f64 = out[c * p..(c + 1) * p]
                 .iter()
-                .map(|v| v.to_f32() as f64)
+                .map(|v| v.to_unit() as f64)
                 .sum();
             (sum / p as f64) as f32
         })
@@ -890,7 +893,7 @@ fn occlude<O: FloatElem>(b: &Batch, boxes: &[[i64; 4]], out: &mut [O]) {
         let (ya, yb) = (y0.clamp(0, ch) as usize, (y0 + h).clamp(0, ch) as usize);
         let (xa, xb) = (x0.clamp(0, cw) as usize, (x0 + w).clamp(0, cw) as usize);
         for (c, &f) in fill.iter().take(out.len() / p).enumerate() {
-            let v = O::from_f32(f);
+            let v = O::from_unit(f);
             for y in ya..yb {
                 let o = c * p + y * cw as usize;
                 out[o + xa..o + xb].fill(v);
@@ -1019,5 +1022,45 @@ mod tests {
                 .is_err()
         );
         assert!(Planes::new(&x, [2, 3, 4, 5], [48, 16, 4, 1]).is_err());
+    }
+
+    #[test]
+    fn u8_output_preserves_values_and_refuses_normalize() {
+        let (n, h, w) = (2, 8, 10);
+        let x = image(n, h, w);
+        let mut out = vec![0u8; x.len()];
+        spec(AugSpec::default())
+            .run(
+                Planes::contiguous(&x, [n, 3, h, w]).unwrap(),
+                1,
+                &[0, 1],
+                0,
+                true,
+                1,
+                &mut out,
+            )
+            .unwrap();
+        assert_eq!(out, x);
+        let norm = AugSpec {
+            normalize: Some(forebay_plan::augment::Normalize {
+                mean: [0.5, 0.5, 0.5],
+                std: [0.5, 0.5, 0.5],
+                bgr: false,
+            }),
+            ..AugSpec::default()
+        };
+        assert!(
+            spec(norm)
+                .run(
+                    Planes::contiguous(&x, [n, 3, h, w]).unwrap(),
+                    1,
+                    &[0, 1],
+                    0,
+                    true,
+                    1,
+                    &mut out,
+                )
+                .is_err()
+        );
     }
 }
