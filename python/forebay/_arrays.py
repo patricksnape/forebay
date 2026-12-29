@@ -14,7 +14,7 @@ from typing import TYPE_CHECKING, Any
 import numpy.typing as npt
 
 from forebay._typing import Array, DLPack
-from forebay.options import DTypeArg
+from forebay.options import DType, DTypeArg
 
 if TYPE_CHECKING:
     import torch
@@ -68,12 +68,19 @@ def dtype_name(d: DTypeArg | None) -> str:
     """A dtype of any library (or its name) as forebay's name (`"float32"`, `"bfloat16"`, ...).
 
     Args:
-        d: A NumPy / JAX / PyTorch dtype or a dtype name. `None`: `"float32"`.
+        d: A `forebay.DType`, a NumPy / JAX / PyTorch dtype, or a dtype name. `None`: `"float32"`.
     """
     if d is None:
         return "float32"
+    if isinstance(d, DType):
+        return d.value
     if isinstance(d, str):
         return d
+    if isinstance(d, type):
+        import numpy as np
+
+        if issubclass(d, np.generic):
+            return np.dtype(d).name
     name = getattr(d, "name", None)
     if isinstance(name, str):
         return name
