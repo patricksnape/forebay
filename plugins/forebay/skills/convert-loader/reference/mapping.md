@@ -108,7 +108,7 @@ RNG. The parameters are in the [API reference](https://forebay.readthedocs.io/en
 | `RandomAffine`, `RandomRotation` | `forebay.RandomAffine` (rotation, translation, scale, shear) | same (uniform) |
 | `Normalize` | `forebay.Normalize` (`bgr=True` writes BGR) | same |
 | `RandomErasing` | `forebay.RandomErasing` | same (timm's `const` / `rand` / `pixel` modes) |
-| `ToTensor`, `ConvertImageDtype` | `.transform(..., dtype=torch.float32)` writes `[0, 1]`. Colour transforms and `Normalize` write `float32` without it; a chain that only resizes, crops and flips keeps `uint8` | |
+| `ToTensor`, `ConvertImageDtype` | `.transform(..., dtype=torch.float32)` writes `[0, 1]`. `Normalize` writes `float32` without it; chains without `Normalize` or `dtype=` keep `uint8` (computing internally in `float32`) | |
 | v2 `MixUp`, `CutMix` | `.mixup(forebay.Mixup(...))` | timm's `Mixup` semantics (Beta draws, soft `batch["target"]`), not v2's `MixUp` / `CutMix` classes; the local batch must be even |
 | `RandomSolarize` | `forebay.RandomSolarize` | same; the values before it are not rounded to `uint8` |
 | several transforms of one image, as DINO's multi-crop | one `forebay.Image(name=, random_group=)` of the same column per crop, each with its own `.transform(..., columns=[name])` | the image is read and decoded once |

@@ -25,6 +25,11 @@ def pipeline(
     return forebay.Pipeline(
         plan,
         forebay.Video("media", decode=decode),
-        forebay.Tensor("tracks", rate=FPS, role=forebay.Role.POINTS_INDEX, belongs_to="video"),
+        forebay.Tensor(
+            "tracks",
+            rate=FPS,
+            role=forebay.Role.POINTS_INDEX,
+            belongs_to="video",
+        ),
         forebay.Tensor("vis", rate=FPS),
     ).transform(forebay.HFlip(0.5))

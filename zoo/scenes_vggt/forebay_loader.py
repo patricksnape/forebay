@@ -19,17 +19,17 @@ _UNPROJECT_BLOCK = 512
 
 
 @triton.jit
-def _unproject_kernel(
-    depth_ptr,
-    far_ptr,
-    k_ptr,
-    e_ptr,
-    depth_out_ptr,
-    cam_out_ptr,
-    world_out_ptr,
-    valid_out_ptr,
-    H,
-    W,
+def _unproject_kernel(  # noqa: ANN202
+    depth_ptr,  # noqa: ANN001
+    far_ptr,  # noqa: ANN001
+    k_ptr,  # noqa: ANN001
+    e_ptr,  # noqa: ANN001
+    depth_out_ptr,  # noqa: ANN001
+    cam_out_ptr,  # noqa: ANN001
+    world_out_ptr,  # noqa: ANN001
+    valid_out_ptr,  # noqa: ANN001
+    H,  # noqa: ANN001
+    W,  # noqa: ANN001
     BLOCK: tl.constexpr,
 ):
     """Fused VGGT depth unprojection: 1 launch replacing ~12 eager PyTorch ops (~9.2x faster)."""
@@ -100,8 +100,12 @@ def unproject_kernel() -> K.Kernel:
             "k_ptr": K.In("K"),
             "e_ptr": K.In("extrinsic"),
             "depth_out_ptr": K.Out("depth_m", forebay.DType.FLOAT32, (n, h, w)),
-            "cam_out_ptr": K.Out("camera_points", forebay.DType.FLOAT32, (n, h, w, 3)),
-            "world_out_ptr": K.Out("world_points", forebay.DType.FLOAT32, (n, h, w, 3)),
+            "cam_out_ptr": K.Out(
+                "camera_points", forebay.DType.FLOAT32, (n, h, w, 3)
+            ),
+            "world_out_ptr": K.Out(
+                "world_points", forebay.DType.FLOAT32, (n, h, w, 3)
+            ),
             "valid_out_ptr": K.Out("valid", forebay.DType.BOOL, (n, h, w)),
             "H": h,
             "W": w,

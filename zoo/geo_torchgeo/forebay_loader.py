@@ -9,7 +9,9 @@ import forebay
 import reference as R
 
 
-def pipeline(index_dir: str, batch_size: int = 16, seed: int = 0) -> forebay.Pipeline:
+def pipeline(
+    index_dir: str, batch_size: int = 16, seed: int = 0
+) -> forebay.Pipeline:
     ds = forebay.Dataset(index_dir)
     plan = forebay.Plan(
         ds,
@@ -19,7 +21,10 @@ def pipeline(index_dir: str, batch_size: int = 16, seed: int = 0) -> forebay.Pip
     )
     return forebay.Pipeline(
         plan,
-        forebay.Image("image", pixels=forebay.Pixels(channels=None, dtype=forebay.DType.UINT16)),
+        forebay.Image(
+            "image",
+            pixels=forebay.Pixels(channels=None, dtype=forebay.DType.UINT16),
+        ),
         forebay.Image("mask", role=forebay.Role.MASK, belongs_to="image"),
     ).transform(
         forebay.HFlip(0.5),

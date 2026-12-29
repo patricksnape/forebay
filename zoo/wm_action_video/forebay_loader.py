@@ -24,12 +24,14 @@ def pipeline(
             at=forebay.RowTime("video_time", clamp="episode"),
         ),
     )
-    return (
-        forebay.Pipeline(
-            plan,
-            forebay.Video("media", decode=decode),
-            forebay.Fields("action", rows=forebay.RowOffsets(R.ACTION_DELTAS, group="episode", order="frame_index")),
-            forebay.Fields("state"),
-        )
-        .transform(forebay.Resize((R.SIZE, R.SIZE)))
-    )
+    return forebay.Pipeline(
+        plan,
+        forebay.Video("media", decode=decode),
+        forebay.Fields(
+            "action",
+            rows=forebay.RowOffsets(
+                R.ACTION_DELTAS, group="episode", order="frame_index"
+            ),
+        ),
+        forebay.Fields("state"),
+    ).transform(forebay.Resize((R.SIZE, R.SIZE)))
