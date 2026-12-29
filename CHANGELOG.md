@@ -7,6 +7,8 @@ All notable changes to forebay are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.1.1rc1] - 2026-12-29
+
 ### Changed
 
 - `Pipeline.transform()` now keeps `uint8` images as `uint8` (`[0, 255]`) by default across
@@ -1755,7 +1757,8 @@ The first release candidate, published to reserve the names: `forebay` on PyPI (
   measure settings.
 - Clip audio and tensor columns in sync with the frames shown; per-clip feature windows and whole-row tensors.
 
-[Unreleased]: https://github.com/patricksnape/forebay/compare/v0.1.0...HEAD
+[Unreleased]: https://github.com/patricksnape/forebay/compare/v0.1.1rc1...HEAD
+[0.1.1rc1]: https://github.com/patricksnape/forebay/compare/v0.1.0...v0.1.1rc1
 [0.1.0]: https://github.com/patricksnape/forebay/compare/v0.1.0rc5...v0.1.0
 [0.1.0rc5]: https://github.com/patricksnape/forebay/compare/v0.1.0rc4...v0.1.0rc5
 [0.1.0rc4]: https://github.com/patricksnape/forebay/compare/v0.1.0rc3...v0.1.0rc4
