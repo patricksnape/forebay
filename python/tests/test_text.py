@@ -185,3 +185,29 @@ def test_a_file_that_is_no_tokenizer(tmp_path):
     path.write_text('{"version": "9.0"}')
     with pytest.raises(ValueError, match="tokenizer.json: "):
         forebay.text.Tokenizer(str(path), max_length=4)
+
+
+def test_tokenizer_attention_mask_and_token_type_ids(tmp_path):
+    import pickle
+
+    path = tmp_path / "tokenizer.json"
+    path.write_text(_tokenizer_json("1.0"))
+    tok = forebay.text.Tokenizer(
+        str(path), max_length=4, pad_id=9, attention_mask=True, token_type_ids=True
+    )
+    tok = pickle.loads(pickle.dumps(tok))
+    assert tok.attention_mask and tok.token_type_ids
+    ds_dir = tmp_path / "ds"
+    forebay.index.table(
+        str(ds_dir), {"caption": ["A photo of a cat", "cat", "", "a dog"]}
+    )
+    pipe = forebay.Pipeline(
+        forebay.Plan(forebay.Dataset(str(ds_dir)), global_batch_size=4, shuffle=forebay.Shuffle.NONE),
+        forebay.Text("caption", tokenizer=tok),
+    ).to_numpy()
+    _, b = next(iter(pipe.epoch(0)))
+    ids = b[forebay.keys.tokens_of("caption")]
+    am = b[forebay.keys.attention_mask_of("caption")]
+    tt = b[forebay.keys.token_type_ids_of("caption")]
+    np.testing.assert_array_equal(am, (ids != 9).astype(np.int64))
+    np.testing.assert_array_equal(tt, np.zeros_like(ids, dtype=np.int64))

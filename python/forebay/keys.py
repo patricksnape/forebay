@@ -37,7 +37,9 @@ __all__ = [
     "meta_of",
     "field_of",
     "dim_of",
+    "attention_mask_of",
     "tokens_of",
+    "token_type_ids_of",
     "kept_of",
 ]
 
@@ -263,6 +265,24 @@ def tokens_of(text: str) -> str:
     return f"{text}_tokens"
 
 
+def attention_mask_of(text: str) -> str:
+    """The key of a text's attention mask (`Tokenizer(attention_mask=True)`):
+    `<text>_attention_mask`.
+
+    Args:
+        text: The text's key."""
+    return f"{text}_attention_mask"
+
+
+def token_type_ids_of(text: str) -> str:
+    """The key of a text's token type ids (`Tokenizer(token_type_ids=True)`):
+    `<text>_token_type_ids`.
+
+    Args:
+        text: The text's key."""
+    return f"{text}_token_type_ids"
+
+
 def kept_of(column: str) -> str:
     """The key of where each kept element of follower `column` comes from: `<column>_kept`.
 
@@ -282,7 +302,15 @@ def _derived(key: str) -> tuple[str, ...]:
 
     Args:
         key: The output's key."""
-    return (length_of(key), offsets_of(key), is_null_of(key), is_pad_of(key), tokens_of(key))
+    return (
+        length_of(key),
+        offsets_of(key),
+        is_null_of(key),
+        is_pad_of(key),
+        tokens_of(key),
+        attention_mask_of(key),
+        token_type_ids_of(key),
+    )
 
 
 def camera_key(camera: str, key: str) -> str:

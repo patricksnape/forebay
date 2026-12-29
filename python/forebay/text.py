@@ -426,12 +426,25 @@ class Tokenizer:
         max_length: The number of tokens per text.
         pad_id: The token that pads short texts.
         threads: The number of threads to use for one batch.
+        attention_mask: When `True`, `forebay.Text` also emits
+            `batch[forebay.keys.attention_mask_of(key)]` (int64, `1` for real tokens, `0` for pad).
+        token_type_ids: When `True`, `forebay.Text` also emits
+            `batch[forebay.keys.token_type_ids_of(key)]` (int64 zeros).
 
     Raises:
         TypeError: `source` has an unsupported type.
         ValueError: `source` is not a local file, and `huggingface_hub` is not installed."""
 
-    def __init__(self, source: object, max_length: int, pad_id: int = 0, threads: int = 1) -> None:
+    def __init__(
+        self,
+        source: object,
+        max_length: int,
+        pad_id: int = 0,
+        threads: int = 1,
+        *,
+        attention_mask: bool = False,
+        token_type_ids: bool = False,
+    ) -> None:
         from forebay import _forebay
 
         self._json, self.max_length, self.pad_id = (
@@ -440,6 +453,8 @@ class Tokenizer:
             int(pad_id),
         )
         self.threads = int(threads)
+        self.attention_mask = bool(attention_mask)
+        self.token_type_ids = bool(token_type_ids)
         self._t = _forebay.Tokenizer(
             self._json, max_length=self.max_length, pad_id=self.pad_id, threads=self.threads
         )
@@ -474,15 +489,33 @@ class Tokenizer:
     def __reduce__(
         self,
         # Rebuilt from its tokenizer.json, e.g. for worker processes.
-    ) -> tuple[Callable[..., Tokenizer], tuple[str, int, int, int]]:
-        return (_from_json, (self._json, self.max_length, self.pad_id, self.threads))
+    ) -> tuple[Callable[..., Tokenizer], tuple[str, int, int, int, bool, bool]]:
+        return (
+            _from_json,
+            (
+                self._json,
+                self.max_length,
+                self.pad_id,
+                self.threads,
+                self.attention_mask,
+                self.token_type_ids,
+            ),
+        )
 
 
-def _from_json(json: str, max_length: int, pad_id: int, threads: int = 1) -> Tokenizer:
+def _from_json(
+    json: str,
+    max_length: int,
+    pad_id: int,
+    threads: int = 1,
+    attention_mask: bool = False,
+    token_type_ids: bool = False,
+) -> Tokenizer:
     t = Tokenizer.__new__(Tokenizer)
     from forebay import _forebay
 
     t._json, t.max_length, t.pad_id, t.threads = json, max_length, pad_id, threads
+    t.attention_mask, t.token_type_ids = bool(attention_mask), bool(token_type_ids)
     t._t = _forebay.Tokenizer(json, max_length=max_length, pad_id=pad_id, threads=threads)
     return t
 
@@ -599,8 +632,18 @@ class Text:
         return arr
 
     def writes(self) -> tuple[str, ...]:
-        """The keys the stage adds to the batch: the texts, and the tokens with a tokenizer."""
-        return (self.key, self.out) if self.tokenizer is not None else (self.key,)
+        """The keys the stage adds to the batch: the texts, and any tokenizer outputs."""
+        if self.tokenizer is None:
+            return (self.key,)
+        from forebay.keys import attention_mask_of, token_type_ids_of
+
+        out = [self.key, self.out]
+        if isinstance(self.tokenizer, Tokenizer):
+            if self.tokenizer.attention_mask:
+                out.append(attention_mask_of(self.key))
+            if self.tokenizer.token_type_ids:
+                out.append(token_type_ids_of(self.key))
+        return tuple(out)
 
     def __call__(self, batch: Batch) -> Batch:
         """Apply the ops (and tokenizer) to a batch.
@@ -632,9 +675,30 @@ class Text:
                 None,
             )
             # As an array of the batch's library.
+            raw_toks = toks if isinstance(toks, np.ndarray) else None
             if isinstance(toks, np.ndarray) and like is not None:
                 from forebay._arrays import wrap_like
 
                 toks = wrap_like(np.ascontiguousarray(toks), like)
             out[self.out] = toks
+            if isinstance(self.tokenizer, Tokenizer) and (
+                self.tokenizer.attention_mask or self.tokenizer.token_type_ids
+            ):
+                from forebay.keys import attention_mask_of, token_type_ids_of
+
+                ids_np = raw_toks if raw_toks is not None else np.asarray(toks)
+                if self.tokenizer.attention_mask:
+                    am = (ids_np != self.tokenizer.pad_id).astype(np.int64)
+                    if like is not None:
+                        from forebay._arrays import wrap_like
+
+                        am = wrap_like(np.ascontiguousarray(am), like)
+                    out[attention_mask_of(self.key)] = am
+                if self.tokenizer.token_type_ids:
+                    tt = np.zeros_like(ids_np, dtype=np.int64)
+                    if like is not None:
+                        from forebay._arrays import wrap_like
+
+                        tt = wrap_like(np.ascontiguousarray(tt), like)
+                    out[token_type_ids_of(self.key)] = tt
         return out
