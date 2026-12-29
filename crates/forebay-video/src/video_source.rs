@@ -7,7 +7,7 @@
 //!   the lane builds one (in-process, libavformat) the first time it touches a file (an S3 object is downloaded
 //!   whole for that) and caches it on disk (`~/.cache/forebay/index`). This is the "meet people where
 //!   they are" path; [`IndexStats`] records what it costs so `explain` can point at `ingest`.
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::sync::{Arc, Mutex};
@@ -112,16 +112,42 @@ impl VideoRows {
         }
     }
 
-    /// The videos' total media bytes: exact for held rows, estimated from a sample of rows for a manifest.
+    /// The videos' total media bytes, counting each `(object, offset, len)` blob once (exact for held
+    /// rows and manifests that share blobs across frame rows; estimated from a sample of rows otherwise).
     pub(crate) fn media_bytes(&self) -> u64 {
         match self {
-            VideoRows::Owned(v) => v.iter().map(|r| r.media.2).sum(),
+            VideoRows::Owned(v) => {
+                let mut seen = HashSet::new();
+                v.iter()
+                    .filter(|r| seen.insert(r.media))
+                    .map(|r| r.media.2)
+                    .sum()
+            }
             VideoRows::Manifest { m, media, .. } => {
-                let (sum, k) = forebay_runtime::rows::sample_rows(m.len())
-                    .fold((0u64, 0u64), |(s, k), r| {
-                        (s + m.location_index(r, *media).2 as u64, k + 1)
-                    });
-                sum / k.max(1) * m.len()
+                let mut seen = HashSet::new();
+                let mut sum = 0u64;
+                let mut k = 0u64;
+                let mut shared = false;
+                for r in forebay_runtime::rows::sample_rows(m.len()) {
+                    let loc = m.location_index(r, *media);
+                    k += 1;
+                    if seen.insert(loc) {
+                        sum += loc.2 as u64;
+                    } else {
+                        shared = true;
+                    }
+                }
+                if !shared {
+                    return sum / k.max(1) * m.len();
+                }
+                // Shared video blobs (e.g. LeRobot frame tables): count every unique blob once.
+                seen.clear();
+                (0..m.len())
+                    .filter_map(|r| {
+                        let loc = m.location_index(r, *media);
+                        seen.insert(loc).then_some(loc.2 as u64)
+                    })
+                    .sum()
             }
         }
     }
@@ -551,5 +577,32 @@ impl Indexes {
             }
         }
         Ok(ix)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn media_bytes_deduplicates_shared_blobs() {
+        let shared = Row {
+            media: (0, 0, 1024),
+            index: None,
+            duration: 1.0,
+            width: 320,
+            height: 180,
+            feat: vec![],
+        };
+        let other = Row {
+            media: (1, 128, 2048),
+            index: None,
+            duration: 1.0,
+            width: 320,
+            height: 180,
+            feat: vec![],
+        };
+        let rows = VideoRows::Owned(vec![shared.clone(), shared, other]);
+        assert_eq!(rows.media_bytes(), 3072);
     }
 }
