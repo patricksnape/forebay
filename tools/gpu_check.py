@@ -51,7 +51,7 @@ def resolve(pr: int | None, ref: str, remote: str) -> tuple[str, str]:
     """Return (repository, commit sha) to test: the PR's head, fetched from `remote`, or `ref`."""
     repo = sh("gh", "repo", "view", "--json", "nameWithOwner", "-q", ".nameWithOwner", cwd=ROOT)
     if pr is None:
-        return repo, sh("git", "rev-parse", ref, cwd=ROOT)
+        return repo, sh("git", "rev-parse", f"{ref}^{{commit}}", cwd=ROOT)
     head = sh("gh", "pr", "view", str(pr), "--json", "headRefOid", "-q", ".headRefOid", cwd=ROOT)
     sh("git", "fetch", "-q", remote, f"pull/{pr}/head", cwd=ROOT)
     if sh("git", "rev-parse", "FETCH_HEAD", cwd=ROOT) != head:

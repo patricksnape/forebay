@@ -1,4 +1,6 @@
-"""Reference SAM2-style video + masklet loader (PyAV decode + numpy mask slice + prompt point sampling)."""
+"""Reference SAM2-style video + masklet loader (PyAV decode + numpy mask slice + prompt point sampling).
+
+Models facebookresearch/sam2 at commit 2b90b9f5ceec907a1c18123530e92e794ad901a4."""
 
 import glob
 import os

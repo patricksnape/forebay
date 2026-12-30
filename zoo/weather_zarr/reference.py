@@ -1,4 +1,6 @@
-"""Reference Aurora/WeatherBench-style Zarr loader: reads temporal windows [W, C, H, W] from Zarr v3."""
+"""Reference Aurora/WeatherBench-style Zarr loader: reads temporal windows [W, C, H, W] from Zarr v3.
+
+Models google-research/weatherbench2 at commit 87a0abd2c86cf54471757d9b23e1a53a282f2861."""
 
 import os
 

@@ -1,4 +1,6 @@
-"""Reference NWM/Cosmos-style action-conditioned world-model loader: context frames + future goal frame + action chunk."""
+"""Reference NWM/Cosmos-style action-conditioned world-model loader: context frames + future goal frame + action chunk.
+
+Models facebookresearch/nwm at commit 3f6cd8e70d6f2d1e2b9684acff510710135f0f41."""
 
 import glob
 import os

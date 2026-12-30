@@ -1,4 +1,6 @@
-"""Reference Pointcept-style PLY point-cloud loader: ragged XYZ + intensity, concatenated with offsets."""
+"""Reference Pointcept-style PLY point-cloud loader: ragged XYZ + intensity, concatenated with offsets.
+
+Models Pointcept/Pointcept at commit 77f87abe69bf098ebccf3e9b08400963954af6ac."""
 
 import glob
 import os

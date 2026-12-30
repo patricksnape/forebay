@@ -1,4 +1,6 @@
-"""Reference CoTracker3-style loader: video clip + [T, N, 2] point trajectories + [T, N] visibility."""
+"""Reference CoTracker3-style loader: video clip + [T, N, 2] point trajectories + [T, N] visibility.
+
+Models facebookresearch/co-tracker at commit 82e02e8029753ad4ef13cf06be7f4fc5facdda4d."""
 
 import glob
 import os

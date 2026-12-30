@@ -160,6 +160,12 @@ nav:
       - Pack fine-tuning records with TRL: examples/sft_trl.md
       - Fine-tune Qwen2.5-VL on conversations: examples/vlm_llamafactory.md
       - Evaluate multiple views of a video: examples/video_multiview.md
+      - Load multi-band satellite imagery with TorchGeo: examples/geo_torchgeo.md
+      - Read temporal windows from Zarr v3 arrays: examples/weather_zarr.md
+      - Load ragged PLY point clouds: examples/pc_pointcept.md
+      - Sample video clips with dense point tracks: examples/track_cotracker.md
+      - Load video clips with aligned masklets: examples/video_sam2.md
+      - Sample action-conditioned world-model episodes: examples/wm_action_video.md
   - Performance:
       - performance/index.md
       - PyTorch DataLoader comparison: performance/pytorch.md

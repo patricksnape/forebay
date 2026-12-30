@@ -1,4 +1,6 @@
-"""Reference TorchGeo-style loader: 4-band uint16 GeoTIFF + uint8 land-cover mask, random crop + HFlip + normalize."""
+"""Reference TorchGeo-style loader: 4-band uint16 GeoTIFF + uint8 land-cover mask, random crop + HFlip + normalize.
+
+Models microsoft/torchgeo at commit eca22d8c75f60429e90cde1d35a985a404a5b17d."""
 
 import glob
 import os

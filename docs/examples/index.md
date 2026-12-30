@@ -44,6 +44,12 @@ The tabs keep your machine selection as you move between examples.
 | [lm_megatron](lm_megatron.md) | Megatron-Core `GPTDataset` | a Megatron shard in place, [`Documents`][forebay.Documents] position ids, the end-of-document loss mask |
 | [sft_trl](sft_trl.md) | TRL `SFTTrainer` packing | [`forebay.ingest.tokenize`][forebay.ingest.tokenize] with completion masks, [`DocumentPacking`][forebay.DocumentPacking] |
 | [vlm_llamafactory](vlm_llamafactory.md) | LlamaFactory fine-tuning data for Qwen2.5-VL | [`forebay.ingest.Chat`][forebay.ingest.Chat] conversations with images, their uint8 patches ([`Patches`][forebay.Patches]) |
+| [geo_torchgeo](geo_torchgeo.md) | TorchGeo Sentinel-2 segmentation (synthetic) | 4-band `uint16` TIFF via [`Pixels`][forebay.Pixels], native [`HFlip`][forebay.HFlip] + [`Normalize`][forebay.Normalize]`(scale=1.0)` |
+| [weather_zarr](weather_zarr.md) | WeatherBench / Aurora Zarr v3 windows (synthetic) | [`forebay.index.zarr`][forebay.index.zarr] with [`Patches`][forebay.Patches] along time |
+| [pc_pointcept](pc_pointcept.md) | Pointcept ragged PLY point clouds (synthetic) | [`forebay.Decoder`][forebay.Decoder]`("pointcloud")` returning concatenated points + offsets |
+| [track_cotracker](track_cotracker.md) | CoTracker3 dense point tracks (synthetic) | zero-Python [`Video`][forebay.Video] + rate-matched [`Tensor`][forebay.Tensor] tracks following [`HFlip`][forebay.HFlip] |
+| [video_sam2](video_sam2.md) | SAM2 video masklets + prompt points (synthetic) | [`Video`][forebay.Video] + native rate-matched [`Tensor`][forebay.Tensor] masklets following [`HFlip`][forebay.HFlip] |
+| [wm_action_video](wm_action_video.md) | NWM / Cosmos world-model episodes (synthetic) | [`Clips`][forebay.Clips] with [`RowTime`][forebay.RowTime] clamping + [`RowOffsets`][forebay.RowOffsets] action chunks |
 
 ## Speed relative to optimised PyTorch
 
