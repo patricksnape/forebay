@@ -7,6 +7,71 @@ All notable changes to forebay are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.1.1] - 2026-12-30
+
+### Changed
+
+- `Pipeline.transform()` now keeps `uint8` images as `uint8` (`[0, 255]`) by default across
+  photometric, blur, noise, and erasing ops (`ColorJitter`, `Grayscale`, `RandomGrayscale`,
+  `RandAugment`, `GaussianBlur`, `RandomErasing`, `Occlude`) unless `Normalize` or an explicit
+  `dtype=` is given. Internally, the fused CPU and GPU augment passes still compute in
+  `float32` for precision and round back to `uint8` once at the end (clamped, ties to even).
+  Pass `dtype=forebay.DType.FLOAT32` (or `torch.float32`) to request `[0, 1]` float output.
+
+### Added
+
+- Fused CPU and GPU augment passes (`forebay.augment.fused`, `AugmentExec`, `CpuAugmentExec`,
+  and the Triton augment kernels) now support `uint8` output when `Normalize` is not present.
+  Passing `dtype=forebay.DType.UINT8` together with `Normalize` raises `ValueError`.
+- Geometric transforms (`RandomScale`, `RandomCrop`, `HFlip`, `VFlip`, `RandomAffine`) and
+  `MASK` followers now work on non-RGB8 `Pixels` columns (such as 4-band `uint16` TIFFs), and
+  `Normalize(..., scale=)` allows normalizing against raw DN statistics (e.g. `scale=1.0`).
+- `forebay-pointcloud` PLY decoder now supports optional `rgb` (`red`/`green`/`blue`, `float32`
+  `[N, 3]`), `normals` (`nx`/`ny`/`nz`, `float32` `[N, 3]`), and `label` (`label`/`segment`,
+  `int32` `[N]`) properties.
+- `forebay.index.zarr` now supports Zarr v2 (`.zarray`) arrays (`order="C"`, `zstd`/`blosc`,
+  `dimension_separator`).
+- `forebay.text.Tokenizer` now supports keyword-only `attention_mask=True` and
+  `token_type_ids=True` options, with matching key helpers `forebay.keys.attention_mask_of` and
+  `forebay.keys.token_type_ids_of`.
+- `zoo/scenes_vggt` now uses a fused Triton `unproject_kernel` via `pipe.kernel(...)` (`+8.4%`
+  as-is, `+43.2%` primed end-to-end on `wildrgbd`).
+- Added six new zoo entries covering modern ML workloads: `geo_torchgeo`, `weather_zarr`,
+  `pc_pointcept`, `track_cotracker`, `video_sam2`, and `wm_action_video` (with `geo_torchgeo`
+  and `track_cotracker` running zero-Python and `video_sam2` using native `Tensor(..., rate=)`).
+
+### Fixed
+
+- `forebay_codec::image::is_lossless`, `lossless_size`, and `lossless_decode_rgb` now detect
+  `FBZC` blobs under `Format::Auto`. Previously, lossless datasets primed with
+  `forebay.priming.prime_for` that selected `FBZC` (such as `wildrgbd/primed` or PNG image +
+  mask datasets) failed to decode under the default `Image()` format while reporting
+  `verify: ok`.
+- `image::native::info` now recognizes `FBZC` blobs instead of falling through to JPEG.
+- `forebay.priming.prime_for` now keeps non-RGB8 `Pixels` columns verbatim (`codec=None`) and
+  rejects explicit `codec=` or `PrimeStore.OUTPUT`, preventing silent conversion of multi-band
+  `uint16` images to 8-bit RGB PNGs.
+- Priming row reordering (`forebay._shards`) now preserves inner array dtypes (such as `float32`
+  list columns) instead of widening them to `float64`.
+- Video priming now disables B-frames (`-bf 0` / `max_b_frames = 0`) when re-encoding with an
+  explicit GOP and allows keeping source H.264 verbatim when `short_side is None` and it fits
+  within the byte budget.
+- Fixed shared-video handling (e.g. LeRobot v3 MP4s): deduplicated shared blobs when sampling in
+  `choose_gop`, remapped `UnitTable` units by `(object, offset, len)` in `gop._sample_pipe`,
+  deduplicated `VideoRows::media_bytes` in `explain()`, and reported unique video count in
+  `Facts::videos`.
+- `_nvjpeg_path()` now checks `torchvision.libs/` as a fallback when discovering `libnvjpeg`.
+- `nvJPEG` decoding now checks for the trailing EOI marker (`has_eoi`) so truncated JPEGs fail
+  cleanly instead of returning corrupted pixels (and updated `test_corrupt_jpeg.py` to expect
+  all corrupt JPEGs to fail on GPU too).
+- `forebay._arrays.dtype_name` now handles `forebay.DType` enums (using `.value` instead of
+  `.name`) and NumPy scalar types (`np.float16`, etc.), fixing `transform(dtype=forebay.DType.FLOAT16)`
+  and similar callers.
+- Clarified the `Resize, Pad` error message in `forebay.sizing` so it is clear that `Pad` is
+  only accepted after `ResizeShortestEdge`.
+- Fixed `ruff` docstring formatting (`D205`) in `forebay.keys`, `mypy --strict` errors, and
+  `ty` errors across the Python package.
+
 ## [0.1.1rc1] - 2026-12-29
 
 ### Changed
@@ -1757,7 +1822,8 @@ The first release candidate, published to reserve the names: `forebay` on PyPI (
   measure settings.
 - Clip audio and tensor columns in sync with the frames shown; per-clip feature windows and whole-row tensors.
 
-[Unreleased]: https://github.com/patricksnape/forebay/compare/v0.1.1rc1...HEAD
+[Unreleased]: https://github.com/patricksnape/forebay/compare/v0.1.1...HEAD
+[0.1.1]: https://github.com/patricksnape/forebay/compare/v0.1.1rc1...v0.1.1
 [0.1.1rc1]: https://github.com/patricksnape/forebay/compare/v0.1.0...v0.1.1rc1
 [0.1.0]: https://github.com/patricksnape/forebay/compare/v0.1.0rc5...v0.1.0
 [0.1.0rc5]: https://github.com/patricksnape/forebay/compare/v0.1.0rc4...v0.1.0rc5
