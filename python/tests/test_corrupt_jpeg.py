@@ -115,13 +115,8 @@ _CHECK = """
 )
 @pytest.mark.parametrize("threads", [1, 3])
 def test_each_corrupt_jpeg_fails_alone(jpegs: str, device: str, jpeg: str, threads: int) -> None:
-    # (nvJPEG decodes early-ended entropy-coded data without an error: on that path only the
-    # broken headers fail, and those rows deliver what nvJPEG made of them)
-    lenient = sorted(r for r, how in BAD.items() if how == "data") if jpeg == "GPU" else []
-    bad = sorted(set(BAD) - set(lenient))
-    code = _CHECK.format(
-        ds=jpegs, threads=threads, jpeg=jpeg, device=device, bad=bad, lenient=lenient
-    )
+    bad = sorted(BAD)
+    code = _CHECK.format(ds=jpegs, threads=threads, jpeg=jpeg, device=device, bad=bad, lenient=[])
     r = subprocess.run(
         [sys.executable, "-W", "ignore::RuntimeWarning", "-c", textwrap.dedent(code)],
         capture_output=True,
